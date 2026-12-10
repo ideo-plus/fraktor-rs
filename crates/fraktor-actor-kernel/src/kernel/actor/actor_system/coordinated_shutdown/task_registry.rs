@@ -33,6 +33,8 @@ use fraktor_actor_port::sync::LockFactory;
 /// empty set behind. Once the run has ended, the registry keeps no task: a
 /// task can no longer run, and a task that holds the shutdown would keep it
 /// alive.
+use core::mem;
+use core::ptr;
 pub(crate) struct TaskRegistry {
   locks: &'static dyn LockFactory,
   state: LockCell<Registered>,
@@ -78,7 +80,7 @@ impl TaskRegistry {
   pub(crate) fn close(&self) {
     let dropped: Vec<Vec<Arc<ShutdownTask>>> = self.state.with(|state| {
       state.closed = true;
-      state.phases.values_mut().map(core::mem::take).collect()
+      state.phases.values_mut().map(mem::take).collect()
     });
     drop(dropped);
   }
@@ -87,7 +89,7 @@ impl TaskRegistry {
   pub(crate) fn remove(&self, task: &ShutdownTask) {
     let removed = self.state.with(|state| {
       let tasks = state.phases.get_mut(task.phase())?;
-      let index = tasks.iter().position(|registered| core::ptr::eq(Arc::as_ptr(registered), task))?;
+      let index = tasks.iter().position(|registered| ptr::eq(Arc::as_ptr(registered), task))?;
       Some(tasks.remove(index))
     });
     drop(removed);

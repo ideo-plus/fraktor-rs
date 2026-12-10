@@ -29,6 +29,7 @@ use core::fmt;
 ///
 /// Mirrors the cause read of `org.apache.pekko.event.Logging.LogEventWithCause`
 /// for a cause that Rust cannot share.
+use core::error;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CauseReadBusy;
 
@@ -38,4 +39,4 @@ impl fmt::Display for CauseReadBusy {
   }
 }
 
-impl core::error::Error for CauseReadBusy {}
+impl error::Error for CauseReadBusy {}

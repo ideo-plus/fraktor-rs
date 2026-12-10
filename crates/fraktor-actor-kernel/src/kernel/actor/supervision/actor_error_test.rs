@@ -22,9 +22,10 @@ use crate::kernel::actor::{
   supervision::{ActorError, CauseLink, ErrorCause, FailureCause, FailureKind},
 };
 
+use crate::kernel::sync::Arc;
 impl ActorError {
   pub(crate) fn to_error_cause(&self) -> ErrorCause {
-    ErrorCause::Shared(crate::kernel::sync::Arc::clone(&self.value))
+    ErrorCause::Shared(Arc::clone(&self.value))
   }
 }
 

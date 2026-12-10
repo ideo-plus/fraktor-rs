@@ -45,6 +45,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{after, graceful_stop, timeout, AskError};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "PatternSpec";
 
 // Original: `TestLatch`, awaited without driving the system.
@@ -74,11 +75,7 @@ struct Block(BlockingLatch, Duration);
 struct TargetActor;
 
 impl Actor for TargetActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(Block(latch, duration)) = message.downcast_ref::<Block>() {
       latch.ready(*duration);
     };

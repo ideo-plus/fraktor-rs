@@ -13,6 +13,7 @@ use core::fmt;
 /// or pass its own
 /// [`HostDnsConfiguration`](fraktor_actor_port::dns::HostDnsConfiguration) to the
 /// kernel's `DnsSettingsValues::new`.
+use std::error;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedHostDnsPlatformError(());
 
@@ -24,4 +25,4 @@ impl fmt::Display for UnsupportedHostDnsPlatformError {
   }
 }
 
-impl std::error::Error for UnsupportedHostDnsPlatformError {}
+impl error::Error for UnsupportedHostDnsPlatformError {}

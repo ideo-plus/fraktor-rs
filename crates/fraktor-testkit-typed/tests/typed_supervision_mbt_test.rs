@@ -22,23 +22,45 @@ use std::{
   collections::BTreeMap,
   error::Error,
   fmt,
+  panic::panic_any,
   sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
   },
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::{scheduler::Cancellable, supervision::ActorError};
+use fraktor_actor_kernel::kernel::actor::{
+  scheduler::Cancellable,
+  supervision::{ActorError, FailureCause},
+};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal, SupervisorStrategy, Terminated},
   context::ActorContext,
   internal::supervision::SupervisorSignal,
+  logging::{ActorLogger, LogLevel},
 };
-use fraktor_testkit_typed::behavior_test_kit::StubbedActorContext;
+use fraktor_testkit_typed::{
+  actor_test_kit::ActorTestKit, behavior_test_kit::StubbedActorContext, logging_test_kit::LoggingTestKit,
+};
 use serde::Deserialize;
 
+use fraktor_actor_typed::context;
+use fraktor_actor_typed::context::AskRequest;
+use fraktor_actor_typed::context::ChildBehavior;
+use fraktor_actor_typed::context::ErasedMessageAdapter;
+use fraktor_actor_typed::context::ScheduleOncePayload;
+use fraktor_actor_typed::internal::context as internal_context;
+use fraktor_actor_typed::internal::timer::TimerSchedulerImpl;
+use fraktor_actor_typed::logging;
+use fraktor_actor_typed::timer::TimerScheduler;
+use serde::de;
+use std::any;
+use std::any::Any;
+use std::any::TypeId;
+use std::convert;
+use std::convert::Infallible;
 #[derive(Debug)]
 struct ErrA;
 
@@ -76,7 +98,7 @@ where
   }
   match ItfInt::deserialize(deserializer)? {
     | ItfInt::Plain(n) => Ok(n),
-    | ItfInt::BigInt { value } => value.parse::<i64>().map_err(serde::de::Error::custom),
+    | ItfInt::BigInt { value } => value.parse::<i64>().map_err(de::Error::custom),
   }
 }
 
@@ -103,6 +125,9 @@ struct Observed {
   pre_restart_count: i64,
   escalated: bool,
   child_failed_sent: bool,
+  parent_error_logged: bool,
+  #[serde(deserialize_with = "de_itf_int")]
+  error_log_count: i64,
   last_action: String,
 }
 
@@ -122,22 +147,43 @@ enum Cmd {
   Ping,
 }
 
+struct CountingLogger {
+  error_count: Arc<AtomicUsize>,
+}
+
+impl ActorLogger for CountingLogger {
+  fn log(&self, level: LogLevel, _message: &str, _cause: Option<FailureCause>, _marker: Option<&str>) {
+    if level == LogLevel::Error {
+      self.error_count.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+
+  fn is_enabled(&self, _level: LogLevel) -> bool {
+    true
+  }
+}
+
 /// Captures `SupervisorSignal`s and `Dropped` events for deterministic 1:1 replay
 /// over a real `StubbedActorContext<Cmd>`.
 struct ReplayContext {
   inner: StubbedActorContext<Cmd>,
+  logger: CountingLogger,
+  error_count: Arc<AtomicUsize>,
   dropped_count: usize,
   scheduled_restart: Option<SupervisorSignal>,
   reset_signal: Option<SupervisorSignal>,
   timers_active: Arc<AtomicBool>,
-  active_children: Vec<ActorRef<std::convert::Infallible>>,
-  waiting_children: Vec<ActorRef<std::convert::Infallible>>,
+  active_children: Vec<ActorRef<Infallible>>,
+  waiting_children: Vec<ActorRef<Infallible>>,
 }
 
 impl ReplayContext {
   fn new(timers_active: Arc<AtomicBool>) -> Self {
+    let error_count = Arc::new(AtomicUsize::new(0));
     Self {
       inner: StubbedActorContext::new("supervised"),
+      logger: CountingLogger { error_count: Arc::clone(&error_count) },
+      error_count,
       dropped_count: 0,
       scheduled_restart: None,
       reset_signal: None,
@@ -165,25 +211,21 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.send_to_dead_letters(message);
   }
 
-  fn children(&self) -> Vec<ActorRef<std::convert::Infallible>> {
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
     self.inner.children()
   }
 
-  fn child(&self, name: &str) -> Option<ActorRef<std::convert::Infallible>> {
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
     self.inner.child(name)
   }
 
-  fn spawn_child(
-    &mut self,
-    behavior: fraktor_actor_typed::context::ChildBehavior,
-    name: Option<&str>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     let child = self.inner.spawn_child(behavior, name);
     self.active_children.push(child.to_nothing());
     child
   }
 
-  fn stop_child(&mut self, child: &ActorRef<std::convert::Infallible>) {
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
     self.inner.stop_child(child);
     if let Some(pos) = self.active_children.iter().position(|c| c == child) {
       let stopped = self.active_children.swap_remove(pos);
@@ -191,23 +233,23 @@ impl ActorContext<Cmd> for ReplayContext {
     }
   }
 
-  fn watch_ref(&mut self, other: &ActorRef<std::convert::Infallible>) {
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
     self.inner.watch_ref(other);
   }
 
-  fn unwatch_ref(&mut self, other: &ActorRef<std::convert::Infallible>) {
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
     self.inner.unwatch_ref(other);
   }
 
-  fn watch_ref_with(&mut self, other: &ActorRef<std::convert::Infallible>, message: Cmd)
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Cmd)
   where
     Cmd: PartialEq,
   {
     self.inner.watch_ref_with(other, message);
   }
 
-  fn log(&self) -> &dyn fraktor_actor_typed::logging::ActorLogger {
-    self.inner.log()
+  fn log(&self) -> &dyn ActorLogger {
+    &self.logger
   }
 
   fn set_logger_name(&mut self, name: &str) {
@@ -247,97 +289,97 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.schedule_supervisor_signal(delay, signal)
   }
 
-  fn timer_scheduler(&mut self) -> fraktor_actor_typed::timer::TimerScheduler<Cmd> {
+  fn timer_scheduler(&mut self) -> TimerScheduler<Cmd> {
     self.inner.timer_scheduler()
   }
 
   fn schedule_once_erased(
     &mut self,
     delay: Duration,
-    target: &ActorRef<std::convert::Infallible>,
-    payload: Box<dyn fraktor_actor_typed::context::ScheduleOncePayload>,
+    target: &ActorRef<Infallible>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
     self.inner.schedule_once_erased(delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(
     &mut self,
-    adapt: fraktor_actor_typed::context::ErasedMessageAdapter<Cmd>,
+    adapt: ErasedMessageAdapter<Cmd>,
     name: Option<&str>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+  ) -> ActorRef<Box<dyn Any + Send>> {
     self.inner.spawn_message_adapter_erased(adapt, name)
   }
 
   fn message_adapter_erased(
     &mut self,
-    message_type: std::any::TypeId,
+    message_type: TypeId,
     message_type_name: &'static str,
-    adapt: fraktor_actor_typed::context::ErasedMessageAdapter<Cmd>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+    adapt: ErasedMessageAdapter<Cmd>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
     self.inner.message_adapter_erased(message_type, message_type_name, adapt)
   }
 
-  fn ask_erased(&mut self, request: fraktor_actor_typed::context::AskRequest<Cmd>) {
+  fn ask_erased(&mut self, request: AskRequest<Cmd>) {
     self.inner.ask_erased(request);
   }
 
-  fn as_erased_context(&mut self) -> Option<&mut dyn fraktor_actor_typed::internal::context::ErasedActorContext> {
+  fn as_erased_context(&mut self) -> Option<&mut dyn internal_context::ErasedActorContext> {
     Some(self)
   }
 }
 
-impl fraktor_actor_typed::internal::context::ErasedActorContext for ReplayContext {
-  fn self_ref(&self) -> ActorRef<Box<dyn std::any::Any + Send>> {
+impl internal_context::ErasedActorContext for ReplayContext {
+  fn self_ref(&self) -> ActorRef<Box<dyn any::Any + Send>> {
     ActorContext::self_ref(&self.inner).unsafe_upcast()
   }
 
-  fn on_unhandled(&mut self, message: Box<dyn std::any::Any + Send>) {
+  fn on_unhandled(&mut self, message: Box<dyn any::Any + Send>) {
     if let Ok(cmd) = message.downcast::<Cmd>() {
       ActorContext::on_unhandled(&mut self.inner, *cmd);
     }
   }
 
-  fn send_to_dead_letters(&mut self, message: Box<dyn std::any::Any + Send>) {
+  fn send_to_dead_letters(&mut self, message: Box<dyn any::Any + Send>) {
     if let Ok(cmd) = message.downcast::<Cmd>() {
       ActorContext::send_to_dead_letters(&mut self.inner, *cmd);
     }
   }
 
-  fn children(&self) -> Vec<ActorRef<std::convert::Infallible>> {
+  fn children(&self) -> Vec<ActorRef<convert::Infallible>> {
     ActorContext::children(&self.inner)
   }
 
-  fn child(&self, name: &str) -> Option<ActorRef<std::convert::Infallible>> {
+  fn child(&self, name: &str) -> Option<ActorRef<convert::Infallible>> {
     ActorContext::child(&self.inner, name)
   }
 
   fn spawn_child(
     &mut self,
-    behavior: fraktor_actor_typed::context::ChildBehavior,
+    behavior: context::ChildBehavior,
     name: Option<&str>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+  ) -> ActorRef<Box<dyn any::Any + Send>> {
     ActorContext::spawn_child(self, behavior, name)
   }
 
-  fn stop_child(&mut self, child: &ActorRef<std::convert::Infallible>) {
+  fn stop_child(&mut self, child: &ActorRef<convert::Infallible>) {
     ActorContext::stop_child(self, child);
   }
 
-  fn watch_ref(&mut self, other: &ActorRef<std::convert::Infallible>) {
+  fn watch_ref(&mut self, other: &ActorRef<convert::Infallible>) {
     ActorContext::watch_ref(&mut self.inner, other);
   }
 
-  fn unwatch_ref(&mut self, other: &ActorRef<std::convert::Infallible>) {
+  fn unwatch_ref(&mut self, other: &ActorRef<convert::Infallible>) {
     ActorContext::unwatch_ref(&mut self.inner, other);
   }
 
-  fn watch_ref_with(&mut self, other: &ActorRef<std::convert::Infallible>, message: Box<dyn std::any::Any + Send>) {
+  fn watch_ref_with(&mut self, other: &ActorRef<convert::Infallible>, message: Box<dyn any::Any + Send>) {
     if let Ok(cmd) = message.downcast::<Cmd>() {
       ActorContext::watch_ref_with(&mut self.inner, other, *cmd);
     }
   }
 
-  fn log(&self) -> &dyn fraktor_actor_typed::logging::ActorLogger {
+  fn log(&self) -> &dyn logging::ActorLogger {
     ActorContext::log(&self.inner)
   }
 
@@ -347,39 +389,35 @@ impl fraktor_actor_typed::internal::context::ErasedActorContext for ReplayContex
 
   fn timer_scheduler_erased(
     &mut self,
-    clone_message: fn(&(dyn std::any::Any + Send + Sync)) -> Box<dyn std::any::Any + Send>,
-  ) -> Arc<dyn fraktor_actor_typed::internal::timer::TimerSchedulerImpl<Arc<dyn std::any::Any + Send + Sync>>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::timer_scheduler_erased(&mut self.inner, clone_message)
+    clone_message: fn(&(dyn any::Any + Send + Sync)) -> Box<dyn any::Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn any::Any + Send + Sync>>> {
+    internal_context::ErasedActorContext::timer_scheduler_erased(&mut self.inner, clone_message)
   }
 
   fn schedule_once_erased(
     &mut self,
     delay: Duration,
-    target: &ActorRef<std::convert::Infallible>,
-    payload: Box<dyn fraktor_actor_typed::context::ScheduleOncePayload>,
+    target: &ActorRef<convert::Infallible>,
+    payload: Box<dyn context::ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
     ActorContext::schedule_once_erased(&mut self.inner, delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(
     &mut self,
-    adapt: fraktor_actor_typed::context::ErasedMessageAdapter<Box<dyn std::any::Any + Send>>,
+    adapt: context::ErasedMessageAdapter<Box<dyn any::Any + Send>>,
     name: Option<&str>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::spawn_message_adapter_erased(
-      &mut self.inner,
-      adapt,
-      name,
-    )
+  ) -> ActorRef<Box<dyn any::Any + Send>> {
+    internal_context::ErasedActorContext::spawn_message_adapter_erased(&mut self.inner, adapt, name)
   }
 
   fn message_adapter_erased(
     &mut self,
-    message_type: std::any::TypeId,
+    message_type: any::TypeId,
     message_type_name: &'static str,
-    adapt: fraktor_actor_typed::context::ErasedMessageAdapter<Box<dyn std::any::Any + Send>>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::message_adapter_erased(
+    adapt: context::ErasedMessageAdapter<Box<dyn any::Any + Send>>,
+  ) -> ActorRef<Box<dyn any::Any + Send>> {
+    internal_context::ErasedActorContext::message_adapter_erased(
       &mut self.inner,
       message_type,
       message_type_name,
@@ -387,8 +425,8 @@ impl fraktor_actor_typed::internal::context::ErasedActorContext for ReplayContex
     )
   }
 
-  fn ask_erased(&mut self, request: fraktor_actor_typed::context::AskRequest<Box<dyn std::any::Any + Send>>) {
-    fraktor_actor_typed::internal::context::ErasedActorContext::ask_erased(&mut self.inner, request);
+  fn ask_erased(&mut self, request: context::AskRequest<Box<dyn any::Any + Send>>) {
+    internal_context::ErasedActorContext::ask_erased(&mut self.inner, request);
   }
 
   fn cancel_all_timers(&mut self) {
@@ -403,46 +441,36 @@ impl fraktor_actor_typed::internal::context::ErasedActorContext for ReplayContex
     ActorContext::schedule_supervisor_signal(self, delay, signal)
   }
 
-  fn current_behavior_erased(&self) -> Option<Box<dyn std::any::Any>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::current_behavior_erased(&self.inner)
+  fn current_behavior_erased(&self) -> Option<Box<dyn any::Any>> {
+    internal_context::ErasedActorContext::current_behavior_erased(&self.inner)
   }
 
-  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn std::any::Any>) -> bool {
-    fraktor_actor_typed::internal::context::ErasedActorContext::keep_behavior_on_failure_erased(
-      &mut self.inner,
-      behavior,
-    )
+  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn any::Any>) -> bool {
+    internal_context::ErasedActorContext::keep_behavior_on_failure_erased(&mut self.inner, behavior)
   }
 
   fn forget_behavior_on_failure(&mut self) {
     ActorContext::forget_behavior_on_failure(self);
   }
 
-  fn take_behavior_on_failure_erased(&mut self, expected_type: std::any::TypeId) -> Option<Box<dyn std::any::Any>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::take_behavior_on_failure_erased(
-      &mut self.inner,
-      expected_type,
-    )
+  fn take_behavior_on_failure_erased(&mut self, expected_type: any::TypeId) -> Option<Box<dyn any::Any>> {
+    internal_context::ErasedActorContext::take_behavior_on_failure_erased(&mut self.inner, expected_type)
   }
 
   fn keep_nested_behavior_on_failure_erased(
     &mut self,
-    nested_layers: Vec<(usize, Box<dyn std::any::Any + Send>)>,
-    outer: Box<dyn std::any::Any + Send>,
+    nested_layers: Vec<(usize, Box<dyn any::Any + Send>)>,
+    outer: Box<dyn any::Any + Send>,
   ) -> bool {
-    fraktor_actor_typed::internal::context::ErasedActorContext::keep_nested_behavior_on_failure_erased(
-      &mut self.inner,
-      nested_layers,
-      outer,
-    )
+    internal_context::ErasedActorContext::keep_nested_behavior_on_failure_erased(&mut self.inner, nested_layers, outer)
   }
 
   fn take_nested_behavior_on_failure_erased(
     &mut self,
-    expected_type: std::any::TypeId,
+    expected_type: any::TypeId,
     expected_depth: usize,
-  ) -> Option<Box<dyn std::any::Any + Send>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::take_nested_behavior_on_failure_erased(
+  ) -> Option<Box<dyn any::Any + Send>> {
+    internal_context::ErasedActorContext::take_nested_behavior_on_failure_erased(
       &mut self.inner,
       expected_type,
       expected_depth,
@@ -471,9 +499,11 @@ struct ReplayHarness {
   stash_len: i64,
   timers_active: Arc<AtomicBool>,
   pre_restart_count: Arc<AtomicUsize>,
-  start_fail_err: Arc<std::sync::Mutex<Option<String>>>,
+  start_fail_err: Arc<Mutex<Option<String>>>,
   escalated: bool,
   child_failed_sent: bool,
+  parent_error_logged: bool,
+  parent_error_count: usize,
   last_action: String,
 }
 
@@ -487,7 +517,7 @@ impl ReplayHarness {
   ) -> Self {
     let timers_active = Arc::new(AtomicBool::new(false));
     let pre_restart_count = Arc::new(AtomicUsize::new(0));
-    let start_fail_err: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let start_fail_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let timers_clone = Arc::clone(&timers_active);
     let pre_clone = Arc::clone(&pre_restart_count);
@@ -527,13 +557,10 @@ impl ReplayHarness {
     });
 
     let strat: SupervisorStrategy = match strategy_name {
-      | "Resume" => SupervisorStrategy::resume().with_logging_enabled(false),
-      | "Stop" => SupervisorStrategy::stop().with_logging_enabled(false),
+      | "Resume" => SupervisorStrategy::resume(),
+      | "Stop" => SupervisorStrategy::stop(),
       | "Restart" => {
-        let mut s = SupervisorStrategy::restart()
-          .with_stop_children(stop_children)
-          .with_stash_capacity(2)
-          .with_logging_enabled(false);
+        let mut s = SupervisorStrategy::restart().with_stop_children(stop_children).with_stash_capacity(2);
         if max_restarts >= 0 {
           s = s.with_limit(max_restarts as u32, Duration::from_secs(60));
         }
@@ -543,8 +570,7 @@ impl ReplayHarness {
         let mut s =
           SupervisorStrategy::restart_with_backoff(Duration::from_millis(10), Duration::from_millis(100), 0.0)
             .with_stop_children(stop_children)
-            .with_stash_capacity(2)
-            .with_logging_enabled(false);
+            .with_stash_capacity(2);
         if max_restarts > 0 {
           s = s.with_max_restarts(max_restarts as u32);
         }
@@ -576,6 +602,8 @@ impl ReplayHarness {
       start_fail_err,
       escalated: false,
       child_failed_sent: false,
+      parent_error_logged: false,
+      parent_error_count: 0,
       last_action: "init".to_string(),
     }
   }
@@ -653,6 +681,8 @@ impl ReplayHarness {
             self.phase = "Stopped".to_string();
             self.escalated = true;
             self.child_failed_sent = true;
+            self.parent_error_logged = true;
+            self.parent_error_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "scheduledRestartSetupMismatch".to_string();
           },
@@ -660,12 +690,14 @@ impl ReplayHarness {
             self.phase = "Failed".to_string();
             self.escalated = false;
             self.child_failed_sent = true;
+            self.parent_error_logged = false;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "scheduledRestartSetupLimitFailed".to_string();
           },
           | Ok(next) => {
             self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
             self.restart_count += 1;
+            self.parent_error_logged = false;
             self.phase = "WaitingRestart".to_string();
             self.last_action = "scheduledRestartSetupRetry".to_string();
           },
@@ -679,6 +711,8 @@ impl ReplayHarness {
             self.phase = "Stopped".to_string();
             self.escalated = true;
             self.child_failed_sent = true;
+            self.parent_error_logged = true;
+            self.parent_error_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "startFailedPropagate".to_string();
           },
@@ -686,12 +720,14 @@ impl ReplayHarness {
             self.phase = "Failed".to_string();
             self.escalated = false;
             self.child_failed_sent = true;
+            self.parent_error_logged = false;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "startFailedStop".to_string();
           },
           | Ok(next) => {
             self.behavior = next;
             self.restart_count += 1;
+            self.parent_error_logged = false;
             self.phase = "WaitingRestart".to_string();
             self.last_action = "startFailedPrepareRestart".to_string();
           },
@@ -705,6 +741,8 @@ impl ReplayHarness {
             self.phase = "Stopped".to_string();
             self.escalated = true;
             self.child_failed_sent = true;
+            self.parent_error_logged = true;
+            self.parent_error_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             let matched = self.target_err == "Any"
               || (self.target_err == "ErrA" && a.contains("\"ErrA\""))
@@ -716,6 +754,7 @@ impl ReplayHarness {
             self.phase = "Failed".to_string();
             self.escalated = false;
             self.child_failed_sent = true;
+            self.parent_error_logged = false;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = if self.strategy_name == "Backoff" {
               "failBackoffLimitFailed".to_string()
@@ -726,6 +765,7 @@ impl ReplayHarness {
           | Ok(next) => {
             self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
             let pre_after = self.pre_restart_count.load(Ordering::SeqCst);
+            self.parent_error_logged = false;
             if self.strategy_name == "Resume" {
               self.phase = "Running".to_string();
               self.last_action = "failResume".to_string();
@@ -764,13 +804,99 @@ impl ReplayHarness {
       pre_restart_count: self.pre_restart_count.load(Ordering::SeqCst) as i64,
       escalated: self.escalated,
       child_failed_sent: self.child_failed_sent,
+      parent_error_logged: self.parent_error_logged,
+      error_log_count: (self.ctx.error_count.load(Ordering::SeqCst) + self.parent_error_count) as i64,
       last_action: self.last_action.clone(),
     }
   }
 }
 
+/// Replays a `Stop` supervision run on a real `ActorTestKit` + user guardian
+/// and observes actual system-wide `LogLevel::Error` events via `LoggingTestKit`.
+fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
+  let first = rows.first().ok_or_else(|| format!("{run_name}: empty trace"))?;
+  let kit = ActorTestKit::new("TypedSupervisionLiveMbt");
+  let probe = kit.create_test_probe::<()>();
+  let error_count = Arc::new(AtomicUsize::new(0));
+  let parent_logged = Arc::new(AtomicBool::new(false));
+  let mut actor: Option<ActorRef<Cmd>> = None;
+  let mut phase = "Starting".to_string();
+  let mut child_failed_sent = false;
+  let mut last_action = "init".to_string();
+
+  for (step_idx, row) in rows.iter().enumerate() {
+    match row.action.as_str() {
+      | a if a.starts_with("initWith(") => {},
+      | "startOk" => {
+        let behavior = Behaviors::supervise(Behaviors::receive(|_ctx, msg: Cmd| match msg {
+          | Cmd::FailA => panic_any(ErrA),
+          | Cmd::FailB => panic_any(ErrB),
+          | _ => Behaviors::same(),
+        }))
+        .on_failure::<ErrA>(SupervisorStrategy::stop());
+        actor = Some(kit.spawn(behavior));
+        phase = "Running".to_string();
+        last_action = "startOk".to_string();
+      },
+      | a if a.starts_with("failOnMessage(") => {
+        let target = actor.as_ref().expect("actor must be spawned before failOnMessage");
+        let cmd = if a.contains("\"ErrA\"") { Cmd::FailA } else { Cmd::FailB };
+        let count_c = Arc::clone(&error_count);
+        let parent_c = Arc::clone(&parent_logged);
+        LoggingTestKit::custom(move |event| {
+          if event.level() == LogLevel::Error {
+            let prev = count_c.fetch_add(1, Ordering::SeqCst);
+            if prev >= 1 {
+              parent_c.store(true, Ordering::SeqCst);
+            }
+            return true;
+          }
+          false
+        })
+        .with_occurrences(1)
+        .with_check_excess(false)
+        .expect(kit.system(), || {
+          target.tell(cmd);
+          probe.expect_terminated(target);
+        });
+        phase = "Failed".to_string();
+        child_failed_sent = true;
+        last_action = "failStop".to_string();
+      },
+      | other => return Err(format!("{run_name} step {step_idx}: unsupported live action {other}")),
+    }
+
+    let actual = Observed {
+      strategy: first.state.strategy.clone(),
+      target_err: first.state.target_err.clone(),
+      max_restarts: first.state.max_restarts,
+      stop_children: first.state.stop_children,
+      catcher_enabled: first.state.catcher_enabled,
+      phase: phase.clone(),
+      restart_count: 0,
+      waiting_children: 0,
+      stash_len: 0,
+      dropped_count: 0,
+      timers_active: false,
+      pre_restart_count: 0,
+      escalated: false,
+      child_failed_sent,
+      parent_error_logged: parent_logged.load(Ordering::SeqCst),
+      error_log_count: error_count.load(Ordering::SeqCst) as i64,
+      last_action: last_action.clone(),
+    };
+    if actual != row.state {
+      return Err(format!("{run_name} step {step_idx} ({}): expected {:?}, got {:?}", row.action, row.state, actual));
+    }
+  }
+  Ok(())
+}
+
 fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
   let first = rows.first().ok_or_else(|| format!("{run_name}: empty trace"))?;
+  if first.state.strategy == "Stop" && first.state.catcher_enabled {
+    return replay_live_stop_run(run_name, rows);
+  }
   let mut harness = ReplayHarness::init(
     &first.state.strategy,
     &first.state.target_err,
@@ -792,7 +918,7 @@ fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
 fn typed_supervision_replays_selected_runs() {
   let traces: BTreeMap<String, Vec<Row>> =
     serde_json::from_str(include_str!("typed_supervision_traces.json")).expect("parse positive traces");
-  assert_eq!(traces.len(), 6, "expected 6 positive runs");
+  assert_eq!(traces.len(), 7, "expected 7 positive runs");
   for (run_name, rows) in &traces {
     if let Err(err) = replay_run(run_name, rows) {
       panic!("positive trace diverged: {err}");
@@ -825,4 +951,13 @@ fn typed_supervision_rejects_unlimited_start_restart_loops_mutant() {
       .expect("parse mutant trace");
   let rejected = traces.iter().any(|(name, rows)| replay_run(name, rows).is_err());
   assert!(rejected, "real implementation must reject unlimited_start_restart_loops mutant");
+}
+
+#[test]
+fn typed_supervision_rejects_parent_logs_typed_actor_failed_mutant() {
+  let traces: BTreeMap<String, Vec<Row>> =
+    serde_json::from_str(include_str!("typed_supervision_parent_logs_typed_actor_failed_traces.json"))
+      .expect("parse mutant trace");
+  let rejected = traces.iter().any(|(name, rows)| replay_run(name, rows).is_err());
+  assert!(rejected, "real implementation must reject parent_logs_typed_actor_failed mutant");
 }

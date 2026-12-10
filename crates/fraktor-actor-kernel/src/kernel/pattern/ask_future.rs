@@ -44,6 +44,7 @@ mod tests;
 /// uses a temporary function reference as the sender and stores the reply in a
 /// slot that the waiting thread observes. The kernel's ask protocol keeps the
 /// slot; this type is the user's handle on it.
+use core::any::Any;
 pub struct AskFuture {
   handle: AskHandle,
 }

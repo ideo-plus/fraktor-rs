@@ -33,6 +33,7 @@ use crate::kernel::actor::supervision::{CauseReadBusy, ErrorCause};
 /// When creating an actor's queue fails, the value the queue factory threw is
 /// kept as the cause, as Pekko's `ConfigurationException(message, e)` keeps
 /// it (`ActorRefProvider.scala:720-725`).
+use core::error;
 #[derive(Clone)]
 pub struct ConfigurationException {
   cause: String,
@@ -99,8 +100,8 @@ impl fmt::Debug for ConfigurationException {
   }
 }
 
-impl core::error::Error for ConfigurationException {
-  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-    self.source.as_deref().map(|source| source as &(dyn core::error::Error + 'static))
+impl error::Error for ConfigurationException {
+  fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+    self.source.as_deref().map(|source| source as &(dyn error::Error + 'static))
   }
 }

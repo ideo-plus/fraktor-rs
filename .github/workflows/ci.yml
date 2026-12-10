@@ -506,6 +506,36 @@ jobs:
           python3 scripts/fsm_timing_traces.py --check
           python3 scripts/test_fsm_ref_traces.py --check
 
+  # Which of the six jobs below a PR to main runs (#2281). The test merge is
+  # compared with its first parent, as quint-parts does. Every other event,
+  # a PR to another branch, a failed diff and an unknown path run all six:
+  # a job runs unless this job says false, so a skipped or failed selector
+  # runs them too. Rules and the table of rule D:
+  # docs/design/ci-pr-path-skip-design.md.
+  pr-ci-jobs:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      no-std-reentry: ${{ steps.select.outputs.no-std-reentry }}
+      kernel-no-std: ${{ steps.select.outputs.kernel-no-std }}
+      embedded-link-check: ${{ steps.select.outputs.embedded-link-check }}
+      execution-host-link-check: ${{ steps.select.outputs.execution-host-link-check }}
+      fsm-timer-scan-coverage: ${{ steps.select.outputs.fsm-timer-scan-coverage }}
+      condition-one-coverage: ${{ steps.select.outputs.condition-one-coverage }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Choose the heavy jobs
+        id: select
+        continue-on-error: true
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/select_pr_ci_jobs.py --event "$EVENT" --base-ref "$BASE_REF" --base HEAD^1 --head HEAD
+
   # The no_std re-entry of #689. The verify crate sits outside the workspace,
   # so fraktor-actor is built without std there: the default run is the
   # no_std build and `--features std` the std one, each running the
@@ -514,7 +544,8 @@ jobs:
   # the boundary written before `reentry_context_id` and the Cortex-M
   # example for a board. It is its own job so the check job keeps its time.
   no-std-reentry:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'no-std-reentry') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'no-std-reentry') && needs.pr-ci-jobs.outputs.no-std-reentry != 'false' }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
         && github.event.pull_request.head.repo.full_name == github.repository
@@ -553,7 +584,8 @@ jobs:
   # own, whose unit tests link the test host of tools/kernel-test-host; the
   # product defines no test-only host (#1021, #931 S10).
   kernel-no-std:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std') && needs.pr-ci-jobs.outputs.kernel-no-std != 'false' }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
         && github.event.pull_request.head.repo.full_name == github.repository
@@ -633,7 +665,8 @@ jobs:
   # controls of the deadline timer symbol (#931 S10, A2), and real-kernel/
   # the control of the real kernel crate with blocking-api (#950).
   execution-host-link-check:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check') && needs.pr-ci-jobs.outputs.execution-host-link-check != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -690,7 +723,8 @@ jobs:
   # registrations in flash. The link uses rust-lld on every host, so one
   # system runs it.
   embedded-link-check:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check') && needs.pr-ci-jobs.outputs.embedded-link-check != 'false' }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
         && github.event.pull_request.head.repo.full_name == github.repository
@@ -714,7 +748,8 @@ jobs:
           python3 tools/embedded-link-check/check.py
 
   fsm-timer-scan-coverage:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage') && needs.pr-ci-jobs.outputs.fsm-timer-scan-coverage != 'false' }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
         && github.event.pull_request.head.repo.full_name == github.repository
@@ -746,7 +781,8 @@ jobs:
   # of the clone sites. Each test runs with 1,000 and 2,000 messages, so the
   # setup and the teardown cancel out of the difference.
   condition-one-coverage:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'condition-one-coverage') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'condition-one-coverage') && needs.pr-ci-jobs.outputs.condition-one-coverage != 'false' }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
         && github.event.pull_request.head.repo.full_name == github.repository

@@ -84,7 +84,7 @@ pub(crate) use dispatcher_executor_registration::DispatcherExecutorRegistration;
 pub use dispatcher_kind::DispatcherKind;
 pub(crate) use dispatcher_pool::{DispatcherPool, Ticket};
 pub use dispatcher_prerequisites::DispatcherPrerequisites;
-pub use dispatchers::{Dispatchers, DEFAULT_DISPATCHER_ID};
+pub use dispatchers::{Dispatchers, DEFAULT_BLOCKING_IO_DISPATCHER_ID, DEFAULT_DISPATCHER_ID, INTERNAL_DISPATCHER_ID};
 pub(crate) use execution_context_executor::ExecutionContextExecutor;
 pub(crate) use initialization_wrapper::InitializationWrapper;
 pub use logger_queue::LoggerQueue;

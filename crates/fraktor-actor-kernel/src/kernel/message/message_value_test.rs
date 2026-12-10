@@ -38,3 +38,24 @@ fn debug_shows_the_text_of_a_static_string() {
 
   assert_eq!(format!("{message:?}"), "\"hello world\"");
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct UniquePayload(u32);
+
+#[test]
+fn try_into_inner_unwraps_a_unique_non_clone_payload() {
+  let message = Message::new(UniquePayload(7));
+
+  assert_eq!(message.try_into_inner::<UniquePayload>().ok(), Some(UniquePayload(7)));
+}
+
+#[test]
+fn try_into_inner_keeps_message_on_type_mismatch_or_shared_clone() {
+  let message = Message::new(UniquePayload(7));
+  let message = message.try_into_inner::<u32>().expect_err("wrong type must return Err(self)");
+  let shared = message.clone();
+  let returned = message.try_into_inner::<UniquePayload>().expect_err("shared clone must return Err(self)");
+
+  assert_eq!(returned.downcast_ref::<UniquePayload>(), Some(&UniquePayload(7)));
+  assert_eq!(shared.downcast_ref::<UniquePayload>(), Some(&UniquePayload(7)));
+}

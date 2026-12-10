@@ -22,6 +22,7 @@
 //! names the host thread as the caller's execution context, as a board's
 //! adaptor names its own.
 
+use std::any::Any;
 mod support {
   pub mod host;
 }
@@ -41,7 +42,7 @@ use support::host::context;
 
 const HANG_LIMIT: Duration = Duration::from_secs(10);
 
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(payload: Box<dyn Any + Send>) -> String {
   payload
     .downcast_ref::<&str>()
     .map(|text| (*text).to_string())

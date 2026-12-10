@@ -26,6 +26,7 @@ use crate::kernel::{
   sync::Arc,
 };
 
+use alloc::boxed;
 type AttachFn<In, Mat> = Box<dyn FnOnce(Arc<dyn Publisher<In>>, &StreamMaterializer, &Attributes) -> Mat>;
 
 /// A stream consumer blueprint consuming elements of type `In` and materializing `Mat`.
@@ -95,7 +96,7 @@ impl<In: 'static, Mat: 'static> Sink<In, Mat> {
           Ok((inner.attach)(upstream, mat, &merged))
         },
         | Err(err) => {
-          let cancel: alloc::boxed::Box<dyn Subscriber<In>> = alloc::boxed::Box::new(CancellingSubscriber::new());
+          let cancel: boxed::Box<dyn Subscriber<In>> = boxed::Box::new(CancellingSubscriber::new());
           upstream.subscribe(Arc::from(cancel));
           Err(err)
         },

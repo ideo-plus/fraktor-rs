@@ -75,6 +75,7 @@ DISPATCH = "dispatch"
 JOBS = {
     "check": (LOCAL, "check_pr.sh。step ごとの対応は STEPS"),
     "quint-parts": (CI_ONLY, "quint の part を選ぶだけで、何も検査しない"),
+    "pr-ci-jobs": (CI_ONLY, "PR の段で重いジョブ 6 本のどれを流すかを選ぶだけで、何も検査しない（#2281）"),
     "quint": (MERGE_GROUP, (
         "specs・fixtures・mbt の3つ。PR の段で自前 fraktor-pr、merge_group で自前 fraktor が流す（#2043）。"
         "手元の check_pr.sh には未組み込み（予定：#2009）"

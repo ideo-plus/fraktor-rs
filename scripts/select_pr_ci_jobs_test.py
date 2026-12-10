@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests for scripts/select_pr_ci_jobs.py (#2281)."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gha_expr  # noqa: E402
+import select_pr_ci_jobs as mod  # noqa: E402
+import yaml  # noqa: E402
+
+WORKFLOWS = mod.ROOT / ".github" / "workflows"
+SELECTOR = "pr-ci-jobs"
+
+ALL_TRUE = {job: True for job in mod.HEAVY_JOBS}
+ALL_FALSE = {job: False for job in mod.HEAVY_JOBS}
+
+
+def _only(*jobs: str) -> dict[str, bool]:
+    selected = set(jobs)
+    return {job: job in selected for job in mod.HEAVY_JOBS}
+
+
+def _run_git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _init_temp_repo(root: Path) -> str:
+    _run_git(root, "init", "-q", "-b", "main")
+    _run_git(root, "config", "user.email", "test@example.com")
+    _run_git(root, "config", "user.name", "Test User")
+    (root / "README.md").write_text("init\n", encoding="utf-8")
+    _run_git(root, "add", "README.md")
+    _run_git(root, "commit", "-q", "-m", "init")
+    return _run_git(root, "rev-parse", "HEAD")
+
+
+class SelectPrCiJobsSafeSkipTests(unittest.TestCase):
+    def test_examples_only_skips_all_six(self) -> None:
+        result = mod.select_pr_ci_jobs("pull_request", ["examples/examples/classic_timers.rs", "examples/README.md"])
+        self.assertEqual(result, ALL_FALSE)
+
+    def test_docs_and_specs_and_ledger_only_skips_all_six(self) -> None:
+        files = [
+            "docs/guides/testing-and-verification.md",
+            "specs/requirements/substream_lifecycle/ears.yaml",
+            "ledger/nodes.yaml",
+            "quint-verify/substream_lifecycle.json",
+            "README.md",
+            "README.ja.md",
+            "AGENTS.md",
+        ]
+        self.assertEqual(mod.select_pr_ci_jobs("pull_request", files), ALL_FALSE)
+
+    def test_stream_crates_and_lean_only_skips_all_six(self) -> None:
+        files = [
+            "crates/fraktor-stream-kernel/src/lib.rs",
+            "crates/fraktor-stream-kernel-domain/src/attributes.rs",
+            "crates/fraktor-stream-testkit/src/lib.rs",
+            "tools/lean/StreamDomain/Proofs.lean",
+        ]
+        self.assertEqual(mod.select_pr_ci_jobs("pull_request", files), ALL_FALSE)
+
+    def test_testkit_typed_only_skips_all_six(self) -> None:
+        files = ["crates/fraktor-testkit-typed/src/logging_test_kit/logging_event.rs"]
+        self.assertEqual(mod.select_pr_ci_jobs("pull_request", files), ALL_FALSE)
+
+    def test_actor_typed_only_runs_no_std_reentry_and_skips_other_five(self) -> None:
+        # tools/no-std-reentry-verify/Cargo.toml directly depends on fraktor-actor-typed.
+        files = ["crates/fraktor-actor-typed/src/behavior.rs"]
+        self.assertEqual(mod.select_pr_ci_jobs("pull_request", files), _only("no-std-reentry"))
+
+    def test_mbt_replay_for_quint_skips_all_six(self) -> None:
+        reader = lambda _p: json.dumps({"job": "quint", "source": "crates/fraktor-stream-kernel/src/lib.rs"})
+        result = mod.select_pr_ci_jobs(
+            "pull_request",
+            ["mbt-replays/stream-substream-lifecycle.json"],
+            read_file=reader,
+        )
+        self.assertEqual(result, ALL_FALSE)
+
+    def test_mbt_replay_for_kernel_no_std_runs_only_kernel_no_std(self) -> None:
+        reader = lambda _p: json.dumps({"job": "kernel-no-std", "source": "crates/fraktor-actor-kernel/src/lib.rs"})
+        result = mod.select_pr_ci_jobs(
+            "pull_request",
+            ["mbt-replays/child-order.json"],
+            read_file=reader,
+        )
+        self.assertEqual(result, _only("kernel-no-std"))
+
+    def test_adaptor_and_actor_scoped_jobs(self) -> None:
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["crates/fraktor-actor-adaptor-std/src/lib.rs"]),
+            _only("no-std-reentry", "embedded-link-check"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["crates/fraktor-actor-adaptor-tokio/src/boundary.rs"]),
+            _only("embedded-link-check"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["crates/fraktor-actor/src/lib.rs"]),
+            _only("embedded-link-check"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["crates/fraktor-actor/tests/death_watch_traces.json"]),
+            _only("embedded-link-check", "kernel-no-std", "fsm-timer-scan-coverage", "condition-one-coverage"),
+        )
+
+    def test_tool_specific_paths_run_owning_jobs(self) -> None:
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["tools/no-std-reentry-verify/src/lib.rs"]),
+            _only("no-std-reentry"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["tools/kernel-source-tests/Cargo.toml"]),
+            _only("kernel-no-std", "fsm-timer-scan-coverage", "condition-one-coverage"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["tools/embedded-link-check/check.py"]),
+            _only("embedded-link-check"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["tools/execution-host-link-check/check.py"]),
+            _only("execution-host-link-check"),
+        )
+
+
+class SelectPrCiJobsFailClosedTests(unittest.TestCase):
+    def test_global_fail_closed_paths_enable_all_six(self) -> None:
+        fail_closed_paths = [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".github/workflows/ci.yml",
+            ".github/ISSUE_TEMPLATE/bug_report.md",
+            "scripts/select_pr_ci_jobs.py",
+            "tools/syn-check/src/main.rs",
+            "crates/fraktor-actor-kernel/src/kernel/executor/actor_cell.rs",
+            "crates/fraktor-actor-port/src/lib.rs",
+            "crates/fraktor-actor-kernel-domain/src/lib.rs",
+            "crates/fraktor-new-unknown-crate/src/lib.rs",
+            "UNKNOWN_TOP_LEVEL_FILE",
+            "../escape.rs",
+            "/absolute/path.rs",
+            "",
+        ]
+        for path in fail_closed_paths:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    mod.select_pr_ci_jobs("pull_request", ["docs/guide.md", path]),
+                    ALL_TRUE,
+                )
+
+    def test_non_pull_request_events_enable_all_six(self) -> None:
+        for event in ("merge_group", "push", "workflow_dispatch", ""):
+            with self.subTest(event=event):
+                self.assertEqual(mod.select_pr_ci_jobs(event, ["docs/guide.md"]), ALL_TRUE)
+
+    def test_non_main_base_ref_enables_all_six(self) -> None:
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["docs/guide.md"], base_ref="release/1.0"),
+            ALL_TRUE,
+        )
+
+    def test_none_or_empty_paths_enable_all_six(self) -> None:
+        self.assertEqual(mod.select_pr_ci_jobs("pull_request", None), ALL_TRUE)
+        self.assertEqual(mod.select_pr_ci_jobs("pull_request", []), ALL_TRUE)
+
+    def test_unreadable_or_invalid_mbt_replay_fails_closed_for_mbt_jobs(self) -> None:
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["mbt-replays/missing.json"], read_file=lambda _p: None),
+            _only("kernel-no-std", "no-std-reentry"),
+        )
+        self.assertEqual(
+            mod.select_pr_ci_jobs("pull_request", ["mbt-replays/bad.json"], read_file=lambda _p: "{invalid"),
+            _only("kernel-no-std", "no-std-reentry"),
+        )
+
+
+class SelectPrCiJobsCliTests(unittest.TestCase):
+    def test_cli_outputs_json_and_github_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output_file = Path(tmp) / "github_output.txt"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = mod.main([
+                    "--event", "pull_request",
+                    "--base-ref", "main",
+                    "--files", "docs/design/ci-pr-path-skip-design.md",
+                    "--github-output", str(output_file),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue()), ALL_FALSE)
+            lines = output_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                lines,
+                [f"{job}=false" for job in mod.HEAVY_JOBS],
+            )
+
+    def test_cli_git_diff_and_empty_or_invalid_base_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base_sha = _init_temp_repo(repo)
+            (repo / "docs").mkdir()
+            (repo / "docs" / "note.md").write_text("hello\n", encoding="utf-8")
+            _run_git(repo, "add", "docs/note.md")
+            _run_git(repo, "commit", "-q", "-m", "add doc")
+            head_sha = _run_git(repo, "rev-parse", "HEAD")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = mod.main([
+                    "--event", "pull_request",
+                    "--base-ref", "main",
+                    "--base", base_sha,
+                    "--head", head_sha,
+                    "--repo-root", str(repo),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue()), ALL_FALSE)
+
+            for bad_base in ("", mod.ZERO_SHA, "deadbeef" * 5):
+                with self.subTest(bad_base=bad_base):
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc = mod.main([
+                            "--event", "pull_request",
+                            "--base-ref", "main",
+                            "--base", bad_base,
+                            "--head", head_sha,
+                            "--repo-root", str(repo),
+                        ])
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(json.loads(buf.getvalue()), ALL_TRUE)
+
+    def test_cli_git_diff_reads_mbt_replay_from_head_not_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            base_sha = _init_temp_repo(repo)
+            replays_dir = repo / "mbt-replays"
+            replays_dir.mkdir()
+            replay_file = replays_dir / "sample.json"
+            replay_file.write_text(json.dumps({"job": "kernel-no-std"}) + "\n", encoding="utf-8")
+            _run_git(repo, "add", "mbt-replays/sample.json")
+            _run_git(repo, "commit", "-q", "-m", "add kernel-no-std replay")
+            target_head = _run_git(repo, "rev-parse", "HEAD")
+
+            # Mutate working tree after target_head so a worktree read would misclassify.
+            replay_file.write_text(json.dumps({"job": "quint"}) + "\n", encoding="utf-8")
+            _run_git(repo, "add", "mbt-replays/sample.json")
+            _run_git(repo, "commit", "-q", "-m", "switch replay to quint")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = mod.main([
+                    "--event", "pull_request",
+                    "--base-ref", "main",
+                    "--base", base_sha,
+                    "--head", target_head,
+                    "--repo-root", str(repo),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue()), _only("kernel-no-std"))
+
+
+STATUS_FUNCTIONS = ("success()", "failure()", "always()", "cancelled()")
+
+
+def evaluate_if(expr: str, context: dict[str, str | None]) -> bool:
+    """Evaluate a job condition as GitHub does, status functions included.
+
+    A missing output is null, which differs from every string. Without a
+    status function GitHub adds success(), which is false when a needed job
+    was skipped or failed.
+    """
+    text = expr
+    for call in STATUS_FUNCTIONS:
+        text = text.replace(call, "true" if context.get(call) == "true" else "false")
+    result = bool(gha_expr.evaluate(text, _nested(context)))
+    if any(call in expr for call in STATUS_FUNCTIONS):
+        return result
+    return result and context.get("success()") == "true"
+
+
+def _nested(context: dict[str, str | None]) -> dict:
+    tree: dict = {}
+    for path, value in context.items():
+        if path.endswith("()"):
+            continue
+        *parents, leaf = path.split(".")
+        node = tree
+        for key in parents:
+            node = node.setdefault(key, {})
+        node[leaf] = value
+    return tree
+
+
+def _load(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def _context(event: str, outputs: dict[str, str] | None, jobs: str | None = None) -> dict[str, str | None]:
+    selector_succeeded = event == "pull_request" and outputs is not None
+    context: dict[str, str | None] = {
+        "github.event_name": event, "inputs.jobs": jobs,
+        "success()": "true" if selector_succeeded else "false", "always()": "true",
+    }
+    for job in mod.HEAVY_JOBS:
+        context[f"needs.{SELECTOR}.outputs.{job}"] = None if outputs is None else outputs[job]
+    return context
+
+
+class CiWorkflowWiringTests(unittest.TestCase):
+    """ci.yml runs a heavy job unless the selector said false for a pull_request (#2281)."""
+
+    def setUp(self) -> None:
+        self.jobs = _load("ci.yml")["jobs"]
+
+    def _runs(self, job: str, context: dict[str, str | None]) -> bool:
+        return evaluate_if(self.jobs[job]["if"], context)
+
+    def test_selector_runs_only_for_pull_request_and_exports_every_heavy_job(self) -> None:
+        selector = self.jobs[SELECTOR]
+        for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
+            context = {**_context(event, None, "all"), "success()": "true"}
+            self.assertEqual(evaluate_if(selector["if"], context), event == "pull_request")
+        self.assertEqual(
+            selector["outputs"],
+            {job: f"${{{{ steps.select.outputs.{job} }}}}" for job in mod.HEAVY_JOBS},
+        )
+        step = next(step for step in selector["steps"] if step.get("id") == "select")
+        self.assertIs(step["continue-on-error"], True)
+        self.assertIn("scripts/select_pr_ci_jobs.py", step["run"])
+        self.assertIn("--base HEAD^1 --head HEAD", step["run"])
+        checkout = selector["steps"][0]
+        self.assertEqual(checkout["with"]["fetch-depth"], 2)
+
+    def test_heavy_jobs_need_the_selector_and_other_jobs_do_not(self) -> None:
+        for name, job in self.jobs.items():
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            self.assertEqual(SELECTOR in needs, name in mod.ALL_JOBS, name)
+            self.assertNotIn("name", job if name in mod.ALL_JOBS else {}, name)
+
+    def test_pull_request_skips_exactly_the_jobs_the_selector_says_false(self) -> None:
+        for job in mod.HEAVY_JOBS:
+            only = {other: "true" if other == job else "false" for other in mod.HEAVY_JOBS}
+            for other in mod.HEAVY_JOBS:
+                self.assertEqual(self._runs(other, _context("pull_request", only)), other == job, (job, other))
+
+    def test_missing_selector_output_runs_every_heavy_job(self) -> None:
+        for event in ("pull_request", "push"):
+            for job in mod.HEAVY_JOBS:
+                self.assertTrue(self._runs(job, _context(event, None)), (event, job))
+
+    def test_merge_group_and_dispatch_keep_their_conditions(self) -> None:
+        all_false = {job: "false" for job in mod.HEAVY_JOBS}
+        for job in mod.HEAVY_JOBS:
+            self.assertFalse(self._runs(job, _context("merge_group", None)), job)
+            self.assertTrue(self._runs(job, _context("workflow_dispatch", None, "all")), job)
+            self.assertTrue(self._runs(job, _context("workflow_dispatch", None, job)), job)
+            self.assertFalse(self._runs(job, _context("workflow_dispatch", None, "check")), job)
+            self.assertFalse(self._runs(job, {**_context("push", None), "cancelled()": "true"}), job)
+            self.assertFalse(self._runs(job, _context("pull_request", all_false)), job)
+
+
+class FraktorCiGateTests(unittest.TestCase):
+    """Fraktor CI Gate reads only the reusable workflow's result and the check job's outputs."""
+
+    def setUp(self) -> None:
+        gate = _load("main-pr-ci.yml")["jobs"]["gate"]
+        self.gate = gate
+        self.script = next(step["run"] for step in gate["steps"] if step.get("name") == "Require CI success")
+
+    def _exit_code(self, ci_result: str, event: str = "pull_request", quint_specs: str = "false") -> int:
+        env = {
+            **os.environ, "CI_RESULT": ci_result, "CHECK_RESULT": "success", "EVENT": event,
+            "FULL_CHECK": "true", "QUINT_SPECS": quint_specs, "GITHUB_STEP_SUMMARY": "",
+        }
+        return subprocess.run(["bash", "-e", "-c", self.script], env=env, capture_output=True).returncode
+
+    def test_gate_does_not_read_the_heavy_jobs(self) -> None:
+        self.assertEqual(self.gate["needs"], "ci")
+        for value in self.gate["steps"][0]["env"].values():
+            self.assertNotRegex(value, "|".join(re.escape(job) for job in mod.HEAVY_JOBS))
+
+    def test_gate_passes_success_and_fails_failure_or_cancelled(self) -> None:
+        self.assertEqual(self._exit_code("success"), 0)
+        self.assertEqual(self._exit_code("success", "merge_group", "true"), 0)
+        for result in ("failure", "cancelled", "skipped", ""):
+            self.assertEqual(self._exit_code(result), 1, result)
+
+
+if __name__ == "__main__":
+    unittest.main()

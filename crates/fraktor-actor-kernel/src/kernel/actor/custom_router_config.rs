@@ -28,6 +28,7 @@ use crate::kernel::routing::Router;
 /// Created from a deployment section through a
 /// [`CustomRouterRegistry`](crate::kernel::actor::deploy::CustomRouterRegistry).
 /// Two configurations are equal when they are the same object.
+use core::ptr;
 pub trait CustomRouterConfig: Send + Sync {
   /// Creates the router of one router head.
   ///
@@ -38,7 +39,7 @@ pub trait CustomRouterConfig: Send + Sync {
 
 impl PartialEq for dyn CustomRouterConfig {
   fn eq(&self, other: &Self) -> bool {
-    core::ptr::addr_eq(self, other)
+    ptr::addr_eq(self, other)
   }
 }
 

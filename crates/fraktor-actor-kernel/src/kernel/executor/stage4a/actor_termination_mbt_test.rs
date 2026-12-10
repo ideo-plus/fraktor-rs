@@ -90,6 +90,16 @@ use crate::kernel::{
   tests::{ChannelBoundary, UnwindCatcher},
 };
 
+use crate::kernel::actor::supervision;
+use crate::kernel::actor::supervision::ActorError;
+use alloc::format;
+use alloc::vec;
+use core::fmt;
+use core::mem;
+use serde::de::MapAccess;
+use serde::de::Visitor;
+#[cfg(test)]
+use std::sync::Mutex;
 const ACTORS: [&str; 4] = ["p", "c1", "c2", "g"];
 const ROOT: &str = "root";
 const WATCHER: &str = "p";
@@ -174,14 +184,14 @@ impl<'de> Deserialize<'de> for Traces {
   fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
     struct Runs;
 
-    impl<'a> serde::de::Visitor<'a> for Runs {
+    impl<'a> Visitor<'a> for Runs {
       type Value = Traces;
 
-      fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+      fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a record of runs")
       }
 
-      fn visit_map<A: serde::de::MapAccess<'a>>(self, mut runs: A) -> Result<Traces, A::Error> {
+      fn visit_map<A: MapAccess<'a>>(self, mut runs: A) -> Result<Traces, A::Error> {
         let mut traces = BTreeMap::new();
         while let Some((run, steps)) = runs.next_entry::<String, Vec<Step>>()? {
           traces.insert(run, steps);
@@ -264,7 +274,7 @@ struct Script {
   started: BTreeSet<&'static str>,
 }
 
-type Shared = Arc<std::sync::Mutex<Script>>;
+type Shared = Arc<Mutex<Script>>;
 
 fn actor_name(name: &str) -> &'static str {
   ACTORS.into_iter().find(|actor| *actor == name).unwrap_or_else(|| panic!("no actor {name} in the model"))
@@ -383,10 +393,7 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let ok = {
       let mut script = self.shared.lock().unwrap();
       let ok = script.starts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
@@ -400,11 +407,7 @@ impl Actor for Node {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let fails = self.shared.lock().unwrap().receives.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(false);
     assert!(!fails, "the receive failed");
     Ok(())
@@ -413,9 +416,9 @@ impl Actor for Node {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let returns = {
       let mut script = self.shared.lock().unwrap();
       let returns = script.pre_restarts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
@@ -428,11 +431,7 @@ impl Actor for Node {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let mut script = self.shared.lock().unwrap();
     let counts = script.counts(self.name);
     counts.inst = true;
@@ -441,7 +440,7 @@ impl Actor for Node {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     let throws = {
       let mut script = self.shared.lock().unwrap();
       let counts = script.counts(self.name);
@@ -582,9 +581,9 @@ struct World {
   // Every actor the replay spawned, with the incarnation it was: a name
   // spawned again keeps the notices of its earlier incarnation apart (#1542).
   spawned: Vec<(&'static str, i64, ActorRef)>,
-  notices: Arc<std::sync::Mutex<Vec<ActorRef>>>,
+  notices: Arc<Mutex<Vec<ActorRef>>>,
   // The Error events that told of a `post_stop` that threw.
-  post_stop_errors: Arc<std::sync::Mutex<i64>>,
+  post_stop_errors: Arc<Mutex<i64>>,
   pace: Pace,
   // The runs of the model actors' mailboxes, kept aside under `Stepped`.
   held: Vec<(&'static str, ManualTask<ActorCell>)>,
@@ -607,11 +606,11 @@ impl World {
     let user_path: ActorPath = system.dead_letters().path().parent().with_child("user");
     let user = system.resolve_actor_ref(&user_path);
     let mut outside = ActorSystem::with_failure_catcher(
-      &std::format!("{run}Outside"),
+      &format!("{run}Outside"),
       Arc::new(ChannelBoundary::new()),
       Arc::new(UnwindCatcher),
     );
-    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let notices = Arc::new(Mutex::new(Vec::new()));
     let recorder = outside.function_ref("recorder", {
       let notices = notices.clone();
       move |_: Option<&ActorRef>, message: Message| {
@@ -621,7 +620,7 @@ impl World {
       }
     });
     system.watch(&recorder, &user);
-    let post_stop_errors = Arc::new(std::sync::Mutex::new(0));
+    let post_stop_errors = Arc::new(Mutex::new(0));
     let errors = system.function_ref("postStopErrors", {
       let post_stop_errors = post_stop_errors.clone();
       move |_: Option<&ActorRef>, message: Message| {
@@ -720,8 +719,7 @@ impl World {
   /// Runs the mailbox of `name`, if it has work, and then the rest but the
   /// model actors' runs.
   fn step(&mut self, name: &str) {
-    let (mine, others) =
-      core::mem::take(&mut self.held).into_iter().partition::<Vec<_>, _>(|(owner, _)| *owner == name);
+    let (mine, others) = mem::take(&mut self.held).into_iter().partition::<Vec<_>, _>(|(owner, _)| *owner == name);
     self.held = others;
     Executor::lend(self.system.executor_for_test(), |executor| {
       for (_, task) in mine {
@@ -744,7 +742,7 @@ impl World {
 
   /// Puts the runs kept aside back.
   fn release(&mut self) {
-    let held = core::mem::take(&mut self.held);
+    let held = mem::take(&mut self.held);
     if held.is_empty() {
       return;
     }
@@ -925,7 +923,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
     pace == Pace::Stepped || steps.last().is_none_or(|step| step.w.child_sends.is_empty()),
     "{run}: only a stepped run shows the order of the sends to the children"
   );
-  let shared: Shared = Arc::new(std::sync::Mutex::new(Script::of(run, steps)));
+  let shared: Shared = Arc::new(Mutex::new(Script::of(run, steps)));
   let mut world = World::new(run, shared, pace);
   for (index, step) in steps.iter().enumerate() {
     let reserved_before = world.reserved.len();
@@ -940,8 +938,8 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
       return Err(Divergence {
         index,
         action: step.action.clone(),
-        parts: alloc::vec!["childSends".to_string()],
-        detail: std::format!(
+        parts: vec!["childSends".to_string()],
+        detail: format!(
           "{run}, state {index} after {}: the model sends to {misordered:?}, the system reserves {:?}",
           step.action,
           &world.reserved[reserved_before..]
@@ -961,7 +959,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
         index,
         action: step.action.clone(),
         parts: expected.differing(&observed),
-        detail: std::format!("{run}, state {index} after {}: model {expected:?}, system {observed:?}", step.action),
+        detail: format!("{run}, state {index} after {}: model {expected:?}, system {observed:?}", step.action),
       });
     }
   }
@@ -1212,7 +1210,7 @@ fn actor_termination_replay_rejects_each_broken_mode() {
     );
     for (run, index, action, parts) in expected {
       match replay(run, &runs[*run]) {
-        | Ok(()) => mismatches.push(std::format!("the system replays {run} in {mode}")),
+        | Ok(()) => mismatches.push(format!("the system replays {run} in {mode}")),
         | Err(divergence)
           if (
             divergence.index,
@@ -1220,12 +1218,9 @@ fn actor_termination_replay_rejects_each_broken_mode() {
             divergence.parts.iter().map(String::as_str).collect::<Vec<_>>(),
           ) != (*index, *action, parts.to_vec()) =>
         {
-          mismatches.push(std::format!(
+          mismatches.push(format!(
             "{mode}: {run} parts at state {} after {} in {:?}, not at {index} after {action} in {parts:?}: {}",
-            divergence.index,
-            divergence.action,
-            divergence.parts,
-            divergence.detail
+            divergence.index, divergence.action, divergence.parts, divergence.detail
           ));
         },
         | Err(_) => {},

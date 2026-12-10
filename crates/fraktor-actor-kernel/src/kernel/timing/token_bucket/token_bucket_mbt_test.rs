@@ -30,15 +30,17 @@ use super::super::TokenBucket;
 use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
 use fraktor_actor_port::Clock;
 
+use alloc::sync::Arc;
+use std::io;
 const CAPACITY: i64 = 5;
 const PERIOD: i64 = 3;
 
 #[derive(Clone)]
-struct ManualClock(alloc::sync::Arc<AtomicU64>);
+struct ManualClock(Arc<AtomicU64>);
 
 impl ManualClock {
   fn new(time: i64) -> Self {
-    Self(alloc::sync::Arc::new(AtomicU64::new(time as u64)))
+    Self(Arc::new(AtomicU64::new(time as u64)))
   }
 
   fn set(&self, time: i64) {
@@ -119,7 +121,7 @@ impl Driver for TokenBucketDriver {
         self.last_delay = self.bucket.offer(cost)?;
       },
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())

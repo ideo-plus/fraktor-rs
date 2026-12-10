@@ -21,8 +21,9 @@ mod lock_cell;
 pub use lock_cell::LockCell;
 
 /// Target-portable `Arc` alias (`alloc::sync::Arc` when pointer atomics exist).
+use alloc::sync;
 #[cfg(target_has_atomic = "ptr")]
-pub type Arc<T> = alloc::sync::Arc<T>;
+pub type Arc<T> = sync::Arc<T>;
 
 /// Target-portable `Arc` alias backed by `portable-atomic-util` on targets without pointer atomics.
 #[cfg(not(target_has_atomic = "ptr"))]
@@ -30,7 +31,7 @@ pub type Arc<T> = portable_atomic_util::Arc<T>;
 
 /// Target-portable `Weak` alias (`alloc::sync::Weak` when pointer atomics exist).
 #[cfg(target_has_atomic = "ptr")]
-pub type Weak<T> = alloc::sync::Weak<T>;
+pub type Weak<T> = sync::Weak<T>;
 
 /// Target-portable `Weak` alias backed by `portable-atomic-util` on targets without pointer
 /// atomics.

@@ -27,6 +27,8 @@ use crate::kernel::{actor::deploy::DefaultResizer, routing::Routee, sync::Arc};
 /// asks it, for every message that is not a management message, whether it
 /// is time to resize; when it is and no resize is in progress, the head
 /// resizes the pool by the number [`Resizer::resize`] returns.
+use alloc::boxed::Box;
+use core::ptr;
 pub trait Resizer: Any + Send + Sync {
   /// Returns whether it is time to resize.
   ///
@@ -68,7 +70,7 @@ impl dyn Resizer {
   pub(crate) fn equals_as_pekko(&self, other: &dyn Resizer) -> bool {
     match (self.downcast_ref::<DefaultResizer>(), other.downcast_ref::<DefaultResizer>()) {
       | (Some(mine), Some(theirs)) => mine == theirs,
-      | _ => core::ptr::addr_eq(self, other),
+      | _ => ptr::addr_eq(self, other),
     }
   }
 
@@ -84,7 +86,7 @@ impl dyn Resizer {
 
   /// Shares `resizer` as the router configurations hold it.
   pub(crate) fn shared(resizer: impl Resizer) -> Arc<dyn Resizer> {
-    Arc::from(alloc::boxed::Box::new(resizer) as alloc::boxed::Box<dyn Resizer>)
+    Arc::from(Box::new(resizer) as Box<dyn Resizer>)
   }
 }
 

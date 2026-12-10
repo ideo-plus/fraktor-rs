@@ -36,6 +36,10 @@ use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
 
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "TestActorRefLockFreeTest";
 const UNDERLYING_TERMINATED: &str = "underlying actor is terminated";
 
@@ -63,11 +67,7 @@ struct SnapshotActor {
 }
 
 impl Actor for SnapshotActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "expected");
     if let Some(value) = message.downcast_ref::<i64>() {
       self.counter += value;
@@ -75,11 +75,7 @@ impl Actor for SnapshotActor {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.post_restart_called = true;
     Ok(())
   }
@@ -92,18 +88,11 @@ impl Actor for SnapshotActor {
 struct FailingPreStartActor;
 
 impl Actor for FailingPreStartActor {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     panic!("pre_start failure");
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -115,13 +104,9 @@ struct TerminatedObserver {
 }
 
 impl Actor for TerminatedObserver {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let check = || catch_unwind(AssertUnwindSafe(|| self.target.is_terminated())).map_err(panic_text);
-    let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(check).join().unwrap()) } else { check() };
+    let result = if self.concurrent { thread::scope(|scope| scope.spawn(check).join().unwrap()) } else { check() };
     self.observed.lock().unwrap().push(result);
     Ok(())
   }
@@ -141,11 +126,7 @@ struct ProbeAccessorObserver {
 }
 
 impl Actor for ProbeAccessorObserver {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let call = || match self.accessor {
       | ProbeAccessor::UnderlyingSnapshot => catch_panic_text(|| {
         let _ = self.target.underlying_snapshot::<SnapshotActor>();
@@ -154,7 +135,7 @@ impl Actor for ProbeAccessorObserver {
         let _ = self.target.receive_timeout();
       }),
     };
-    let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(call).join().unwrap()) } else { call() };
+    let result = if self.concurrent { thread::scope(|scope| scope.spawn(call).join().unwrap()) } else { call() };
     self.observed.lock().unwrap().push(result);
     Ok(())
   }
@@ -286,7 +267,7 @@ fn r5_restarted_live_is_terminated_from_receive_and_concurrent_thread_returns_fa
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let sender = spec.test_actor();
   let target = Arc::new(TestActorRef::new(spec.system_mut(), SnapshotActor::default));
-  let failure = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
+  let failure = EventFilter::typed(any::type_name::<&str>()).with_message("expected").with_occurrences(1);
 
   failure.intercept(spec.system_mut(), || target.tell("boom", sender.clone()));
   let snapshot = target.underlying_snapshot::<SnapshotActor>();
@@ -332,11 +313,7 @@ fn r7_live_probe_accessors_during_receive_return_on_same_and_another_thread() {
 struct ReceivesDirectlyIntoSelf;
 
 impl Actor for ReceivesDirectlyIntoSelf {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(target) = message.downcast_ref::<Arc<TestActorRef>>() {
       target.receive("inner");
     };
@@ -361,12 +338,8 @@ struct Untold(u32);
 struct UntoldPanicActor;
 
 impl Actor for UntoldPanicActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    std::panic::panic_any(Untold(7));
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    panic::panic_any(Untold(7));
   }
 }
 

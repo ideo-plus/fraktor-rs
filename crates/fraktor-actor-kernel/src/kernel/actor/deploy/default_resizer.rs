@@ -36,6 +36,7 @@ mod tests;
 /// `backoff_threshold` of them are, and keeps it between the bounds. The
 /// fields are not public, so a value of this type has always passed the
 /// constructor's validation; unverified input stays in `ResizerSection`.
+use alloc::format;
 #[derive(Clone, PartialEq, Debug)]
 pub struct DefaultResizer {
   lower_bound: u32,
@@ -76,33 +77,29 @@ impl DefaultResizer {
   ) -> Result<Self, DeployError> {
     if upper_bound < lower_bound {
       return Err(DeployError::InvalidResizer {
-        reason: alloc::format!("upperBound must be >= lowerBound, was: [{upper_bound}] < [{lower_bound}]"),
+        reason: format!("upperBound must be >= lowerBound, was: [{upper_bound}] < [{lower_bound}]"),
       });
     }
     // The original's bounds are `Int`s; a larger one has no pool size.
     if i32::try_from(upper_bound).is_err() {
       return Err(DeployError::InvalidResizer {
-        reason: alloc::format!("upperBound must be <= {}, was [{upper_bound}]", i32::MAX),
+        reason: format!("upperBound must be <= {}, was [{upper_bound}]", i32::MAX),
       });
     }
     if rampup_rate < 0.0 {
-      return Err(DeployError::InvalidResizer {
-        reason: alloc::format!("rampupRate must be >= 0.0, was [{rampup_rate}]"),
-      });
+      return Err(DeployError::InvalidResizer { reason: format!("rampupRate must be >= 0.0, was [{rampup_rate}]") });
     }
     if backoff_threshold > 1.0 {
       return Err(DeployError::InvalidResizer {
-        reason: alloc::format!("backoffThreshold must be <= 1.0, was [{backoff_threshold}]"),
+        reason: format!("backoffThreshold must be <= 1.0, was [{backoff_threshold}]"),
       });
     }
     if backoff_rate < 0.0 {
-      return Err(DeployError::InvalidResizer {
-        reason: alloc::format!("backoffRate must be >= 0.0, was [{backoff_rate}]"),
-      });
+      return Err(DeployError::InvalidResizer { reason: format!("backoffRate must be >= 0.0, was [{backoff_rate}]") });
     }
     if messages_per_resize == 0 {
       return Err(DeployError::InvalidResizer {
-        reason: alloc::format!("messagesPerResize must be > 0, was [{messages_per_resize}]"),
+        reason: format!("messagesPerResize must be > 0, was [{messages_per_resize}]"),
       });
     }
     Ok(Self {

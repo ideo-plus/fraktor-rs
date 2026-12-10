@@ -33,6 +33,14 @@ use crate::kernel::sync::Arc;
 /// Mirrors `Dispatchers.DefaultDispatcherId`.
 pub const DEFAULT_DISPATCHER_ID: &str = "pekko.actor.default-dispatcher";
 
+/// The id of Pekko's built-in internal dispatcher (`Dispatchers.scala:77`,
+/// `reference.conf:643-653`).
+pub const INTERNAL_DISPATCHER_ID: &str = "pekko.actor.internal-dispatcher";
+
+/// The id of Pekko's built-in default blocking I/O dispatcher
+/// (`Dispatchers.scala:71`, `reference.conf:655-676`).
+pub const DEFAULT_BLOCKING_IO_DISPATCHER_ID: &str = "pekko.actor.default-blocking-io-dispatcher";
+
 /// The table of dispatcher ids a system knows, with the default id.
 ///
 /// Mirrors `org.apache.pekko.dispatch.Dispatchers`: the lookup side
@@ -127,11 +135,16 @@ impl Dispatchers {
     Self::new(Vec::new())
   }
 
-  /// Returns whether `id` names a dispatcher in this table.
+  /// Returns whether `id` names a dispatcher in this table or one of Pekko's
+  /// built-in dispatchers (`default-dispatcher`, `internal-dispatcher`,
+  /// `default-blocking-io-dispatcher`).
   ///
   /// Mirrors `Dispatchers.hasDispatcher`.
   pub fn has_dispatcher(&self, id: &str) -> bool {
-    id == self.default_id || self.configs.iter().any(|config| config.id == id)
+    id == self.default_id
+      || id == INTERNAL_DISPATCHER_ID
+      || id == DEFAULT_BLOCKING_IO_DISPATCHER_ID
+      || self.configs.iter().any(|config| config.id == id)
   }
 
   /// Returns the kind of the dispatcher `id` names, when known.
@@ -139,7 +152,13 @@ impl Dispatchers {
     if id == self.default_id {
       return Some(DispatcherKind::Default);
     }
-    self.configs.iter().find(|config| config.id == id).map(|config| config.kind)
+    if let Some(config) = self.configs.iter().find(|config| config.id == id) {
+      return Some(config.kind);
+    }
+    if id == INTERNAL_DISPATCHER_ID || id == DEFAULT_BLOCKING_IO_DISPATCHER_ID {
+      return Some(DispatcherKind::ForkJoin);
+    }
+    None
   }
 
   /// Returns the id of the default dispatcher.

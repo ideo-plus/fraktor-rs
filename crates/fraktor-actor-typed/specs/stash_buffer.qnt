@@ -50,10 +50,11 @@ module stash_buffer {
   // (0 for `unstashAll`) and its reactions.
   var requested: int
   var reactions: List[str]
-  // The size of the buffer when the last call started, and how many
-  // messages it took, for the invariant.
+  // The size of the buffer when the last call started, how many messages it
+  // took, and how many messages remain in an in-progress `step` call.
   var startSize: int
   var taken: int
+  var remaining: int
 
   pure def min(a: int, b: int): int = if (a < b) a else b
 
@@ -86,10 +87,9 @@ module stash_buffer {
   // empty, and lets the behavior react to it. A call that stops taking never
   // takes again, so the `i`-th round takes the `i`-th message and reads the
   // reaction at the fixed index `i` (#1935).
-  pure def takeOne(call: Call, plan: List[str], i: int): Call =
+  pure def takeStep(call: Call, reaction: str): Call =
     if (call.remaining > 0 and call.store.buffer.length() > 0) {
       val first = call.store.buffer.head()
-      val reaction = if (i < plan.length()) plan[i] else "none"
       {
         store: react({ ...call.store, buffer: call.store.buffer.tail() }, reaction),
         delivered: call.delivered.append(first),
@@ -98,8 +98,11 @@ module stash_buffer {
       }
     } else call
 
+  pure def takeOne(call: Call, plan: List[str], i: int): Call =
+    takeStep(call, if (i < plan.length()) plan[i] else "none")
+
   action keepCall = all {
-    requested' = requested, reactions' = reactions, startSize' = startSize, taken' = taken,
+    requested' = requested, reactions' = reactions, startSize' = startSize, taken' = taken, remaining' = remaining,
   }
 
   action keep(store: Buffer): bool = all {
@@ -123,14 +126,16 @@ module stash_buffer {
     reactions' = [],
     startSize' = 0,
     taken' = 0,
+    remaining' = 0,
   }
 
-  action stash = all { nextId <= MaxId, keep(add(current)), delivered' = delivered, keepCall }
-  action clear = all { keep(empty(current)), delivered' = delivered, keepCall }
+  action stash = all { remaining == 0, nextId <= MaxId, keep(add(current)), delivered' = delivered, keepCall }
+  action clear = all { remaining == 0, buffer.length() > 0, keep(empty(current)), delivered' = delivered, keepCall }
 
   // `unstash(behavior, n, wrap)`, or `unstashAll` for `n == 0`. An empty
   // buffer returns the behavior without a call.
   action call(n: int, plan: List[str]): bool = all {
+    remaining == 0,
     buffer.length() > 0,
     val count = if (n == 0) buffer.length() else min(n, buffer.length())
     val start = { store: current, delivered: delivered, remaining: count, taken: 0 }
@@ -142,52 +147,52 @@ module stash_buffer {
       reactions' = plan,
       startSize' = buffer.length(),
       taken' = done.taken,
+      remaining' = 0,
     },
   }
 
-  action unstash = any {
+  // Starts an unstash call of `count` messages (1..buffer.length()) and takes
+  // the first message with one reaction. Remaining messages are taken one per
+  // step by `stepUnstash`, avoiding a 3-deep nested `react` in one step (#2296).
+  action startUnstash = all {
+    remaining == 0,
+    nextId <= MaxId,
+    buffer.length() > 0,
+    nondet n = Set(1, 2, 3).oneOf()
+    nondet r0 = Reactions.oneOf()
+    val count = min(n, buffer.length())
+    val callStart = { store: current, delivered: delivered, remaining: count, taken: 0 }
+    val done = takeStep(callStart, r0)
     all {
-      nextId <= MaxId,
-      buffer.length() >= 1,
-      nondet r0 = Reactions.oneOf()
-      val first = buffer.head()
-      val store = react({ ...current, buffer: buffer.tail() }, r0)
-      all {
-        keep(store),
-        delivered' = delivered.append(first),
-        requested' = if (buffer.length() == 1) 0 else 1,
-        reactions' = [r0],
-        startSize' = buffer.length(),
-        taken' = 1,
-      },
-    },
-    all {
-      nextId <= MaxId,
-      buffer.length() >= 2,
-      nondet r0 = Reactions.oneOf()
-      nondet r1 = Reactions.oneOf()
-      val start = { store: current, delivered: delivered, remaining: 2, taken: 0 }
-      val done = range(0, 2).foldl(start, (c, i) => takeOne(c, [r0, r1], i))
-      all {
-        keep(done.store),
-        delivered' = done.delivered,
-        requested' = if (buffer.length() == 2) 0 else 2,
-        reactions' = [r0, r1],
-        startSize' = buffer.length(),
-        taken' = done.taken,
-      },
-    },
-    all {
-      nextId <= MaxId,
-      buffer.length() == 3,
-      nondet r0 = Reactions.oneOf()
-      nondet r1 = Reactions.oneOf()
-      nondet r2 = Reactions.oneOf()
-      call(0, [r0, r1, r2]),
+      n <= buffer.length(),
+      keep(done.store),
+      delivered' = done.delivered,
+      requested' = 0,
+      reactions' = [],
+      startSize' = buffer.length(),
+      taken' = done.taken,
+      remaining' = if (done.store.buffer.length() == 0) 0 else done.remaining,
     },
   }
 
-  action step = any { stash, clear, unstash }
+  action stepUnstash = all {
+    remaining > 0,
+    buffer.length() > 0,
+    nondet r = Reactions.oneOf()
+    val start = { store: current, delivered: delivered, remaining: remaining, taken: taken }
+    val done = takeStep(start, r)
+    all {
+      keep(done.store),
+      delivered' = done.delivered,
+      requested' = requested,
+      reactions' = reactions,
+      startSize' = startSize,
+      taken' = done.taken,
+      remaining' = if (done.store.buffer.length() == 0) 0 else done.remaining,
+    },
+  }
+
+  action step = any { stash, clear, startUnstash, stepUnstash }
 
   // Broken buffers the invariant must reject (#1805). They are not steps.
   // A full buffer that drops the message without the

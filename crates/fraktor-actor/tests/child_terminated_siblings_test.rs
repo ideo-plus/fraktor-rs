@@ -41,6 +41,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 
 /// One hook call: the name of the child that terminated, and the names of
 /// the children the hook was given, in the order it was given them.
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 type HookCall = (String, Vec<String>);
 type HookLog = Arc<Mutex<Vec<HookCall>>>;
 type Children = Arc<Mutex<Vec<ActorRef>>>;
@@ -65,11 +68,7 @@ struct StopAndDrive {
 }
 
 impl Actor for StopAndDrive {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let system = context.system();
     system.stop(&self.target);
     system.run_until_idle();
@@ -86,20 +85,13 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let started = (self.start)(context);
     *self.children.lock().unwrap() = started;
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -220,13 +212,9 @@ struct Scripted {
 }
 
 impl Actor for Scripted {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let system = context.system();
-    let steps = core::mem::take(&mut *self.script.lock().unwrap());
+    let steps = mem::take(&mut *self.script.lock().unwrap());
     for step in steps {
       match step.input.as_str() {
         | "stop" => system.stop(&child_named(&self.children, &step.target)),
@@ -342,7 +330,7 @@ fn replay_queued_sibling_test() {
 /// check that rejected it.
 fn rejection(name: &str, fixture: &str, run: fn(Traces) -> Vec<Step>) -> String {
   let steps = run(itf::from_str(fixture).expect("decode the mutant's traces"));
-  let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(name, steps)))
+  let error = panic::catch_unwind(panic::AssertUnwindSafe(|| replay(name, steps)))
     .expect_err("the real parent replays the mutant's run");
   error.downcast_ref::<String>().cloned().unwrap_or_default()
 }

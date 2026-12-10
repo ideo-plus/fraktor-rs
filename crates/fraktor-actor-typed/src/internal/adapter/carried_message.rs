@@ -31,6 +31,7 @@ mod tests;
 /// and asks only `Send` of them. The actor that receives the envelope takes
 /// the message out; every other holder of the envelope, such as the dead
 /// letters of an actor that has stopped, finds the message still inside.
+use core::ptr;
 pub(crate) struct CarriedMessage<T> {
   message: Mutex<Option<T>>,
 }
@@ -78,7 +79,7 @@ impl<T> CarriedMessage<T> {
 /// sees them empty in between.
 impl<T: PartialEq> PartialEq for CarriedMessage<T> {
   fn eq(&self, other: &Self) -> bool {
-    if core::ptr::eq(self, other) {
+    if ptr::eq(self, other) {
       return true;
     }
     let mine = LentMessage::lend(self);

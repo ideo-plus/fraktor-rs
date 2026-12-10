@@ -15,6 +15,7 @@ FIXTURE = Fixture(
         "unlimitedStartFailureStopsTest",
         "restartWaitsForChildTest",
         "backoffStartRetryHitsMaxRestartsTest",
+        "stopSupervisionSuppressesParentErrorLogTest",
     ),
     fields=(
         "strategy",
@@ -31,6 +32,8 @@ FIXTURE = Fixture(
         "preRestartCount",
         "escalated",
         "childFailedSent",
+        "parentErrorLogged",
+        "errorLogCount",
         "lastAction",
     ),
     mutants=(
@@ -66,6 +69,17 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("unlimitedStartFailureStopsTest",),
+        ),
+        # Bug 4: parent ActorAdapter / user guardian logs TypedActorFailedError again (#2278).
+        Mutant(
+            "parent_logs_typed_actor_failed",
+            (
+                (
+                    "  pure def parentLogsTypedFailed: bool = false",
+                    "  pure def parentLogsTypedFailed: bool = true",
+                ),
+            ),
+            runs=("stopSupervisionSuppressesParentErrorLogTest",),
         ),
     ),
 )

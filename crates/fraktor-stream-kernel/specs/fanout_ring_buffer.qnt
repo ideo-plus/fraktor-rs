@@ -48,6 +48,7 @@ module fanout_ring_buffer {
   var stageState: int
   var lateSubOutcome: int
   var timeoutEvent: int
+  var duringSubscribeDeliveries: int
 
   pure def minActiveCursor(a1: bool, p1: int, a2: bool, p2: int, w: int): int =
     if (a1 and a2) (if (p1 <= p2) p1 else p2)
@@ -79,6 +80,7 @@ module fanout_ring_buffer {
     stageState' = 0,
     lateSubOutcome' = 0,
     timeoutEvent' = 0,
+    duringSubscribeDeliveries' = 0,
   }
 
   // Buffers.scala:42-51,67-70 — select BoundedBuffer (1) when size >= 128 and size >= maxFixed.
@@ -106,6 +108,7 @@ module fanout_ring_buffer {
     stageState' = stageState,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // Buffers.scala:67-70 — Buffer(0, maxFixed) rejects size < 1.
@@ -133,10 +136,13 @@ module fanout_ring_buffer {
     stageState' = stageState,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // ResizableMultiReaderRingBuffer.scala:98-125 — write element; double & rebase when full and cap < maxCap.
   action bufWrite: bool = all {
+    upstreamState == 0,
+    stageState == 0,
     writeIx < 8,
     writeIx - readIx < maxCap,
     val isFull = (writeIx - readIx) == cap
@@ -170,6 +176,7 @@ module fanout_ring_buffer {
       stageState' = stageState,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
@@ -199,10 +206,14 @@ module fanout_ring_buffer {
     stageState' = stageState,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // ResizableMultiReaderRingBuffer.scala:89-92 — register second cursor starting at readIx.
   action bufAddSecondCursor: bool = all {
+    not(everSubscribed),
+    upstreamState == 0,
+    stageState == 0,
     not(c2Active),
     selSize' = selSize,
     selMaxFixed' = selMaxFixed,
@@ -227,14 +238,18 @@ module fanout_ring_buffer {
     stageState' = stageState,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // ResizableMultiReaderRingBuffer.scala — advance cursor 1 and update readIx to oldest active cursor.
   action bufReadCursor1: bool = all {
+    stageState == 0,
     c1Active,
     c1Pos < writeIx,
     val nextC1 = c1Pos + 1
-    val nextRead = minActiveCursor(true, nextC1, c2Active, c2Pos, writeIx)
+    // A completed upstream delivers this subscriber's terminal signal in the same drain.
+    val terminal = upstreamState == 1 and subCount > 0 and nextC1 == writeIx
+    val nextRead = minActiveCursor(not(terminal), nextC1, c2Active, c2Pos, writeIx)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -244,8 +259,8 @@ module fanout_ring_buffer {
       maxCap' = maxCap,
       writeIx' = writeIx,
       readIx' = nextRead,
-      c1Active' = c1Active,
-      c1Pos' = nextC1,
+      c1Active' = not(terminal),
+      c1Pos' = if (terminal) 0 else nextC1,
       c2Active' = c2Active,
       c2Pos' = c2Pos,
       expectedUsed' = writeIx - nextRead,
@@ -254,20 +269,24 @@ module fanout_ring_buffer {
       fullWriteChecked' = false,
       fullWriteAccepted' = false,
       upstreamState' = upstreamState,
-      subCount' = subCount,
+      subCount' = if (terminal) subCount - 1 else subCount,
       everSubscribed' = everSubscribed,
-      stageState' = stageState,
+      stageState' = if (terminal and subCount == 1) 1 else stageState,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
   // ResizableMultiReaderRingBuffer.scala — advance cursor 2 and update readIx to oldest active cursor.
   action bufReadCursor2: bool = all {
+    stageState == 0,
     c2Active,
     c2Pos < writeIx,
     val nextC2 = c2Pos + 1
-    val nextRead = minActiveCursor(c1Active, c1Pos, true, nextC2, writeIx)
+    // A completed upstream delivers this subscriber's terminal signal in the same drain.
+    val terminal = upstreamState == 1 and subCount > 0 and nextC2 == writeIx
+    val nextRead = minActiveCursor(c1Active, c1Pos, not(terminal), nextC2, writeIx)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -279,19 +298,20 @@ module fanout_ring_buffer {
       readIx' = nextRead,
       c1Active' = c1Active,
       c1Pos' = c1Pos,
-      c2Active' = c2Active,
-      c2Pos' = nextC2,
+      c2Active' = not(terminal),
+      c2Pos' = if (terminal) 0 else nextC2,
       expectedUsed' = writeIx - nextRead,
       expectedC1Rem' = expectedC1Rem,
       expectedC2Rem' = expectedC2Rem - 1,
       fullWriteChecked' = false,
       fullWriteAccepted' = false,
       upstreamState' = upstreamState,
-      subCount' = subCount,
+      subCount' = if (terminal) subCount - 1 else subCount,
       everSubscribed' = everSubscribed,
-      stageState' = stageState,
+      stageState' = if (terminal and subCount == 1) 1 else stageState,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
@@ -325,6 +345,7 @@ module fanout_ring_buffer {
       stageState' = stageState,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
@@ -356,14 +377,17 @@ module fanout_ring_buffer {
       stageState' = stageState,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
-  // SubscriberManagement.scala:235-247 — accept subscriber while running (including Completed with non-empty buffer) and bind cursor 2 when registering the second subscriber.
+  // SubscriberManagement.scala:235-247 — start accepted subscribers at the oldest buffered element.
   action fanoutSubscribe: bool = all {
     subCount < 2,
     val canRegister = stageState == 0 and (upstreamState == 0 or (upstreamState == 1 and writeIx > readIx))
-    val initSecondCursor = canRegister and subCount == 1 and not(c2Active)
+    val initFirstCursor = canRegister and (subCount == 0 or not(c1Active))
+    val initSecondCursor = canRegister and not(initFirstCursor)
+    val keepSecondCursor = c2Active and not(canRegister and subCount == 0)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -373,34 +397,68 @@ module fanout_ring_buffer {
       maxCap' = maxCap,
       writeIx' = writeIx,
       readIx' = readIx,
-      c1Active' = c1Active,
-      c1Pos' = c1Pos,
-      c2Active' = if (initSecondCursor) true else c2Active,
-      c2Pos' = if (initSecondCursor) readIx else c2Pos,
+      c1Active' = (initFirstCursor or c1Active),
+      c1Pos' = if (initFirstCursor) readIx else c1Pos,
+      c2Active' = (initSecondCursor or keepSecondCursor),
+      c2Pos' = if (initSecondCursor) readIx else if (keepSecondCursor) c2Pos else 0,
       expectedUsed' = expectedUsed,
-      expectedC1Rem' = expectedC1Rem,
-      expectedC2Rem' = if (initSecondCursor) writeIx - readIx else expectedC2Rem,
+      expectedC1Rem' = if (initFirstCursor) writeIx - readIx else expectedC1Rem,
+      expectedC2Rem' = if (initSecondCursor) writeIx - readIx else if (keepSecondCursor) expectedC2Rem else 0,
       fullWriteChecked' = fullWriteChecked,
       fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = upstreamState,
       subCount' = if (canRegister) subCount + 1 else subCount,
-      everSubscribed' = true,
+      everSubscribed' = (everSubscribed or canRegister),
       stageState' = stageState,
       lateSubOutcome' = if (canRegister) lateSubOutcome else if (stageState != 0) stageState else upstreamState,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
-  // FanoutPublisherBridgeStage.scala:78-81 — partial cancel deactivates cancelled subscriber's cursor and keeps remaining alive; last cancel shuts down normally.
+  // A request made from onSubscribe is serviced after that callback returns.
+  action fanoutSubscribeWithDemand: bool = subscribeWithDemand(0)
+
+  action subscribeWithDemand(deliveriesDuringSubscribe: int): bool = all {
+    not(everSubscribed),
+    upstreamState == 0,
+    stageState == 0,
+    c1Active and not(c2Active),
+    writeIx == readIx + 1,
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = writeIx,
+    c1Active' = true,
+    c1Pos' = writeIx,
+    c2Active' = false,
+    c2Pos' = c2Pos,
+    expectedUsed' = 0,
+    expectedC1Rem' = 0,
+    expectedC2Rem' = 0,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = 1,
+    everSubscribed' = true,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = deliveriesDuringSubscribe,
+  }
+
+  // FanoutPublisherBridgeStage.scala:78-81 — cancel the highest active cursor slot.
   action fanoutCancelSub: bool = all {
     stageState == 0,
     subCount > 0,
     val nextSub = subCount - 1
     val nextStage = if (nextSub == 0) 1 else 0
-    val dropC2 = subCount == 2 and c2Active and c1Active
-    val nextC2Active = if (dropC2) false else c2Active
-    val nextC2Pos = if (dropC2) 0 else c2Pos
-    val nextRead = minActiveCursor(c1Active, c1Pos, nextC2Active, nextC2Pos, writeIx)
+    val nextC1Active = c1Active and c2Active
+    val nextRead = minActiveCursor(nextC1Active, c1Pos, false, 0, writeIx)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -410,13 +468,13 @@ module fanout_ring_buffer {
       maxCap' = maxCap,
       writeIx' = writeIx,
       readIx' = nextRead,
-      c1Active' = c1Active,
-      c1Pos' = c1Pos,
-      c2Active' = nextC2Active,
-      c2Pos' = nextC2Pos,
+      c1Active' = nextC1Active,
+      c1Pos' = if (nextC1Active) c1Pos else 0,
+      c2Active' = false,
+      c2Pos' = 0,
       expectedUsed' = writeIx - nextRead,
-      expectedC1Rem' = expectedC1Rem,
-      expectedC2Rem' = if (dropC2) 0 else expectedC2Rem,
+      expectedC1Rem' = if (nextC1Active) expectedC1Rem else 0,
+      expectedC2Rem' = 0,
       fullWriteChecked' = fullWriteChecked,
       fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = upstreamState,
@@ -425,6 +483,7 @@ module fanout_ring_buffer {
       stageState' = nextStage,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
@@ -432,7 +491,9 @@ module fanout_ring_buffer {
   action fanoutUpstreamComplete: bool = all {
     upstreamState == 0,
     stageState == 0,
-    val hasUnread = subCount > 0 and writeIx > readIx
+    val nextC1Active = subCount > 0 and c1Active and c1Pos < writeIx
+    val nextC2Active = subCount > 0 and c2Active and c2Pos < writeIx
+    val nextRead = if (subCount == 0) readIx else minActiveCursor(nextC1Active, c1Pos, nextC2Active, c2Pos, writeIx)
     all {
       selSize' = selSize,
       selMaxFixed' = selMaxFixed,
@@ -441,22 +502,23 @@ module fanout_ring_buffer {
       cap' = cap,
       maxCap' = maxCap,
       writeIx' = writeIx,
-      readIx' = readIx,
-      c1Active' = c1Active,
-      c1Pos' = c1Pos,
-      c2Active' = c2Active,
-      c2Pos' = c2Pos,
-      expectedUsed' = expectedUsed,
-      expectedC1Rem' = expectedC1Rem,
-      expectedC2Rem' = expectedC2Rem,
+      readIx' = nextRead,
+      c1Active' = nextC1Active,
+      c1Pos' = if (nextC1Active) c1Pos else 0,
+      c2Active' = nextC2Active,
+      c2Pos' = if (nextC2Active) c2Pos else 0,
+      expectedUsed' = writeIx - nextRead,
+      expectedC1Rem' = if (nextC1Active) expectedC1Rem else 0,
+      expectedC2Rem' = if (nextC2Active) expectedC2Rem else 0,
       fullWriteChecked' = fullWriteChecked,
       fullWriteAccepted' = fullWriteAccepted,
       upstreamState' = 1,
-      subCount' = if (hasUnread) subCount else 0,
+      subCount' = (if (nextC1Active) 1 else 0) + (if (nextC2Active) 1 else 0),
       everSubscribed' = everSubscribed,
-      stageState' = if (hasUnread) 0 else 1,
+      stageState' = if (nextRead < writeIx) 0 else 1,
       lateSubOutcome' = lateSubOutcome,
       timeoutEvent' = timeoutEvent,
+      duringSubscribeDeliveries' = duringSubscribeDeliveries,
     }
   }
 
@@ -488,6 +550,7 @@ module fanout_ring_buffer {
     stageState' = 1,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // FanoutPublisherBridgeStage.scala:123-127 — upstream failure transitions stage to Failed.
@@ -517,6 +580,7 @@ module fanout_ring_buffer {
     stageState' = 2,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // FanoutPublisherBridgeStage.scala:92-113 — CancelTermination fails stage when never subscribed.
@@ -546,6 +610,7 @@ module fanout_ring_buffer {
     stageState' = 2,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = 1,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   // FanoutPublisherBridgeStage.scala:92-113 — WarnTermination logs warning and keeps stage Running.
@@ -575,6 +640,7 @@ module fanout_ring_buffer {
     stageState' = 0,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = 2,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   action idle: bool = all {
@@ -601,6 +667,7 @@ module fanout_ring_buffer {
     stageState' = stageState,
     lateSubOutcome' = lateSubOutcome,
     timeoutEvent' = timeoutEvent,
+    duringSubscribeDeliveries' = duringSubscribeDeliveries,
   }
 
   action step: bool = any {
@@ -614,6 +681,7 @@ module fanout_ring_buffer {
     bufRemoveCursor1,
     bufModuloRebase,
     fanoutSubscribe,
+    fanoutSubscribeWithDemand,
     fanoutCancelSub,
     fanoutUpstreamComplete,
     fanoutCompleteAfterDrain,
@@ -649,6 +717,10 @@ module fanout_ring_buffer {
   val partialCancelKeepsRemainingAlive: bool =
     (upstreamState == 0 and subCount > 0) implies stageState == 0
 
+  val activeSubscribersHaveCursors: bool =
+    (everSubscribed and stageState == 0) implies
+      subCount == (if (c1Active) 1 else 0) + (if (c2Active) 1 else 0)
+
   // EARS-SFB-005
   val lateSubscriberReceivesTerminalSignal: bool =
     (stageState != 0 and lateSubOutcome != 0) implies (lateSubOutcome == stageState)
@@ -658,50 +730,62 @@ module fanout_ring_buffer {
     (timeoutEvent == 1 implies stageState == 2) and
     ((timeoutEvent == 2 and upstreamState == 0 and not(everSubscribed)) implies stageState == 0)
 
+  val callbacksAreSerialized: bool = duringSubscribeDeliveries == 0
+
   val invariant = and {
+    callbacksAreSerialized,
     bufferSelectionMatchesPekko,
     ringSizeWithinMaxAndCursorOrder,
     ringGrowthPreservesCount,
     partialCancelKeepsRemainingAlive,
+    activeSubscribersHaveCursors,
     lateSubscriberReceivesTerminalSignal,
     timeoutModeSemantics,
   }
 
   // --- Witness runs ---
 
+  action initWarnPublisher = init
+
   run ringBufferGrowCursorAndRebaseTest =
     init
       .then(selectBufferKind)
       .then(bufWrite)
-      .then(bufAddSecondCursor)
-      .then(all { assert(invariant), assert(c2Pos == readIx), bufWrite })
+      .then(bufReadCursor1)
       .then(bufWrite)
-      .then(all { assert(invariant), assert(cap == 4), bufReadCursor1 })
+      .then(bufAddSecondCursor)
+      .expect(invariant and c2Pos == readIx and readIx == 1)
+      .then(bufReadCursor1)
+      .then(bufWrite)
+      .then(bufWrite)
+      .expect(invariant and cap == 4 and readIx == 0 and c1Pos == 1)
       .then(bufRemoveCursor1)
-      .then(all { assert(invariant), assert(readIx == c2Pos), idle })
+      .then(bufReadCursor2)
+      .expect(invariant and readIx == c2Pos)
 
   run ringBufferRejectsWriteWhenFullTest =
     init
       .then(selectZeroSizeBuffer)
-      .then(all { assert(invariant), assert(selRejected), bufWrite })
+      .expect(invariant and selRejected)
+      .then(bufWrite)
       .then(bufWrite)
       .then(bufWrite)
       .then(bufWrite)
       .then(bufWriteRejectedFull)
-      .then(all { assert(invariant), assert(fullWriteChecked), assert(not(fullWriteAccepted)), idle })
+      .expect(invariant and fullWriteChecked and not(fullWriteAccepted))
 
   run fanoutPartialCancelAndLateSubscriberTest =
     init
       .then(fanoutSubscribe)
       .then(fanoutSubscribe)
       .then(fanoutCancelSub)
+      .expect(invariant and subCount == 1 and not(c2Active) and stageState == 0)
       .then(bufWrite)
-      .then(all { assert(invariant), assert(subCount == 1), assert(not(c2Active)), assert(stageState == 0), fanoutUpstreamComplete })
-      .then(all { assert(invariant), assert(stageState == 0), bufReadCursor1 })
-      .then(bufModuloRebase)
-      .then(fanoutCompleteAfterDrain)
+      .then(fanoutUpstreamComplete)
+      .expect(invariant and stageState == 0)
+      .then(bufReadCursor1)
       .then(fanoutSubscribe)
-      .then(all { assert(invariant), assert(stageState == 1), assert(lateSubOutcome == 1), idle })
+      .expect(invariant and stageState == 1 and lateSubOutcome == 1)
 
   run fanoutBothCursorsDrainAndLateSubWhileNonEmptyTest =
     init
@@ -709,33 +793,94 @@ module fanout_ring_buffer {
       .then(bufWrite)
       .then(fanoutUpstreamComplete)
       .then(fanoutSubscribe)
-      .then(all { assert(invariant), assert(subCount == 2), assert(c2Active), assert(c2Pos == readIx), assert(stageState == 0), assert(lateSubOutcome == 0), bufReadCursor1 })
+      .expect(invariant and subCount == 2 and c2Active and c2Pos == readIx and stageState == 0 and lateSubOutcome == 0)
+      .then(bufReadCursor1)
+      .expect(invariant and subCount == 1 and stageState == 0)
       .then(bufReadCursor2)
-      .then(fanoutCompleteAfterDrain)
-      .then(all { assert(invariant), assert(stageState == 1), assert(writeIx == readIx), idle })
+      .expect(invariant and stageState == 1 and writeIx == readIx)
+
+  run fanoutLateSubscriberReusesFirstCursorTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutSubscribe)
+      .then(bufWrite)
+      .then(fanoutUpstreamComplete)
+      .then(bufReadCursor1)
+      .expect(invariant and not(c1Active) and c2Active and subCount == 1)
+      .then(fanoutSubscribe)
+      .expect(invariant and c1Active and c1Pos == readIx and subCount == 2)
+      .then(bufReadCursor2)
+      .then(bufReadCursor1)
+      .expect(invariant and subCount == 0 and stageState == 1 and writeIx == readIx)
+
+  run fanoutLateSubscriberReusesSecondCursorTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutSubscribe)
+      .then(bufWrite)
+      .then(fanoutUpstreamComplete)
+      .then(bufReadCursor2)
+      .expect(invariant and c1Active and not(c2Active) and subCount == 1)
+      .then(fanoutSubscribe)
+      .expect(invariant and c2Active and c2Pos == readIx and subCount == 2)
+      .then(bufReadCursor1)
+      .then(bufReadCursor2)
+      .expect(invariant and subCount == 0 and stageState == 1 and writeIx == readIx)
+
+  run fanoutUpstreamCompletionReleasesCaughtUpCursorTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutSubscribe)
+      .then(bufWrite)
+      .then(bufReadCursor1)
+      .expect(invariant and c1Active and subCount == 2)
+      .then(fanoutUpstreamComplete)
+      .expect(invariant and not(c1Active) and c2Active and subCount == 1)
+      .then(fanoutSubscribe)
+      .then(bufReadCursor2)
+      .then(bufReadCursor1)
+      .expect(invariant and subCount == 0 and stageState == 1 and writeIx == readIx)
 
   run fanoutLastSubscriberCancelShutsDownTest =
     init
       .then(fanoutSubscribe)
       .then(fanoutCancelSub)
       .then(fanoutSubscribe)
-      .then(all { assert(invariant), assert(subCount == 0), assert(stageState == 1), assert(lateSubOutcome == 1), idle })
+      .expect(invariant and subCount == 0 and stageState == 1 and lateSubOutcome == 1)
 
-  run fanoutTimeoutModesAndFailTest =
-    init
+  run fanoutTimeoutWarnTest =
+    initWarnPublisher
       .then(fanoutTimeoutWarn)
-      .then(all { assert(invariant), assert(stageState == 0), fanoutTimeoutCancel })
+      .expect(invariant and stageState == 0 and timeoutEvent == 2)
       .then(fanoutSubscribe)
-      .then(all { assert(invariant), assert(stageState == 2), assert(lateSubOutcome == 2), idle })
+      .expect(invariant and subCount == 1 and lateSubOutcome == 0)
+
+  run fanoutTimeoutCancelTest =
+    init
+      .then(fanoutTimeoutCancel)
+      .then(fanoutSubscribe)
+      .expect(invariant and stageState == 2 and lateSubOutcome == 2)
 
   run fanoutUpstreamFailLateSubscriberTest =
     init
       .then(fanoutSubscribe)
       .then(fanoutUpstreamFail)
       .then(fanoutSubscribe)
-      .then(all { assert(invariant), assert(stageState == 2), assert(lateSubOutcome == 2), idle })
+      .expect(invariant and stageState == 2 and lateSubOutcome == 2)
+
+  run fanoutRequestFromOnSubscribeTest =
+    init
+      .then(bufWrite)
+      .then(fanoutSubscribeWithDemand)
+      .expect(invariant and subCount == 1 and expectedUsed == 0)
 
   // --- Negative control runs (mutants) ---
+
+  run bugFanoutDeliveryDuringSubscribeTest =
+    init
+      .then(bufWrite)
+      .then(subscribeWithDemand(1))
+      .expect(not(callbacksAreSerialized))
 
   // EARS-SFB-001: selecting FixedSizeBuffer (0) for size=256 >= maxFixed=128 breaks bufferSelectionMatchesPekko.
   run bugBufferSelectionWrongKindTest =
@@ -764,6 +909,7 @@ module fanout_ring_buffer {
         stageState' = stageState,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(bufferSelectionMatchesPekko))
 
@@ -794,6 +940,7 @@ module fanout_ring_buffer {
         stageState' = stageState,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(bufferSelectionMatchesPekko))
 
@@ -828,6 +975,7 @@ module fanout_ring_buffer {
         stageState' = stageState,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(ringSizeWithinMaxAndCursorOrder))
 
@@ -862,6 +1010,7 @@ module fanout_ring_buffer {
         stageState' = stageState,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(ringSizeWithinMaxAndCursorOrder))
 
@@ -895,6 +1044,7 @@ module fanout_ring_buffer {
         stageState' = stageState,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(ringGrowthPreservesCount))
 
@@ -927,6 +1077,7 @@ module fanout_ring_buffer {
         stageState' = 1,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(partialCancelKeepsRemainingAlive))
 
@@ -958,6 +1109,7 @@ module fanout_ring_buffer {
         stageState' = 2,
         lateSubOutcome' = 1,
         timeoutEvent' = timeoutEvent,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(lateSubscriberReceivesTerminalSignal))
 
@@ -988,6 +1140,7 @@ module fanout_ring_buffer {
         stageState' = 2,
         lateSubOutcome' = lateSubOutcome,
         timeoutEvent' = 2,
+        duringSubscribeDeliveries' = duringSubscribeDeliveries,
       })
       .expect(not(timeoutModeSemantics))
 }

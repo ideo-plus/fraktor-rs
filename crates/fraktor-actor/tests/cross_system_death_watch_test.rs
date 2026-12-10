@@ -30,6 +30,8 @@ use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
 const WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 const NO_MSG_WINDOW: Duration = Duration::from_millis(100);
 
@@ -52,11 +54,7 @@ struct ObservedTerminated {
 struct Passive;
 
 impl Actor for Passive {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -72,11 +70,7 @@ enum WatchCmd {
 }
 
 impl Actor for WatcherActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<WatchCmd>() {
       match cmd {
         | WatchCmd::Watch(target) => {
@@ -179,11 +173,7 @@ fn r2a_event_stream_unsubscribes_cross_system_actor_on_individual_stop() {
   let sink = Arc::clone(&received);
   struct Collector(Arc<Mutex<Vec<&'static str>>>);
   impl Actor for Collector {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(ev) = message.downcast_ref::<EventA>() {
         self.0.lock().unwrap().push(ev.0);
       };
@@ -286,11 +276,7 @@ fn r4_event_stream_auto_unsubscribes_ask_replier_after_reply() {
     captured: Arc<Mutex<Option<ActorRef>>>,
   }
   impl Actor for SubscribeSenderActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"ping") {
         let sender = context.sender();
         *self.captured.lock().unwrap() = Some(sender.clone());
@@ -434,20 +420,13 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     held: Option<FunctionRef>,
   }
   impl Actor for HostFunctionRef {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let fref = context.add_function_ref(|_: Option<&ActorRef>, _: Message| {});
       *self.out.lock().unwrap() = Some(fref.as_actor_ref());
       self.held = Some(fref);
       Ok(())
     }
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"remove") {
         if let Some(fref) = self.held.take() {
           context.remove_function_ref(&fref);
@@ -491,10 +470,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     out: Arc<Mutex<Option<FunctionRef>>>,
   }
   impl Actor for FunctionWatcherHost {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let sink = Arc::clone(&self.sink);
       let fref = context.add_function_ref(move |_: Option<&ActorRef>, message: Message| {
         if let Some(term) = message.downcast_ref::<Terminated>() {
@@ -509,11 +485,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
       *self.out.lock().unwrap() = Some(fref);
       Ok(())
     }
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -566,7 +538,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     sys_b.stop(&target);
     sys_b.run_until_idle();
     sys_a.run_until_idle();
-    notices.push(std::mem::take(&mut *fref_a_seen.lock().unwrap()));
+    notices.push(mem::take(&mut *fref_a_seen.lock().unwrap()));
     expected.push(vec![ObservedTerminated { target, existence_confirmed: true, address_terminated: false }]);
   }
   assert_eq!(notices, expected, "removing either registration leaves the other watch active");
@@ -599,11 +571,7 @@ fn r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout() {
     captured: Arc<Mutex<Option<ActorRef>>>,
   }
   impl Actor for CaptureAskActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.downcast_ref::<&'static str>() == Some(&"hold") {
         *self.captured.lock().unwrap() = Some(context.sender());
       } else if message.downcast_ref::<&'static str>() == Some(&"reply") {

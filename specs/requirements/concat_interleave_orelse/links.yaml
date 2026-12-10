@@ -285,6 +285,7 @@ gaps:
   note: FlowConcatSpec:29,:531 の KillSwitch 依存ケースは段 8（#1896）完了後に有効化する
 - id: GAP-CIO-004
   kind: missing-in-quint
-  issue: '#1842'
-  note: FlowConcatSpec:287,:292,:305,:319 の fromJavaStream / JavaStreamConcat は JVM
-    固有（#1842 設計 §3.2 オーナー伺い対象）として追跡する
+  issue: '#1891'
+  note: >-
+    FlowConcatSpec.scala:285-352 は JavaStreamConcat の最適化と正常終了・キャンセル・
+    イテレータ例外での BaseStream.close を検証する。JVM 固有のため代替試験と除外の判断を追跡する。

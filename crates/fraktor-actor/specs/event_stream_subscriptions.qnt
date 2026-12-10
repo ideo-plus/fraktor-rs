@@ -57,7 +57,7 @@ module event_stream_subscriptions {
     | BugDeclareWithoutInheriting({ link: Link }) | BugStartLoggersKeepsStaleLevels({ level: Level })
 
   type SubscriptionTable = {
-    links: Set[(Channel, Channel)],
+    links: Set[Link],
     channels: Channel -> Set[Recipient],
     logChannels: Set[Level],
   }
@@ -85,34 +85,27 @@ module event_stream_subscriptions {
     | LeafToChild => (Leaf, Child)
   }
 
-  pure def inSubtree(edges: Set[(Channel, Channel)], channel: Channel, root: Channel): bool =
-    channel == root or edges.contains((channel, root))
-      or edges.exists(edge => edge._1 == channel and edges.contains((edge._2, root)))
+  pure def inSubtree(edges: Set[Link], channel: Channel, root: Channel): bool =
+    channel == root
+      or (channel == Child and root == Parent and edges.contains(ChildToParent))
+      or (channel == Leaf and root == Child and edges.contains(LeafToChild))
+      or (channel == Leaf and root == Parent and edges.contains(LeafToChild) and edges.contains(ChildToParent))
 
-  // Declaring a link materializes its endpoints. Any new channel is still unlinked.
-  pure def ensure(known: Channel -> Set[Recipient], channel: Channel): Channel -> Set[Recipient] =
-    if (known.keys().contains(channel)) known else known.put(channel, Set())
-
-  pure def addRecipients(known: Channel -> Set[Recipient], edges: Set[(Channel, Channel)],
+  pure def addRecipients(known: Channel -> Set[Recipient], edges: Set[Link],
                          root: Channel, recipients: Set[Recipient]): Channel -> Set[Recipient] =
-    known.keys().mapBy(channel =>
+    channels.mapBy(channel =>
       if (inSubtree(edges, channel, root)) known.get(channel).union(recipients) else known.get(channel))
 
   pure def afterDeclare(t: SubscriptionTable, link: Link): SubscriptionTable = {
     val edge = endpoints(link)
-    val withParent = ensure(t.channels, edge._2)
-    val inherited = withParent.get(edge._2)
-    val known = if (withParent.keys().contains(edge._1)) withParent else withParent.put(edge._1, inherited)
-    val edges = t.links.union(Set(edge))
-    { ...t, links: edges, channels: addRecipients(known, edges, edge._1, inherited) }
+    val inherited = t.channels.get(edge._2)
+    val edges = t.links.union(Set(link))
+    { ...t, links: edges, channels: addRecipients(t.channels, edges, edge._1, inherited) }
   }
 
   // Negative control (GAP-ES-010): records the link without propagating parent subscribers to child.
-  pure def afterDeclareWithoutInheriting(t: SubscriptionTable, link: Link): SubscriptionTable = {
-    val edge = endpoints(link)
-    val withEndpoints = ensure(ensure(t.channels, edge._2), edge._1)
-    { ...t, links: t.links.union(Set(edge)), channels: withEndpoints }
-  }
+  pure def afterDeclareWithoutInheriting(t: SubscriptionTable, link: Link): SubscriptionTable =
+    { ...t, links: t.links.union(Set(link)) }
 
   pure def severity(level: Level): int = match level {
     | Error => 1
@@ -136,12 +129,12 @@ module event_stream_subscriptions {
     lastAction' = label,
   }
 
-  action init = update({ links: Set(), channels: Map(), logChannels: Set() },
+  action init = update({ links: Set(), channels: channels.mapBy(_ => Set()), logChannels: Set() },
     { logLevel: Unset, delivered: List(), senders: Set(), askedFrom: Set(), start: NoStart, warned: false,
       startDebugs: Set() }, Init)
 
   action subscribe(who: Recipient, channel: Channel): bool =
-    update({ ...table, channels: addRecipients(ensure(table.channels, channel), table.links, channel, Set(who)) },
+    update({ ...table, channels: addRecipients(table.channels, table.links, channel, Set(who)) },
       { ...observed, delivered: List(), senders: Set(), askedFrom: Set(), start: NoStart, warned: false,
         startDebugs: Set() }, Subscribe({ who: who, channel: channel }))
 
@@ -157,9 +150,8 @@ module event_stream_subscriptions {
       BugDeclareWithoutInheriting({ link: link }))
 
   action publishFrom(channel: Channel, sender: Sender, label: Action): bool = {
-    val known = ensure(table.channels, channel)
-    val delivered = List(First, Second).select(who => known.get(channel).contains(who))
-    update({ ...table, channels: known }, { ...observed, delivered: delivered, senders: sentFrom(delivered, sender),
+    val delivered = List(First, Second).select(who => table.channels.get(channel).contains(who))
+    update(table, { ...observed, delivered: delivered, senders: sentFrom(delivered, sender),
       askedFrom: Set(), start: NoStart, warned: false, startDebugs: Set() }, label)
   }
 
@@ -232,8 +224,10 @@ module event_stream_subscriptions {
     { nondet level = levels.oneOf() publishLog(level) },
   }
 
-  val inheritedSubscriptionsReachChildren = table.links.forall(edge =>
-    table.channels.get(edge._2).subseteq(table.channels.get(edge._1)))
+  val inheritedSubscriptionsReachChildren = table.links.forall(link => {
+    val edge = endpoints(link)
+    table.channels.get(edge._2).subseteq(table.channels.get(edge._1))
+  })
   val loggerHasExactSubscriptions = table.logChannels == (match observed.logLevel {
     | Unset => Set()
     | At(setting) => acceptedLevels(setting.level)
@@ -345,6 +339,11 @@ module event_stream_subscriptions {
       .expect(observed.start == NotStarted and not(observed.warned) and observed.logLevel == Unset and invariant)
       .then(publishLog(Error))
       .expect(observed.delivered == List() and invariant)
+
+  run bugAcceptingAnUnexpectedReplyBreaksTheInvariantTest =
+    init
+      .then(startLoggersFrom(Warning, TemporaryReply, StartWrongLogger({ level: Warning })))
+      .expect(observed.start == Started and not(onlyAnsweringLoggersStart) and not(invariant))
 
   // #1925: a logger that answers starts.
   run answeringLoggerStartsTest =

@@ -41,6 +41,7 @@ use crate::{
 /// with the behavior stack it was made for across every message, so state an
 /// interceptor keeps lives in the interceptor itself. Only one interceptor
 /// that [`is_same`](Self::is_same) as another stays in one behavior stack.
+use core::ptr;
 pub trait BehaviorInterceptor<O: Send + 'static, I: Send + 'static = O>: Any + Send + Sync {
   /// Intercepts the start of the behavior.
   ///
@@ -92,7 +93,7 @@ pub trait BehaviorInterceptor<O: Send + 'static, I: Send + 'static = O>: Any + S
   ///
   /// Mirrors `isSame`. The default is identity.
   fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
-    core::ptr::addr_eq(self as *const Self, other.as_any() as *const dyn Any)
+    ptr::addr_eq(self as *const Self, other.as_any() as *const dyn Any)
   }
 
   /// Delivers an internal supervision timer signal through the interceptor stack.

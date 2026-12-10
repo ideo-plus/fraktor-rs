@@ -37,6 +37,8 @@ use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 
 /// Sentinel context ID meaning no context can be identified, matching
 /// `GatedExecutor::NO_HOLDER`.
+use core::hint;
+use core::mem;
 const NO_CONTEXT: usize = usize::MAX;
 
 /// Bounded wait slice when waiting for another pool worker's in-flight work.
@@ -106,7 +108,7 @@ impl Drop for InFlightGuard<'_> {
     let waiters = self.state.with(|state| {
       InternalTaskState::remove_one(&mut state.in_flight, self.context);
       state.completed_epoch = state.completed_epoch.wrapping_add(1);
-      core::mem::take(&mut state.waiters)
+      mem::take(&mut state.waiters)
     });
     for waiter in waiters {
       waiter.notify();
@@ -127,7 +129,7 @@ impl Drop for DeferredCompletionGuard {
     let waiters = self.executor.state.with(|state| {
       InternalTaskState::remove_one(&mut state.deferred_completions, self.context);
       state.completed_epoch = state.completed_epoch.wrapping_add(1);
-      core::mem::take(&mut state.waiters)
+      mem::take(&mut state.waiters)
     });
     for waiter in waiters {
       waiter.notify();
@@ -148,6 +150,7 @@ pub(crate) struct InternalTaskExecutor {
   this: Weak<Self>,
   state: LockCell<InternalTaskState>,
   signals: spin::Once<Arc<dyn WakeSignalFactory>>,
+  settle: spin::Once<Box<dyn Fn() + Send + Sync>>,
   boundary: Arc<dyn ShardBoundary>,
   manual: Weak<ManualExecutor<ActorCell>>,
   failures: Weak<DispatcherTaskExecutor>,
@@ -164,7 +167,15 @@ impl InternalTaskExecutor {
   ) -> Arc<Self> {
     Arc::new_cyclic(|this| {
       let state = LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::state", InternalTaskState::new());
-      Self { this: this.clone(), state, signals: spin::Once::new(), boundary, manual, failures }
+      Self {
+        this: this.clone(),
+        state,
+        signals: spin::Once::new(),
+        settle: spin::Once::new(),
+        boundary,
+        manual,
+        failures,
+      }
     })
   }
 
@@ -179,6 +190,12 @@ impl InternalTaskExecutor {
   /// workers to finish their popped internal tasks or deferred completions.
   pub(crate) fn set_signals(&self, signals: Arc<dyn WakeSignalFactory>) {
     self.signals.call_once(|| signals);
+  }
+
+  /// Installs what a pool thread does once it has drained the queue: settle
+  /// the system, as it does after each run of an actor (#2317).
+  pub(crate) fn set_settle(&self, settle: Box<dyn Fn() + Send + Sync>) {
+    self.settle.call_once(|| settle);
   }
 
   /// Returns whether at least one queued task awaits draining.
@@ -205,7 +222,7 @@ impl InternalTaskExecutor {
     let current = self.effective_context();
     let Some(signals) = self.signals.get() else {
       if self.drain_decision(observed_epoch) == PoolDrainDecision::WaitForWorkers {
-        core::hint::spin_loop();
+        hint::spin_loop();
       }
       return;
     };
@@ -251,8 +268,8 @@ impl InternalTaskExecutor {
   /// Drops queued tasks that have not started yet, outside the queue lock.
   pub(crate) fn clear_pending(&self) {
     let (pending, waiters) = self.state.with(|state| {
-      let pending = core::mem::take(&mut state.tasks);
-      let waiters = core::mem::take(&mut state.waiters);
+      let pending = mem::take(&mut state.tasks);
+      let waiters = mem::take(&mut state.waiters);
       (pending, waiters)
     });
     for waiter in waiters {
@@ -270,7 +287,7 @@ impl TaskExecutor for InternalTaskExecutor {
     };
     let waiters = self.state.with(|state| {
       state.tasks.push_back(task);
-      core::mem::take(&mut state.waiters)
+      mem::take(&mut state.waiters)
     });
     for waiter in waiters {
       waiter.notify();
@@ -308,6 +325,13 @@ impl TaskExecutor for InternalTaskExecutor {
         drop(manual);
         if let Some(executor) = this.upgrade() {
           executor.drain();
+          // A task may have requested the end of the system, as the last
+          // phase of a coordinated shutdown does; the pool thread drives it
+          // on from here, as a pool thread does after each run of an actor
+          // (#2317).
+          if let Some(settle) = executor.settle.get() {
+            settle();
+          }
         }
       });
       let dispatched = {

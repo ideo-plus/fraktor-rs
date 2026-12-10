@@ -82,6 +82,7 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_bool, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/event_stream_init.qnt";
 const SEED: &str = "0x462";
 const SAMPLES: usize = 80;
@@ -171,7 +172,7 @@ fn index(id: i64, len: usize) -> Result<usize> {
   usize::try_from(id - 1)
     .ok()
     .filter(|i| *i < len)
-    .ok_or_else(|| std::io::Error::other(format!("id `{id}` out of range")).into())
+    .ok_or_else(|| io::Error::other(format!("id `{id}` out of range")).into())
 }
 
 #[derive(Default)]
@@ -190,7 +191,7 @@ struct EventStreamInitDriver {
 
 impl EventStreamInitDriver {
   fn world(&self) -> Result<&World> {
-    self.world.as_ref().ok_or_else(|| std::io::Error::other("no stream before init").into())
+    self.world.as_ref().ok_or_else(|| io::Error::other("no stream before init").into())
   }
 
   fn init(&mut self, has_boundary: bool) {
@@ -241,7 +242,7 @@ impl EventStreamInitDriver {
   }
 
   fn subscribe_register(&mut self, c: i64) -> Result {
-    let s = self.adding.remove(&c).ok_or_else(|| std::io::Error::other(format!("caller `{c}` added nothing")))?;
+    let s = self.adding.remove(&c).ok_or_else(|| io::Error::other(format!("caller `{c}` added nothing")))?;
     let world = self.world()?;
     world.stream.register_with_unsubscriber(&world.subscriber(s)?);
     self.take_registrations(false)
@@ -307,7 +308,7 @@ impl Driver for EventStreamInitDriver {
           self.init_unsubscriber(t)
         }
       },
-      | other => Err(std::io::Error::other(format!("unexpected event stream init action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected event stream init action `{other}`")).into()),
     }
   }
 }

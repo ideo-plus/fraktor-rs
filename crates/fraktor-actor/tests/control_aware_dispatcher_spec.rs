@@ -30,6 +30,10 @@ use fraktor_actor_kernel::kernel::dispatch::{ControlMessage, DEFAULT_DISPATCHER_
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
+use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ImportantMessage;
 
@@ -40,10 +44,7 @@ struct SelfSendingControlActor {
 }
 
 impl Actor for SelfSendingControlActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let me = context.self_ref().clone();
     me.tell("test", me.clone());
     me.tell("test2", me.clone());
@@ -51,11 +52,7 @@ impl Actor for SelfSendingControlActor {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<ImportantMessage>() {
       self.sink.lock().unwrap().push(String::from("ImportantMessage"));
     } else if let Some(text) = message.downcast_ref::<&'static str>() {
@@ -71,10 +68,7 @@ struct SpawningParent {
 }
 
 impl Actor for SpawningParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let sink = Arc::clone(&self.sink);
     let child_props =
       Props::new(move || SelfSendingControlActor { sink: Arc::clone(&sink) }).with_dispatcher(self.dispatcher);
@@ -82,11 +76,7 @@ impl Actor for SpawningParent {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -135,7 +125,7 @@ fn default_mailbox_kind_follows_actor_configuration() {
   let control_first = ["ImportantMessage", "test", "test2"];
   for (settings, empty_dispatcher_order) in [(settings, control_first), (aliased_settings, fifo)] {
     let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(
-      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+      LoggersSetup::defaults()
         .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
     );
     let mut system = ActorSystem::with_setup("DefaultMailboxKind", Arc::new(ChannelBoundary::new()), setup);
@@ -171,13 +161,11 @@ fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
   settings
     .define_mailbox(
       "pekko.actor.mailbox.bounded-deque-based",
-      MailboxDefinition::bounded(2, 2)
-        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+      MailboxDefinition::bounded(2, 2).with_push_timeout(PushTimeout::ZERO),
     )
     .define_mailbox(
       "pekko.actor.mailbox.bounded-control-aware-queue-based",
-      MailboxDefinition::bounded(2, 0)
-        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+      MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO),
     );
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("BuiltinMailboxSemantics", Arc::new(ChannelBoundary::new()), setup);
@@ -241,8 +229,7 @@ fn builtin_mailbox_inherits_default_bound() {
   settings
     .define_mailbox(
       "pekko.actor.default-mailbox",
-      MailboxDefinition::bounded(2, 0)
-        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+      MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO),
     )
     .define_dispatcher("smaller-dispatcher", MailboxDefinition::bounded(1, 0));
   let setup = ActorSystemSetup::empty().with_setup(settings);
@@ -276,7 +263,7 @@ fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters
       self.0.lock().unwrap().push((event.level(), event.message().to_string()));
     }
 
-    fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
       self
     }
   }
@@ -345,11 +332,7 @@ fn unbounded_mailbox_kind_with_finite_capacity_unstashes_without_dead_letters() 
   }
 
   impl Actor for StashingActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       let Some(text) = message.downcast_ref::<&'static str>() else {
         return Ok(());
       };
@@ -406,11 +389,7 @@ fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_ki
   struct RecordingActor(Arc<Mutex<Vec<String>>>);
 
   impl Actor for RecordingActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         self.0.lock().unwrap().push((*text).to_string());
       };
@@ -421,8 +400,7 @@ fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_ki
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(
     "pekko.actor.default-mailbox",
-    MailboxDefinition::bounded(2, 2)
-      .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+    MailboxDefinition::bounded(2, 2).with_push_timeout(PushTimeout::ZERO),
   );
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("DefaultMailboxBounded", Arc::new(ChannelBoundary::new()), setup);

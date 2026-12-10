@@ -39,6 +39,8 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory};
 mod tests;
 
 /// The log source of `org.apache.pekko.dispatch.Dispatcher` (`getClass.getName`).
+use core::any;
+use core::mem;
 pub(crate) const DISPATCHER_LOG_SOURCE: &str = "org.apache.pekko.dispatch.Dispatcher";
 
 /// The log source of `org.apache.pekko.dispatch.TaskInvocation.run`.
@@ -128,11 +130,10 @@ impl DispatcherExecutionContext {
 
   /// Shuts down any lazily created boundary executor, for system termination.
   pub(crate) fn shutdown(&self) {
-    let active =
-      self.boundary_executor.with(|state| match core::mem::replace(state, BoundaryExecutorState::Shutdown) {
-        | BoundaryExecutorState::Active(executor) => Some(executor),
-        | BoundaryExecutorState::Uncreated | BoundaryExecutorState::Shutdown => None,
-      });
+    let active = self.boundary_executor.with(|state| match mem::replace(state, BoundaryExecutorState::Shutdown) {
+      | BoundaryExecutorState::Active(executor) => Some(executor),
+      | BoundaryExecutorState::Uncreated | BoundaryExecutorState::Shutdown => None,
+    });
     if let Some(executor) = active {
       executor.shutdown();
     }
@@ -262,10 +263,10 @@ fn publish_error(
 
 fn describe_panic_payload(payload: &(dyn Any + Send)) -> (&'static str, Option<String>) {
   if let Some(text) = payload.downcast_ref::<&'static str>() {
-    return (core::any::type_name::<&str>(), Some(String::from(*text)));
+    return (any::type_name::<&str>(), Some(String::from(*text)));
   }
   if let Some(text) = payload.downcast_ref::<String>() {
-    return (core::any::type_name::<String>(), Some(text.clone()));
+    return (any::type_name::<String>(), Some(text.clone()));
   }
-  (core::any::type_name::<Box<dyn Any + Send>>(), None)
+  (any::type_name::<Box<dyn Any + Send>>(), None)
 }

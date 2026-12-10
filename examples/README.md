@@ -46,6 +46,17 @@ uv run python3 scripts/check_examples_output.py
 | 14 | `classic_fsm_buncher` | classic `Fsm`（Buncher・`StateTimeout`・`on_transition_with_data`・`when_unhandled`・`on_termination`） | 中級 | classic | `docs/src/test/scala/docs/actor/FSMDocSpec.scala`（`#simple-fsm`, `#simple-state`, `#simple-events`, `#when-syntax`, `#transition-syntax`, `#unhandled-syntax`, `#termination-syntax`） |
 | 15 | `classic_stash_protocol` | `stash` / `unstash_all` と振る舞いスタック | 基本 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#stash`） |
 | 16 | `classic_receive_timeout` | `ReceiveTimeout` と `NotInfluenceReceiveTimeout` | 基本 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#receive-timeout`） |
+| 17 | `typed_intro_hello_world` | Typed 入門（`HelloWorld`・`HelloWorldBot`・`HelloWorldMain`） | 入門 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/IntroSpec.scala` |
+| 18 | `typed_request_response` | Typed 相互作用（fire-and-forget・`reply_to` Request-Response） | 入門 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala` |
+| 19 | `typed_style_guide` | Typed Style Guide（enum プロトコル・可視性による公開/非公開・factory・functional style） | 初級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/StyleGuideDocExamples.scala` |
+| 20 | `stream_quickstart_sample` | `Source`・`Flow`・`Sink`・`RunnableGraph`・需要駆動配送・完了とエラー伝播・`StreamMaterializer::shutdown` | 入門 | stream | `docs/src/test/scala/docs/stream/QuickStartDocSpec.scala` |
+| 21 | `stream_materializer_attributes_sample` | `StreamMaterializer`・`Attributes`（入力バッファ・名前・設定継承）・materialized value 合成・fusing / 非同期境界 | 初級 | stream | `docs/src/test/scala/docs/stream/CompositionDocSpec.scala`, `docs/src/test/scala/docs/stream/StreamBuffersRateSpec.scala` |
+| 22 | `stream_custom_graph_stage_sample` | `StageLogic`（`InHandler` / `OutHandler`）によるカスタム変換ステージ（偶数フィルタ・累積集計）・`GraphInterpreter`・`DetacherLogic` | 中級 | stream | `docs/src/test/scala/docs/stream/customization/CustomLinearProcessingSpec.scala` |
+
+### テスト例（`examples/tests/`）
+
+- `typed_sync_testing`: `BehaviorTestKit` / `TestInbox` による同期テスト例（原典: `actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/SyncTestingExampleSpec.scala`）
+- `typed_async_testing`: `ActorTestKit` / `TestProbe` による非同期テスト例（原典: `actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/AsyncTestingExampleSpec.scala`）
 
 結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。

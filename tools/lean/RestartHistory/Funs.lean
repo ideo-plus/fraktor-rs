@@ -50,6 +50,413 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DEFAULT_AND_INTERNAL_THROUGHPUT]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 28:0-28:51
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.dispatcher_lookup_verdict.DEFAULT_AND_INTERNAL_THROUGHPUT
+  : Std.U32 :=
+  5#u32
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::BLOCKING_IO_THROUGHPUT]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 32:0-32:42
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.dispatcher_lookup_verdict.BLOCKING_IO_THROUGHPUT : Std.U32 :=
+  1#u32
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:9-37:14
+    Visibility: public -/
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCloneClone.clone
+  (self : dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict) :
+  Result dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:9-37:14 -/
+@[reducible]
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCloneClone
+  : core.clone.Clone dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+  := {
+  clone :=
+    dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:16-37:20 -/
+@[reducible]
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreMarkerCopy
+  : core.marker.Copy dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+  := {
+  cloneInst :=
+    dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict> for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:22-37:31
+    Visibility: public -/
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpPartialEqDispatcherLookupVerdict.eq
+  (self : dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict)
+  (other : dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+      __self_0 =>
+      match other with
+      | dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+        __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU32.eq __self_0 __arg1_0)
+      |
+        dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.NotConfigured
+        =>
+        ok true
+    | dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.NotConfigured
+      =>
+      ok true
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict> for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:22-37:31 -/
+@[reducible]
+impl_def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpPartialEqDispatcherLookupVerdict
+  : core.cmp.PartialEq
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict := {
+  eq :=
+    dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpPartialEqDispatcherLookupVerdict.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpPartialEqDispatcherLookupVerdict
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:22-37:31 -/
+@[reducible]
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict := {
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:33-37:35
+    Visibility: public -/
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 37:33-37:35 -/
+@[reducible]
+def dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpEq
+  : core.cmp.Eq dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict := {
+  partialEqInst :=
+    dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpPartialEqDispatcherLookupVerdict
+  assert_fields_are_eq :=
+    dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}::is_builtin]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 50:2-55:3
+    Visibility: public -/
+def dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.is_builtin
+  (dispatcher : dispatch.dispatcher_ref.DispatcherRef) : Result Bool := do
+  match dispatcher with
+  | dispatch.dispatcher_ref.DispatcherRef.NotGiven => ok true
+  | dispatch.dispatcher_ref.DispatcherRef.SameAsParent => ok false
+  | dispatch.dispatcher_ref.DispatcherRef.Default => ok true
+  | dispatch.dispatcher_ref.DispatcherRef.Internal => ok true
+  | dispatch.dispatcher_ref.DispatcherRef.BlockingIo => ok true
+  | dispatch.dispatcher_ref.DispatcherRef.Custom => ok false
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}::resolve_inherited_ref]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 60:2-85:3
+    Visibility: public -/
+def
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.resolve_inherited_ref
+  (selection : dispatch.dispatcher_selection.DispatcherSelection)
+  (deploy : dispatch.dispatcher_ref.DispatcherRef)
+  (props : dispatch.dispatcher_ref.DispatcherRef)
+  (parent : dispatch.dispatcher_ref.DispatcherRef) :
+  Result dispatch.dispatcher_ref.DispatcherRef
+  := do
+  match selection with
+  | dispatch.dispatcher_selection.DispatcherSelection.FromDeploy => ok deploy
+  | dispatch.dispatcher_selection.DispatcherSelection.FromParent =>
+    match parent with
+    | dispatch.dispatcher_ref.DispatcherRef.NotGiven =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Default
+    | dispatch.dispatcher_ref.DispatcherRef.SameAsParent =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Default
+    | dispatch.dispatcher_ref.DispatcherRef.Default =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Default
+    | dispatch.dispatcher_ref.DispatcherRef.Internal =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Internal
+    | dispatch.dispatcher_ref.DispatcherRef.BlockingIo =>
+      ok dispatch.dispatcher_ref.DispatcherRef.BlockingIo
+    | dispatch.dispatcher_ref.DispatcherRef.Custom =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Custom
+  | dispatch.dispatcher_selection.DispatcherSelection.FromProps =>
+    match props with
+    | dispatch.dispatcher_ref.DispatcherRef.NotGiven =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Default
+    | dispatch.dispatcher_ref.DispatcherRef.SameAsParent =>
+      ok dispatch.dispatcher_ref.DispatcherRef.SameAsParent
+    | dispatch.dispatcher_ref.DispatcherRef.Default =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Default
+    | dispatch.dispatcher_ref.DispatcherRef.Internal =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Internal
+    | dispatch.dispatcher_ref.DispatcherRef.BlockingIo =>
+      ok dispatch.dispatcher_ref.DispatcherRef.BlockingIo
+    | dispatch.dispatcher_ref.DispatcherRef.Custom =>
+      ok dispatch.dispatcher_ref.DispatcherRef.Custom
+  | dispatch.dispatcher_selection.DispatcherSelection.UseDefault =>
+    ok dispatch.dispatcher_ref.DispatcherRef.Default
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::{fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict}::verify]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 90:2-105:3
+    Visibility: public -/
+def dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.verify
+  (dispatcher : dispatch.dispatcher_ref.DispatcherRef)
+  (is_registered_custom : Bool) :
+  Result dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+  := do
+  match dispatcher with
+  | dispatch.dispatcher_ref.DispatcherRef.NotGiven =>
+    ok (dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+      dispatch.dispatcher_lookup_verdict.DEFAULT_AND_INTERNAL_THROUGHPUT)
+  | dispatch.dispatcher_ref.DispatcherRef.SameAsParent =>
+    ok dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.NotConfigured
+  | dispatch.dispatcher_ref.DispatcherRef.Default =>
+    ok (dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+      dispatch.dispatcher_lookup_verdict.DEFAULT_AND_INTERNAL_THROUGHPUT)
+  | dispatch.dispatcher_ref.DispatcherRef.Internal =>
+    ok (dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+      dispatch.dispatcher_lookup_verdict.DEFAULT_AND_INTERNAL_THROUGHPUT)
+  | dispatch.dispatcher_ref.DispatcherRef.BlockingIo =>
+    ok (dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+      dispatch.dispatcher_lookup_verdict.BLOCKING_IO_THROUGHPUT)
+  | dispatch.dispatcher_ref.DispatcherRef.Custom =>
+    if is_registered_custom
+    then
+      ok (dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.Configured
+        dispatch.dispatcher_lookup_verdict.DEFAULT_AND_INTERNAL_THROUGHPUT)
+    else
+      ok
+        dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict.NotConfigured
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:9-22:14
+    Visibility: public -/
+def dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCloneClone.clone
+  (self : dispatch.dispatcher_ref.DispatcherRef) :
+  Result dispatch.dispatcher_ref.DispatcherRef
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:9-22:14 -/
+@[reducible]
+def dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCloneClone :
+  core.clone.Clone dispatch.dispatcher_ref.DispatcherRef := {
+  clone := dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:16-22:20 -/
+@[reducible]
+def dispatch.dispatcher_ref.DispatcherRef.Insts.CoreMarkerCopy :
+  core.marker.Copy dispatch.dispatcher_ref.DispatcherRef := {
+  cloneInst := dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef> for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:22-22:31
+    Visibility: public -/
+def
+  dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpPartialEqDispatcherRef.eq
+  (self : dispatch.dispatcher_ref.DispatcherRef)
+  (other : dispatch.dispatcher_ref.DispatcherRef) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef> for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:22-22:31 -/
+@[reducible]
+impl_def
+  dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpPartialEqDispatcherRef :
+  core.cmp.PartialEq dispatch.dispatcher_ref.DispatcherRef
+  dispatch.dispatcher_ref.DispatcherRef := {
+  eq :=
+    dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpPartialEqDispatcherRef.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpPartialEqDispatcherRef
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:22-22:31 -/
+@[reducible]
+def dispatch.dispatcher_ref.DispatcherRef.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq dispatch.dispatcher_ref.DispatcherRef := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 22:33-22:35 -/
+@[reducible]
+impl_def dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpEq : core.cmp.Eq
+  dispatch.dispatcher_ref.DispatcherRef := {
+  partialEqInst :=
+    dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpPartialEqDispatcherRef
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.dispatcher_ref.DispatcherRef.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:9-25:14
+    Visibility: public -/
+def
+  dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCloneClone.clone
+  (self : dispatch.dispatcher_selection.DispatcherSelection) :
+  Result dispatch.dispatcher_selection.DispatcherSelection
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:9-25:14 -/
+@[reducible]
+def dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCloneClone :
+  core.clone.Clone dispatch.dispatcher_selection.DispatcherSelection := {
+  clone :=
+    dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:16-25:20 -/
+@[reducible]
+def dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreMarkerCopy :
+  core.marker.Copy dispatch.dispatcher_selection.DispatcherSelection := {
+  cloneInst :=
+    dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection> for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:22-25:31
+    Visibility: public -/
+def
+  dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpPartialEqDispatcherSelection.eq
+  (self : dispatch.dispatcher_selection.DispatcherSelection)
+  (other : dispatch.dispatcher_selection.DispatcherSelection) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection> for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:22-25:31 -/
+@[reducible]
+impl_def
+  dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpPartialEqDispatcherSelection
+  : core.cmp.PartialEq dispatch.dispatcher_selection.DispatcherSelection
+  dispatch.dispatcher_selection.DispatcherSelection := {
+  eq :=
+    dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpPartialEqDispatcherSelection.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpPartialEqDispatcherSelection
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:22-25:31 -/
+@[reducible]
+def
+  dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  dispatch.dispatcher_selection.DispatcherSelection := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 25:33-25:35 -/
+@[reducible]
+impl_def dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpEq :
+  core.cmp.Eq dispatch.dispatcher_selection.DispatcherSelection := {
+  partialEqInst :=
+    dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpPartialEqDispatcherSelection
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.dispatcher_selection.DispatcherSelection.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}::resolve_for_actor]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 42:2-56:3
+    Visibility: public -/
+def dispatch.dispatcher_selection.DispatcherSelection.resolve_for_actor
+  (has_deploy : Bool) (deploy : dispatch.dispatcher_ref.DispatcherRef)
+  (props : dispatch.dispatcher_ref.DispatcherRef) :
+  Result dispatch.dispatcher_selection.DispatcherSelection
+  := do
+  if has_deploy
+  then
+    match deploy with
+    | dispatch.dispatcher_ref.DispatcherRef.NotGiven =>
+      ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
+    | dispatch.dispatcher_ref.DispatcherRef.SameAsParent =>
+      ok dispatch.dispatcher_selection.DispatcherSelection.FromParent
+    | dispatch.dispatcher_ref.DispatcherRef.Default =>
+      ok dispatch.dispatcher_selection.DispatcherSelection.FromDeploy
+    | dispatch.dispatcher_ref.DispatcherRef.Internal =>
+      ok dispatch.dispatcher_selection.DispatcherSelection.FromDeploy
+    | dispatch.dispatcher_ref.DispatcherRef.BlockingIo =>
+      ok dispatch.dispatcher_selection.DispatcherSelection.FromDeploy
+    | dispatch.dispatcher_ref.DispatcherRef.Custom =>
+      ok dispatch.dispatcher_selection.DispatcherSelection.FromDeploy
+  else
+    let b ←
+      match props with
+      | dispatch.dispatcher_ref.DispatcherRef.NotGiven => ok false
+      | dispatch.dispatcher_ref.DispatcherRef.SameAsParent => ok true
+      | dispatch.dispatcher_ref.DispatcherRef.Default => ok false
+      | dispatch.dispatcher_ref.DispatcherRef.Internal => ok false
+      | dispatch.dispatcher_ref.DispatcherRef.BlockingIo => ok false
+      | dispatch.dispatcher_ref.DispatcherRef.Custom => ok false
+    if b
+    then ok dispatch.dispatcher_selection.DispatcherSelection.FromParent
+    else ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::{fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection}::resolve_for_user_guardian]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 61:2-67:3
+    Visibility: public -/
+def dispatch.dispatcher_selection.DispatcherSelection.resolve_for_user_guardian
+  (props : dispatch.dispatcher_ref.DispatcherRef) :
+  Result dispatch.dispatcher_selection.DispatcherSelection
+  := do
+  let b ←
+    match props with
+    | dispatch.dispatcher_ref.DispatcherRef.NotGiven => ok false
+    | dispatch.dispatcher_ref.DispatcherRef.SameAsParent => ok true
+    | dispatch.dispatcher_ref.DispatcherRef.Default => ok false
+    | dispatch.dispatcher_ref.DispatcherRef.Internal => ok false
+    | dispatch.dispatcher_ref.DispatcherRef.BlockingIo => ok false
+    | dispatch.dispatcher_ref.DispatcherRef.Custom => ok false
+  if b
+  then ok dispatch.dispatcher_selection.DispatcherSelection.UseDefault
+  else ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
+
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 21:9-21:14
     Visibility: public -/
@@ -139,6 +546,150 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailWithWarning => ok true
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:9-33:14
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone.clone
+  (self : event.utc_time_of_day.UtcTimeOfDay) :
+  Result event.utc_time_of_day.UtcTimeOfDay
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:9-33:14 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone : core.clone.Clone
+  event.utc_time_of_day.UtcTimeOfDay := {
+  clone := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:16-33:20 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreMarkerCopy : core.marker.Copy
+  event.utc_time_of_day.UtcTimeOfDay := {
+  cloneInst := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::fmt::Debug for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:22-33:27
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug.fmt
+  (self : event.utc_time_of_day.UtcTimeOfDay) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugI64 self.hours
+  let dyn1 := Dyn.mk _ core.fmt.DebugI64 self.minutes
+  let dyn2 := Dyn.mk _ core.fmt.DebugI64 self.seconds
+  let dyn3 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugI64) self.millis
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr
+    "UtcTimeOfDay hours minutes seconds millis") dyn dyn1 dyn2 dyn3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::fmt::Debug for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:22-33:27 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug : core.fmt.Debug
+  event.utc_time_of_day.UtcTimeOfDay := {
+  fmt := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay> for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay.eq
+  (self : event.utc_time_of_day.UtcTimeOfDay)
+  (other : event.utc_time_of_day.UtcTimeOfDay) :
+  Result Bool
+  := do
+  if self.hours = other.hours
+  then
+    if self.minutes = other.minutes
+    then
+      if self.seconds = other.seconds
+      then ok (self.millis = other.millis)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay> for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38 -/
+@[reducible]
+impl_def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+  : core.cmp.PartialEq event.utc_time_of_day.UtcTimeOfDay
+  event.utc_time_of_day.UtcTimeOfDay := {
+  eq :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq event.utc_time_of_day.UtcTimeOfDay := {
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::Eq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:40-33:42
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::Eq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:40-33:42 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq : core.cmp.Eq
+  event.utc_time_of_day.UtcTimeOfDay := {
+  partialEqInst :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+  assert_fields_are_eq :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::from_epoch_millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 44:2-51:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.from_epoch_millis
+  (timestamp : Std.I64) : Result event.utc_time_of_day.UtcTimeOfDay := do
+  let time_of_day ← timestamp % 86400000#i64
+  let hours ← time_of_day / 3600000#i64
+  let i ← time_of_day / 60000#i64
+  let minutes ← i % 60#i64
+  let i1 ← time_of_day / 1000#i64
+  let seconds ← i1 % 60#i64
+  let millis ← time_of_day % 1000#i64
+  ok { hours, minutes, seconds, millis }
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::hours]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 54:2-56:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.hours
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.hours
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::minutes]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 59:2-61:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.minutes
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.minutes
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::seconds]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 64:2-66:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.seconds
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.seconds
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 69:2-71:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.millis
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.millis
 
 /-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:9-25:14

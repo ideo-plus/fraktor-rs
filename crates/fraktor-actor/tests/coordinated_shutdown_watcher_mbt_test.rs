@@ -40,7 +40,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
-type TaskResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+use std::error;
+type TaskResult = Result<(), Box<dyn error::Error + Send + Sync>>;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(tag = "tag")]

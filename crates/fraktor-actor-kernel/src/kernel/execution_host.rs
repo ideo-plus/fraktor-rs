@@ -20,9 +20,11 @@
 //! The kernel decides when to catch and what to do with a payload; the host
 //! the final binary links decides how (`fraktor_actor_port::ExecutionHost`).
 
-use fraktor_actor_port::{execution_host, PanicPayload};
+use fraktor_actor_port::{execution_context_id, execution_host, PanicPayload};
 
 /// Runs `body`, and returns its payload instead when it unwinds.
+use core::mem;
+use core::time::Duration;
 pub(crate) fn catch_unwind<R>(body: impl FnOnce() -> R) -> Result<R, PanicPayload> {
   let mut body = Some(body);
   let mut result = None;
@@ -42,7 +44,7 @@ pub(crate) fn catch_unwind<R>(body: impl FnOnce() -> R) -> Result<R, PanicPayloa
 pub(crate) fn ignore_unwind(body: impl FnOnce()) {
   if let Err(payload) = catch_unwind(body) {
     if let Err(drop_failure) = catch_unwind(|| drop(payload)) {
-      core::mem::forget(drop_failure);
+      mem::forget(drop_failure);
     }
   }
 }
@@ -71,7 +73,7 @@ pub(crate) fn resume_panic(payload: PanicPayload) -> ! {
 /// Names the caller's execution context when the host can tell contexts
 /// apart (on `std`, the thread).
 pub(crate) fn context_id() -> Option<usize> {
-  execution_host().context_id()
+  execution_context_id()
 }
 
 /// Draws a random number from the host's source of randomness.
@@ -90,6 +92,6 @@ pub(crate) fn write_standard_err(line: &str) {
 }
 
 /// Reads the host's monotonic wait clock, when it has one.
-pub(crate) fn wait_time() -> Option<core::time::Duration> {
+pub(crate) fn wait_time() -> Option<Duration> {
   execution_host().wait_time()
 }

@@ -57,6 +57,8 @@ use crate::kernel::timing::timeout::Timeout;
 mod tests;
 
 /// A delivery the ask's timer runs once, outside its own context.
+use alloc::format;
+use core::mem;
 pub(crate) type TimerJob = Box<dyn FnOnce() + Send>;
 
 /// Stops a timer decision that has not run yet.
@@ -243,7 +245,7 @@ impl AskState {
   /// Takes the wakers of the waits that sleep, to wake them once the lock is
   /// released.
   fn take_wakers(&mut self) -> Vec<Waker> {
-    core::mem::take(&mut self.wakers)
+    mem::take(&mut self.wakers)
   }
 
   /// The failure the pending ask expires with, once its deadline has passed
@@ -301,7 +303,7 @@ impl AskState {
       | None => (AskOutcome::Reply { message: message.clone(), received_at }, message),
     };
     self.outcome = Some(outcome);
-    (core::mem::take(&mut self.pending), forwarded)
+    (mem::take(&mut self.pending), forwarded)
   }
 
   /// Fails the ask with its timeout, and returns the recipients piped to
@@ -310,7 +312,7 @@ impl AskState {
   fn time_out(&mut self, cause: AskTimeoutException) -> CompletedAsk {
     let failure = timed_out_failure(&cause);
     self.outcome = Some(AskOutcome::TimedOut(cause));
-    (core::mem::take(&mut self.pending), failure)
+    (mem::take(&mut self.pending), failure)
   }
 
   /// Returns the result to send if the ask has one, otherwise queues
@@ -765,7 +767,7 @@ impl ActorRef {
         }
       }
     };
-    let name = alloc::format!("{prefix}${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
+    let name = format!("{prefix}${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
     let root = self.path().root().clone();
     let path = Arc::new(ActorPath::from_root(root).with_child("temp").with_child(&name));
     // Once the ask has ended its address is closed, and a message to it goes

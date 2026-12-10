@@ -52,6 +52,10 @@ use crate::StdExecutionHost;
 mod tests;
 
 /// A decision that neither ran nor was cancelled yet.
+use core::sync::atomic;
+use std::io;
+use std::panic;
+use std::thread;
 const PENDING: u8 = 0;
 /// A decision that a stop cancelled before it ran.
 const CANCELLED: u8 = 1;
@@ -137,12 +141,9 @@ impl DeliveryPool {
     }
   }
 
-  fn spawn_worker(self: &Arc<Self>) -> std::io::Result<()> {
+  fn spawn_worker(self: &Arc<Self>) -> io::Result<()> {
     let pool = Arc::clone(self);
-    std::thread::Builder::new()
-      .name(String::from("fraktor-ask-death-watch"))
-      .spawn(move || pool.worker_loop())
-      .map(|_| ())
+    thread::Builder::new().name(String::from("fraktor-ask-death-watch")).spawn(move || pool.worker_loop()).map(|_| ())
   }
 
   fn worker_loop(&self) {
@@ -150,7 +151,7 @@ impl DeliveryPool {
       let Some(job) = self.next_job() else {
         break;
       };
-      drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+      drop(panic::catch_unwind(panic::AssertUnwindSafe(job)));
     }
   }
 
@@ -187,7 +188,7 @@ fn timer() -> &'static Timer {
     let timer =
       Arc::new(Timer { queue: Mutex::new(BinaryHeap::new()), next: AtomicU64::new(0), arrival: Condvar::new() });
     let running = Arc::clone(&timer);
-    std::thread::Builder::new()
+    thread::Builder::new()
       .name(String::from("fraktor-ask-timer"))
       .spawn(move || running.run())
       .expect("failed to start the ask timer");
@@ -208,7 +209,7 @@ struct Timer {
 
 impl Timer {
   fn push(&self, at: Instant, state: Arc<AtomicU8>, decide: DeadlineDecision) {
-    let order = self.next.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let order = self.next.fetch_add(1, atomic::Ordering::Relaxed);
     lock(&self.queue).push(Reverse(Entry { at, order, state, decide }));
     self.arrival.notify_one();
   }
@@ -238,7 +239,7 @@ impl Timer {
       // stops the decision and its delivery, and a decision that runs makes a
       // later cancel return `false`.
       if claim(&due.state, RAN) {
-        if let Ok(Some(delivery)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(due.decide)) {
+        if let Ok(Some(delivery)) = panic::catch_unwind(panic::AssertUnwindSafe(due.decide)) {
           deliver(delivery);
         }
       }
@@ -249,9 +250,7 @@ impl Timer {
 
 /// Moves a pending decision to `to`, and returns whether this call did.
 fn claim(state: &AtomicU8, to: u8) -> bool {
-  state
-    .compare_exchange(PENDING, to, core::sync::atomic::Ordering::SeqCst, core::sync::atomic::Ordering::SeqCst)
-    .is_ok()
+  state.compare_exchange(PENDING, to, atomic::Ordering::SeqCst, atomic::Ordering::SeqCst).is_ok()
 }
 
 /// A decision and its time; decisions for the same instant keep their order.

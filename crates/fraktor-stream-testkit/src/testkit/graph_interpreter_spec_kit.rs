@@ -31,6 +31,7 @@ use fraktor_stream_kernel::kernel::{
 
 use super::InterpreterTestEvent;
 
+use std::mem;
 struct ProbeOutHandler {
   label: String,
   log: Arc<Mutex<Vec<InterpreterTestEvent>>>,
@@ -234,7 +235,7 @@ impl GraphInterpreterSpecKit {
   /// Drains and returns all recorded events since the previous call (`lastEvents()`).
   pub fn last_events(&mut self) -> Vec<InterpreterTestEvent> {
     let mut guard = self.events.lock().unwrap_or_else(|e| e.into_inner());
-    std::mem::take(&mut *guard)
+    mem::take(&mut *guard)
   }
 
   /// Discards all buffered events (`clearEvents()`).

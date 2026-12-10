@@ -52,6 +52,9 @@ use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec, implicit_sender::ImplicitSender};
 use serde::Deserialize;
 
+use fraktor_actor::adaptor;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const ERROR_MAILBOX: &str = "error-mailbox";
 const DISP_SYSTEM_NAME: &str = "SupervisorMiscDisp";
 const PINNED_DISPATCHER: &str = "pinned-dispatcher";
@@ -193,11 +196,7 @@ struct Creator {
 }
 
 impl Actor for Creator {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -270,11 +269,7 @@ struct StressLeaf {
 }
 
 impl Actor for StressLeaf {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"leaf-ping") {
       if self.shared.suspended_or_failed.load(Ordering::SeqCst) {
         self.shared.processed_violation.store(true, Ordering::SeqCst);
@@ -305,19 +300,12 @@ impl StressChild {
 }
 
 impl Actor for StressChild {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.spawn_leaves(context);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let suspended = self.shared.suspended_or_failed.load(Ordering::SeqCst);
     if let Some(&cmd) = message.downcast_ref::<StressCmd>() {
       match cmd {
@@ -347,11 +335,7 @@ impl Actor for StressChild {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.spawn_leaves(context);
     self.shared.suspended_or_failed.store(false, Ordering::SeqCst);
     Ok(())
@@ -375,19 +359,12 @@ struct StressParent {
 }
 
 impl Actor for StressParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     spawn_stress_worker(context, &self.shared);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if self.shared.ping_of_death_processed.load(Ordering::SeqCst) {
         context.stop(&context.self_ref());
@@ -431,11 +408,7 @@ struct DispatcherSupervisor {
 }
 
 impl Actor for DispatcherSupervisor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(props) = message.downcast_ref::<Props>() {
       let name = format!("worker-{}", self.created);
       self.created += 1;
@@ -459,7 +432,7 @@ struct DispatcherWorkerShared {
 
 impl DispatcherWorkerShared {
   fn record_thread(&self) -> bool {
-    let matched = std::thread::current().name().is_some_and(|name| name.starts_with(self.expected_prefix));
+    let matched = thread::current().name().is_some_and(|name| name.starts_with(self.expected_prefix));
     self.attached_ok.fetch_and(matched, Ordering::SeqCst);
     matched
   }
@@ -470,30 +443,19 @@ struct DispatcherWorker {
 }
 
 impl Actor for DispatcherWorker {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.shared.record_thread();
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let matched = self.shared.record_thread();
     self.shared.restarts.fetch_add(1, Ordering::SeqCst);
     self.shared.restart_tx.lock().expect("restart_tx").send(matched).expect("notify restart");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"status") {
       self.shared.record_thread();
       context.sender().tell("OK", context.self_ref());
@@ -518,7 +480,7 @@ fn build_dispatcher_system() -> ActorSystem {
     setup,
     Arc::new(UnwindCatcher),
   );
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   system
 }
 
@@ -536,20 +498,13 @@ struct HookParent {
 }
 
 impl Actor for HookParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = context.actor_of(Props::empty(), "Robert").expect("initial Robert");
     *self.shared.current_child.lock().expect("child") = Some(child);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"stop-child") {
       let child = self.shared.current_child.lock().expect("child").clone().expect("Robert");
       context.stop(&child);

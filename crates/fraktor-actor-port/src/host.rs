@@ -136,6 +136,12 @@ extern "Rust" {
   // before it never resolves this declaration.
   #[link_name = "__fraktor_actor_port_execution_host_v0_2_0"]
   fn linked_execution_host() -> (&'static u8, &'static dyn ExecutionHost);
+
+  // The host's `context_id`, called on the host's own type rather than
+  // through `dyn ExecutionHost`, so the kernel's locks name their holder
+  // with one direct call (#2324).
+  #[link_name = "__fraktor_actor_port_context_id_v0_2_0"]
+  fn linked_context_id() -> Option<usize>;
 }
 
 /// Returns the host the final binary links.
@@ -149,6 +155,17 @@ pub fn execution_host() -> &'static dyn ExecutionHost {
   // SAFETY: the symbol is defined only by `define_execution_host!`, which
   // gives it this signature under the same name.
   unsafe { linked_execution_host() }.1
+}
+
+/// Names the caller's execution context as the linked host's
+/// [`ExecutionHost::context_id`] does, without going through
+/// [`execution_host`] and its `dyn ExecutionHost`.
+#[inline]
+#[must_use]
+pub fn execution_context_id() -> Option<usize> {
+  // SAFETY: the symbol is defined only by `define_execution_host!`, which
+  // gives it this signature under the same name.
+  unsafe { linked_context_id() }
 }
 
 /// Returns the marker of the invocation of `define_execution_host!` that
@@ -305,6 +322,9 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
 /// Each invocation defines one marker, a static of its own, and both forms
 /// pair it with every value they define, so `deadline_timer` can tell when
 /// the binary linked the host of one invocation and the timer of another.
+/// Both forms also define the host's `context_id` as a symbol of its own,
+/// which [`execution_context_id`] calls on the host's type, so the kernel's
+/// locks name their holder without a call through `dyn ExecutionHost`.
 #[macro_export]
 macro_rules! define_execution_host {
   (@provider $host:expr, { $($deadline:item)* }) => {
@@ -314,6 +334,11 @@ macro_rules! define_execution_host {
       #[export_name = "__fraktor_actor_port_execution_host_v0_2_0"]
       fn linked_execution_host() -> (&'static u8, &'static dyn $crate::ExecutionHost) {
         (&PROVIDER, &$host)
+      }
+
+      #[export_name = "__fraktor_actor_port_context_id_v0_2_0"]
+      fn linked_context_id() -> Option<usize> {
+        $crate::ExecutionHost::context_id(&$host)
       }
 
       $($deadline)*

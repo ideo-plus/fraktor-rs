@@ -1,0 +1,503 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: stream_stage10_framing
+domain_code: SFR
+quint:
+  spec: crates/fraktor-stream-kernel/specs/io_framing.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal:
+  - init
+  - step
+  - idle
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+  - stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  - stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala
+scenarios:
+  SCN-SFR-001:
+    quint_runs:
+    - delimiterTruncationTest
+    - allowTruncationEmitsFinalFrameTest
+    quint_invariants:
+    - frameWithinMaximum
+    - completionLeavesNoTruncatedFrame
+    - noCompletionWhileEmitting
+    quint_actions:
+    - selectAllowTruncation
+    - pushByte
+    - pushDelimiter
+    - beginEmit
+    - finishEmit
+    - onUpstreamFinish
+    - onPullAfterFinish
+    mbt_replays:
+    - mbt-replays/stream-io-framing.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:235-335
+  SCN-SFR-002:
+    quint_runs:
+    - lengthFieldDecisionTest
+    quint_invariants:
+    - frameWithinMaximum
+    quint_actions:
+    - pushByte
+    mbt_replays:
+    - mbt-replays/stream-io-framing.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:407-449
+  SCN-SFR-003:
+    quint_runs:
+    - jsonPartialObjectFailsTest
+    - jsonObjectEmittedTest
+    quint_invariants:
+    - completionLeavesNoTruncatedFrame
+    - jsonDepthNonNegative
+    quint_actions:
+    - jsonOpen
+    - jsonClose
+    - beginEmit
+    - finishEmit
+    - onUpstreamFinish
+    - onPullAfterFinish
+    mbt_replays:
+    - mbt-replays/stream-io-framing.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/JsonFraming.scala:79-106
+    - stream/src/main/scala/org/apache/pekko/stream/impl/JsonObjectParser.scala:96-168
+  SCN-SFR-004:
+    quint_runs:
+    - parserRecursionLimitTest
+    - parserReentrantPullDeferredTest
+    quint_invariants:
+    - parseLoopBounded
+    - noNestedParse
+    quint_actions:
+    - beginParse
+    - parseNoProgress
+    - reentrantPull
+    - endParse
+    - resumeDeferredPull
+    - pushDelimiter
+    - beginEmit
+    - finishEmit
+    mbt_replays:
+    - mbt-replays/stream-io-framing.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:61-122
+  SCN-SFR-005:
+    quint_runs:
+    - cancelDropsQueuedFramesTest
+    quint_invariants:
+    - cancelDropsQueuedFrames
+    quint_actions:
+    - pushDelimiter
+    - beginEmit
+    - downstreamCancel
+    mbt_replays:
+    - mbt-replays/stream-io-framing.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:309-335
+negative_control_runs:
+  bugAcceptOversizedFrameTest:
+    ears_ids:
+    - EARS-SFR-001
+    - EARS-SFR-003
+    breaks:
+    - frameWithinMaximum
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompleteWithTruncatedFrameTest:
+    ears_ids:
+    - EARS-SFR-002
+    - EARS-SFR-010
+    breaks:
+    - completionLeavesNoTruncatedFrame
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompleteBeforeEmitCallbackTest:
+    ears_ids:
+    - EARS-SFR-004
+    breaks:
+    - noCompletionWhileEmitting
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugEmitQueuedAfterCancelTest:
+    ears_ids:
+    - EARS-SFR-005
+    breaks:
+    - cancelDropsQueuedFrames
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugUnboundedParseLoopTest:
+    ears_ids:
+    - EARS-SFR-006
+    breaks:
+    - parseLoopBounded
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugNestedParseOnPullTest:
+    ears_ids:
+    - EARS-SFR-007
+    breaks:
+    - noNestedParse
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCompleteInsideJsonObjectTest:
+    ears_ids:
+    - EARS-SFR-008
+    breaks:
+    - completionLeavesNoTruncatedFrame
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugCloseWithoutOpenTest:
+    ears_ids:
+    - EARS-SFR-009
+    breaks:
+    - jsonDepthNonNegative
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+source_cases:
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: work with various delimiters and test sequences
+  scenarios:
+  - SCN-SFR-001
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: Respect maximum line settings
+  scenarios:
+  - SCN-SFR-001
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: work with empty streams
+  scenarios:
+  - SCN-SFR-001
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: report truncated frames
+  scenarios:
+  - SCN-SFR-001
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: allow truncated frames if configured so
+  scenarios:
+  - SCN-SFR-001
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: work with various byte orders, frame lengths and offsets
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: work with various byte orders, frame lengths and offsets using computeFrameSize
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: work with grouped frames
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: report oversized frames
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: support simple framing adapter
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: fail the stage on negative length field values (#22367)
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: ignore length field value when provided computeFrameSize (#27884)
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: fail the stage on computeFrameSize values less than minimum chunk size
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
+  case: let zero length field values pass through (#22367)
+  scenarios:
+  - SCN-SFR-002
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse json array
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse json array with object size smaller than maximumObjectLength
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse multiple arrays
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: emit single json element from string
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse line delimited
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse comma delimited
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse chunks successfully
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: emit all elements after input completes
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: return nothing
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse empty object
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having string value
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having string value containing space
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having string value containing single quote
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having string value containing curly brace
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having string value containing curly brace and escape character
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having integer value
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having decimal value
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having nested object
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse single field having multiple level of nested object
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse an escaped backslash followed by a double quote
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse a string that contains an escaped quote
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse a string that contains escape sequence
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: successfully parse
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse successfully
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: parse successfully despite valid whitespaces around json
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: pops the right object as buffer is filled
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: returns none until valid json is encountered
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: fail if it's broken from the start
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: fail if it's broken at the end
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: maximumObjectLength is near Int.MaxValue
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: fail on too large initial object
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: fail when 2nd object is too large
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: fail when completing inside an object
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: complete when completing inside an empty chars
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: complete when completing with an empty byte string
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
+  case: fail when pushing and inside an object
+  scenarios:
+  - SCN-SFR-003
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala
+  case: respect backpressure
+  scenarios:
+  - SCN-SFR-004
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala
+  case: continue parsing with multistep parsing logic if step doesn't produce element
+  scenarios:
+  - SCN-SFR-004
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala
+  case: don't spin when logic is flawed
+  scenarios:
+  - SCN-SFR-004
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala
+  case: complete eagerly
+  scenarios:
+  - SCN-SFR-004
+  gaps:
+  - GAP-SFR-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala
+  case: fail eagerly on truncation
+  scenarios:
+  - SCN-SFR-004
+  gaps:
+  - GAP-SFR-001
+gaps:
+- id: GAP-SFR-001
+  kind: unported-stage10
+  issue: '#1900'
+  note: 段 10A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 10B 以降（#1900）で実施

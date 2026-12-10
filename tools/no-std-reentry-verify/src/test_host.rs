@@ -23,8 +23,10 @@
 //! not unpredictable ones; with `std` the std adaptor's host, as the bundle
 //! links it.
 
+use fraktor_actor_port::define_execution_host;
 #[cfg(not(feature = "std"))]
 mod without_std {
+  use fraktor_actor_port::define_execution_host;
   use alloc::boxed::Box;
   use core::any::Any;
   use core::sync::atomic::{AtomicU32, Ordering};
@@ -56,8 +58,8 @@ mod without_std {
     }
   }
 
-  fraktor_actor_port::define_execution_host!(TestExecutionHost);
+  define_execution_host!(TestExecutionHost);
 }
 
 #[cfg(feature = "std")]
-fraktor_actor_port::define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost, deadlines);
+define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost, deadlines);

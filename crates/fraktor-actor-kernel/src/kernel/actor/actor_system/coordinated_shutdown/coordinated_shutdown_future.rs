@@ -32,6 +32,7 @@ mod tests;
 
 /// The result of a coordinated shutdown run: success, or the failure that
 /// ended it.
+use core::mem;
 pub(crate) type RunOutcome = Result<(), Arc<dyn Error + Send + Sync>>;
 
 struct Slot {
@@ -75,7 +76,7 @@ impl CoordinatedShutdownFuture {
         (Some(outcome), Vec::new())
       } else {
         slot.outcome.get_or_insert(outcome);
-        (None, core::mem::take(&mut slot.wakers))
+        (None, mem::take(&mut slot.wakers))
       }
     });
     let completed = kept.is_none();

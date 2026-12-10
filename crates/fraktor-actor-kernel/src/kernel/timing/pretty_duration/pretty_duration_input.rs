@@ -30,6 +30,7 @@ use super::pretty_duration_format::format_g;
 /// The finite value is a `core::time::Duration`, which cannot be negative,
 /// so negative finite durations of the original are outside this type (the
 /// original prints those in nanoseconds only).
+use alloc::format;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrettyDurationInput {
   /// A finite, non-negative duration.
@@ -78,7 +79,7 @@ impl PrettyDurationInput {
         out.push(' ');
         out.push_str(abbreviation);
         if include_nanos {
-          out.push_str(&alloc::format!(" ({nanos} ns)"));
+          out.push_str(&format!(" ({nanos} ns)"));
         }
         out
       },

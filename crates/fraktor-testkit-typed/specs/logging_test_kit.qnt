@@ -31,16 +31,21 @@ module logging_test_kit {
   var listening: bool
   var nextId: int
 
-  pure def listensTo(armedFilter: Filter, source: str): bool =
-    armedFilter.logger == "" or armedFilter.logger == source
+  pure def firstFilterId(armed: List[Filter], logger: str): int =
+    armed.foldl(-1, (id, armedFilter) =>
+      if (id < 0 and armedFilter.logger == logger) armedFilter.id else id)
 
-  // Offers an event to the filters, newest first; for each logger name the
-  // first filter that accepts it counts it.
+  pure def countOne(counts: int -> int, id: int): int -> int =
+    if (id < 0) counts else counts.set(id, counts.get(id) + 1)
+
+  // Find the newest accepting filter per logger before updating the counts.
+  // The search carries just a filter id, so it does not fold over growing maps.
   pure def offer(armed: List[Filter], counts: int -> int, source: str, hit: bool): int -> int =
-    armed.foldl({ taken: Set(), counts: counts }, (acc, armedFilter) =>
-      if (acc.taken.contains(armedFilter.logger) or not(listensTo(armedFilter, source)) or not(hit)) acc
-      else { taken: acc.taken.union(Set(armedFilter.logger)), counts: acc.counts.set(armedFilter.id, acc.counts.get(armedFilter.id) + 1) }
-    ).counts
+    if (not(hit)) counts
+    else {
+      val rootCounts = countOne(counts, firstFilterId(armed, ""))
+      if (source == "") rootCounts else countOne(rootCounts, firstFilterId(armed, source))
+    }
 
   pure def verdict(armedFilter: Filter, count: int): str =
     if (count == armedFilter.occurrences) "ok"
@@ -101,8 +106,11 @@ module logging_test_kit {
   }
 
   val listeningWhileArmed = listening == (filters.length() > 0)
-  val armedHaveNoVerdict = filters.foldl(true, (ok, armedFilter) => ok and not(verdicts.keys().contains(armedFilter.id)))
-  val verdictsMatchCounts = verdicts.keys().forall(id => counted.keys().contains(id))
+  val armedHaveNoVerdict = {
+    val finishedIds = verdicts.keys()
+    filters.foldl(true, (ok, armedFilter) => ok and not(finishedIds.contains(armedFilter.id)))
+  }
+  val verdictsMatchCounts = verdicts.keys().subseteq(counted.keys())
   val invariant = listeningWhileArmed and armedHaveNoVerdict and verdictsMatchCounts
 
   run defaultOnceTest =

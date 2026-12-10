@@ -20,6 +20,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use fraktor_actor_kernel::{ActorSystem, ShardBoundary};
 
 /// Names the one execution context of the board.
+use core::ptr;
 struct OneContext;
 
 impl ShardBoundary for OneContext {
@@ -61,7 +62,7 @@ unsafe impl GlobalAlloc for Bump {
       let start = (base + next + layout.align() - 1) & !(layout.align() - 1);
       let end = start - base + layout.size();
       if end > ARENA {
-        return core::ptr::null_mut();
+        return ptr::null_mut();
       }
       match self.next.compare_exchange_weak(next, end, Ordering::Relaxed, Ordering::Relaxed) {
         | Ok(_) => return start as *mut u8,

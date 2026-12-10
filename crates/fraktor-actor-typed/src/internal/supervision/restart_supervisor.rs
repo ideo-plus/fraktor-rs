@@ -25,7 +25,10 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::{scheduler::Cancellable, supervision::ActorError};
+use fraktor_actor_kernel::kernel::actor::{
+  scheduler::Cancellable,
+  supervision::{ActorError, FailureCause},
+};
 use spin::Mutex;
 
 use crate::{
@@ -39,6 +42,9 @@ use crate::{
   logging::LogLevel,
 };
 
+use crate::internal::context::ErasedContextView;
+use crate::internal::context::RewrapBehaviorFn;
+use core::mem;
 static NEXT_SUPERVISOR_OWNER_ID: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Clone, Debug)]
@@ -326,7 +332,7 @@ impl<T: 'static> RestartSupervisor<T> {
     let (reset_schedule, stashed_inputs) = {
       let mut guard = self.state.lock();
       let stashed = match guard.in_progress.as_mut() {
-        | Some(progress) => core::mem::take(&mut progress.stash),
+        | Some(progress) => mem::take(&mut progress.stash),
         | None => VecDeque::new(),
       };
       let reset = if self.config.is_backoff { Some(guard.restart_count) } else { None };
@@ -438,7 +444,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure during start, stopping",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         Ok(Behavior::failed(error))
@@ -448,7 +455,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure during start, restarting",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         self.prepare_restart(ctx, false)
@@ -491,7 +499,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure, max restarts reached, stopping",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         Ok(Behavior::failed(error))
@@ -501,7 +510,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure, restarting",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         let pre_restart_target = ctx.take_behavior_on_failure().or_else(|| failed_behavior.cloned());
@@ -509,13 +519,9 @@ impl<T: 'static> RestartSupervisor<T> {
           if let Err(pre_err) =
             FailureMatcher::run_intercepted(|| target_behavior.interpret_signal(ctx, &Signal::PreRestart))
           {
-            FailureMatcher::log_failure(
-              ctx,
-              self.config.logging_enabled,
-              LogLevel::Error,
-              "failure during PreRestart",
-              &pre_err,
-            );
+            let logger = ctx.log();
+            let pre_err = logger.describe_failure(&pre_err).unwrap_or(pre_err);
+            logger.log(LogLevel::Error, "failure during PreRestart", Some(FailureCause::from(pre_err)), None);
           }
         }
         self.prepare_restart(ctx, true)
@@ -598,7 +604,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
     ctx: &mut dyn ActorContext<T>,
     signal: SupervisorSignal,
     target: &Behavior<T>,
-    rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
+    rewrap: Option<RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
     match signal {
       | SupervisorSignal::ScheduledRestart { owner_id } if owner_id == self.owner_id => {
@@ -632,7 +638,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
       },
       | other => {
         let result = if let Some(erased) = ctx.as_erased_context() {
-          let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
+          let mut view = ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
           FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, other))
         } else {
           FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, other))

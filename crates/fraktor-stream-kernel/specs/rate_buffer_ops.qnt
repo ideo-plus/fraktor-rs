@@ -376,6 +376,22 @@ module rate_buffer_ops {
       .then(expandUpstreamComplete)
       .expect(phase == 1 and invariant)
 
+  // Ops.scala:1266-1289 — upstream completing before the first pull leaves the stage waiting; the
+  // pull then emits from the iterator and completes.
+  run expandWaitsForPullBeforeCompleteTest =
+    all {
+      opMode' = 3, overflow' = 0, phase' = 0, bufLen' = 0,
+      outAvailable' = false, inPulled' = true, upstreamDone' = false,
+      batchLeft' = 2, hasAgg' = false, hasPending' = false, pendingCost' = 0,
+      expandIterRem' = 0, expanded' = false,
+      droppedPendingOnFlush' = false, directBypassViolated' = false,
+    }
+      .then(expandPush)
+      .then(expandUpstreamComplete)
+      .expect(phase == 0 and upstreamDone and not(expanded) and invariant)
+      .then(expandPullFromIter)
+      .expect(phase == 1 and expanded and invariant)
+
   // --- Negative-control runs ---
 
   run bugBufferEnqueueWhenOutAvailableTest =

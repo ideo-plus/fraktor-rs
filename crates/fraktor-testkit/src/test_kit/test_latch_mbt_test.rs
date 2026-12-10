@@ -43,6 +43,7 @@ use crate::{
   tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
 };
 
+use std::io;
 const SPEC: &str = "specs/test_latch.qnt";
 const SEED: &str = "0x1a7c";
 const SAMPLES: usize = 60;
@@ -83,7 +84,7 @@ impl Default for TestLatchDriver {
 
 impl TestLatchDriver {
   fn latch(&self) -> Result<&TestLatch> {
-    self.latch.as_ref().ok_or_else(|| std::io::Error::other("no latch before init").into())
+    self.latch.as_ref().ok_or_else(|| io::Error::other("no latch before init").into())
   }
 }
 
@@ -112,7 +113,7 @@ impl Driver for TestLatchDriver {
       | "openLatch" => self.latch()?.open(),
       | "reset" => self.latch()?.reset(),
       | "startReady" | "readClock" | "readLatchAndDecide" | "tick" => {},
-      | other => return Err(std::io::Error::other(format!("unexpected latch action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected latch action `{other}`")).into()),
     }
     Ok(())
   }

@@ -24,6 +24,7 @@ use fraktor_actor_typed::{
 };
 
 /// The work a test kit asks its guardian to do in the guardian's context.
+use core::ptr;
 type Work = Box<dyn FnOnce(&mut dyn ActorContext<TestKitCommand>) + Send>;
 
 /// A message to the guardian of an [`ActorTestKit`](crate::actor_test_kit::ActorTestKit).
@@ -63,7 +64,7 @@ impl TestKitCommand {
 /// each command here carries work of its own, and is equal to no other.
 impl PartialEq for TestKitCommand {
   fn eq(&self, other: &Self) -> bool {
-    core::ptr::eq(self, other)
+    ptr::eq(self, other)
   }
 }
 

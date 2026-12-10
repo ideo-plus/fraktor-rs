@@ -23,18 +23,22 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 
-use super::TestActorRef;
-use crate::default_timeout::DefaultTimeout;
+use super::{StartSystem, TestActorRef};
 use crate::event_filter::EventFilter;
 use crate::fraktorspec::FraktorSpec;
+use crate::test_kit_extension::TestKitSettings;
 
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RestartingActor {
   counter: i64,
@@ -42,11 +46,7 @@ struct RestartingActor {
 }
 
 impl Actor for RestartingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "expected");
     if let Some(value) = message.downcast_ref::<i64>() {
       self.counter += value;
@@ -54,11 +54,7 @@ impl Actor for RestartingActor {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.post_restart_called = true;
     Ok(())
   }
@@ -74,7 +70,7 @@ fn p3_reads_and_handle_state_across_restarts() {
   let sender = spec.test_actor();
   let reference = TestActorRef::new(spec.system_mut(), RestartingActor::default);
   let handle = &reference.handle;
-  let failure = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
+  let failure = EventFilter::typed(any::type_name::<&str>()).with_message("expected").with_occurrences(1);
 
   assert_eq!(handle.generation(), 0);
   assert_eq!(handle.processed_sequence(), 0);
@@ -110,23 +106,51 @@ fn system_with_pooled_default_dispatcher(name: &str) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
+struct ShortStartTimeoutSystem<'a> {
+  system: &'a mut ActorSystem,
+  timeout: Duration,
+}
+
+impl StartSystem for ShortStartTimeoutSystem<'_> {
+  fn weak_system(&self) -> WeakActorSystem {
+    self.system.downgrade()
+  }
+
+  fn dead_letters_ref(&self) -> ActorRef {
+    self.system.dead_letters()
+  }
+
+  fn start_timeout(&self) -> Option<Duration> {
+    Some(self.timeout)
+  }
+
+  fn guardian_ref(&self) -> Option<ActorRef> {
+    Some(self.system.guardian())
+  }
+}
+
 #[test]
 fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() {
   let mut system = system_with_pooled_default_dispatcher("TestActorRefBlockedFactory");
-  let timeout = DefaultTimeout::timeout(&system).duration();
+  let settings = TestKitSettings::from_system(&system);
+  let timeout = settings.dilated(Duration::from_millis(100));
+  let entered_timeout = settings.dilated(Duration::from_secs(2));
+  let done_timeout = timeout + settings.dilated(Duration::from_secs(1));
   let (entered_tx, entered_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
   let release_rx = Arc::new(Mutex::new(release_rx));
 
   let (done_tx, done_rx) = mpsc::channel();
-  let handle = std::thread::spawn(move || {
+  let handle = thread::spawn(move || {
     let props = Props::new(move || {
       let _ = entered_tx.send(());
       let _ = release_rx.lock().expect("release lock").recv();
       RestartingActor::default()
     })
     .with_dispatcher(DEFAULT_DISPATCHER_ID);
-    let outcome = catch_unwind(AssertUnwindSafe(|| TestActorRef::from_props(&mut system, props)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+      TestActorRef::from_props(ShortStartTimeoutSystem { system: &mut system, timeout }, props)
+    }));
     let message = outcome.err().map(|payload| {
       payload
         .downcast_ref::<String>()
@@ -138,8 +162,8 @@ fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() 
     system
   });
 
-  entered_rx.recv_timeout(Duration::from_secs(2)).expect("factory must start on pool worker");
-  let result = done_rx.recv_timeout(timeout + Duration::from_secs(1));
+  entered_rx.recv_timeout(entered_timeout).expect("factory must start on pool worker");
+  let result = done_rx.recv_timeout(done_timeout);
   let _ = release_tx.send(());
   let mut system = handle.join().expect("starter thread must join after factory unblocks");
   system.terminate();

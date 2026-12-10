@@ -50,6 +50,7 @@ use fraktor_actor_kernel::kernel::{
 use fraktor_actor_port::{ConditionTicket, QueueCondition, QueueConditionFactory};
 use serde::Deserialize;
 
+use std::mem;
 const CAPACITY: usize = 2;
 // How long the replay waits for the threads to settle.
 const SETTLE: Duration = Duration::from_secs(5);
@@ -150,7 +151,7 @@ impl QueueCondition for CountingCondition {
     if waiters.enrolled.is_empty() {
       return;
     }
-    let enrolled = std::mem::take(&mut waiters.enrolled);
+    let enrolled = mem::take(&mut waiters.enrolled);
     waiters.timed.clear();
     waiters.signalled.extend(enrolled);
     drop(waiters);

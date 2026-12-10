@@ -48,6 +48,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use fraktor_testkit::test_kit::TestProbe;
 
+use std::panic;
 const SPEC_SYSTEM_NAME: &str = "TestFsmRefProperty";
 
 const SEEDS: [u64; 5] = [1, 7, 42, 1_000, 99_991];
@@ -447,7 +448,7 @@ fn p3_timeouts(rng: &mut SplitMix64) -> Vec<Duration> {
 
 /// Runs `call` and returns the text it panicked with, or `None`.
 fn p3_panic_of(call: impl FnOnce()) -> Option<String> {
-  std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).err().map(|payload| {
+  panic::catch_unwind(panic::AssertUnwindSafe(call)).err().map(|payload| {
     if let Some(text) = payload.downcast_ref::<String>() {
       return text.clone();
     }

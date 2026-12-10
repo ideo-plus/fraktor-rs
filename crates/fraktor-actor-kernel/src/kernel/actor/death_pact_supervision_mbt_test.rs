@@ -79,6 +79,10 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_enum, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use crate::kernel::actor::supervision;
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/death_pact_supervision.qnt";
 const SEED: &str = "0x219";
 const SAMPLES: usize = 60;
@@ -180,11 +184,7 @@ struct Monitor {
 }
 
 impl Actor for Monitor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       match self.watch_mode {
         | WatchMode::Watch => context.watch(target),
@@ -203,9 +203,9 @@ impl Actor for Monitor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> result::Result<(), ActorError> {
     Ok(())
   }
 
@@ -213,7 +213,7 @@ impl Actor for Monitor {
     &mut self,
     _context: &mut ActorContext<'_>,
     _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> result::Result<(), ActorError> {
     self.recorded.lock().restarts += 1;
     Ok(())
   }
@@ -227,18 +227,11 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     let monitor = context.actor_of(self.monitor_props.clone(), "monitor").expect("the supervisor starts the monitor");
     *self.monitor.lock() = Some(monitor);
     Ok(())
@@ -254,11 +247,7 @@ struct Observer {
 }
 
 impl Actor for Observer {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
     } else if message.is::<Terminated>() {
@@ -369,7 +358,7 @@ struct DeathPactDriver {
 
 impl DeathPactDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no system before init").into())
   }
 
   fn init(&mut self, step: &Step) -> Result {
@@ -394,8 +383,8 @@ impl DeathPactDriver {
 
 impl State<DeathPactDriver> for DeathPactState {
   fn from_driver(driver: &DeathPactDriver) -> Result<Self> {
-    let state = driver.monitor_state.ok_or_else(|| std::io::Error::other("no monitor before init"))?;
-    let supervisor_state = driver.supervisor_state.ok_or_else(|| std::io::Error::other("no supervisor before init"))?;
+    let state = driver.monitor_state.ok_or_else(|| io::Error::other("no monitor before init"))?;
+    let supervisor_state = driver.supervisor_state.ok_or_else(|| io::Error::other("no supervisor before init"))?;
     let taken = driver.taken;
     Ok(Self {
       w: WorldView {
@@ -499,7 +488,7 @@ impl Driver for DeathPactDriver {
         self.monitor_state = Some(if stopped { MonitorState::Stopped } else { MonitorState::Alive });
         self.supervisor_state = Some(if sup_stopped { MonitorState::Stopped } else { MonitorState::Alive });
       },
-      | other => return Err(std::io::Error::other(format!("unexpected death pact action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected death pact action `{other}`")).into()),
     }
     Ok(())
   }

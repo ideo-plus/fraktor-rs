@@ -30,6 +30,7 @@ mod tests;
 ///
 /// Mirrors the wheel array, `tick`, `totalTick`, `checkQueue`, `executeBucket`,
 /// and `clearAll` mechanics of Pekko's `LightArrayRevolverScheduler`.
+use core::mem;
 pub(crate) struct WheelState {
   start_nanos: Option<i64>,
   tick_nanos: i64,
@@ -113,8 +114,8 @@ impl WheelState {
   pub(crate) fn advance_bucket(&mut self) -> Vec<Arc<TaskHolder>> {
     let wheel_size = self.wheel.len() as i32;
     let bucket = (self.tick as usize) & self.wheel_mask;
-    let mut tasks = core::mem::take(&mut self.wheel[bucket]);
-    let mut put_back = core::mem::take(&mut self.spare_queue);
+    let mut tasks = mem::take(&mut self.wheel[bucket]);
+    let mut put_back = mem::take(&mut self.spare_queue);
     let mut due = Vec::new();
 
     while let Some(holder) = tasks.pop_front() {

@@ -40,6 +40,7 @@ use super::{DnsSettings, DnsSettingsError};
 ///
 /// Mirrors the original's `nameservers` key, which is either the string
 /// `"default"`, a single address, or a list of addresses.
+use alloc::vec;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NameserversSetting {
   /// Use the host's name servers.
@@ -67,7 +68,7 @@ impl NameserversSetting {
         | Some(servers) if !servers.is_empty() => Ok(servers),
         | _ => Err(DnsSettingsError::UnableToDetermineDefaultNameservers),
       },
-      | Self::Single(text) => Ok(alloc::vec![parse(text)?]),
+      | Self::Single(text) => Ok(vec![parse(text)?]),
       | Self::List(texts) if texts.is_empty() => Err(DnsSettingsError::EmptyNameservers),
       | Self::List(texts) => texts.iter().map(|text| parse(text)).collect(),
     }

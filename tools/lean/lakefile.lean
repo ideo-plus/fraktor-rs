@@ -47,6 +47,9 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «LoggerInit» {}
 
+@[default_target] lean_lib «UtcTimeOfDay» {}
+
+@[default_target] lean_lib «DispatcherResolution» {}
 @[default_target] lean_lib «TerminationSettle» {}
 
 @[default_target] lean_lib «FatalDelivery» {}
@@ -59,6 +62,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «StreamDomain» {}
 
+@[default_target] lean_lib «StreamStage6» {}
+
 @[default_target] lean_lib «TypedSupervise» {}
 
 @[default_target] lean_lib «TypedLogLevel» {}
@@ -66,6 +71,8 @@ lean_lib «CoreTime» {}
 @[default_target] lean_lib «BoundedPushWait» {}
 
 @[default_target] lean_lib «TypedInterceptor» {}
+
+@[default_target] lean_lib «TypedBehaviorStep» {}
 
 lean_lib «RoundUpModel» {}
 

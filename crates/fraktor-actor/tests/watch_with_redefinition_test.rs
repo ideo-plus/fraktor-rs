@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SYSTEM_NAME: &str = "WatchWithRedefinitionTest";
 const NOT_OVERWRITTEN: &str = "termination message was not overwritten";
 
@@ -59,11 +60,7 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(command) = message.downcast_ref::<Command>() {
       match command {
         | Command::StartWatching => {

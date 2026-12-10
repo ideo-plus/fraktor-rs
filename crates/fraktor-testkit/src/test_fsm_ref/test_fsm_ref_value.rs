@@ -45,6 +45,8 @@ mod tests;
 /// are for reading.
 ///
 /// Mirrors `org.apache.pekko.testkit.TestFSMRef`.
+use std::panic;
+use std::thread;
 pub struct TestFsmRef<S, D> {
   actor_ref: ActorRef,
   handle: FsmHandle<S, D>,
@@ -234,6 +236,21 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
+    let timeout = DefaultTimeout::timeout(system).duration();
+    Self::start_with_timeout(system, factory, supervisor, name, dispatcher, timeout)
+  }
+
+  fn start_with_timeout<F>(
+    system: &mut ActorSystem,
+    factory: F,
+    supervisor: Option<&ActorRef>,
+    name: Option<&str>,
+    dispatcher: Option<&str>,
+    timeout: Duration,
+  ) -> Result<Self, ActorCreationError>
+  where
+    F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
+  {
     let weak_system = system.downgrade();
     let tick_duration = weak_system.scheduler_tick_duration();
     let dead_letters = system.dead_letters();
@@ -275,7 +292,7 @@ where
     // `DefaultTimeout` ask in `TestActorRef.scala:124-133`) and drives the
     // system with `try_run_one`, so a pooled factory that blocks while
     // holding the permit never prevents the deadline check from firing.
-    let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
+    let deadline = Instant::now() + timeout;
     loop {
       // Read `actor_gone` before `has_started` so startup observed before
       // termination is never inverted by a worker completing both in between.
@@ -288,7 +305,7 @@ where
         | StartWaitStep::DriveNonBlocking => {
           if StartWaitStep::should_sleep(system.try_run_one()) {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
+            thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
           }
         },
       }
@@ -365,7 +382,7 @@ where
         self.actor_ref.path()
       );
       if !self.system.run_one() {
-        std::thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
       }
     }
     self.check_not_terminated();
@@ -373,7 +390,7 @@ where
     if let RunOutcome::Failed { message, payload, .. } = outcome {
       match (message, payload) {
         | (Some(message), _) => panic!("{message}"),
-        | (None, Some(payload)) => std::panic::resume_unwind(payload),
+        | (None, Some(payload)) => panic::resume_unwind(payload),
         | (None, None) => panic!("the actor failed without a message"),
       }
     }
@@ -516,7 +533,7 @@ where
           self.actor_ref.path()
         );
         if !system.run_one() {
-          std::thread::sleep(Duration::from_millis(1));
+          thread::sleep(Duration::from_millis(1));
         }
       }
     });

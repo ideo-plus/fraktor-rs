@@ -29,6 +29,7 @@ use crate::kernel::sync::{Arc, LockCell};
 #[path = "fsm_view_test.rs"]
 mod tests;
 
+use crate::kernel::actor::scheduler_settings;
 /// The longest delay an FSM timer or state timeout may be armed with
 /// under the default scheduler settings.
 ///
@@ -39,6 +40,7 @@ mod tests;
 /// placed in the system's setup changes the tick and with it the limit;
 /// this constant states the limit of the default tick. Arming a timer or
 /// a state timeout with a longer delay panics when it is armed.
+use alloc::format;
 pub const FSM_TIMER_MAX_DELAY: Duration = Duration::from_millis(21_474_836_470);
 
 /// Cancels the executor row of a timer of `name` that already runs and
@@ -71,8 +73,7 @@ pub(crate) fn note_setting(
     return;
   }
   let repeating = if mode == FsmTimerMode::Single { "" } else { "repeating " };
-  let line =
-    alloc::format!("setting {repeating}timer '{name}'/{}: {}", finite_duration_text(delay), message.display_text());
+  let line = format!("setting {repeating}timer '{name}'/{}: {}", finite_duration_text(delay), message.display_text());
   timers.with(|state| state.note_debug_line(line));
 }
 
@@ -101,7 +102,7 @@ pub(crate) fn finite_duration_text(duration: Duration) -> String {
     UNITS.iter().copied().find(|(per_unit, _)| nanos.is_multiple_of(*per_unit)).unwrap_or((1, "nanosecond"));
   let length = nanos / per_unit;
   let plural = if length == 1 { "" } else { "s" };
-  alloc::format!("{length} {unit}{plural}")
+  format!("{length} {unit}{plural}")
 }
 
 /// Panics with the rejection text for a repeating timer of zero period,
@@ -127,7 +128,7 @@ pub(crate) fn check_named_delay(
   delay: Duration,
   tick_duration: Duration,
 ) {
-  match crate::kernel::actor::scheduler_settings::check_max_delay(tick_duration, delay) {
+  match scheduler_settings::check_max_delay(tick_duration, delay) {
     | Ok(()) => {},
     | Err(message) => {
       cancel_before_reject(timers, name);
@@ -241,7 +242,7 @@ impl FsmTimerState {
   pub(crate) fn cancel(&mut self, name: &str) {
     if self.debug_event {
       // Pekko's `cancelTimer` logs whether or not the name runs.
-      self.debug_lines.push(alloc::format!("canceling timer '{name}'"));
+      self.debug_lines.push(format!("canceling timer '{name}'"));
     }
     self.timers.retain(|(used, _)| used != name);
     self.pending_ops.push(FsmTimerOp::Cancel { name: name.into() });

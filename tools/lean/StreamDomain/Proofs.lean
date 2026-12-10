@@ -46,6 +46,17 @@ Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint s
 | `buffer_selection_small_uses_fixed` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `selectBufferKind`, `bufferSelectionMatchesPekko` |
 | `modulo_rebase_preserves_used_and_residue` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `bufModuloRebase`, `ringGrowthPreservesCount` |
 | `ring_bounds_valid_implies_power_of_two_and_ordered` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `bufWrite` / `bufWriteRejectedFull`, `ringSizeWithinMaxAndCursorOrder` |
+| `recover_budget_negative_unlimited` | `crates/fraktor-stream-kernel/specs/supervision_recovery.qnt` | `recoverWithSwitch` (`maxRetries < 0`), `recoverWithRespectsMaxRetries` |
+| `recover_budget_bounded_stops_at_max` | `crates/fraktor-stream-kernel/specs/supervision_recovery.qnt` | `recoverWithExhausted`, `recoverWithRespectsMaxRetries` |
+| `recover_budget_within_bound_increments` | `crates/fraktor-stream-kernel/specs/supervision_recovery.qnt` | `recoverWithSwitch`, `recoverWithRespectsMaxRetries` |
+| `cancel_cause_normal_iff_not_failure` | `crates/fraktor-stream-kernel/specs/cancellation_lifecycle.qnt` | `doOnCancelTrigger`, `doOnCancelClassifiesNormalCause` |
+| `delayed_cancel_suppressed_after_terminal` | `crates/fraktor-stream-kernel/specs/cancellation_lifecycle.qnt` | `upstreamComplete` / `delayTimerExpire`, `alternateTerminalSuppressesDelay` |
+| `first_element_gate_fires_once` | `crates/fraktor-stream-kernel/specs/cancellation_lifecycle.qnt` | `doOnFirstElem`, `doOnFirstBoundedByRestarts` |
+| `buffer_fail_strategy_fails_when_full` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `bufEnqueue` (`overflow == 4`, `bufLen == 2` → `phase' = 2`), `bufferSizeNeverExceedsCap` |
+| `buffer_backpressure_stops_pull_when_reaching_cap` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `bufEnqueue` (`overflow == 3`, `bufLen + 1 >= 2` → `inPulled' = false`), `backpressureStopsPullWhenFull` |
+| `buffer_drop_strategies_never_fail` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `bufEnqueue` (`overflow ∈ {0, 1, 2}` → `phase' = 0`), `bufferSizeNeverExceedsCap` |
+| `batch_budget_defers_when_cost_exceeds_left` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `batchPushDeferPending` (`hasAgg`, `cost > batchLeft`), `batchPendingBackpressures` |
+| `batch_flush_restores_budget_after_emit` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `batchPullFlush` (`not(hasPending)` → `batchLeft' = 2`, `hasAgg' = false`), `batchPreservesPendingOnFlush` |
 -/
 import StreamDomain.Types
 import StreamDomain.Funs
@@ -83,6 +94,12 @@ abbrev WireLocality := traversal.wire_locality.WireLocality
 abbrev BufferAllocationKind := buffer.buffer_allocation_kind.BufferAllocationKind
 abbrev ModuloRebase := buffer.modulo_rebase.ModuloRebase
 abbrev RingBufferBounds := buffer.ring_buffer_bounds.RingBufferBounds
+abbrev RecoverWithBudget := supervision.recover_with_budget.RecoverWithBudget
+abbrev RecoverBudgetError := supervision.recover_budget_error.RecoverBudgetError
+abbrev DelayedCancellation := lifecycle.delayed_cancellation.DelayedCancellation
+abbrev FirstElementGate := lifecycle.first_element_gate.FirstElementGate
+abbrev OverflowStrategyKind := buffering.overflow_strategy_kind.OverflowStrategyKind
+abbrev BatchBudget := buffering.batch_budget.BatchBudget
 
 -- ============================================================================
 -- 1. Port protocol (`port_protocol.qnt`)
@@ -855,5 +872,121 @@ theorem ring_bounds_valid_implies_power_of_two_and_ordered
               simp
           · simp only [hp2, decide_false, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
         · simp only [hp1, decide_false, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+
+-- ============================================================================
+-- 11. Stage 4B supervision recovery and cancellation lifecycle
+--     (`supervision_recovery.qnt`, `cancellation_lifecycle.qnt`, #1889)
+-- ============================================================================
+
+/- Informal: a negative `max_retries` never exhausts the budget (`Ops.scala:2375`). -/
+theorem recover_budget_negative_unlimited (b : RecoverWithBudget) (hneg : b.max_retries.val < 0) :
+    supervision.recover_with_budget.RecoverWithBudget.can_retry b = ok true := by
+  unfold supervision.recover_with_budget.RecoverWithBudget.can_retry
+  have hlt : b.max_retries < 0#i32 := by scalar_tac
+  simp [hlt]
+
+/- Informal: with `0 ≤ max_retries ≤ attempts`, `record_retry` rejects the switch, so `attempts`
+never exceeds a non-negative `max_retries` (`recoverWithRespectsMaxRetries`). -/
+theorem recover_budget_bounded_stops_at_max (b : RecoverWithBudget)
+    (hnonneg : 0 ≤ b.max_retries.val) (hreached : b.max_retries.val ≤ b.attempts.val) :
+    supervision.recover_with_budget.RecoverWithBudget.record_retry b =
+      ok (core.result.Result.Err .Exhausted) := by
+  unfold supervision.recover_with_budget.RecoverWithBudget.record_retry
+    supervision.recover_with_budget.RecoverWithBudget.can_retry
+  have hnot_neg : ¬ (b.max_retries < 0#i32) := by scalar_tac
+  have hnot_lt : ¬ (b.attempts < b.max_retries) := by scalar_tac
+  simp [hnot_neg, hnot_lt]
+
+/- Informal: within a non-negative budget, `record_retry` accepts the switch, increments
+`attempts` by one, and keeps `max_retries`. -/
+theorem recover_budget_within_bound_increments (b : RecoverWithBudget)
+    (hnonneg : 0 ≤ b.max_retries.val) (hbelow : b.attempts.val < b.max_retries.val) :
+    supervision.recover_with_budget.RecoverWithBudget.record_retry b ⦃ r =>
+      ∃ next, r = core.result.Result.Ok next ∧ next.attempts.val = b.attempts.val + 1 ∧
+        next.max_retries = b.max_retries ⦄ := by
+  unfold supervision.recover_with_budget.RecoverWithBudget.record_retry
+    supervision.recover_with_budget.RecoverWithBudget.can_retry
+  have hnot_neg : ¬ (b.max_retries < 0#i32) := by scalar_tac
+  have hlt : b.attempts < b.max_retries := by scalar_tac
+  have hm : (core.num.I32.MAX).val = I32.max := by
+    simp [core.num.I32.MAX, I32.max_eq]; decide
+  have hmax : b.attempts < core.num.I32.MAX := by scalar_tac
+  simp only [hnot_neg, hlt, hmax, decide_true, ↓reduceIte, bind_ok]
+  step as ⟨ inc, hinc ⟩
+  exact ⟨_, rfl, by scalar_tac, rfl⟩
+
+/- Informal: `DoOnCancel` reports a normal cancellation exactly for `NoMoreElementsNeeded`
+and `StageWasCompleted` (`DoOnCancel.scala:48`). -/
+theorem cancel_cause_normal_iff_not_failure (c : CancelCauseKind) :
+    lifecycle.cancel_cause_kind.CancelCauseKind.is_normal_cancellation c = ok true ↔ c ≠ .Failure := by
+  cases c <;> simp [lifecycle.cancel_cause_kind.CancelCauseKind.is_normal_cancellation]
+
+/- Informal: once the stage terminated through another path, the `AfterDelay` timer never runs
+the delayed strategy (`GraphStage.scala:779-784`). -/
+theorem delayed_cancel_suppressed_after_terminal (d : DelayedCancellation) (hterm : d.terminated = true) :
+    lifecycle.delayed_cancellation.DelayedCancellation.on_timer d = ok ({ pending := false, terminated := true }, false) := by
+  cases d with | mk p t =>
+  subst hterm
+  cases p <;> simp [lifecycle.delayed_cancellation.DelayedCancellation.on_timer]
+
+/- Informal: after one observed element, `doOnFirst` never fires again until `Restart` re-arms it
+(`DoOnFirst.scala:51-75`). -/
+theorem first_element_gate_fires_once (g : FirstElementGate) :
+    ∃ g1 fired, lifecycle.first_element_gate.FirstElementGate.observe g = ok (g1, fired) ∧
+      lifecycle.first_element_gate.FirstElementGate.observe g1 = ok (g1, false) :=
+  ⟨{ armed := false }, g.armed, rfl, rfl⟩
+
+/- Informal: with `Fail`, an element arriving at a full buffer (`current_len >= capacity`) fails the
+stage instead of being enqueued (`Ops.scala:1007-1016`). -/
+theorem buffer_fail_strategy_fails_when_full (current_len capacity : Std.U32)
+    (hfull : capacity.val ≤ current_len.val) :
+    buffering.buffer_overflow_policy.BufferOverflowPolicy.decide .Fail current_len capacity =
+      ok .FailOverflow := by
+  unfold buffering.buffer_overflow_policy.BufferOverflowPolicy.decide
+  have hge : current_len >= capacity := by scalar_tac
+  simp [hge]
+
+/- Informal: with `Backpressure`, an element whose enqueue fills the buffer
+(`current_len + 1 >= capacity`) is enqueued without pulling upstream (`Ops.scala:997-1005`).
+Either the buffer is already full, or the remaining room `capacity - current_len` is at most one. -/
+theorem buffer_backpressure_stops_pull_when_reaching_cap (current_len capacity : Std.U32)
+    (hreach : capacity.val ≤ current_len.val + 1) :
+    buffering.buffer_overflow_policy.BufferOverflowPolicy.decide .Backpressure current_len capacity ⦃ r =>
+      r = .EnqueueAndBackpressure ⦄ := by
+  unfold buffering.buffer_overflow_policy.BufferOverflowPolicy.decide
+    buffering.buffer_overflow_policy.BufferOverflowPolicy.backpressure
+  by_cases hlt : current_len < capacity
+  · simp only [hlt, ↓reduceIte]
+    step as ⟨ room, hroom ⟩
+    have hsmall : ¬ (room > 1#u32) := by scalar_tac
+    simp [hsmall]
+  · simp [hlt]
+
+/- Informal: the drop strategies always enqueue and pull, so they never fail the stage, whatever
+the occupancy (`Ops.scala:961-996`). -/
+theorem buffer_drop_strategies_never_fail (strategy : OverflowStrategyKind) (current_len capacity : Std.U32)
+    (hdrop : strategy = .DropHead ∨ strategy = .DropTail ∨ strategy = .DropBuffer) :
+    ∃ action, buffering.buffer_overflow_policy.BufferOverflowPolicy.decide strategy current_len capacity =
+      ok action ∧ action ≠ .FailOverflow := by
+  rcases hdrop with h | h | h <;> subst h <;>
+    unfold buffering.buffer_overflow_policy.BufferOverflowPolicy.decide <;>
+    by_cases hge : current_len >= capacity <;> simp [hge]
+
+/- Informal: while an aggregate exists, an element whose cost exceeds the remaining budget is kept
+as pending and the budget is left untouched; the stage then stops pulling (`Ops.scala:1146-1147`). -/
+theorem batch_budget_defers_when_cost_exceeds_left (b : BatchBudget) (cost : Std.I64)
+    (hagg : b.has_agg = true) (hover : b.left.val < cost.val) :
+    buffering.batch_budget.BatchBudget.try_consume b cost =
+      ok ({ b with has_pending := true }, .DeferToPending) := by
+  unfold buffering.batch_budget.BatchBudget.try_consume
+  have hlt : b.left < cost := by scalar_tac
+  simp [hagg, hlt]
+
+/- Informal: emitting the aggregate with no pending element resets the budget to `max` and leaves
+no aggregate and no pending element behind (`Ops.scala:1081-1086,1102-1104`). -/
+theorem batch_flush_restores_budget_after_emit (b : BatchBudget) :
+    buffering.batch_budget.BatchBudget.flush_and_reseed b none =
+      ok { max := b.max, left := b.max, has_agg := false, has_pending := false } := by
+  simp [buffering.batch_budget.BatchBudget.flush_and_reseed, buffering.batch_budget.BatchBudget.new]
 
 end StreamDomain.Proofs

@@ -4,6 +4,5 @@
   "target": "cancellation_lifecycle_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "cancellation_lifecycle_runs_replay",
-  "selection_tracking_issue": 1889
+  "test": "cancellation_lifecycle_runs_replay"
 }

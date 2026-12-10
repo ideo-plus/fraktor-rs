@@ -12,10 +12,9 @@ def number(value: object) -> object:
 
 
 def project(field: str, value: object) -> object:
-    if field == "entries":
-        return [number(entry["id"]) for entry in value]
     if isinstance(value, list):
-        return [number(item) for item in value]
+        ids = [number(item) for item in value]
+        return [item for item in ids if item != 0] if field == "entries" else ids
     return number(value)
 
 
@@ -38,8 +37,12 @@ FIXTURE = Fixture(
             "takes_the_lent_head",
             (
                 (
-                    "    if (entries[0].lent) all {\n      entries' = entries,",
-                    "    if (entries[0].lent) all {\n      entries' = entries.slice(1, entries.length()),",
+                    "entries' = if (lent) entries else withoutHead,",
+                    "entries' = withoutHead,",
+                ),
+                (
+                    "    },\n    markedLent' = markedLent,\n    loans' = loans,",
+                    "    },\n    markedLent' = markedLent.exclude(Set(entries[0])),\n    loans' = loans,",
                 ),
             ),
             runs=("takeLentHeadTest",),
@@ -50,8 +53,8 @@ FIXTURE = Fixture(
             "reads_without_marking",
             (
                 (
-                    "      entries' = withLent(entries, entries[position].id, true),",
-                    "      entries' = entries,",
+                    "markedLent' = if (blocked) markedLent else markedLent.union(Set(id)),",
+                    "markedLent' = markedLent,",
                 ),
             ),
             runs=("lendAgainTest",),
@@ -61,9 +64,16 @@ FIXTURE = Fixture(
             "delivers_the_lent_head",
             (
                 (
-                    "    if (entries[0].lent) all {\n      entries' = entries,\n      delivered' = delivered,\n      failures' = failures + 1,",
-                    "    if (entries[0].lent) all {\n      entries' = entries.slice(1, entries.length()),\n"
-                    "      delivered' = delivered.append(entries[0].id),\n      failures' = failures,",
+                    "entries' = if (lent) entries else withoutHead,\n"
+                    "      delivered' = if (lent) delivered else delivered.append(id),\n"
+                    "      failures' = if (lent) failures + 1 else failures,",
+                    "entries' = withoutHead,\n"
+                    "      delivered' = delivered.append(id),\n"
+                    "      failures' = failures,",
+                ),
+                (
+                    "    },\n    markedLent' = markedLent,\n    loans' = loans,",
+                    "    },\n    markedLent' = markedLent.exclude(Set(entries[0])),\n    loans' = loans,",
                 ),
             ),
             runs=("takeLentHeadTest",),

@@ -38,6 +38,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::time::Duration;
+use std::io;
 use std::sync::Mutex;
 
 use quint_connect::{Config, Driver, Result, State, Step};
@@ -51,7 +52,7 @@ use crate::kernel::routing::TimeoutException;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{pick_bool, pick_i64, run_mbt};
 
-/// One tick of the model.
+/// One virtual tick of the model.
 const TICK: Duration = Duration::from_millis(100);
 
 const PHASES: [&str; 3] = ["a", "b", "c"];
@@ -264,7 +265,7 @@ impl ShutdownDriver {
       | "complete" => self.complete(int(0), flag(1)),
       | "tick" => self.tick(),
       | "drive" => self.drive(),
-      | action => return Err(std::io::Error::other(format!("unknown shutdown action: {action}")).into()),
+      | action => return Err(io::Error::other(format!("unknown shutdown action: {action}")).into()),
     }
     Ok(())
   }
@@ -346,7 +347,7 @@ impl Driver for ShutdownDriver {
       | "complete" => self.complete(pick_i64(step, "id")?, pick_bool(step, "succeeded")?),
       | "tick" => self.tick(),
       | "drive" => self.drive(),
-      | action => return Err(std::io::Error::other(format!("unknown shutdown action: {action}")).into()),
+      | action => return Err(io::Error::other(format!("unknown shutdown action: {action}")).into()),
     }
     Ok(())
   }
@@ -420,11 +421,34 @@ fn coordinated_shutdown_rejects_each_mutant_at_the_step_it_changes() {
     let steps =
       runs.all().into_iter().find_map(|(name, steps)| (name == run).then_some(steps)).expect("the mutant's run");
     assert!(!steps.is_empty(), "{run} is in the mutant's fixture");
-    let Some((index, _model, _rust)) = first_difference(steps) else {
+    let Some((index, model, rust)) = first_difference(steps) else {
       panic!("{run}: the shutdown follows the mutant");
     };
     // The last step is the one the mutant changes.
     assert_eq!(index, steps.len() - 1, "{run}: the shutdown differs from the mutant at another step");
     assert_eq!(steps[index].action, at, "{run}");
+    assert!(mutant_changes_the_named_state(run, &model, &rust), "{run}: model {model:?}, Rust {rust:?}");
+  }
+}
+
+fn mutant_changes_the_named_state(run: &str, model: &ShutdownState, rust: &ShutdownState) -> bool {
+  let task_status = |id| (model.tasks[&id].status, rust.tasks[&id].status);
+  match run {
+    | "cancelShutdownTasksTest" => task_status(2) == (Status::Running, Status::Cancelled),
+    | "registerAndCancelWhileRunningTest" => task_status(2) == (Status::Running, Status::Pending),
+    | "abortAtDeadlineTest" => {
+      (model.result, rust.result) == (RunResult::Open, RunResult::TimedOut)
+        && task_status(5) == (Status::Running, Status::Pending)
+    },
+    | "runOrderedPhasesTest" => {
+      (model.active, rust.active) == (3, 2) && task_status(5) == (Status::Running, Status::Pending)
+    },
+    | "runFromPhaseOnceTest" => (model.reason, rust.reason) == (1, 2),
+    | "wakeQueuesWithoutPollingTest" => {
+      (model.tasks[&1].outcome, rust.tasks[&1].outcome) == (Outcome::Succeeded, Outcome::Incomplete)
+        && (model.active, rust.active) == (2, 1)
+        && task_status(3) == (Status::Running, Status::Pending)
+    },
+    | other => panic!("unexpected mutant run {other}"),
   }
 }

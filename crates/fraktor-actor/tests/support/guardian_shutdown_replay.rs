@@ -37,6 +37,7 @@ use serde::Deserialize;
 
 use crate::{ErrorEvent, World};
 
+use std::panic;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Step {
@@ -94,7 +95,7 @@ fn traces_from(text: &str) -> Traces {
 
 /// Whether replaying `steps` fails one of its comparisons.
 fn replay_fails(steps: Vec<Step>, expected_inputs: &[&str]) -> bool {
-  std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(steps, expected_inputs))).is_err()
+  panic::catch_unwind(panic::AssertUnwindSafe(|| replay(steps, expected_inputs))).is_err()
 }
 
 /// Records what `pick` takes from each dead letter of `world`.

@@ -958,15 +958,19 @@ module test_fsm_ref {
       .then(deliver(Sync, true, 2, false, 0, OverLimit))
       .expect(lastCall == "moved-panicked" and nextSid == 1 and stActive and eligible == Set(0) and invariant)
 
-  action publicOmission(route: Route): bool =
+  run queuedOmissionTest =
     initAt(1)
       .then(deliver(Sync, true, 1, false, 0, Finite))
-      .then(deliver(route, true, 2, true, 1, Omitted))
+      .then(deliver(Queued, true, 2, true, 1, Omitted))
       .expect(state == 2 and data == 1 and generation == 1 and not(stActive)
         and eligible == Set() and nextSid == 1 and lastCall == "moved" and invariant)
 
-  run queuedOmissionTest = publicOmission(Queued)
-  run directOmissionTest = publicOmission(Direct)
+  run directOmissionTest =
+    initAt(1)
+      .then(deliver(Sync, true, 1, false, 0, Finite))
+      .then(deliver(Direct, true, 2, true, 1, Omitted))
+      .expect(state == 2 and data == 1 and generation == 1 and not(stActive)
+        and eligible == Set() and nextSid == 1 and lastCall == "moved" and invariant)
 
   // #448: in state 9 (no state function), ordinary events and live named
   // timer marks cannot reach a state function, while stale marks are still

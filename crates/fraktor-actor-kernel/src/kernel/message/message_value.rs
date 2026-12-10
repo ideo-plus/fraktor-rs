@@ -40,9 +40,14 @@ mod tests;
 /// The trait is implemented only by the two private wrappers below, so
 /// the accessors on [`Message`] call through the trait object and answer
 /// for the payload the wrapper holds.
+use alloc::format;
+use alloc::string::String;
+use core::any;
 trait Payload: Any + Send + Sync {
+  fn payload_type_id(&self) -> TypeId;
   fn type_name(&self) -> &'static str;
-  fn as_any(&self) -> &dyn Any;
+  fn as_any(&self) -> Option<&dyn Any>;
+  fn take_into(&mut self, slot: &mut dyn Any);
   fn fmt_display(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result>;
   fn has_display(&self) -> bool;
   fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
@@ -52,15 +57,25 @@ trait Payload: Any + Send + Sync {
 
 /// The plain wrapper [`Message::new`] uses: it carries no `Display`
 /// text of its own.
-struct PlainPayload<M>(M);
+struct PlainPayload<M>(Option<M>);
 
 impl<M: Any + Send + Sync> Payload for PlainPayload<M> {
-  fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+  fn payload_type_id(&self) -> TypeId {
+    TypeId::of::<M>()
   }
 
-  fn as_any(&self) -> &dyn Any {
-    &self.0
+  fn type_name(&self) -> &'static str {
+    any::type_name::<M>()
+  }
+
+  fn as_any(&self) -> Option<&dyn Any> {
+    self.0.as_ref().map(|value| value as &dyn Any)
+  }
+
+  fn take_into(&mut self, slot: &mut dyn Any) {
+    if let Some(target) = slot.downcast_mut::<Option<M>>() {
+      *target = self.0.take();
+    }
   }
 
   fn fmt_display(&self, _formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
@@ -74,19 +89,29 @@ impl<M: Any + Send + Sync> Payload for PlainPayload<M> {
 
 /// The wrapper [`Message::with_display`] uses: it keeps the value's
 /// `Display` text, as Pekko keeps the `toString` of the object it sends.
-struct DisplayPayload<M: fmt::Display>(M);
+struct DisplayPayload<M: fmt::Display>(Option<M>);
 
 impl<M: Any + Send + Sync + fmt::Display> Payload for DisplayPayload<M> {
-  fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+  fn payload_type_id(&self) -> TypeId {
+    TypeId::of::<M>()
   }
 
-  fn as_any(&self) -> &dyn Any {
-    &self.0
+  fn type_name(&self) -> &'static str {
+    any::type_name::<M>()
+  }
+
+  fn as_any(&self) -> Option<&dyn Any> {
+    self.0.as_ref().map(|value| value as &dyn Any)
+  }
+
+  fn take_into(&mut self, slot: &mut dyn Any) {
+    if let Some(target) = slot.downcast_mut::<Option<M>>() {
+      *target = self.0.take();
+    }
   }
 
   fn fmt_display(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
-    Some(fmt::Display::fmt(&self.0, formatter))
+    self.0.as_ref().map(|value| fmt::Display::fmt(value, formatter))
   }
 
   fn has_display(&self) -> bool {
@@ -97,15 +122,25 @@ impl<M: Any + Send + Sync + fmt::Display> Payload for DisplayPayload<M> {
 /// The wrapper [`Message::from_hashable`] uses: it carries a
 /// [`ConsistentHashable`] payload so consistent-hashing routers can read its
 /// key without an envelope or mapping.
-struct HashablePayload<M: ConsistentHashable>(M);
+struct HashablePayload<M: ConsistentHashable>(Option<M>);
 
 impl<M: Any + ConsistentHashable> Payload for HashablePayload<M> {
-  fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+  fn payload_type_id(&self) -> TypeId {
+    TypeId::of::<M>()
   }
 
-  fn as_any(&self) -> &dyn Any {
-    &self.0
+  fn type_name(&self) -> &'static str {
+    any::type_name::<M>()
+  }
+
+  fn as_any(&self) -> Option<&dyn Any> {
+    self.0.as_ref().map(|value| value as &dyn Any)
+  }
+
+  fn take_into(&mut self, slot: &mut dyn Any) {
+    if let Some(target) = slot.downcast_mut::<Option<M>>() {
+      *target = self.0.take();
+    }
   }
 
   fn fmt_display(&self, _formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
@@ -117,7 +152,7 @@ impl<M: Any + ConsistentHashable> Payload for HashablePayload<M> {
   }
 
   fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
-    Some(self.0.consistent_hash_key())
+    self.0.as_ref().map(ConsistentHashable::consistent_hash_key)
   }
 }
 
@@ -147,7 +182,7 @@ impl fmt::Display for DisplayAdapter<'_> {
 
 #[derive(Clone)]
 pub struct Message {
-  payload: Arc<dyn Payload>,
+  payload: Arc<Box<dyn Payload>>,
 }
 
 impl Message {
@@ -156,10 +191,10 @@ impl Message {
   /// A `Message` given to this function is returned unchanged, so forwarding a
   /// message keeps the payload a recipient can compare against.
   pub fn new<M: Any + Send + Sync>(payload: M) -> Self {
-    let boxed: Box<dyn Payload> = Box::new(PlainPayload(payload));
-    match (*boxed).as_any().downcast_ref::<Message>() {
+    let boxed: Box<dyn Payload> = Box::new(PlainPayload(Some(payload)));
+    match (*boxed).as_any().and_then(|any| any.downcast_ref::<Message>()) {
       | Some(inner) => inner.clone(),
-      | None => Self { payload: Arc::from(boxed) },
+      | None => Self { payload: Arc::new(boxed) },
     }
   }
 
@@ -173,22 +208,22 @@ impl Message {
   /// [`Message::new`], which returns a `Message` unchanged and so
   /// keeps the text it was wrapped with.
   pub fn with_display<M: Any + Send + Sync + fmt::Display>(payload: M) -> Self {
-    let boxed: Box<dyn Payload> = Box::new(DisplayPayload(payload));
-    Self { payload: Arc::from(boxed) }
+    let boxed: Box<dyn Payload> = Box::new(DisplayPayload(Some(payload)));
+    Self { payload: Arc::new(boxed) }
   }
 
   /// Wraps a [`ConsistentHashable`] value as a message, preserving its
   /// consistent hash key for consistent-hashing routers.
   pub fn from_hashable<M: Any + ConsistentHashable>(payload: M) -> Self {
-    let boxed: Box<dyn Payload> = Box::new(HashablePayload(payload));
-    Self { payload: Arc::from(boxed) }
+    let boxed: Box<dyn Payload> = Box::new(HashablePayload(Some(payload)));
+    Self { payload: Arc::new(boxed) }
   }
 
   /// Returns the consistent hash key when this message was built with
   /// [`from_hashable`](Self::from_hashable).
   #[must_use]
   pub fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
-    (*self.payload).consistent_hash_key()
+    (**self.payload).consistent_hash_key()
   }
 
   /// Returns the text Pekko's `value.toString` would print for the
@@ -198,14 +233,14 @@ impl Message {
   /// with its `Display`; a plain string, an integer, or a boolean
   /// answers with its own text, without quotes; anything else answers
   /// with the name of its type.
-  pub fn display_text(&self) -> alloc::string::String {
-    if (*self.payload).has_display() {
-      return alloc::format!("{}", DisplayAdapter(&*self.payload));
+  pub fn display_text(&self) -> String {
+    if (**self.payload).has_display() {
+      return format!("{}", DisplayAdapter(&**self.payload));
     }
     if let Some(text) = self.downcast_ref::<&'static str>() {
       return (*text).to_string();
     }
-    if let Some(text) = self.downcast_ref::<alloc::string::String>() {
+    if let Some(text) = self.downcast_ref::<String>() {
       return text.clone();
     }
     if let Some(value) = self.downcast_ref::<i32>() {
@@ -252,7 +287,32 @@ impl Message {
 
   /// Returns the payload as the given type, or `None` if it has another type.
   pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
-    (*self.payload).as_any().downcast_ref::<T>()
+    (**self.payload).as_any().and_then(|any| any.downcast_ref::<T>())
+  }
+
+  /// Moves the payload out as `T` when this message is its sole owner.
+  ///
+  /// Returns `Err(self)` unchanged when another clone shares the payload or
+  /// when the payload has a type other than `T`.
+  ///
+  /// # Errors
+  ///
+  /// Returns `Err(self)` when the payload does not match `T` or is shared.
+  pub fn try_into_inner<T: Any>(self) -> Result<T, Self> {
+    if !self.is::<T>() {
+      return Err(self);
+    }
+    match Arc::try_unwrap(self.payload) {
+      | Ok(mut boxed) => {
+        let mut slot: Option<T> = None;
+        boxed.take_into(&mut slot);
+        match slot {
+          | Some(value) => Ok(value),
+          | None => Err(Self { payload: Arc::new(boxed) }),
+        }
+      },
+      | Err(payload) => Err(Self { payload }),
+    }
   }
 
   /// Returns whether `other` is a handle on the very payload this one holds,
@@ -268,7 +328,7 @@ impl Message {
   /// which is how `EventStream` behaves in Pekko: an event is published to the
   /// subscribers of `event.getClass`.
   pub(crate) fn payload_type_id(&self) -> TypeId {
-    (*self.payload).as_any().type_id()
+    (**self.payload).payload_type_id()
   }
 
   /// Returns the name of the type of the payload it carries.
@@ -276,12 +336,12 @@ impl Message {
   /// Mirrors the `getClass.getName` a Pekko log line prints for a message:
   /// the dead letter listener names the message it reports this way.
   pub fn payload_type_name(&self) -> &'static str {
-    (*self.payload).type_name()
+    (**self.payload).type_name()
   }
 
   /// Returns whether the payload has the given type.
   pub fn is<T: Any>(&self) -> bool {
-    (*self.payload).as_any().is::<T>()
+    (**self.payload).as_any().is_some_and(|any| any.is::<T>())
   }
 }
 

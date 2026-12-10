@@ -6,6 +6,9 @@
 use std::{sync::mpsc, time::Duration};
 
 /// How a call run on its own thread ended.
+use std::any::Any;
+use std::panic;
+use std::thread;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ending {
   Returned,
@@ -17,8 +20,8 @@ pub enum Ending {
 /// that is still running is left blocked; the test process ends it.
 pub fn run_bounded(limit: Duration, body: impl FnOnce() + Send + 'static) -> Ending {
   let (sender, receiver) = mpsc::channel();
-  std::thread::spawn(move || {
-    let ending = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+  thread::spawn(move || {
+    let ending = match panic::catch_unwind(panic::AssertUnwindSafe(body)) {
       | Ok(()) => Ending::Returned,
       | Err(payload) => Ending::Panicked(message(&*payload)),
     };
@@ -27,7 +30,7 @@ pub fn run_bounded(limit: Duration, body: impl FnOnce() + Send + 'static) -> End
   receiver.recv_timeout(limit).unwrap_or(Ending::StillRunning)
 }
 
-fn message(payload: &(dyn std::any::Any + Send)) -> String {
+fn message(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()

@@ -14,6 +14,9 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, TraceMutant, UnwindCatcher},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const CHILD_NAME: &str = "worker";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -68,16 +71,12 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> result::Result<(), ActorError> {
     self.history.lock().lifecycle.push(Event::ChildStopped(self.attempt));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(ping) = message.downcast_ref::<Ping>() {
       context.tell(&ping.0, self.attempt);
     };
@@ -110,35 +109,24 @@ impl Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     assert!(context.child(CHILD_NAME).is_some(), "the constructor's child must be visible in pre_start");
     self.history.lock().lifecycle.push(Event::PreStarted(self.attempt));
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> result::Result<(), ActorError> {
     self.history.lock().lifecycle.push(Event::PostRestarted(self.attempt));
     self.pre_start(context)?;
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> result::Result<(), ActorError> {
     self.history.lock().parent_stops.push(self.attempt);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     assert!(!message.is::<Crash>(), "restart the constructed parent");
     if let Some(ping) = message.downcast_ref::<Ping>() {
       let child = context.child(CHILD_NAME).expect("the parent must still have its child");
@@ -222,7 +210,7 @@ impl Driver for Replay {
         let parent = self.parent().clone();
         self.system.stop(&parent);
       },
-      | action => return Err(std::io::Error::other(format!("unknown constructor_children action: {action}")).into()),
+      | action => return Err(io::Error::other(format!("unknown constructor_children action: {action}")).into()),
     }
     self.system.run_until_idle();
     Ok(())

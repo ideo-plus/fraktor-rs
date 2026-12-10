@@ -22,12 +22,14 @@ use core::any::TypeId;
 use fraktor_stream_kernel_domain::attributes::{AttributeEntry, AttributeLookup};
 
 use super::{
-  AsyncBoundaryAttribute, Attribute, DispatcherAttribute, InputBufferAttribute, MaxFixedBufferSizeAttribute,
-  NameAttribute, StreamAttributes, SubscriptionTimeoutAttribute, SubscriptionTimeoutMode, SyncProcessingLimitAttribute,
+  AsyncBoundaryAttribute, Attribute, CancellationStrategyAttribute, DispatcherAttribute, InputBufferAttribute,
+  MaxFixedBufferSizeAttribute, NameAttribute, StreamAttributes, SubscriptionTimeoutAttribute, SubscriptionTimeoutMode,
+  SupervisionStrategyAttribute, SyncProcessingLimitAttribute,
 };
-use crate::kernel::{error::StreamError, sync::Arc};
+use crate::kernel::{error::StreamError, stage::CancellationStrategy, supervision::SupervisionDecider, sync::Arc};
 
 /// Ordered collection of stream attributes, most-specific first (`Attributes.scala:54-383`).
+use alloc::format;
 #[derive(Debug, Clone)]
 pub struct Attributes {
   attribute_list: Vec<Arc<dyn Attribute>>,
@@ -82,10 +84,36 @@ impl Attributes {
     Self::from_attribute(DispatcherAttribute::new(dispatcher))
   }
 
+  /// Creates an `Attributes` with a single [`SupervisionStrategyAttribute`]
+  /// (`ActorAttributes.supervisionStrategy`).
+  #[must_use]
+  pub fn supervision_strategy(decider: SupervisionDecider) -> Self {
+    Self::from_attribute(SupervisionStrategyAttribute::new(decider))
+  }
+
+  /// Creates an `Attributes` with a single [`CancellationStrategyAttribute`]
+  /// (`Attributes.CancellationStrategy`).
+  #[must_use]
+  pub fn cancellation_strategy(strategy: CancellationStrategy) -> Self {
+    Self::from_attribute(CancellationStrategyAttribute::new(strategy))
+  }
+
+  /// Returns the effective [`SupervisionDecider`], defaulting to `Supervision.stoppingDecider`.
+  #[must_use]
+  pub fn supervision_decider(&self) -> SupervisionDecider {
+    self.get::<SupervisionStrategyAttribute>().map(|attr| attr.decider().clone()).unwrap_or_default()
+  }
+
+  /// Returns the effective [`CancellationStrategy`], defaulting to `PropagateFailure`.
+  #[must_use]
+  pub fn effective_cancellation_strategy(&self) -> CancellationStrategy {
+    self.get::<CancellationStrategyAttribute>().map(CancellationStrategyAttribute::strategy).unwrap_or_default()
+  }
+
   /// Creates an `Attributes` with a validated [`InputBufferAttribute`].
   pub fn input_buffer(initial: u32, max: u32) -> Result<Self, StreamError> {
     let attr = InputBufferAttribute::new(initial, max)
-      .map_err(|err| StreamError::from_message(alloc::format!("invalid input buffer: {err:?}")))?;
+      .map_err(|err| StreamError::from_message(format!("invalid input buffer: {err:?}")))?;
     Ok(Self::from_attribute(attr))
   }
 

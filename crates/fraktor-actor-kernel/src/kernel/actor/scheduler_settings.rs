@@ -23,6 +23,7 @@ use core::time::Duration;
 #[path = "scheduler_settings_test.rs"]
 mod tests;
 
+use crate::kernel::actor::setup::Setup;
 /// The values the scheduler runs with.
 ///
 /// Mirrors the scheduler section of Pekko's configuration: the port has
@@ -36,6 +37,7 @@ mod tests;
 /// fit in `Int.MaxValue` ticks, so the longest delay is the tick
 /// duration times `i32::MAX`. With the default tick of 10 ms the limit
 /// is [`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY).
+use alloc::format;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SchedulerSettings {
   tick_duration: Duration,
@@ -48,7 +50,7 @@ const WINDOWS_TICK_REQUIREMENT: &str =
   "requirement failed: minimum supported pekko.scheduler.tick-duration on Windows is 10ms";
 const TICK_REQUIREMENT: &str = "requirement failed: minimum supported pekko.scheduler.tick-duration is 1ms";
 
-impl crate::kernel::actor::setup::Setup for SchedulerSettings {}
+impl Setup for SchedulerSettings {}
 
 impl SchedulerSettings {
   /// The tick duration Pekko's `reference.conf` gives by default: 10 ms.
@@ -125,7 +127,7 @@ impl SchedulerSettings {
       assert!(!self.error_on_tick_duration_verification_failed, "{requirement}");
       let adjusted = Self { tick_duration: minimum, ..self };
       let millis = minimum.as_millis();
-      (adjusted, Some(alloc::format!("{requirement}, adjusted to {millis}ms now.")))
+      (adjusted, Some(format!("{requirement}, adjusted to {millis}ms now.")))
     };
     let Ok(tick_nanos) = i64::try_from(adjusted.tick_duration.as_nanos()) else {
       panic!("requirement failed: pekko.scheduler.tick-duration must fit in i64 nanoseconds");
@@ -191,7 +193,7 @@ pub(crate) fn check_max_delay(tick_duration: Duration, delay: Duration) -> Resul
   }
   let delay_seconds = ticks.saturating_mul(tick_nanos) / 1_000_000_000;
   let max_seconds = (tick_nanos.saturating_mul(i32::MAX as u128) / 1_000_000_000).saturating_sub(1);
-  Err(alloc::format!(
+  Err(format!(
     "Task scheduled with [{delay_seconds}] seconds delay, which is too far in future, maximum delay is [{max_seconds}] seconds"
   ))
 }

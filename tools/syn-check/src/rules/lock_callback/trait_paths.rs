@@ -12,10 +12,10 @@ use super::ResolveScope;
 pub(super) struct TraitPaths {
   /// Per trait, the scope that declares it and the paths of its supertraits
   /// as written.
-  traits:  BTreeMap<String, (ResolveScope, Vec<Path>)>,
+  traits: BTreeMap<String, (ResolveScope, Vec<Path>)>,
   modules: BTreeSet<String>,
   /// Per module, the names a `use` brings in and the paths they stand for.
-  uses:    BTreeMap<String, BTreeMap<String, Vec<String>>>,
+  uses: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 /// How many `use` and `self`/`super` steps a resolution follows. A cycle of

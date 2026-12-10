@@ -34,6 +34,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use fraktor_testkit::test_kit::{ReceiveWhile, TestProbe};
 
+use core::fmt;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -167,8 +168,8 @@ impl Clone for Counted {
   }
 }
 
-impl core::fmt::Display for Counted {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Counted {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     DISPLAYS.fetch_add(1, Ordering::SeqCst);
     formatter.write_str("counted")
   }

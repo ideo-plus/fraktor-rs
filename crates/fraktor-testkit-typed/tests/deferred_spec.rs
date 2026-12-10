@@ -132,6 +132,10 @@ fn deferred_behavior_must_stop_when_exception_from_factory() {
           reply.tell(Event::Pong);
           Behaviors::stopped()
         },
+        | Signal::ChildFailed(failed) if failed.actor_ref() == &child => {
+          reply.tell(Event::Pong);
+          Behaviors::stopped()
+        },
         | _ => Behaviors::unhandled(),
       },
     )

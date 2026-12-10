@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{Routee, RoutingLogic, SmallestMailboxRoutingLogic};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
@@ -43,11 +44,7 @@ fn new_system(name: &str) -> ActorSystem {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -58,11 +55,7 @@ struct ForwardWhileProcessingRoutee {
 }
 
 impl Actor for ForwardWhileProcessingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"trigger-idle") {
       let router = self.router.lock().unwrap().clone().expect("router must be stored");
       let self_ref = context.self_ref();
@@ -97,11 +90,7 @@ struct DeadLetterCollector {
 }
 
 impl Actor for DeadLetterCollector {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
       if let Some(&text) = dead_letter.message().downcast_ref::<&'static str>() {
         self.payloads.lock().unwrap().push(text.to_owned());
@@ -124,11 +113,7 @@ struct UsedActorRoutee {
 }
 
 impl Actor for UsedActorRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let path = context.self_ref().path().to_string();
     if let Some(busy) = message.downcast_ref::<Busy>() {
       self.used_actors.lock().unwrap().insert(0, path);

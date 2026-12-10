@@ -20,6 +20,9 @@ use lock_discipline_trial::{
   host_context, lock_order, with_root_key, CheckedCell, KeyedCell, OwnerCheckedLock, SpinRawLock,
 };
 
+use std::io;
+use std::sync::TryLockError;
+use std::thread;
 lock_order!(Bench);
 
 const SINGLE_OPS: u64 = 2_000_000;
@@ -42,8 +45,8 @@ unsafe impl RawLock for StdRawLock {
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
     let _guard = match self.0.try_lock() {
       | Ok(guard) => guard,
-      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(std::sync::TryLockError::WouldBlock) => return false,
+      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(TryLockError::WouldBlock) => return false,
     };
     section();
     true
@@ -182,7 +185,7 @@ fn shared_with(name: &str, make: impl Fn() -> Box<dyn RawLock>, bump: fn(&Counte
         .map(|_| {
           let counted = Arc::clone(&counted);
           let barrier = Arc::clone(&barrier);
-          std::thread::spawn(move || {
+          thread::spawn(move || {
             barrier.wait();
             (0..SHARED_OPS).for_each(|_| bump(black_box(&*counted)));
           })
@@ -228,5 +231,5 @@ fn main() {
     out.push_str(&line);
     out.push('\n');
   }
-  std::io::Write::write_all(&mut std::io::stdout(), out.as_bytes()).expect("stdout");
+  io::Write::write_all(&mut io::stdout(), out.as_bytes()).expect("stdout");
 }

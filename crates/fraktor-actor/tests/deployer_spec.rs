@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::actor::deploy::{
 };
 use fraktor_actor_kernel::kernel::actor::PoolKind;
 
+use fraktor_actor_kernel::kernel::actor::deploy::ResizerSection;
 fn section(router: RouterSelection) -> DeploymentSection {
   DeploymentSection { router, ..DeploymentSection::default() }
 }
@@ -46,11 +47,7 @@ fn deployer() -> Deployer {
   };
   let resizer = DeploymentSection {
     router: RouterSelection::RoundRobinPool,
-    resizer: Some(fraktor_actor_kernel::kernel::actor::deploy::ResizerSection {
-      lower_bound: 1,
-      upper_bound: 10,
-      ..fraktor_actor_kernel::kernel::actor::deploy::ResizerSection::default()
-    }),
+    resizer: Some(ResizerSection { lower_bound: 1, upper_bound: 10, ..ResizerSection::default() }),
     ..DeploymentSection::default()
   };
   let direct2 = DeploymentSection {

@@ -21,6 +21,7 @@ use std::{
 use common::{run_bounded, Ending};
 use lock_discipline_trial::{lock_order, with_root_key, KeyedCell, SpinRawLock};
 
+use std::thread;
 lock_order!(Driver, Task);
 
 /// How long a call that is expected to panic may take to get there.
@@ -80,7 +81,7 @@ fn a_waker_that_only_marks_returns() {
 fn the_polling_waker_on_another_context_is_not_refused() {
   let driver = driver();
   let waker = Waker::from(Arc::new(PollingWaker { driver: Arc::clone(&driver) }));
-  std::thread::spawn(move || waker.wake()).join().expect("another context claims its own root");
+  thread::spawn(move || waker.wake()).join().expect("another context claims its own root");
   assert_eq!(with_root_key(|key| driver.with(key, |polls, _| *polls)), 1);
 }
 

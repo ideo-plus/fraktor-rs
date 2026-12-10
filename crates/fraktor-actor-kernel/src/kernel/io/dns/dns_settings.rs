@@ -42,6 +42,7 @@ mod tests;
 ///
 /// Mirrors `org.apache.pekko.io.dns.DnsSettings.parseNameserverAddress`, which
 /// builds an `InetSocketAddress` from a host and a port.
+use fraktor_actor_port::dns;
 pub struct DnsSettings;
 
 impl DnsSettings {
@@ -50,6 +51,6 @@ impl DnsSettings {
   /// See [`fraktor_actor_port::dns::parse_nameserver_address`] for the accepted
   /// address formats and parse errors.
   pub fn parse_nameserver_address(text: &str) -> Result<SocketAddr, NameserverAddressError> {
-    fraktor_actor_port::dns::parse_nameserver_address(text)
+    dns::parse_nameserver_address(text)
   }
 }

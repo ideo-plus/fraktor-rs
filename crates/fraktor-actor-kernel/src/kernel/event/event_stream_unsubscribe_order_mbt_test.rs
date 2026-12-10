@@ -70,6 +70,7 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_bool, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/event_stream_unsubscribe_order.qnt";
 const SEED: &str = "0x1399";
 const SAMPLES: usize = 60;
@@ -86,7 +87,7 @@ fn channel_of(ch: i64) -> Result<EventClass> {
   match ch {
     | 1 => Ok(EventClass::of::<u8>()),
     | 2 => Ok(EventClass::of::<u16>()),
-    | other => Err(std::io::Error::other(format!("channel `{other}` out of range")).into()),
+    | other => Err(io::Error::other(format!("channel `{other}` out of range")).into()),
   }
 }
 
@@ -180,7 +181,7 @@ struct EventStreamUnsubscribeOrderDriver {
 
 impl EventStreamUnsubscribeOrderDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no stream before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no stream before init").into())
   }
 
   fn subscribe(&mut self, ch: i64) -> Result {
@@ -209,7 +210,7 @@ impl EventStreamUnsubscribeOrderDriver {
 
 impl State<EventStreamUnsubscribeOrderDriver> for EventStreamUnsubscribeOrderState {
   fn from_driver(driver: &EventStreamUnsubscribeOrderDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no stream before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no stream before init"))?;
     Ok(Self { subs: world.subs(), watched: world.watched(), failing: world.failing })
   }
 }
@@ -226,7 +227,7 @@ impl Driver for EventStreamUnsubscribeOrderDriver {
       | "subscribe" => self.subscribe(pick_i64(step, "ch")?),
       | "unsubscribeOne" | "bugUnsubscribeOne" => self.unsubscribe_one(pick_i64(step, "ch")?),
       | "unsubscribeAll" | "bugUnsubscribeAll" => self.unsubscribe_all(),
-      | other => Err(std::io::Error::other(format!("unexpected event stream unsubscribe action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected event stream unsubscribe action `{other}`")).into()),
     }
   }
 }

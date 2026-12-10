@@ -203,25 +203,37 @@ fn control_aware_mailbox_replays_the_runs() {
 
 #[test]
 fn control_aware_mailbox_rejects_each_mutant() {
-  for (mutant, json) in [
+  let original = runs(include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_traces.json"));
+  let mutants = [
     (
-      "normal_before_control",
       include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_normal_before_control_traces.json"),
+      &[("priorityAndFifoTest", 4), ("controlFifoTest", 4)][..],
     ),
     (
-      "control_exceeds_capacity",
       include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_exceeds_capacity_traces.json"),
+      &[("boundedOverflowToDeadLettersTest", 4)],
     ),
-    ("control_lifo", include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_lifo_traces.json")),
     (
-      "control_reuses_rejected_id",
-      include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_reuses_rejected_id_traces.json"),
+      include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_lifo_traces.json"),
+      &[("controlFifoTest", 4)],
     ),
-  ] {
-    let runs = runs(json);
-    assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
-    for (run, rows) in runs {
-      assert!(replay(&rows).is_err(), "{mutant} {run}: the queue follows the mutant");
+    (
+      include_str!("../../../../fraktor-actor/tests/control_aware_mailbox_control_reuses_rejected_id_traces.json"),
+      &[("boundedOverflowToDeadLettersTest", 7)],
+    ),
+  ];
+  for (json, divergences) in mutants {
+    let mutated = runs(json);
+    assert_eq!(mutated.len(), divergences.len());
+    for ((run, rows), &(name, index)) in mutated.into_iter().zip(divergences) {
+      assert_eq!(run, name);
+      let (_, correct) = original.iter().find(|(name, _)| *name == run).expect("the unmutated run");
+      let departure = replay(&rows).expect_err("the queue follows the mutant");
+      assert_eq!(
+        *departure,
+        (index, rows[index].action.clone(), rows[index].expected(), correct[index].expected()),
+        "first divergence for {run}",
+      );
     }
   }
 }

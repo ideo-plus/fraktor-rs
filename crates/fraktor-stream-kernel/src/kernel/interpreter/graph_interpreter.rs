@@ -28,7 +28,7 @@ use fraktor_stream_kernel_domain::{
 use super::{Connection, ConnectionSnapshotState, RunningInterpreterSnapshot};
 use crate::kernel::{
   error::StreamError,
-  shape::OutletId,
+  shape::{InletId, OutletId},
   stage::{StageContext, StageLogic},
 };
 
@@ -251,6 +251,26 @@ impl GraphInterpreter {
     self.after_stage_has_run(stage_id);
   }
 
+  /// Fires the elapsed `CancellationStrategy::AfterDelay` timer of `inlet` on `stage_id`, as the
+  /// island's scheduler does once that inlet's delay passed (`GraphStage.scala:779-784`), and
+  /// returns whether the deferred cancellation reached upstream.
+  pub fn fire_cancellation_timer(&mut self, stage_id: usize, inlet: InletId) -> bool {
+    let mut fired = false;
+    self.invoke_stage_callback(stage_id, |cx| {
+      fired = cx.fire_deferred_cancellation(inlet);
+      Ok(())
+    });
+    fired
+  }
+
+  /// Returns `(stage_id, inlet)` for every `AfterDelay` cancellation waiting for its timer.
+  #[must_use]
+  pub fn pending_cancellation_timers(&self) -> Vec<(usize, InletId)> {
+    (0..self.stages.len())
+      .flat_map(|id| self.stages[id].pending_cancellation_inlets().into_iter().map(move |inlet| (id, inlet)))
+      .collect()
+  }
+
   /// Runs an external operation inside `StageContext` for `stage_id`.
   pub fn with_stage_context<R>(
     &mut self,
@@ -346,6 +366,11 @@ impl GraphInterpreter {
       if self.stages[stage_id].is_finalized() {
         return;
       }
+      if self.stages[stage_id].is_inlet_cancel_deferred(in_idx) {
+        // `EagerTerminateInput`: pushes after a deferred cancel are ignored (`GraphStage.scala:778`).
+        drop(self.connections[conn_id].take_delivered_slot());
+        return;
+      }
       if let Some(mut handler) = self.stages[stage_id].take_in_handler(in_idx) {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_push(cx));
         self.stages[stage_id].restore_in_handler(in_idx, handler);
@@ -421,7 +446,16 @@ impl GraphInterpreter {
       if self.stages[stage_id].is_finalized() {
         return;
       }
-      if let Some(mut handler) = self.stages[stage_id].take_in_handler(in_idx) {
+      if self.stages[stage_id].is_inlet_cancel_deferred(in_idx) {
+        self.stages[stage_id].mark_deferred_inlet_terminated(in_idx);
+        let outcome = self.run_stage_action(stage_id, |cx| {
+          cx.complete_stage();
+          Ok(())
+        });
+        if let Err(error) = outcome {
+          self.report_stage_error(stage_id, error);
+        }
+      } else if let Some(mut handler) = self.stages[stage_id].take_in_handler(in_idx) {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_upstream_finish(cx));
         self.stages[stage_id].restore_in_handler(in_idx, handler);
         if let Err(error) = outcome {
@@ -446,7 +480,16 @@ impl GraphInterpreter {
       if self.stages[stage_id].is_finalized() {
         return;
       }
-      if let Some(mut handler) = self.stages[stage_id].take_in_handler(in_idx) {
+      if self.stages[stage_id].is_inlet_cancel_deferred(in_idx) {
+        self.stages[stage_id].mark_deferred_inlet_terminated(in_idx);
+        let outcome = self.run_stage_action(stage_id, |cx| {
+          cx.fail_stage(error);
+          Ok(())
+        });
+        if let Err(err) = outcome {
+          self.report_stage_error(stage_id, err);
+        }
+      } else if let Some(mut handler) = self.stages[stage_id].take_in_handler(in_idx) {
         let outcome = self.run_stage_action(stage_id, |cx| handler.on_upstream_failure(cx, error));
         self.stages[stage_id].restore_in_handler(in_idx, handler);
         if let Err(err) = outcome {

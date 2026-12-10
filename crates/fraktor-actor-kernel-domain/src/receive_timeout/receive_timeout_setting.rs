@@ -18,6 +18,10 @@
 
 use core::time::Duration;
 
+#[cfg(test)]
+#[path = "receive_timeout_setting_test.rs"]
+mod tests;
+
 /// The receive timeout setting in the pure domain model.
 ///
 /// Mirrors the `scala.concurrent.duration.Duration` values that

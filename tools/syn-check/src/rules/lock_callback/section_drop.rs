@@ -16,10 +16,10 @@ use super::{
   user_call::{FieldUse, strip_parens},
 };
 
+use core::mem;
 const UNCONDITIONAL_STORING_METHODS: [&str; 6] = ["push", "push_back", "push_front", "insert", "replace", "set"];
 
-const PRESERVING_METHODS: [&str; 7] =
-  ["into", "unwrap", "expect", "ok_or", "ok_or_else", "transpose", "flatten"];
+const PRESERVING_METHODS: [&str; 7] = ["into", "unwrap", "expect", "ok_or", "ok_or_else", "transpose", "flatten"];
 
 const DISCARDING_METHODS: [&str; 6] = ["is_ok", "is_err", "is_some", "is_none", "is_empty", "len"];
 
@@ -87,8 +87,8 @@ pub(super) fn check_section(
 /// returned closure across reachable paths.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ReturnSlots {
-  ok:    bool,
-  err:   bool,
+  ok: bool,
+  err: bool,
   other: bool,
 }
 
@@ -113,34 +113,34 @@ enum ExprFate {
 
 #[derive(Clone, Copy)]
 struct EvalOutcome {
-  fate:     ExprFate,
-  live:     bool,
+  fate: ExprFate,
+  live: bool,
   diverges: bool,
 }
 
 #[derive(Clone, Copy)]
 struct HelperSummary {
-  fate:  PathFate,
+  fate: PathFate,
   slots: ReturnSlots,
 }
 
 #[derive(Clone, Copy)]
 struct PathExit {
-  fate:  PathFate,
+  fate: PathFate,
   slots: ReturnSlots,
 }
 
 type HelperKey = (Vec<String>, Option<String>, String, usize, usize);
 
 struct Evaluator<'c> {
-  cx:             &'c FnContext<'c>,
-  module:         Vec<String>,
-  section_param:  Option<&'c str>,
-  section_owner:  Option<&'c str>,
+  cx: &'c FnContext<'c>,
+  module: Vec<String>,
+  section_param: Option<&'c str>,
+  section_owner: Option<&'c str>,
   section_locals: BTreeSet<String>,
   active_helpers: BTreeSet<HelperKey>,
-  helper_cache:   BTreeMap<HelperKey, HelperSummary>,
-  depth:          usize,
+  helper_cache: BTreeMap<HelperKey, HelperSummary>,
+  depth: usize,
 }
 
 impl<'c> Evaluator<'c> {
@@ -232,7 +232,7 @@ impl<'c> Evaluator<'c> {
           }
         } else {
           early.push(PathExit {
-            fate:  if live { PathFate::Dropped } else { PathFate::Stored },
+            fate: if live { PathFate::Dropped } else { PathFate::Stored },
             slots: ReturnSlots::EMPTY,
           });
         }
@@ -443,8 +443,8 @@ impl<'c> Evaluator<'c> {
     else {
       let stored = arg_outcomes.iter().any(|out| out.fate == ExprFate::Stored);
       return EvalOutcome {
-        fate:     if stored { ExprFate::Stored } else { ExprFate::None },
-        live:     cur_live,
+        fate: if stored { ExprFate::Stored } else { ExprFate::None },
+        live: cur_live,
         diverges: false,
       };
     };
@@ -540,11 +540,7 @@ impl<'c> Evaluator<'c> {
       },
       | Expr::Path(path) => {
         let ident = path.path.get_ident()?.to_string();
-        if self.section_param == Some(ident.as_str()) {
-          self.section_owner.map(ToString::to_string)
-        } else {
-          None
-        }
+        if self.section_param == Some(ident.as_str()) { self.section_owner.map(ToString::to_string) } else { None }
       },
       | Expr::Unary(unary) => self.receiver_owner(&unary.expr),
       | Expr::Reference(reference) => self.receiver_owner(&reference.expr),
@@ -559,12 +555,8 @@ impl<'c> Evaluator<'c> {
     arity: usize,
     arg_pos: usize,
   ) -> Option<HelperSummary> {
-    let candidates: Vec<&FnBody> = self
-      .cx
-      .fn_bodies(name)
-      .iter()
-      .filter(|body| body.owner.is_some() && body.params.len() == arity)
-      .collect();
+    let candidates: Vec<&FnBody> =
+      self.cx.fn_bodies(name).iter().filter(|body| body.owner.is_some() && body.params.len() == arity).collect();
     let narrowed: Vec<&FnBody> = match owner {
       | Some(expected) => candidates.into_iter().filter(|body| body.owner.as_deref() == Some(expected)).collect(),
       | None => candidates,
@@ -635,8 +627,8 @@ impl<'c> Evaluator<'c> {
     let Some(param) = body.params.get(arg_pos).and_then(Option::as_ref) else {
       return HelperSummary { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY };
     };
-    let saved_module = core::mem::replace(&mut self.module, body.module.clone());
-    let saved_locals = core::mem::take(&mut self.section_locals);
+    let saved_module = mem::replace(&mut self.module, body.module.clone());
+    let saved_locals = mem::take(&mut self.section_locals);
     self.depth += 1;
     let mut tracked = BTreeSet::new();
     tracked.insert(param.clone());
@@ -770,9 +762,8 @@ fn exit_path(fate: ExprFate, live: bool) -> PathExit {
     | ExprFate::Returned(slots) => PathExit { fate: PathFate::Returned, slots },
     | ExprFate::Stored => PathExit { fate: PathFate::Stored, slots: ReturnSlots::EMPTY },
     | ExprFate::Dropped => PathExit { fate: PathFate::Dropped, slots: ReturnSlots::EMPTY },
-    | ExprFate::None => PathExit {
-      fate:  if live { PathFate::Dropped } else { PathFate::Stored },
-      slots: ReturnSlots::EMPTY,
+    | ExprFate::None => {
+      PathExit { fate: if live { PathFate::Dropped } else { PathFate::Stored }, slots: ReturnSlots::EMPTY }
     },
   }
 }
@@ -890,8 +881,8 @@ fn combine_branches(outcomes: &[EvalOutcome]) -> EvalOutcome {
 
 fn combine_seq_fates(left: EvalOutcome, right: EvalOutcome) -> EvalOutcome {
   EvalOutcome {
-    fate:     merge_expr_fates(left.fate, right.fate),
-    live:     right.live,
+    fate: merge_expr_fates(left.fate, right.fate),
+    live: right.live,
     diverges: left.diverges || right.diverges,
   }
 }

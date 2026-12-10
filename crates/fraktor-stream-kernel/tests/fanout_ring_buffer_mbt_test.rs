@@ -14,19 +14,166 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt`
-//! driving `BufferFactory`, `FixedSizeBuffer`, `ResizableMultiReaderRingBuffer`,
-//! and `FanoutPublisherBridge` (#1888).
+//! Replays Quint ring-buffer operations and fanout publisher signals.
 
-use std::sync::{Arc, Mutex};
+mod support {
+  mod stream_mbt;
+
+  pub(super) use stream_mbt::{load, mismatch};
+}
+
+use std::sync::{
+  atomic::{AtomicBool, AtomicUsize, Ordering},
+  Arc, Mutex,
+};
 
 use fraktor_stream_kernel::kernel::{
   attributes::SubscriptionTimeoutMode,
   boundary::{FanoutPublisherBridge, Publisher, Subscriber, Subscription},
-  buffer::{BufferFactory, FixedSizeBuffer, ResizableMultiReaderRingBuffer, StreamBuffer},
+  buffer::{BufferFactory, ResizableMultiReaderRingBuffer, RingCursor},
   error::{StreamError, SubscriptionTimeoutError},
 };
-use fraktor_stream_kernel_domain::buffer::{BufferAllocationKind, BufferSelection, ModuloRebase};
+use fraktor_stream_kernel_domain::buffer::BufferAllocationKind;
+use serde::Deserialize;
+use support::{load, mismatch};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum RingAction {
+  Init,
+  SelectBufferKind,
+  SelectZeroSizeBuffer,
+  BufWrite,
+  BufWriteRejectedFull,
+  BufAddSecondCursor,
+  BufReadCursor1,
+  BufReadCursor2,
+  BufRemoveCursor1,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RingState {
+  sel_kind: i32,
+  sel_rejected: bool,
+  cap: usize,
+  read_ix: u64,
+  write_ix: u64,
+  c1_active: bool,
+  c2_active: bool,
+  c1_pos: u64,
+  c2_pos: u64,
+  expected_used: usize,
+  expected_c1_rem: usize,
+  expected_c2_rem: usize,
+  full_write_checked: bool,
+  full_write_accepted: bool,
+}
+
+struct RingHarness {
+  ring: ResizableMultiReaderRingBuffer<u32>,
+  first: RingCursor,
+  second: Option<RingCursor>,
+  next_element: u32,
+  first_read: u32,
+  second_read: u32,
+  selection: Option<BufferAllocationKind>,
+  full_write: Option<bool>,
+}
+
+impl RingHarness {
+  fn new() -> Self {
+    let mut ring = ResizableMultiReaderRingBuffer::new(2, 4).unwrap();
+    let first = ring.init_cursor();
+    let selection = BufferFactory::create::<u32>(16, 128).ok().map(|buffer| buffer.allocation_kind());
+    Self { ring, first, second: None, next_element: 1, first_read: 1, second_read: 0, selection, full_write: None }
+  }
+
+  fn apply(&mut self, action: RingAction) -> RingState {
+    self.full_write = None;
+    match action {
+      | RingAction::Init => *self = Self::new(),
+      | RingAction::SelectBufferKind => {
+        self.selection = BufferFactory::create::<u32>(256, 128).ok().map(|buffer| buffer.allocation_kind());
+      },
+      | RingAction::SelectZeroSizeBuffer => {
+        self.selection = BufferFactory::create::<u32>(0, 128).ok().map(|buffer| buffer.allocation_kind());
+      },
+      | RingAction::BufWrite => {
+        assert!(self.ring.write(self.next_element), "write within ring capacity");
+        self.next_element += 1;
+      },
+      | RingAction::BufWriteRejectedFull => self.full_write = Some(self.ring.write(self.next_element)),
+      | RingAction::BufAddSecondCursor => {
+        self.second = Some(self.ring.init_cursor());
+        self.second_read = self.next_element - u32::try_from(self.ring.len()).expect("bounded ring length");
+      },
+      | RingAction::BufReadCursor1 => {
+        assert_eq!(self.ring.read(self.first).expect("read first cursor"), self.first_read);
+        self.first_read += 1;
+      },
+      | RingAction::BufReadCursor2 => {
+        assert_eq!(self.ring.read(self.second.expect("second cursor")).expect("read second cursor"), self.second_read);
+        self.second_read += 1;
+      },
+      | RingAction::BufRemoveCursor1 => self.ring.on_cursor_removed(self.first),
+    }
+    self.observe()
+  }
+
+  fn observe(&self) -> RingState {
+    let first_pos = self.ring.cursor_position(self.first);
+    let second_pos = self.second.and_then(|cursor| self.ring.cursor_position(cursor));
+    RingState {
+      sel_kind: match self.selection {
+        | None => -1,
+        | Some(BufferAllocationKind::Bounded) => 1,
+        | Some(BufferAllocationKind::PowerOfTwoFixed | BufferAllocationKind::ModuloFixed) => 0,
+      },
+      sel_rejected: self.selection.is_none(),
+      cap: self.ring.capacity(),
+      read_ix: self.ring.read_ix(),
+      write_ix: self.ring.write_ix(),
+      c1_active: first_pos.is_some(),
+      c2_active: second_pos.is_some(),
+      c1_pos: first_pos.unwrap_or_default(),
+      c2_pos: second_pos.unwrap_or_default(),
+      expected_used: self.ring.len(),
+      expected_c1_rem: self.ring.remaining_for(self.first),
+      expected_c2_rem: self.second.map_or(0, |cursor| self.ring.remaining_for(cursor)),
+      full_write_checked: self.full_write.is_some(),
+      full_write_accepted: self.full_write.unwrap_or_default(),
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum PublisherAction {
+  Init,
+  InitWarnPublisher,
+  FanoutSubscribe,
+  FanoutSubscribeWithDemand,
+  FanoutCancelSub,
+  BufWrite,
+  FanoutUpstreamComplete,
+  BufReadCursor1,
+  BufReadCursor2,
+  FanoutUpstreamFail,
+  FanoutTimeoutWarn,
+  FanoutTimeoutCancel,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublisherState {
+  expected_used: usize,
+  sub_count: usize,
+  stage_state: i32,
+  late_sub_outcome: i32,
+  timeout_event: i32,
+  during_subscribe_deliveries: usize,
+}
 
 #[derive(Default)]
 struct RecordingSubscriber {
@@ -34,197 +181,175 @@ struct RecordingSubscriber {
   completed: Mutex<bool>,
   error: Mutex<Option<StreamError>>,
   sub: Mutex<Option<Arc<dyn Subscription>>>,
+  request_on_subscribe: bool,
+  inside_subscribe: AtomicBool,
+  during_subscribe_deliveries: AtomicUsize,
 }
 
 impl RecordingSubscriber {
-  fn new() -> Arc<Self> {
-    Arc::new(Self::default())
+  fn subscription(&self) -> Arc<dyn Subscription> {
+    self.sub.lock().unwrap().as_ref().expect("on_subscribe callback").clone()
   }
 
-  fn request(&self, n: i64) {
-    if let Some(sub) = self.sub.lock().unwrap().clone() {
-      sub.request(n);
-    }
-  }
-
-  fn cancel(&self) {
-    if let Some(sub) = self.sub.lock().unwrap().clone() {
-      sub.cancel();
+  fn terminal(&self) -> i32 {
+    match (*self.completed.lock().unwrap(), self.error.lock().unwrap().is_some()) {
+      | (false, false) => 0,
+      | (true, false) => 1,
+      | (false, true) => 2,
+      | (true, true) => panic!("subscriber received conflicting terminal signals"),
     }
   }
 }
 
 impl Subscriber<u32> for RecordingSubscriber {
   fn on_subscribe(&self, subscription: Arc<dyn Subscription>) {
-    *self.sub.lock().unwrap() = Some(subscription);
+    assert!(self.sub.lock().unwrap().replace(subscription).is_none(), "duplicate on_subscribe");
+    if self.request_on_subscribe {
+      self.inside_subscribe.store(true, Ordering::SeqCst);
+      self.subscription().request(1);
+      self.inside_subscribe.store(false, Ordering::SeqCst);
+    }
   }
 
   fn on_next(&self, element: u32) {
+    if self.inside_subscribe.load(Ordering::SeqCst) {
+      self.during_subscribe_deliveries.fetch_add(1, Ordering::SeqCst);
+    }
     self.items.lock().unwrap().push(element);
   }
 
   fn on_error(&self, error: StreamError) {
-    *self.error.lock().unwrap() = Some(error);
+    assert!(self.error.lock().unwrap().replace(error).is_none(), "duplicate on_error");
   }
 
   fn on_complete(&self) {
-    *self.completed.lock().unwrap() = true;
+    let mut completed = self.completed.lock().unwrap();
+    assert!(!*completed, "duplicate on_complete");
+    *completed = true;
+  }
+}
+
+struct PublisherHarness {
+  bridge: Arc<FanoutPublisherBridge<u32>>,
+  subscribers: [Option<Arc<RecordingSubscriber>>; 2],
+  upstream_completed: bool,
+  late_sub_outcome: i32,
+  timeout_event: i32,
+  during_subscribe_deliveries: usize,
+}
+
+impl PublisherHarness {
+  fn new(mode: SubscriptionTimeoutMode) -> Self {
+    let bridge = FanoutPublisherBridge::new(2, 4, mode).unwrap();
+    Self {
+      bridge,
+      subscribers: [None, None],
+      upstream_completed: false,
+      late_sub_outcome: 0,
+      timeout_event: 0,
+      during_subscribe_deliveries: 0,
+    }
+  }
+
+  fn apply(&mut self, action: PublisherAction) -> PublisherState {
+    match action {
+      | PublisherAction::Init => *self = Self::new(SubscriptionTimeoutMode::Cancel),
+      | PublisherAction::InitWarnPublisher => *self = Self::new(SubscriptionTimeoutMode::Warn),
+      | PublisherAction::FanoutSubscribe => self.subscribe(false),
+      | PublisherAction::FanoutSubscribeWithDemand => self.subscribe(true),
+      | PublisherAction::FanoutCancelSub => {
+        self.subscribers.iter_mut().rev().find_map(Option::take).expect("subscriber to cancel").subscription().cancel();
+      },
+      | PublisherAction::BufWrite => assert!(self.bridge.push_upstream(7)),
+      | PublisherAction::FanoutUpstreamComplete => {
+        self.bridge.complete_upstream();
+        self.upstream_completed = true;
+      },
+      | PublisherAction::BufReadCursor1 => self.request_one(0),
+      | PublisherAction::BufReadCursor2 => self.request_one(1),
+      | PublisherAction::FanoutUpstreamFail => self.bridge.fail_upstream(StreamError::from_message("upstream-boom")),
+      | PublisherAction::FanoutTimeoutWarn | PublisherAction::FanoutTimeoutCancel => {
+        self.bridge.on_subscription_timeout();
+        self.timeout_event = if self.bridge.warn_count() == 1 { 2 } else { i32::from(self.bridge.is_stage_failed()) };
+      },
+    }
+    for slot in &mut self.subscribers {
+      if slot.as_ref().is_some_and(|subscriber| subscriber.terminal() != 0) {
+        *slot = None;
+      }
+    }
+    PublisherState {
+      expected_used: self.bridge.buffered_len(),
+      sub_count: self.bridge.subscriber_count(),
+      stage_state: if self.bridge.is_stage_failed() { 2 } else { i32::from(self.bridge.is_stage_completed()) },
+      late_sub_outcome: self.late_sub_outcome,
+      timeout_event: self.timeout_event,
+      during_subscribe_deliveries: self.during_subscribe_deliveries,
+    }
+  }
+
+  fn subscribe(&mut self, request_on_subscribe: bool) {
+    let subscriber = Arc::new(RecordingSubscriber { request_on_subscribe, ..RecordingSubscriber::default() });
+    self.bridge.subscribe(subscriber.clone());
+    drop(subscriber.subscription());
+    self.late_sub_outcome = subscriber.terminal();
+    self.during_subscribe_deliveries += subscriber.during_subscribe_deliveries.load(Ordering::SeqCst);
+    if request_on_subscribe {
+      assert_eq!(*subscriber.items.lock().unwrap(), [7]);
+    }
+    if self.timeout_event == 1 && self.late_sub_outcome == 2 {
+      let error = subscriber.error.lock().unwrap();
+      assert!(error.as_ref().and_then(|error| error.downcast_ref::<SubscriptionTimeoutError>()).is_some());
+    }
+    if self.late_sub_outcome == 0 {
+      let slot = self.subscribers.iter_mut().find(|slot| slot.is_none()).expect("vacant subscriber slot");
+      *slot = Some(subscriber);
+    }
+  }
+
+  fn request_one(&self, index: usize) {
+    let subscriber = self.subscribers[index].as_ref().expect("active subscriber");
+    subscriber.subscription().request(1);
+    assert_eq!(*subscriber.items.lock().unwrap(), [7]);
+    assert_eq!(subscriber.terminal(), i32::from(self.upstream_completed));
   }
 }
 
 #[test]
 fn fanout_ring_buffer_runs_replay() {
-  // Witness 1 (SCN-SFB-001, SCN-SFB-002): ringBufferGrowCursorAndRebaseTest
-  let buf_bounded = BufferFactory::create::<u32>(256, 128).unwrap();
-  assert_eq!(buf_bounded.allocation_kind(), BufferAllocationKind::Bounded);
-  assert!(BufferFactory::create::<u32>(0, 128).is_err());
-
-  let mut ring = ResizableMultiReaderRingBuffer::<u32>::new(2, 4).unwrap();
-  let c1 = ring.init_cursor();
-  assert!(ring.write(1));
-  assert!(ring.write(2));
-  assert_eq!(ring.capacity(), 2);
-  let c2 = ring.init_cursor();
-  assert_eq!(ring.read(c1).unwrap(), 1);
-  assert!(ring.write(3));
-  assert!(ring.write(4));
-  // Growth doubled capacity to 4 and rebased indices while preserving unread counts
-  assert_eq!(ring.capacity(), 4);
-  assert_eq!(ring.remaining_for(c1), 3);
-  assert_eq!(ring.remaining_for(c2), 4);
-  ring.on_cursor_removed(c1);
-  assert_eq!(ring.read(c2).unwrap(), 1);
-
-  // Modulo wrap-around rebase
-  let mut mod_buf = FixedSizeBuffer::<u32>::new(3).unwrap();
-  assert_eq!(mod_buf.allocation_kind(), BufferAllocationKind::ModuloFixed);
-  mod_buf.set_rebase_threshold(10);
-  mod_buf.advance_indices_for_wrap_test(9);
-  mod_buf.enqueue(10).unwrap();
-  mod_buf.enqueue(20).unwrap();
-  assert_eq!(mod_buf.dequeue(), Some(10));
-  assert_eq!(mod_buf.dequeue(), Some(20));
-  assert!(mod_buf.read_idx() < 10);
-
-  // Witness 2 (SCN-SFB-002): ringBufferRejectsWriteWhenFullTest
-  let mut full_ring = ResizableMultiReaderRingBuffer::<u32>::new(2, 4).unwrap();
-  let _fc = full_ring.init_cursor();
-  for i in 0..4 {
-    assert!(full_ring.write(i));
+  for (run, rows) in load(include_str!("fanout_ring_buffer_traces.json")) {
+    let mut harness = RingHarness::new();
+    assert_eq!(mismatch(&rows, |action| harness.apply(action)), None, "{run}");
   }
-  assert!(!full_ring.write(99));
-  assert_eq!(full_ring.len(), 4);
-
-  // Witness 3 (SCN-SFB-003): fanoutPartialCancelAndLateSubscriberTest
-  let bridge = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Cancel).unwrap();
-  let s1 = RecordingSubscriber::new();
-  let s2 = RecordingSubscriber::new();
-  bridge.subscribe(s1.clone());
-  bridge.subscribe(s2.clone());
-  assert_eq!(bridge.subscriber_count(), 2);
-  s1.cancel();
-  assert_eq!(bridge.subscriber_count(), 1);
-  assert!(!bridge.is_stage_completed());
-  assert!(bridge.push_upstream(10));
-  s2.request(1);
-  assert_eq!(*s2.items.lock().unwrap(), vec![10]);
-  bridge.complete_upstream();
-  assert!(*s2.completed.lock().unwrap());
-  assert!(bridge.is_stage_completed());
-  let late = RecordingSubscriber::new();
-  bridge.subscribe(late.clone());
-  assert!(*late.completed.lock().unwrap());
-
-  // Witness 4 (SCN-SFB-003): fanoutBothCursorsDrainAndLateSubWhileNonEmptyTest
-  let bridge2 = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Cancel).unwrap();
-  let a = RecordingSubscriber::new();
-  let b = RecordingSubscriber::new();
-  bridge2.subscribe(a.clone());
-  bridge2.subscribe(b.clone());
-  assert!(bridge2.push_upstream(7));
-  bridge2.complete_upstream();
-  a.request(1);
-  b.request(1);
-  assert_eq!(*a.items.lock().unwrap(), vec![7]);
-  assert_eq!(*b.items.lock().unwrap(), vec![7]);
-  assert!(*a.completed.lock().unwrap());
-  assert!(*b.completed.lock().unwrap());
-
-  // Witness 5 (SCN-SFB-003): fanoutLastSubscriberCancelShutsDownTest
-  let bridge3 = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Cancel).unwrap();
-  let only = RecordingSubscriber::new();
-  bridge3.subscribe(only.clone());
-  only.cancel();
-  assert!(bridge3.is_stage_completed());
-
-  // Witness 6 (SCN-SFB-003): fanoutTimeoutModesAndFailTest
-  let bridge_warn = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Warn).unwrap();
-  bridge_warn.on_subscription_timeout();
-  assert_eq!(bridge_warn.warn_count(), 1);
-  assert!(!bridge_warn.is_stage_failed());
-  let after_warn = RecordingSubscriber::new();
-  bridge_warn.subscribe(after_warn.clone());
-  assert!(after_warn.error.lock().unwrap().is_none());
-
-  let bridge_cancel = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Cancel).unwrap();
-  bridge_cancel.on_subscription_timeout();
-  assert!(bridge_cancel.is_stage_failed());
-  let late_to = RecordingSubscriber::new();
-  bridge_cancel.subscribe(late_to.clone());
-  assert!(late_to.error.lock().unwrap().as_ref().unwrap().downcast_ref::<SubscriptionTimeoutError>().is_some());
-
-  // Witness 7 (SCN-SFB-003): fanoutUpstreamFailLateSubscriberTest
-  let bridge_fail = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Cancel).unwrap();
-  bridge_fail.fail_upstream(StreamError::from_message("upstream-boom"));
-  assert!(bridge_fail.is_stage_failed());
-  let late_fail = RecordingSubscriber::new();
-  bridge_fail.subscribe(late_fail.clone());
-  assert!(late_fail.error.lock().unwrap().is_some());
+  for (run, rows) in load(include_str!("fanout_publisher_traces.json")) {
+    let mut harness = PublisherHarness::new(SubscriptionTimeoutMode::Cancel);
+    assert_eq!(mismatch(&rows, |action| harness.apply(action)), None, "{run}");
+  }
 }
 
 #[test]
 fn fanout_ring_buffer_rejects_broken_modes() {
-  // Negative control 1 & 2 (bugBufferSelectionWrongKindTest, bugZeroSizeBufferAcceptedTest)
-  assert_eq!(BufferSelection::select(0, 128), None);
-  assert_eq!(BufferSelection::select(16, 128), Some(BufferAllocationKind::PowerOfTwoFixed));
-  assert_eq!(BufferSelection::select(256, 128), Some(BufferAllocationKind::Bounded));
+  let full = load(include_str!("fanout_ring_buffer_accept_full_write_traces.json"));
+  let mut ring = RingHarness::new();
+  let diff = mismatch(&full["ringBufferRejectsWriteWhenFullTest"], |action| ring.apply(action))
+    .expect("accepting a write to a full ring must diverge");
+  assert_eq!((diff.step, diff.action, diff.actual.full_write_accepted), (6, RingAction::BufWriteRejectedFull, false));
+  assert_eq!(diff.expected, RingState { full_write_accepted: true, ..diff.actual });
 
-  // Negative control 3 & 4 (bugRingWriteOverflowsMaxCapTest, bugFullWriteReportsSuccessTest)
-  let mut ring = ResizableMultiReaderRingBuffer::<u32>::new(2, 4).unwrap();
-  let c = ring.init_cursor();
-  for i in 0..4 {
-    assert!(ring.write(i));
-  }
-  assert!(!ring.write(5));
-  assert_eq!(ring.len(), 4);
-  assert_eq!(ring.remaining_for(c), 4);
+  let late = load(include_str!("fanout_publisher_late_failure_completes_traces.json"));
+  let mut fanout = PublisherHarness::new(SubscriptionTimeoutMode::Cancel);
+  let diff = mismatch(&late["fanoutUpstreamFailLateSubscriberTest"], |action| fanout.apply(action))
+    .expect("completing a late subscriber after failure must diverge");
+  assert_eq!((diff.step, diff.action, diff.actual.late_sub_outcome), (3, PublisherAction::FanoutSubscribe, 2));
+  assert_eq!(diff.expected, PublisherState { late_sub_outcome: 1, ..diff.actual });
 
-  // Negative control 5 (bugRebaseDropsCursorOffsetTest)
-  let shift = ModuloRebase::compute_shift(10, 3).unwrap();
-  assert_eq!(shift, 9);
-  let rebased = ModuloRebase::rebase_indices(10, 12, shift).unwrap();
-  assert_eq!(rebased.write_idx - rebased.read_idx, 2);
-  assert_eq!(rebased.read_idx % 3, 10 % 3);
-
-  // Negative control 6 (bugCancelOneKillsAllSubscribersTest)
-  let bridge = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Cancel).unwrap();
-  let s1 = RecordingSubscriber::new();
-  let s2 = RecordingSubscriber::new();
-  bridge.subscribe(s1.clone());
-  bridge.subscribe(s2.clone());
-  s1.cancel();
-  assert!(!bridge.is_stage_completed());
-  assert_eq!(bridge.subscriber_count(), 1);
-
-  // Negative control 7 (bugLateSubscriberWrongTerminalSignalTest)
-  bridge.fail_upstream(StreamError::from_message("fail-late"));
-  let late = RecordingSubscriber::new();
-  bridge.subscribe(late.clone());
-  assert!(late.error.lock().unwrap().is_some());
-  assert!(!*late.completed.lock().unwrap());
-
-  // Negative control 8 (bugWarnTimeoutFailsStageTest)
-  let bridge_warn = FanoutPublisherBridge::<u32>::new(2, 4, SubscriptionTimeoutMode::Warn).unwrap();
-  bridge_warn.on_subscription_timeout();
-  assert!(!bridge_warn.is_stage_failed());
+  let reentrant = load(include_str!("fanout_publisher_reentrant_delivery_traces.json"));
+  let mut fanout = PublisherHarness::new(SubscriptionTimeoutMode::Cancel);
+  let diff = mismatch(&reentrant["fanoutRequestFromOnSubscribeTest"], |action| fanout.apply(action))
+    .expect("delivery during on_subscribe must diverge");
+  assert_eq!(
+    (diff.step, diff.action, diff.actual.during_subscribe_deliveries),
+    (2, PublisherAction::FanoutSubscribeWithDemand, 0)
+  );
+  assert_eq!(diff.expected, PublisherState { during_subscribe_deliveries: 1, ..diff.actual });
 }

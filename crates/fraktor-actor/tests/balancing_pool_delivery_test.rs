@@ -29,14 +29,11 @@ use fraktor_actor_kernel::kernel::routing::{
   BalancingRoutingLogic, Broadcast, GetRoutees, Routee, Routees, RoutingLogic,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct EchoRef;
 
 impl Actor for EchoRef {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     context.tell(&sender, context.self_ref());
     Ok(())

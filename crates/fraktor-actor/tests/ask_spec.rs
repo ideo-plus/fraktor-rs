@@ -33,6 +33,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn five_seconds() -> Timeout {
   Timeout::new(Duration::from_secs(5))
 }
@@ -47,11 +48,7 @@ struct ReportSender {
 }
 
 impl Actor for ReportSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let text = message.downcast_ref::<&str>().map(|text| (*text).to_string()).unwrap_or_default();
     self.probe.tell((context.sender(), text), context.self_ref());
     Ok(())
@@ -201,11 +198,7 @@ struct SelectionReplyActor {
 }
 
 impl Actor for SelectionReplyActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let text = message.downcast_ref::<&'static str>().copied().unwrap_or_default();
     let sender_path = context.sender().path();
     let selection = match self.mode {
@@ -383,11 +376,7 @@ struct CompleteAndReport {
 }
 
 impl Actor for CompleteAndReport {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     sender.tell("complete", context.self_ref());
     self.probe.tell(sender, context.self_ref());

@@ -24,6 +24,7 @@ use fraktor_actor_kernel::kernel::actor::{DeadLetter, Dropped, Props};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use core::mem;
 const MESSAGE_CLASS: &str = "pekkoMessageClass";
 
 fn subscribe_to_info(spec: &FraktorSpec) {
@@ -122,7 +123,7 @@ impl RecordingEventSink {
   }
 
   fn take(&self) -> Vec<RecordedLogEvent> {
-    core::mem::take(&mut *self.events.lock().unwrap())
+    mem::take(&mut *self.events.lock().unwrap())
   }
 }
 

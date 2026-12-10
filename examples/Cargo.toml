@@ -12,4 +12,7 @@ workspace = true
 fraktor-actor = { path = "../crates/fraktor-actor" }
 fraktor-actor-kernel = { path = "../crates/fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../crates/fraktor-actor-port" }
+fraktor-actor-typed = { path = "../crates/fraktor-actor-typed" }
+fraktor-stream-kernel = { path = "../crates/fraktor-stream-kernel" }
 fraktor-testkit = { path = "../crates/fraktor-testkit" }
+fraktor-testkit-typed = { path = "../crates/fraktor-testkit-typed" }

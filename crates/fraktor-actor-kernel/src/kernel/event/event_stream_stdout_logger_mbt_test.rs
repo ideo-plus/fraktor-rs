@@ -41,6 +41,7 @@ use crate::kernel::{
   tests::ChannelBoundary,
 };
 
+use alloc::vec;
 #[derive(Debug, Deserialize, PartialEq)]
 struct Row {
   action: String,
@@ -93,8 +94,8 @@ enum Departure {
 
 /// Replays `rows`, answering the first row the stream departs from.
 fn replay(rows: &[Row]) -> Result<(), Departure> {
-  let setup = ActorSystemSetup::empty()
-    .and(LoggersSetup::defaults().with_loggers(alloc::vec![LoggerSpec::standard_out_logger()]));
+  let setup =
+    ActorSystemSetup::empty().and(LoggersSetup::defaults().with_loggers(vec![LoggerSpec::standard_out_logger()]));
   let system = ActorSystem::with_setup("StdoutLoggerMbt", Arc::new(ChannelBoundary::new()), setup);
   let stream = EventStream::new(system.downgrade(), false);
   for (step, row) in rows.iter().enumerate() {

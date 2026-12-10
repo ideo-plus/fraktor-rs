@@ -412,6 +412,7 @@ mod bounded_blocking_queue {
   use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
   use std::sync::{Arc, Mutex, MutexGuard};
   use std::thread;
+  use std::time;
   use std::time::Duration;
 
   use fraktor_actor_adaptor_std::{CondvarQueueCondition, CondvarQueueConditionFactory};
@@ -601,7 +602,7 @@ mod bounded_blocking_queue {
     // that a signal or a step of the clock reaches a caller that waits. The
     // original sleeps 50 milliseconds for this (`TimingTest`).
     fn await_enrolled(&self, count: usize) {
-      let deadline = std::time::Instant::now() + Duration::from_secs(3);
+      let deadline = time::Instant::now() + Duration::from_secs(3);
       while *self.enrolled.lock().expect("the enrolment count") < count {
         assert!(std::time::Instant::now() < deadline, "no caller enrolled with the condition");
         thread::sleep(Duration::from_millis(1));
