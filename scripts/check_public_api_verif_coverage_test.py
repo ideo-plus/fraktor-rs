@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Negative controls for the public API coverage CLI."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("check_public_api_verif_coverage.py")
+LIB = "crates/demo/src/lib.rs"
+LEDGER = "docs/verification/public-api-coverage.tsv"
+EVIDENCE = "docs/verification/public-api-evidence.json"
+BASELINE = "docs/verification/public-api-baseline.sha256"
+SPEC = "crates/demo/specs/counter.qnt"
+REPLAY = "crates/demo/tests/counter_mbt_test.rs"
+FIXTURE = "crates/demo/tests/counter.json"
+PBT = "crates/demo/tests/counter_property_test.rs"
+LEAN = "tools/lean/Counter.lean"
+BASE_API = "pub fn demo::count() -> u8"
+
+
+class CoverageGateTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.write("crates/demo/Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\n')
+        self.write(LIB, "pub fn count() -> u8 { 0 }\n")
+        self.write(LEDGER, f"api\tprofile\n{BASE_API}\tcounter\n")
+        self.write(BASELINE, "")
+        self.write(SPEC, "module counter {\n  action step = true\n}\n")
+        self.write("quint-verify/counter.json", json.dumps({"spec": SPEC}))
+        self.write(FIXTURE, "{}\n")
+        self.write("scripts/generate.py", "# generator\n")
+        self.write(
+            REPLAY,
+            'use demo::count;\n'
+            'fn traces() { for row in include_str!("counter.json").lines() { assert_eq!(row.len(), count().into()); } }\n'
+            "#[test]\nfn replay_counter() { traces(); }\n"
+            "#[test]\nfn rejects_broken_counter() { traces(); }\n",
+        )
+        self.replays = {
+            "counter": {
+                "spec": SPEC, "source": REPLAY, "mode": "fixture",
+                "fixture": FIXTURE, "generator": "scripts/generate.py",
+                "package": "demo", "target_crate": "demo", "layer": "runtime",
+                "target": "counter_mbt_test", "test": "replay_counter",
+                "job": "check", "step": "cargo test", "role": "positive",
+                "negative_controls": ["counter-mutant"],
+            },
+            "counter-mutant": {
+                "spec": SPEC, "source": REPLAY, "mode": "fixture",
+                "fixture": FIXTURE, "generator": "scripts/generate.py",
+                "package": "demo", "target_crate": "demo", "layer": "runtime",
+                "target": "counter_mbt_test", "test": "rejects_broken_counter",
+                "job": "check", "step": "cargo test", "role": "negative",
+            },
+        }
+        self.write_replays()
+        self.write(PBT, "#[test]\nfn count_stays_bounded() { for _ in 0..50 { assert!(demo::count() <= 1); } }\n")
+        self.write(LEAN, "theorem count_eq_zero : 0 = 0 := rfl\n")
+        self.write("tools/lean/targets.json", json.dumps({"targets": [{"lean_paths": [LEAN]}]}))
+        self.profile = {
+            "scope": "The public counter observes zero in the initial state.",
+            "quint": [f"{SPEC}#step"], "mbt": ["counter"],
+            "pbt": [f"{PBT}#count_stays_bounded"], "lean": [f"{LEAN}#count_eq_zero"],
+        }
+        self.write_profile(self.profile)
+
+    def write(self, relative, content):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def write_profile(self, value):
+        self.write(EVIDENCE, json.dumps({"counter": value}))
+
+    def write_replays(self):
+        for name, replay in self.replays.items():
+            self.write(f"mbt-replays/{name}.json", json.dumps(replay))
+
+    def run_gate(self, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(self.root), *args],
+            capture_output=True, text=True, timeout=120,
+        )
+
+    def assert_rejected(self, *messages):
+        result = self.run_gate()
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        for message in messages:
+            self.assertIn(message, result.stderr)
+
+    def test_registered_inventory_passes(self):
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("1 API", result.stdout)
+
+    def test_unregistered_public_declarations_fail_with_location_and_fix(self):
+        cases = (
+            ("pub fn run() {}", "pub fn demo::run()"),
+            ("pub struct Item;", "pub struct demo::Item"),
+            ("pub enum Mode { On }", "pub enum demo::Mode"),
+            ("pub trait Start { fn start(&self); }", "pub trait demo::Start"),
+            ("pub mod child {}", "pub mod demo::child"),
+            ("pub type Count = u8;", "pub type demo::Count = u8"),
+        )
+        for declaration, api in cases:
+            with self.subTest(declaration=declaration):
+                self.write(LIB, f"pub fn count() -> u8 {{ 0 }}\n{declaration}\n")
+                self.assert_rejected("[UNREGISTERED_API]", f"{LIB}:2", api, LEDGER)
+
+    def test_unregistered_inherent_method_of_reexport_fails(self):
+        self.write(LIB, "pub fn count() -> u8 { 0 }\nmod widget;\npub use widget::Widget;\n")
+        widget = "crates/demo/src/widget.rs"
+        self.write(widget, "pub struct Widget;\nimpl Widget { pub fn new() -> Self { Self } }\n")
+        self.write(LEDGER, f"api\tprofile\n{BASE_API}\tcounter\npub struct demo::Widget\tcounter\n")
+        self.assert_rejected("[UNREGISTERED_API]", f"{widget}:2", "pub fn demo::Widget::new() -> Self")
+
+    def test_each_missing_evidence_file_fails(self):
+        for path in (SPEC, REPLAY, PBT, LEAN):
+            with self.subTest(path=path):
+                artifact = self.root / path
+                contents = artifact.read_text(encoding="utf-8")
+                artifact.unlink()
+                self.assert_rejected("[BROKEN_EVIDENCE]", path)
+                artifact.write_text(contents, encoding="utf-8")
+
+    def test_missing_named_evidence_fails_even_if_files_exist(self):
+        for axis, reference in {
+            "quint": f"{SPEC}#missing_action",
+            "pbt": f"{PBT}#missing_property",
+            "lean": f"{LEAN}#missing_theorem",
+        }.items():
+            with self.subTest(axis=axis):
+                self.write_profile({**self.profile, axis: [reference]})
+                self.assert_rejected("[BROKEN_EVIDENCE]", reference)
+
+    def test_blank_exclusion_reason_fails(self):
+        self.write_profile({"exclude": "pure-dto-accessor", "reason": "  "})
+        self.assert_rejected("[INVALID_PROFILE]", EVIDENCE, "non-empty reason")
+
+    def test_namespace_exclusion_cannot_cover_a_function(self):
+        self.write_profile({"exclude": "reexport-facade", "reason": "Only declares the public namespace."})
+        self.assert_rejected("[INVALID_EXCLUSION]", BASE_API, "reexport-facade")
+
+    def test_stale_deleted_api_fails(self):
+        self.write(LIB, "fn count() -> u8 { 0 }\n")
+        self.assert_rejected("[STALE_API]", BASE_API, LEDGER, "Remove")
+
+    def test_new_api_cannot_be_registered_as_an_existing_gap(self):
+        self.write_profile({"exclude": "baseline-gap", "reason": "Existing gaps remain visible.", "priority": 1})
+        self.assert_rejected("[INVALID_EXCLUSION]", BASE_API, "reserved for the initial inventory")
+
+    def test_the_initial_gap_snapshot_cannot_be_extended(self):
+        self.write(BASELINE, "new entry\n")
+        self.assert_rejected(BASELINE, "initial gap snapshot changed")
+
+    def test_a_single_assertion_is_not_a_property_test(self):
+        self.write(PBT, "#[test]\nfn count_stays_bounded() { assert!(demo::count() <= 1); }\n")
+        self.assert_rejected("[BROKEN_EVIDENCE]", "must iterate and check property cases")
+
+    def test_missing_negative_control_fails(self):
+        self.replays["counter"]["negative_controls"] = []
+        self.write_replays()
+        self.assert_rejected("[BROKEN_EVIDENCE]", "MISSING_NEGATIVE_CONTROL", "mbt-replays/counter.json")
+
+    def test_smoke_test_does_not_inherit_an_unrelated_replays_fixture(self):
+        source = self.root / REPLAY
+        body = source.read_text(encoding="utf-8").replace(
+            "fn replay_counter() { traces(); }", "fn replay_counter() { assert_eq!(count(), 0); }",
+        )
+        source.write_text(body, encoding="utf-8")
+        self.assert_rejected("[BROKEN_EVIDENCE]", "replay_counter", "does not read", FIXTURE)
+
+
+if __name__ == "__main__":
+    unittest.main()

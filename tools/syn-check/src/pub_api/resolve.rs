@@ -4,17 +4,14 @@
 
 use std::collections::BTreeSet;
 
-use super::{ModuleGraph, PubItem, PubUse, UseKind};
+use super::{ApiLocations, ModuleData, ModuleGraph, PubItem, PubUse, UseKind};
 
-pub(crate) fn emit_public_items(graph: &ModuleGraph, root_id: usize) -> Vec<String> {
-  let mut out = BTreeSet::new();
-  for name in &graph.macro_exports {
-    out.insert(format!("pub macro {}::{name}!", graph.crate_name));
-  }
+pub(crate) fn emit_public_items(graph: &ModuleGraph, root_id: usize) -> ApiLocations {
+  let mut out = graph.macro_exports.clone();
   let mut walk = Walk { visited: BTreeSet::new(), on_path: Vec::new() };
   let root_prefix = vec![graph.crate_name.clone()];
   walk_module(graph, root_id, &root_prefix, &mut walk, &mut out);
-  out.into_iter().collect()
+  out
 }
 
 /// The state of one walk from the crate root.
@@ -27,7 +24,11 @@ struct Walk {
   on_path: Vec<usize>,
 }
 
-fn walk_module(graph: &ModuleGraph, mod_id: usize, prefix: &[String], walk: &mut Walk, out: &mut BTreeSet<String>) {
+fn record(out: &mut ApiLocations, api: String, module: &ModuleData, line: usize) {
+  out.entry(api).or_default().insert((module.file.clone(), line));
+}
+
+fn walk_module(graph: &ModuleGraph, mod_id: usize, prefix: &[String], walk: &mut Walk, out: &mut ApiLocations) {
   if !walk.visited.insert((mod_id, prefix.to_vec())) {
     return;
   }
@@ -47,7 +48,7 @@ fn walk_module(graph: &ModuleGraph, mod_id: usize, prefix: &[String], walk: &mut
     }
     let mut child_prefix = prefix.to_vec();
     child_prefix.push(edge.name.clone());
-    out.insert(format!("pub mod {}", child_prefix.join("::")));
+    record(out, format!("pub mod {}", child_prefix.join("::")), module, edge.line);
     walk_module(graph, edge.target, &child_prefix, walk, out);
   }
 
@@ -64,13 +65,15 @@ fn emit_item(
   prefix: &[String],
   exported_name: &str,
   item: &PubItem,
-  out: &mut BTreeSet<String>,
+  out: &mut ApiLocations,
 ) {
   let full_name = format!("{}::{exported_name}", prefix.join("::"));
-  out.insert(format!("{} {full_name}{}", item.kind_prefix, item.suffix));
+  let defining_module = &graph.modules[defining_mod_id];
+  record(out, format!("{} {full_name}{}", item.kind_prefix, item.suffix), defining_module, item.line);
 
   for member in &item.members {
-    out.insert(format!("{} {full_name}::{}{}", member.kind_prefix, member.member_name, member.suffix));
+    let api = format!("{} {full_name}::{}{}", member.kind_prefix, member.member_name, member.suffix);
+    record(out, api, defining_module, member.line);
   }
 
   // An inherent impl may sit in any module of the crate. One outside the
@@ -81,7 +84,8 @@ fn emit_item(
       continue;
     }
     for member in module.inherent_impls.get(&item.name).into_iter().flatten() {
-      out.insert(format!("{} {full_name}::{}{}", member.kind_prefix, member.member_name, member.suffix));
+      let api = format!("{} {full_name}::{}{}", member.kind_prefix, member.member_name, member.suffix);
+      record(out, api, module, member.line);
     }
   }
 }
@@ -93,53 +97,73 @@ fn emit_pub_use(
   pub_use: &PubUse,
   walk: &mut Walk,
   active_reexports: &mut BTreeSet<(usize, Vec<String>)>,
-  out: &mut BTreeSet<String>,
+  out: &mut ApiLocations,
 ) {
-  if !active_reexports.insert((mod_id, pub_use.segments.clone())) {
+  let key = (mod_id, pub_use.segments.clone());
+  if !active_reexports.insert(key.clone()) {
     return;
   }
   let resolved = resolve_segments(graph, mod_id, &pub_use.segments);
+  let target_modules = resolved.as_ref().and_then(|segs| graph.by_path.get(segs));
+  let module = &graph.modules[mod_id];
   match &pub_use.kind {
     | UseKind::Glob => {
-      if let Some(&target_mod) = resolved.as_ref().and_then(|segs| graph.by_path.get(segs)) {
-        walk_module(graph, target_mod, prefix, walk, out);
+      if let Some(targets) = target_modules {
+        for &target in targets {
+          walk_module(graph, target, prefix, walk, out);
+        }
       } else {
-        out.insert(format!("pub use {}::* = {}::*", prefix.join("::"), pub_use.segments.join("::")));
+        let api = format!("pub use {}::* = {}::*", prefix.join("::"), pub_use.segments.join("::"));
+        record(out, api, module, pub_use.line);
       }
     },
     | UseKind::Single { alias } => {
-      if let Some(target_segs) = resolved {
-        if let Some(&target_mod) = graph.by_path.get(&target_segs) {
-          let mut child_prefix = prefix.to_vec();
-          child_prefix.push(alias.clone());
-          out.insert(format!("pub mod {}", child_prefix.join("::")));
-          walk_module(graph, target_mod, &child_prefix, walk, out);
-          return;
+      if let Some(targets) = target_modules {
+        let mut child_prefix = prefix.to_vec();
+        child_prefix.push(alias.clone());
+        record(out, format!("pub mod {}", child_prefix.join("::")), module, pub_use.line);
+        for &target in targets {
+          walk_module(graph, target, &child_prefix, walk, out);
         }
-        if target_segs.len() >= 2 {
-          let parent_segs = &target_segs[..target_segs.len() - 1];
-          let item_name = &target_segs[target_segs.len() - 1];
-          if let Some(&target_mod) = graph.by_path.get(parent_segs) {
-            if let Some(item) = graph.modules[target_mod].pub_items.iter().find(|i| i.name == *item_name) {
-              emit_item(graph, target_mod, prefix, alias, item, out);
-              return;
-            }
-            if let Some(reexport) = graph.modules[target_mod]
-              .pub_uses
-              .iter()
-              .find(|u| matches!(&u.kind, UseKind::Single { alias: a } if a == item_name))
-            {
-              let nested =
-                PubUse { segments: reexport.segments.clone(), kind: UseKind::Single { alias: alias.clone() } };
-              emit_pub_use(graph, target_mod, prefix, &nested, walk, active_reexports, out);
-              return;
-            }
-          }
-        }
+      } else if !resolved
+        .is_some_and(|segments| emit_named_item(graph, &segments, prefix, alias, walk, active_reexports, out))
+      {
+        let api = format!("pub use {}::{alias} = {}", prefix.join("::"), pub_use.segments.join("::"));
+        record(out, api, module, pub_use.line);
       }
-      out.insert(format!("pub use {}::{alias} = {}", prefix.join("::"), pub_use.segments.join("::")));
     },
   }
+  active_reexports.remove(&key);
+}
+
+fn emit_named_item(
+  graph: &ModuleGraph,
+  segments: &[String],
+  prefix: &[String],
+  alias: &str,
+  walk: &mut Walk,
+  active_reexports: &mut BTreeSet<(usize, Vec<String>)>,
+  out: &mut ApiLocations,
+) -> bool {
+  let Some((name, parent)) = segments.split_last() else { return false };
+  let mut found = false;
+  for &target in graph.by_path.get(parent).into_iter().flatten() {
+    let module = &graph.modules[target];
+    for item in module.pub_items.iter().filter(|item| item.name == *name) {
+      emit_item(graph, target, prefix, alias, item, out);
+      found = true;
+    }
+    for reexport in module.pub_uses.iter().filter(|u| matches!(&u.kind, UseKind::Single { alias } if alias == name)) {
+      let nested = PubUse {
+        segments: reexport.segments.clone(),
+        kind: UseKind::Single { alias: alias.to_string() },
+        line: reexport.line,
+      };
+      emit_pub_use(graph, target, prefix, &nested, walk, active_reexports, out);
+      found = true;
+    }
+  }
+  found
 }
 
 fn resolve_segments(graph: &ModuleGraph, mod_id: usize, segments: &[String]) -> Option<Vec<String>> {
@@ -185,14 +209,13 @@ fn is_known_prefix(graph: &ModuleGraph, candidate: &[String]) -> bool {
     return true;
   }
   if candidate.len() >= 2
-    && let Some(&parent_id) = graph.by_path.get(&candidate[..candidate.len() - 1])
+    && let Some(parent_ids) = graph.by_path.get(&candidate[..candidate.len() - 1])
   {
     let name = &candidate[candidate.len() - 1];
-    return graph.modules[parent_id].pub_items.iter().any(|i| i.name == *name)
-      || graph.modules[parent_id]
-        .pub_uses
-        .iter()
-        .any(|u| matches!(&u.kind, UseKind::Single { alias } if alias == name));
+    return parent_ids.iter().map(|&id| &graph.modules[id]).any(|module| {
+      module.pub_items.iter().any(|i| i.name == *name)
+        || module.pub_uses.iter().any(|u| matches!(&u.kind, UseKind::Single { alias } if alias == name))
+    });
   }
   false
 }

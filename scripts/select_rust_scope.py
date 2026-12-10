@@ -40,6 +40,7 @@ SYN_CHECK_INPUTS = ("tools/syn-check/*", "scripts/syn_check_at_base.sh")
 NON_RUST_INPUTS = (
     "*.md", ".takt/*", ".github/*", ".claude/*", ".agents/*", "ledger/*", "scripts/*", "tools/*",
     "docs/baseline/*", "docs/design/issue-206-*", "docs/pekko-differences/*", "quint-verify.json", "quint-verify/*",
+    "docs/verification/public-api-*",
     "package.json", "package-lock.json", "mbt-replays.json", "mbt-replays/*", ".gitignore", "NOTICE", "LICENSE*",
 )
 # Checked before NON_RUST_INPUTS: check_pr.sh runs these tools and scripts in every non-empty scope.

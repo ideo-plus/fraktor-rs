@@ -108,6 +108,56 @@ fn extracts_enums_traits_consts_and_macro_exports() {
 }
 
 #[test]
+fn a_reexport_includes_every_configuration_of_a_type() {
+  let tmp = TempCrate::new("cfg-alternatives");
+  tmp.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+  tmp.write(
+    "src/lib.rs",
+    "#[cfg(feature = \"std\")]\n#[path = \"std_model.rs\"]\nmod model;\n\
+     #[cfg(not(feature = \"std\"))]\n#[path = \"embedded_model.rs\"]\nmod model;\n\
+     pub use model::Model;\n",
+  );
+  tmp.write("src/std_model.rs", "pub struct Model;\nimpl Model { pub fn std_method(&self) {} }\n");
+  tmp.write("src/embedded_model.rs", "pub struct Model;\nimpl Model { pub fn embedded_method(&self) {} }\n");
+
+  let items = pub_api::collect_crate(tmp.path()).expect("collect");
+
+  for method in ["std_method", "embedded_method"] {
+    let api = format!("pub fn demo::Model::{method}(&self)");
+    assert!(items.contains(&api), "missing {api}; found {items:?}");
+  }
+}
+
+#[test]
+fn unresolved_module_is_an_error_instead_of_an_empty_api() {
+  let tmp = TempCrate::new("missing-module");
+  tmp.write("src/lib.rs", "pub mod missing;\n");
+
+  let error = pub_api::collect_crate(tmp.path()).expect_err("missing module must fail");
+  assert!(error.contains("src/lib.rs:1: could not load module `missing`"), "{error}");
+}
+
+#[test]
+fn locations_distinguish_declarations_and_attach_impls_to_the_reexport() {
+  let tmp = TempCrate::new("locations");
+  tmp.write("Cargo.toml", "[package]\nname = \"coverage\"\n");
+  tmp.write("src/lib.rs", "\npub mod api;\n");
+  tmp.write("src/api.rs", "mod leaf;\npub use leaf::Widget;\npub type Size = usize;\n");
+  tmp.write("src/api/leaf.rs", "pub struct Widget;\n\nimpl Widget {\n  pub fn create() -> Self { Self }\n}\n");
+  let items = pub_api::collect_crate_locations(tmp.path()).expect("locations");
+
+  for (api, path, line) in [
+    ("pub mod coverage::api", "src/lib.rs", 2),
+    ("pub struct coverage::api::Widget", "src/api/leaf.rs", 1),
+    ("pub fn coverage::api::Widget::create() -> Self", "src/api/leaf.rs", 4),
+    ("pub type coverage::api::Size = usize", "src/api.rs", 3),
+  ] {
+    let locations = items.get(api).unwrap_or_else(|| panic!("missing {api}"));
+    assert_eq!(locations.iter().next(), Some(&(tmp.path().join(path), line)), "{api}");
+  }
+}
+
+#[test]
 fn cyclic_pub_use_does_not_recurse_infinitely() {
   let tmp = TempCrate::new("cycle");
   tmp.write("Cargo.toml", "[package]\nname = \"cyc\"\nversion = \"0.1.0\"\n");

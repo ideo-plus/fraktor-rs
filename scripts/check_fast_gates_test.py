@@ -22,6 +22,7 @@ from select_fast_gates import PYTHON_TESTS  # noqa: E402
 SLOW_TESTS = [test for test in PYTHON_TESTS if test.inputs is not None]
 RECORDER = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$GATE_LOG"\n'
 GATE_COMMANDS = {
+    "public-api": "uv run python3 scripts/check_public_api_verif_coverage.py",
     "python": "uv run python3 scripts/local_rust_pause_guard_test.py",
     "ledger": "uv run --with pyyaml python3 scripts/check_pekko_differences.py",
     "license": "uv run python3 tools/license-headers/license_headers.py --check"
@@ -103,8 +104,8 @@ class FastGatesTest(unittest.TestCase):
     def test_paths_select_only_their_gates(self) -> None:
         cases = {
             "docs/notes.md": (),
-            "crates/a/src/deep/new file.rs": ("license", "hygiene", "aislop"),
-            "crates/a/specs/model.qnt": ("python", "hygiene"),
+            "crates/a/src/deep/new file.rs": ("public-api", "license", "hygiene", "aislop"),
+            "crates/a/specs/model.qnt": ("public-api", "python", "hygiene"),
             "tools/license-headers/header_check.py": ("python", "license", "aislop"),
             "docs/design/issue-206-known-exceptions.md": ("license",),
             "ledger/nodes.yaml": ("ledger",),
@@ -123,9 +124,14 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_direct_spin_mutex_test.py": ("python", "aislop"),
             "scripts/direct-spin-mutex-baseline.json": ("hygiene",),
             "scripts/direct-spin-mutex-exclusions.json": ("hygiene",),
-            "scripts/quint_lean_inventory.py": ("python", "aislop"),
+            "scripts/quint_lean_inventory.py": ("public-api", "python", "aislop"),
             "docs/design/quint-lean-coverage.md": ("python",),
-            "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
+            "docs/verification/public-api-coverage.tsv": ("public-api",),
+            "docs/verification/public-api-evidence.json": ("public-api",),
+            "scripts/oversized.py": ("aislop",),
+            "scripts/actor_system_close_traces.py": ("public-api", "aislop"),
+            "mbt-replays/actor-system-close.json": ("public-api", "python"),
+            "tools/kernel-source-tests/src/lib.rs": ("public-api", "hygiene", "aislop"),
             "examples/demo/main.rs": ("hygiene", "aislop"),
             "scripts/aislop-accepted.json": ("aislop",),
         }
@@ -150,14 +156,14 @@ class FastGatesTest(unittest.TestCase):
         self.git("switch", "-q", "topic")
         self.write("crates/a/src/lib.rs", "committed change\n")
         self.commit()
-        self.assert_gates("license", "hygiene", "aislop")
+        self.assert_gates("public-api", "license", "hygiene", "aislop")
 
     def test_staged_and_unstaged_paths(self) -> None:
         self.write("crates/a/src/lib.rs", "staged change\n")
         self.git("add", "crates/a/src/lib.rs")
         self.write("crates/a/src/lib.rs")
         self.write("docs/pekko-differences/219.yaml", "unstaged change\n")
-        self.assert_gates("ledger", "license", "hygiene", "aislop")
+        self.assert_gates("public-api", "ledger", "license", "hygiene", "aislop")
 
     def test_differences_document_selects_ledger_gate(self) -> None:
         self.write("docs/pekko-differences/1511.yaml", "new differences\n")
@@ -168,7 +174,7 @@ class FastGatesTest(unittest.TestCase):
 
     def test_rename_checks_the_old_and_new_paths(self) -> None:
         self.git("mv", "crates/a/src/lib.rs", "docs/old.rs")
-        self.assert_gates("license", "hygiene", "aislop")
+        self.assert_gates("public-api", "license", "hygiene", "aislop")
 
     def test_deleted_manifest_entry_selects_license_gate(self) -> None:
         self.git("rm", "docs/licensed.md")
@@ -212,7 +218,7 @@ class FastGatesTest(unittest.TestCase):
         for mode in ({"args": ("--all", "--skip-aislop")},
                      {"args": ("--skip-aislop",), "ci": True}):
             with self.subTest(mode=mode):
-                self.assert_gates("python", "ledger", "license", "hygiene", **mode)
+                self.assert_gates("public-api", "python", "ledger", "license", "hygiene", **mode)
 
     def test_missing_base_runs_all_gates(self) -> None:
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -252,7 +258,10 @@ class FastGatesTest(unittest.TestCase):
             },
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
-            "tools/syn-check/Cargo.toml": {"ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py"},
+            "tools/syn-check/Cargo.toml": {
+                "ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py",
+                "scripts/check_public_api_verif_coverage_test.py",
+            },
         }
         slow = {test.path for test in SLOW_TESTS}
         for path, expected in cases.items():

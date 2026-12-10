@@ -17,6 +17,15 @@ LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
+    "public-api": (
+        "crates/*", "tools/syn-check/*", "tools/lean/*", "tools/*.rs", "tools/*.qnt",
+        "tools/*.json", "tools/*/Cargo.toml", "mbt-replays/*", "quint-verify/*",
+        "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/*_traces.py", "scripts/*_fixtures.py", "scripts/quint_fixtures/*",
+        "docs/verification/public-api-*.tsv", "docs/verification/public-api-*.json",
+        "docs/verification/public-api-*.sha256", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    ),
     "python": (
         "ledger/tools/*", "tools/license-headers/*", "tools/pekko-source/*",
         "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", "tools/lean/*", ".takt/*",
@@ -137,6 +146,10 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_direct_spin_mutex_test.py", yaml=False),
     PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
     PythonTest("scripts/pub_api_diff_test.py", yaml=False),
+    PythonTest("scripts/check_public_api_verif_coverage_test.py", yaml=False, inputs=(
+        "scripts/check_public_api_verif_coverage.py", "scripts/public_api_verif_evidence.py", "tools/syn-check/*",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+    )),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
     PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
