@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{env::var_os, time::Duration};
+use std::{
+  env::{args_os, var_os},
+  time::Duration,
+};
 
 use criterion::{Bencher, Criterion, SamplingMode, Throughput};
 use fraktor_actor_adaptor_tokio::TokioSpawner;
@@ -9,6 +12,7 @@ use tokio::runtime::{Builder, Runtime};
 mod actix_backend;
 mod axiom_backend;
 mod bastion_backend;
+mod bastion_lifecycle;
 mod fraktor_backend;
 mod kameo_backend;
 mod protocol;
@@ -20,6 +24,7 @@ mod xtra_backend;
 use actix_backend::Actix;
 use axiom_backend::Axiom;
 use bastion_backend::BastionBench;
+use bastion_lifecycle::BATCH_ARG;
 use fraktor_backend::{FraktorClassic, FraktorTyped};
 use kameo_backend::Kameo;
 use protocol::Backend;
@@ -53,11 +58,6 @@ const SCENARIOS: [(&str, usize, Scenario); 4] = [
 ];
 
 fn main() {
-  let mut criterion = Criterion::default()
-    .sample_size(15)
-    .warm_up_time(Duration::from_millis(500))
-    .measurement_time(Duration::from_secs(1))
-    .configure_from_args();
   let tokio_executor = Builder::new_multi_thread()
     .worker_threads(1)
     .max_blocking_threads(1)
@@ -66,7 +66,16 @@ fn main() {
     .build()
     .expect("create Tokio runtime");
   let _entered = tokio_executor.enter();
+  if args_os().nth(1).is_some_and(|arg| arg == BATCH_ARG) {
+    bastion_lifecycle::measure_batch();
+    return;
+  }
 
+  let mut criterion = Criterion::default()
+    .sample_size(15)
+    .warm_up_time(Duration::from_millis(500))
+    .measurement_time(Duration::from_secs(1))
+    .configure_from_args();
   let mut backends = BACKENDS;
   if var_os("ACTOR_COMPARE_REVERSE").is_some() {
     backends.reverse();
@@ -76,6 +85,10 @@ fn main() {
     group.sampling_mode(SamplingMode::Flat).throughput(Throughput::Elements(elements as u64));
     for (label, init) in backends {
       if name == "mpsc_contention" && label == "axiom" && !cfg!(feature = "axiom-mpsc") {
+        continue;
+      }
+      if name == "spawn_lifecycle" && label == "bastion" {
+        group.bench_function(label, bastion_lifecycle::benchmark);
         continue;
       }
       let mut backend = None;

@@ -138,14 +138,16 @@ pub(super) fn mpsc_contention(bencher: &mut Bencher<'_>, backend: &mut dyn Backe
 }
 
 pub(super) fn spawn_lifecycle(bencher: &mut Bencher<'_>, backend: &mut dyn Backend) {
+  bencher.iter(|| spawn_lifecycle_batch(backend, ACTORS));
+}
+
+pub(super) fn spawn_lifecycle_batch(backend: &mut dyn Backend, count: usize) {
   let expected = |id| Tally { count: 1, checksum: id };
-  bencher.iter(|| {
-    let actors = RunningActors::spawn(backend, ACTORS, None);
-    let (reply, received) = channel();
-    for (id, address) in actors.addresses.iter().enumerate() {
-      address(Work::Probe(black_box(id), reply.clone()));
-    }
-    check_batch(&received, ACTORS, "first reply", expected);
-    actors.stop(expected);
-  });
+  let actors = RunningActors::spawn(backend, count, None);
+  let (reply, received) = channel();
+  for (id, address) in actors.addresses.iter().enumerate() {
+    address(Work::Probe(black_box(id), reply.clone()));
+  }
+  check_batch(&received, count, "first reply", expected);
+  actors.stop(expected);
 }
