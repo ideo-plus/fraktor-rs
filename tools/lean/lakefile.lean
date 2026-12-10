@@ -47,6 +47,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «LoggerInit» {}
 
+@[default_target] lean_lib «DispatcherResolution» {}
+
 @[default_target] lean_lib «TerminationSettle» {}
 
 @[default_target] lean_lib «FatalDelivery» {}

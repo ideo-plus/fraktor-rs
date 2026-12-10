@@ -21,6 +21,38 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 39:0-44:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict where
+| Configured :
+  Std.U32 →
+  dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+| NotConfigured : dispatch.dispatcher_lookup_verdict.DispatcherLookupVerdict
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_ref::DispatcherRef]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_ref.rs', lines 24:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.dispatcher_ref.DispatcherRef where
+| NotGiven : dispatch.dispatcher_ref.DispatcherRef
+| SameAsParent : dispatch.dispatcher_ref.DispatcherRef
+| Default : dispatch.dispatcher_ref.DispatcherRef
+| Internal : dispatch.dispatcher_ref.DispatcherRef
+| BlockingIo : dispatch.dispatcher_ref.DispatcherRef
+| Custom : dispatch.dispatcher_ref.DispatcherRef
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_selection::DispatcherSelection]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_selection.rs', lines 27:0-36:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.dispatcher_selection.DispatcherSelection where
+| FromDeploy : dispatch.dispatcher_selection.DispatcherSelection
+| FromParent : dispatch.dispatcher_selection.DispatcherSelection
+| FromProps : dispatch.dispatcher_selection.DispatcherSelection
+| UseDefault : dispatch.dispatcher_selection.DispatcherSelection
+
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply]
     Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 22:0-31:1
     Visibility: public -/

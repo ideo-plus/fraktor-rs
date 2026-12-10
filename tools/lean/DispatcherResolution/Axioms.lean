@@ -1,0 +1,16 @@
+import HeavyQueueGuard
+import DispatcherResolution.Proofs
+
+#print axioms DispatcherResolution.Proofs.resolve_for_actor_refines
+#print axioms DispatcherResolution.Proofs.resolve_for_user_guardian_refines
+#print axioms DispatcherResolution.Proofs.resolve_inherited_ref_refines
+#print axioms DispatcherResolution.Proofs.verify_refines
+#print axioms DispatcherResolution.Proofs.builtins_always_configured
+#print axioms DispatcherResolution.Proofs.blocking_io_throughput_is_one
+#print axioms DispatcherResolution.Proofs.internal_and_default_throughput_is_five
+#print axioms DispatcherResolution.Proofs.unexpanded_same_as_parent_rejected
+#print axioms DispatcherResolution.Proofs.inherited_from_parent_never_same_as_parent
+#print axioms DispatcherResolution.Proofs.user_guardian_never_same_as_parent
+#print axioms DispatcherResolution.Proofs.refutes_mutant_missing_builtins
+#print axioms DispatcherResolution.Proofs.refutes_mutant_wrong_blocking_throughput
+#print axioms DispatcherResolution.Proofs.refutes_mutant_ignores_parent_inheritance

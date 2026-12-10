@@ -237,6 +237,7 @@ pub(super) struct ActorEntry {
   restart_history: RestartHistory,
   pub(super) deferred_pool: Option<DeferredPool>,
   child_names: ChildNames,
+  pub(super) dispatcher_id: Option<String>,
 }
 
 /// What a parent waits for its dying children for (Pekko's
@@ -2203,6 +2204,7 @@ impl SharedTables {
   /// system has been built, as Pekko's guardian starts on its dispatcher
   /// apart from the construction of the system.
   fn install_user_guardian(&mut self, props: Props) {
+    let props = Self::resolve_guardian_props(props);
     let path = self.root.with_child("user");
     // `LocalActorRefProvider.guardian` looks the guardian's mailbox up with
     // `mailboxes.lookup(props.mailbox)` (`ActorRefProvider.scala:578-585`),
@@ -2613,18 +2615,6 @@ impl SharedTables {
   pub(crate) fn set_deployer(&self, deployer: Deployer) {
     let previous = self.inner.with(|s| core::mem::replace(&mut s.deployer, deployer));
     drop(previous);
-  }
-
-  /// Returns `props` as the deployment for `path` overrides them.
-  ///
-  /// The deployment is applied after the executor's lock is released, since
-  /// a consistent-hashing section over another router panics as Pekko's
-  /// `withFallback` throws.
-  pub(super) fn deployed_props(&self, props: Props, path: &ActorPath) -> Props {
-    match self.inner.with(|s| s.deployer.deployment_for(path)) {
-      | Some(deploy) => deploy.applied_props(props),
-      | None => props,
-    }
   }
 
   /// Installs the dispatcher and mailbox definitions that spawn-time
@@ -3301,7 +3291,7 @@ impl SharedTables {
     if name.is_some() && self.tree.has_child_name(&self.user_guardian().path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
-    let props = self.deployed_props(props, &path);
+    let props = self.resolve_deployed_props(props, &path, Some(self.user_guardian()));
     self.verify_configuration(&props, &path)?;
     self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), origin, name.is_some())
   }
@@ -3346,7 +3336,7 @@ impl SharedTables {
       | Some(name) => parent.path().with_child(name),
       | None => parent.path().with_child(&self.next_child_name(parent)),
     };
-    let props = self.deployed_props(props, &path);
+    let props = self.resolve_deployed_props(props, &path, Some(parent));
     self.verify_configuration(&props, &path)?;
     self.spawn_child_at(parent, props, path, strategy, origin)
   }
@@ -3548,6 +3538,7 @@ impl SharedTables {
     let parent_path = parent.path();
     let deferred = origin.is_deferred();
     let log_class = props.actor_log_class();
+    let dispatcher_id = props.dispatcher().map(str::to_string);
     let cell = ActorCell::pending(self_ref.clone(), Some(parent.clone()), props, capacities);
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
@@ -3560,6 +3551,7 @@ impl SharedTables {
       restart_history: RestartHistory::new(),
       deferred_pool: None,
       child_names: ChildNames::default(),
+      dispatcher_id,
     };
     self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
     let parent_mailbox =
@@ -3705,6 +3697,7 @@ impl SharedTables {
       }
     }
     let log_class = props.actor_log_class();
+    let dispatcher_id = props.dispatcher().map(str::to_string);
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities);
     #[cfg(feature = "test-support")]
     let cell = cell.with_strategy(strategy.clone());
@@ -3717,6 +3710,7 @@ impl SharedTables {
       restart_history: RestartHistory::new(),
       deferred_pool: None,
       child_names: ChildNames::default(),
+      dispatcher_id,
     };
     // Hold only THIS new CallingThread test actor's `ctdLock` across name
     // publication until `ActorHandle` attachment and `Create` enqueue finish,
@@ -3875,7 +3869,7 @@ impl SharedTables {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
     let path = parent.path().with_child(name);
-    let props = self.deployed_props(props, &path);
+    let props = self.resolve_deployed_props(props, &path, Some(parent));
     if !origin.is_deferred() {
       self.verify_configuration(&props, &path)?;
     }
@@ -3951,7 +3945,7 @@ impl SharedTables {
     let child = match name {
       | Some(name) => {
         let path = parent.path().with_child(name);
-        let props = self.deployed_props(props, &path);
+        let props = self.resolve_deployed_props(props, &path, Some(parent));
         self.verify_configuration(&props, &path)?;
         self.spawn_named_child_under(parent, props, name, strategy, origin)?
       },
@@ -4029,6 +4023,7 @@ impl SharedTables {
       }
       self.require_restart_clock(&guardian_strategy);
     }
+    let props = self.resolve_inherited_props(props, Some(&parent));
     let dispatcher_kind = self.inner.with(|s| Self::dispatcher_kind_in(s, props.dispatcher()));
     if builtin_parent {
       let label = match name {
