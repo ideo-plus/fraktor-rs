@@ -126,16 +126,34 @@ impl Visitor<'_> {
     self.scopes.pop();
   }
 
-  /// Joins the environments two paths reach: a name keeps its identity only
-  /// when both paths agree on it, and refers to something new otherwise.
+  /// Joins the environments two paths reach. A name keeps its identity when
+  /// both paths agree on it. Otherwise names whose identities pair up the same
+  /// way on both paths share one new identity, so two names that are the same
+  /// reference on every path stay the same reference; that identity is dead
+  /// letters when both paths reach dead letters.
   fn join(&mut self, left: Env, right: &Env) -> Env {
+    let mut pairs: HashMap<(String, String), String> = HashMap::new();
     let mut joined = left;
     for (index, scope) in joined.iter_mut().enumerate() {
       for (name, identity) in scope.iter_mut() {
-        if right.get(index).and_then(|other| other.get(name)) != Some(identity) {
-          self.bindings += 1;
-          *identity = format!("{name}#{}", self.bindings);
+        let other =
+          right.get(index).and_then(|other| other.get(name)).cloned().unwrap_or_else(|| format!("{name}#unbound"));
+        if other == *identity {
+          continue;
         }
+        let dead_letters = is_dead_letters(identity) && is_dead_letters(&other);
+        let key = (mem::take(identity), other);
+        *identity = pairs
+          .entry(key)
+          .or_insert_with(|| {
+            self.bindings += 1;
+            if dead_letters {
+              format!("join#{} . dead_letters ()", self.bindings)
+            } else {
+              format!("{name}#{}", self.bindings)
+            }
+          })
+          .clone();
       }
     }
     joined
@@ -211,15 +229,18 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
   }
 
   fn visit_expr_if(&mut self, expr_if: &'ast ExprIf) {
-    // Each branch starts from the environment before the `if`; after it, only
-    // what both branches agree on holds. An `if let` binds its names in the
-    // condition and the then-branch only.
-    let start = self.scopes.clone();
-    self.scoped(|this| {
-      this.visit_expr(&expr_if.cond);
-      this.visit_block(&expr_if.then_branch);
-    });
-    let after_then = mem::replace(&mut self.scopes, start);
+    // The condition runs before either branch, so what it assigns reaches
+    // both; the names an `if let` binds there reach the then-branch only.
+    // Each branch then starts from that environment, and after the `if` only
+    // what both branches agree on holds.
+    self.scopes.push(HashMap::new());
+    self.visit_expr(&expr_if.cond);
+    let mut after_cond = self.scopes.clone();
+    self.visit_block(&expr_if.then_branch);
+    self.scopes.pop();
+    let after_then = mem::take(&mut self.scopes);
+    after_cond.pop();
+    self.scopes = after_cond;
     if let Some((_, else_branch)) = &expr_if.else_branch {
       self.visit_expr(else_branch);
     }
@@ -236,7 +257,11 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
   }
 
   fn visit_expr_while(&mut self, expr_while: &'ast ExprWhile) {
-    self.maybe(|this| this.scoped(|this| visit::visit_expr_while(this, expr_while)));
+    // The condition runs at least once; the body may not run at all.
+    self.scoped(|this| {
+      this.visit_expr(&expr_while.cond);
+      this.maybe(|this| this.visit_block(&expr_while.body));
+    });
   }
 
   fn visit_local(&mut self, local: &'ast Local) {

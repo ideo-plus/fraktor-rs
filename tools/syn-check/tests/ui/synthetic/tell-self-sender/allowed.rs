@@ -106,3 +106,24 @@ fn dead_letters_of_a_call(context: &ActorContext, message: Message) {
   let no_sender = context.system().dead_letters();
   no_sender.tell(message, no_sender.clone());
 }
+
+// Dead letters on every path is still noSender after the join (PR #2312 review).
+fn dead_letters_on_every_path(system_a: &ActorSystem, system_b: &ActorSystem, flag: bool) {
+  let mut no_sender = system_a.dead_letters();
+  if flag {
+    no_sender = system_b.dead_letters();
+  }
+  no_sender.tell("ok", no_sender.clone());
+}
+
+// What the condition assigns reaches the else-branch too.
+fn condition_assignment(target: ActorRef, other: ActorRef, flag: bool) {
+  let mut sender = target.clone();
+  if {
+    sender = other.clone();
+    flag
+  } {
+  } else {
+    target.tell("from other", sender.clone());
+  }
+}

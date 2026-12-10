@@ -121,3 +121,25 @@ fn both_branches(target: ActorRef, other: ActorRef, flag: bool) {
   }
   target.tell("after both branches", sender);
 }
+
+// Two names that are the same reference on every path stay so after the join
+// (PR #2312 review).
+fn same_on_every_path(first: ActorRef, second: ActorRef, flag: bool) {
+  let mut recipient = first.clone();
+  let mut sender = recipient.clone();
+  if flag {
+    recipient = second.clone();
+    sender = recipient.clone();
+  }
+  recipient.tell("same on every path", sender);
+}
+
+// A `while` condition runs at least once.
+fn while_condition(target: ActorRef, other: ActorRef) {
+  let mut sender = other.clone();
+  while {
+    sender = target.clone();
+    false
+  } {}
+  target.tell("after the while condition", sender);
+}
