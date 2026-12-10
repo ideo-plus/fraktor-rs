@@ -99,6 +99,10 @@ use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use serde::Deserialize;
 
+use fraktor_actor::adaptor;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
+use std::thread;
 const DEFAULT_TICK_MS: u64 = 10;
 /// The default state timeout of states 1 and 2 (`DEFAULT_MS` of the generator).
 const DEFAULT_MS: u64 = 1_000_000_000;
@@ -412,11 +416,7 @@ struct SuspendForQueue;
 struct ResumingGrandparent;
 
 impl Actor for ResumingGrandparent {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -428,11 +428,7 @@ impl Actor for ResumingGrandparent {
 struct RestartingParent;
 
 impl Actor for RestartingParent {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(!message.is::<SuspendForQueue>(), "suspend child mailbox for queued replay");
     Ok(())
   }
@@ -460,7 +456,7 @@ impl World {
       setup,
       Arc::new(UnwindCatcher),
     );
-    fraktor_actor::adaptor::attach_wait_driver(&system);
+    adaptor::attach_wait_driver(&system);
     let clock = ControlledClock(Arc::new(AtomicU64::new(0)));
     system.set_clock(Arc::new(clock.clone()));
     let cell: Cell = Cell::default();
@@ -531,7 +527,7 @@ impl World {
       | other => return Err(format!("unexpected override {other:?}")),
     };
     let mut instructions = self.cell.lock().unwrap();
-    if !std::mem::take(&mut self.queued) {
+    if !mem::take(&mut self.queued) {
       instructions.clear();
     }
     instructions.push_back(Instruction { kind, target: picks.target, timeout });
@@ -780,7 +776,7 @@ fn replay_with_tick(label: &str, trace: Vec<Step>, tick_ms: u64) -> Result<(), B
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
   let reached = Arc::clone(&progress);
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     let _ = answer.send(replay(trace, tick_ms, initial_state, &reached));
   });
   match answered.recv_timeout(REPLAY_LIMIT) {

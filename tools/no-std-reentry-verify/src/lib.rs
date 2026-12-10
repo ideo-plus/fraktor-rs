@@ -49,6 +49,7 @@ use fraktor_actor_kernel::kernel::{
 /// single-shard system on a board has. A panic in an actor unwinds to the
 /// caller that drives the system. It does not name the caller's execution
 /// context, so a call back from `receive` is refused without `std`.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 pub struct LocalBoundary;
 
 impl ShardBoundary for LocalBoundary {
@@ -165,7 +166,7 @@ impl Actor for Recorder {
     &mut self,
     _context: &mut ActorContext<'_>,
     message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let text = message.downcast_ref::<&str>().copied().unwrap_or("other");
     self.log.push(format!("{} got {text}", self.name));
     Ok(())
@@ -190,7 +191,7 @@ where
     &mut self,
     context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     if let Some(body) = self.0.take() {
       body(context);
     };

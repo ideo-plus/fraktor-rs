@@ -41,6 +41,7 @@ use fraktor_testkit::{
   test_kit::TestProbe,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Say42;
 
@@ -61,11 +62,7 @@ impl WorkerActor {
 }
 
 impl Actor for WorkerActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Say42>() {
       self.handled += 1;
       ctx.sender().tell(42_i32, ctx.self_ref());
@@ -95,11 +92,7 @@ impl DoubleEcho {
 }
 
 impl Actor for DoubleEcho {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some((first, second)) = message.downcast_ref::<(ActorRef, ActorRef)>() {
       self.dest1 = Some(first.clone());
       self.dest2 = Some(second.clone());
@@ -118,11 +111,7 @@ struct SourceActor {
 }
 
 impl Actor for SourceActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>().is_some_and(|&text| text == "start") {
       self.target.tell("work", ctx.self_ref());
     };
@@ -135,11 +124,7 @@ struct DestinationActor {
 }
 
 impl Actor for DestinationActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&work) = message.downcast_ref::<&'static str>() {
       self.reply_to.tell(format!("done:{work}"), ctx.sender());
     };
@@ -150,11 +135,7 @@ impl Actor for DestinationActor {
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -166,11 +147,7 @@ struct TimerActor {
 }
 
 impl Actor for TimerActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(trigger) = message.downcast_ref::<TriggerScheduling>() {
       (self.on_schedule)(ctx, ScheduledMessage(trigger.0.clone()));
     };
@@ -181,11 +158,7 @@ impl Actor for TimerActor {
 struct ChildActor;
 
 impl Actor for ChildActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>().is_some_and(|&text| text == "ping") {
       let parent = ctx.resolve_actor_ref(&ctx.self_ref().path().parent());
       parent.tell("pong", ctx.self_ref());
@@ -199,11 +172,7 @@ struct DependentChild {
 }
 
 impl Actor for DependentChild {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>().is_some_and(|&text| text == "ping") {
       self.parent.tell("pong", ctx.self_ref());
     };
@@ -214,11 +183,7 @@ impl Actor for DependentChild {
 struct MockedChild;
 
 impl Actor for MockedChild {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>().is_some_and(|&text| text == "ping") {
       ctx.sender().tell("pong", ctx.self_ref());
     };
@@ -233,19 +198,12 @@ struct DependentParent {
 }
 
 impl Actor for DependentParent {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.child = Some(ctx.actor_of(self.child_props.clone(), "child").expect("spawn child"));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(&text) = message.downcast_ref::<&'static str>() else {
       return Ok(());
     };
@@ -266,19 +224,12 @@ struct FabricatedParent {
 }
 
 impl Actor for FabricatedParent {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.child = Some(ctx.actor_of(Props::new(|| ChildActor), "child").expect("spawn child"));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(child) = &self.child else {
       return Ok(());
     };

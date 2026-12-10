@@ -42,6 +42,7 @@ use crate::{
   tests::{assert_rejects_mutants, pick, MbtMutant},
 };
 
+use std::str;
 const SPEC: &str = "specs/metrics_registry.qnt";
 const SEED: &str = "0x899";
 const CALLBACK_SAMPLE: i64 = 33;
@@ -195,7 +196,7 @@ impl Driver for RegistryDriver {
       | "Report" => {
         self.kit.report_metrics()?;
         let output = self.output.lock();
-        self.printed = std::str::from_utf8(&output.bytes)?
+        self.printed = str::from_utf8(&output.bytes)?
           .lines()
           .filter_map(|line| line.strip_prefix("  ").filter(|key| !key.starts_with(' ')))
           .map(str::to_owned)

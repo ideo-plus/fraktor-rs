@@ -26,6 +26,7 @@ use core::time::Duration;
 use fraktor_actor_port as port;
 
 /// The execution context the host names for the caller.
+use core::hint;
 #[must_use]
 pub fn execution_context() -> Option<usize> {
   port::execution_host().context_id()
@@ -44,7 +45,7 @@ pub fn start() {
   ))]
   let _deadline_timer = port::deadline_timer();
   #[cfg(all(feature = "blocking-api", feature = "start-reference-address"))]
-  core::hint::black_box(port::deadline_timer as fn() -> &'static dyn port::DeadlineTimer);
+  hint::black_box(port::deadline_timer as fn() -> &'static dyn port::DeadlineTimer);
 }
 
 /// The deadline timer's accessor, kept by `#[used]` (knob

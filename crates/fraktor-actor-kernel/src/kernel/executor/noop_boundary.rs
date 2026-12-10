@@ -26,6 +26,7 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 
 /// A delivery entity that discards every envelope.
+use core::time::Duration;
 pub(crate) struct NoOpBoundary;
 
 impl ShardBoundary for NoOpBoundary {
@@ -35,7 +36,7 @@ impl ShardBoundary for NoOpBoundary {
     None
   }
 
-  fn poll_within(&self, _max: core::time::Duration) -> Option<Envelope> {
+  fn poll_within(&self, _max: Duration) -> Option<Envelope> {
     None
   }
 

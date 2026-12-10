@@ -45,6 +45,8 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Pool {
@@ -150,11 +152,7 @@ struct TestActor {
 }
 
 impl Actor for TestActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.delivered.fetch_add(1, Ordering::AcqRel);
     Ok(())
   }
@@ -166,11 +164,7 @@ struct SendingParent {
 }
 
 impl Actor for SendingParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let resizer = SendingResizer { system: context.system(), sent: AtomicBool::new(false) };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     let delivered = Arc::clone(&self.delivered);
@@ -188,19 +182,12 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<Terminated>().is_some() {
       *self.terminated.lock().unwrap() = true;
     };
@@ -274,7 +261,7 @@ fn refusing_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
 // pool's mailbox is bounded to one message and refuses at once.
 fn bounded_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-head", MailboxDefinition::bounded(1, 0));
+  settings.define_mailbox("bounded-head", MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO));
   let mut system = ActorSystem::with_setup(
     "ResizablePool",
     Arc::new(ChannelBoundary::new()),

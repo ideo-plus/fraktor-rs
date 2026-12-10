@@ -22,14 +22,11 @@ use crate::kernel::actor::Props;
 use crate::kernel::message::Message;
 
 /// A behaviour that only has to exist, so a recipe can create it.
+use crate::kernel::actor::supervision::ActorError;
 struct NoOp;
 
 impl Actor for NoOp {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

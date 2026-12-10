@@ -20,7 +20,7 @@ use std::thread::{self, ThreadId};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, PushTimeout};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, DeadLetterSuppression, Props, SuppressedDeadLetter,
@@ -29,6 +29,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Action {
@@ -101,11 +102,7 @@ impl DeadLetterSuppression for SentSuppressed {}
 struct RecordingActor(Arc<Mutex<Vec<i64>>>);
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(sent) = message.downcast_ref::<Sent>() {
       self.0.lock().unwrap().push(sent.id);
     } else if let Some(sent) = message.downcast_ref::<SentSuppressed>() {
@@ -127,7 +124,7 @@ struct World {
 impl World {
   fn new() -> Self {
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded", MailboxDefinition::bounded(2, 0));
+    settings.define_dispatcher("bounded", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
     let setup = ActorSystemSetup::empty().with_setup(settings);
     let mut system = ActorSystem::with_setup("MailboxDeadLetterReplay", Arc::new(ChannelBoundary::new()), setup);
     system.register_dead_letter_suppression::<SentSuppressed>();

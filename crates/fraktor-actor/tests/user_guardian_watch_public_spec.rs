@@ -26,6 +26,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Terminated
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 type Trace = Arc<Mutex<Vec<String>>>;
 fn record(trace: &Trace, message: impl Into<String>) {
   trace.lock().unwrap().push(message.into());
@@ -35,29 +36,19 @@ struct Child {
   trace: Trace,
 }
 impl Actor for Child {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     record(&self.trace, format!("start {}", context.self_ref().path()));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "ping" {
       record(&self.trace, format!("ping {}", context.self_ref().path()));
     };
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     record(&self.trace, format!("stop {}", context.self_ref().path()));
     Ok(())
   }
@@ -73,19 +64,12 @@ struct Observer {
   notice: Option<Terminated>,
 }
 impl Actor for Observer {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>().filter(|notice| notice.target() == &self.target) {
       self.notice = Some(notice.clone());
       record(&self.trace, "observer Terminated(C)");

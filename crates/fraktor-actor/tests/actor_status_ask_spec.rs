@@ -31,6 +31,10 @@ use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
+use std::time::Instant;
 const ASK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,20 +59,20 @@ impl Sink {
   }
 
   fn take(&self) -> Vec<Message> {
-    core::mem::take(&mut self.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    mem::take(&mut self.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
   }
 
   /// Takes what arrived once something has, or nothing after `max`, without
   /// touching any ask: a wait on the ask would expire it on the waiting
   /// thread and hide whether its own deadline sends anything.
   fn take_within(&self, max: Duration) -> Vec<Message> {
-    let until = std::time::Instant::now() + max;
+    let until = Instant::now() + max;
     loop {
       let received = self.take();
-      if !received.is_empty() || std::time::Instant::now() >= until {
+      if !received.is_empty() || Instant::now() >= until {
         return received;
       }
-      std::thread::sleep(Duration::from_millis(5));
+      thread::sleep(Duration::from_millis(5));
     }
   }
 }
@@ -108,12 +112,8 @@ impl AskSender {
 struct DelayedFailureActor;
 
 impl Actor for DelayedFailureActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    std::thread::sleep(Duration::from_millis(150));
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    thread::sleep(Duration::from_millis(150));
     context.sender().tell(Status::failure(TestFailure("delayed-boom")), context.self_ref());
     Ok(())
   }
@@ -237,7 +237,7 @@ fn ask_first_status_failure_wins_over_later_reply_and_timeout() {
   sender.tell(Status::failure(TestFailure("first-failure")), sender.clone());
   sender.tell("late-reply", sender.clone());
 
-  std::thread::sleep(Duration::from_millis(90));
+  thread::sleep(Duration::from_millis(90));
 
   let error = ask.try_await_result(Duration::ZERO).expect_err("first Status::failure must stay final");
   let AskError::Failed(cause) = error else {

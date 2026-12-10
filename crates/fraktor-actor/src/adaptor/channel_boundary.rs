@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use fraktor_actor_port::Transport;
 
-use fraktor_actor_adaptor_std::{StdThreadFactory, ThreadPoolExecutorFactory, UnwindCatcher};
+use fraktor_actor_adaptor_std::{
+  user_name, ChannelBoundary as StdChannelBoundary, StdThreadFactory, ThreadPoolExecutorFactory, UnwindCatcher,
+};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
@@ -21,13 +23,13 @@ use fraktor_actor_port::{DispatcherExecutorFactory, ThreadFactory, WakeSignal};
 /// waiting thread, the catcher of a failing actor's panic, and exiting the
 /// process after a fatal failure (#946, design §2.5).
 pub struct ChannelBoundary {
-  transport: fraktor_actor_adaptor_std::ChannelBoundary<Envelope>,
+  transport: StdChannelBoundary<Envelope>,
 }
 
 impl ChannelBoundary {
   /// Creates a boundary whose two ends are held by this one object.
   pub fn new() -> Self {
-    Self { transport: fraktor_actor_adaptor_std::ChannelBoundary::new() }
+    Self { transport: StdChannelBoundary::new() }
   }
 }
 
@@ -54,8 +56,16 @@ impl ShardBoundary for ChannelBoundary {
     Some(Arc::new(ThreadPoolExecutorFactory::default_dispatcher()))
   }
 
+  fn internal_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    Some(Arc::new(ThreadPoolExecutorFactory::internal_dispatcher()))
+  }
+
+  fn blocking_io_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    Some(Arc::new(ThreadPoolExecutorFactory::default_blocking_io_dispatcher()))
+  }
+
   fn user_name(&self) -> Option<String> {
-    fraktor_actor_adaptor_std::user_name()
+    user_name()
   }
 
   fn monotonic_time(&self) -> Option<Duration> {

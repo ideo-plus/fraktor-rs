@@ -16,6 +16,7 @@
 
 // `TracingLogger` behaviour that `Slf4jLoggerSpec` does not check (#1219).
 
+use std::slice;
 mod support {
   mod captured_event;
   mod tracing_capture;
@@ -63,7 +64,7 @@ fn a_message_that_is_not_a_log_event_is_unhandled() {
   spec
     .system()
     .event_stream()
-    .start_default_loggers(std::slice::from_ref(&logger), LogLevel::Info)
+    .start_default_loggers(slice::from_ref(&logger), LogLevel::Info)
     .expect("the loggers start");
 
   logger.tell(String::from("not a log event"), spec.system().dead_letters());

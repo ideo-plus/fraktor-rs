@@ -30,13 +30,15 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, PushTimeout};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::time::Duration;
 struct SplitMix64 {
   state: u64,
 }
@@ -68,11 +70,7 @@ struct ModelStasher {
 }
 
 impl Actor for ModelStasher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if self.forwarding {
       context.tell(&self.probe, message);
       return Ok(());
@@ -107,7 +105,10 @@ fn bounded_stash_matches_the_vecdeque_model() {
     let count = rng.below(9) as usize; // 0..=8 messages
 
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("model-dispatcher", MailboxDefinition::bounded(mailbox_cap, stash_cap));
+    settings.define_dispatcher(
+      "model-dispatcher",
+      MailboxDefinition::bounded(mailbox_cap, stash_cap).with_push_timeout(PushTimeout::ZERO),
+    );
     let setup = ActorSystemSetup::empty().with_setup(settings);
     let system = ActorSystem::with_setup_and_failure_catcher(
       "BoundedStashProperty",
@@ -155,7 +156,7 @@ fn bounded_stash_matches_the_vecdeque_model() {
     stasher.tell("world", test_actor.clone());
     let mut observed: Vec<Observed> = Vec::new();
     for _ in 0..expected.len() {
-      let received = kit.receive_n(1, std::time::Duration::from_secs(3));
+      let received = kit.receive_n(1, Duration::from_secs(3));
       assert_eq!(received.len(), 1, "a predicted observation did not arrive");
       let message = received[0].message();
       if let Some(dead) = message.downcast_ref::<DeadLetter>() {

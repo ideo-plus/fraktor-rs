@@ -31,6 +31,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "tag")]
 enum DebugDelta {
@@ -100,11 +102,7 @@ struct Difference {
 struct Watchee;
 
 impl Actor for Watchee {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -157,7 +155,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     };
     let model: Vec<_> =
       line.into_iter().map(|message| Record { message, class: Some(ActorLogClass::of::<Watchee>()) }).collect();
-    let actual = std::mem::take(&mut *seen.lock().unwrap());
+    let actual = mem::take(&mut *seen.lock().unwrap());
     if actual != model {
       return Err(Difference { action: step.action.clone(), model, actual });
     }
@@ -180,19 +178,12 @@ impl Spawner {
 }
 
 impl Actor for Spawner {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.spawn(context);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("spawn") => self.spawn(context),
       | Some("fail") => panic!("restart parent"),
@@ -206,11 +197,7 @@ impl Actor for Spawner {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -289,7 +276,7 @@ fn replay_supervision(steps: &[Step]) -> Result<(), SupervisionDifference> {
       | action => panic!("unrecognized supervision action {action}"),
     }
     system.run_until_idle();
-    let actual = std::mem::take(&mut *seen.lock().unwrap());
+    let actual = mem::take(&mut *seen.lock().unwrap());
     if actual != step.supervision.emitted {
       return Err(SupervisionDifference {
         action: step.action.clone(),

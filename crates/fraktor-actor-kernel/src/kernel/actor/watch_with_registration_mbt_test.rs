@@ -41,6 +41,8 @@ use crate::kernel::tests::{
   assert_all_rejected, assert_rejects_run_mutants, rejected_as_named, ChannelBoundary, RunMutant,
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
 const SPEC: &str = "../../crates/fraktor-actor/specs/watch_with_registration.qnt";
 const SEED: &str = "0x1468";
 const RUNS: [&str; 6] = [
@@ -85,11 +87,7 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(command) = message.downcast_ref::<Command>() {
       match command {
         | Command::Watch => {

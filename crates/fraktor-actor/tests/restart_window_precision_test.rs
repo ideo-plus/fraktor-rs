@@ -37,6 +37,7 @@ use fraktor_actor_port::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "RestartWindowPrecisionTest";
 const PEKKO_MAX_WINDOW_MILLIS: u64 = i32::MAX as u64;
 const THIRTY_DAYS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -76,11 +77,7 @@ struct SupervisorActor {
 }
 
 impl Actor for SupervisorActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -102,11 +99,7 @@ struct CountingWorker {
 }
 
 impl Actor for CountingWorker {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<Ping>().is_some() {
       self.pings.fetch_add(1, Ordering::SeqCst);
       return Ok(());
@@ -115,11 +108,7 @@ impl Actor for CountingWorker {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }

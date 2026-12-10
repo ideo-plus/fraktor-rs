@@ -21,10 +21,14 @@
 
 use core::num::NonZeroUsize;
 
-use super::super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxSemantics};
+use super::super::{
+  CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxSemantics, PushTimeout,
+};
 use super::{DispatchSettings, DEFAULT_MAILBOX_ID};
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 
+use alloc::format;
+use core::time::Duration;
 fn limited(bound: usize) -> CapacityLimit {
   CapacityLimit::Limited(NonZeroUsize::new(bound).expect("a positive bound"))
 }
@@ -56,11 +60,33 @@ fn bounded_capacity_names_resolve_to_a_bounded_mailbox_of_that_capacity() {
   for (name, capacity) in [("bounded-capacity:1", 1), ("bounded-capacity:+7", 7), ("bounded-capacity:5:9", 5)] {
     assert_eq!(
       settings.resolve_mailbox(name),
-      Ok(Some(MailboxDefinition::new(Some(limited(capacity)), None))),
+      Ok(Some(MailboxDefinition::new(Some(limited(capacity)), None).with_push_timeout(PushTimeout::ZERO))),
       "{name}"
     );
     assert_eq!(settings.mailbox_kind(name).map(MailboxKind::semantics), Some(MailboxSemantics::Bounded), "{name}");
+    assert_eq!(settings.resolve_push_timeout(None, Some(name)), Ok(PushTimeout::ZERO), "{name}");
   }
+}
+
+#[test]
+fn builtin_bounded_mailbox_inherits_default_capacity_and_push_timeout() {
+  let settings = DispatchSettings::new();
+  assert_eq!(
+    settings.resolve_mailbox("bounded"),
+    Ok(Some(MailboxDefinition::new(Some(limited(1000)), None).with_push_timeout(PushTimeout::DEFAULT)))
+  );
+  assert_eq!(settings.mailbox_kind("bounded").map(MailboxKind::semantics), Some(MailboxSemantics::Bounded));
+  assert_eq!(settings.resolve_push_timeout(None, Some("bounded")), Ok(PushTimeout::DEFAULT));
+
+  let mut custom_default = DispatchSettings::new();
+  let half_sec = PushTimeout::from_duration(Duration::from_millis(500));
+  custom_default.define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(12, 0).with_push_timeout(half_sec));
+  assert_eq!(
+    custom_default.resolve_mailbox("bounded"),
+    Ok(Some(MailboxDefinition::new(Some(limited(12)), None).with_push_timeout(half_sec)))
+  );
+  assert_eq!(custom_default.resolve_push_timeout(None, Some("bounded")), Ok(half_sec));
+  assert_eq!(custom_default.resolve_push_timeout(None, Some("bounded-capacity:4")), Ok(PushTimeout::ZERO));
 }
 
 #[test]
@@ -73,7 +99,6 @@ fn malformed_bounded_capacity_names_are_undefined() {
     "bounded-capacity:-1",
     "bounded-capacity:0",
     "bounded-capacity:2147483648",
-    "bounded",
   ] {
     assert_eq!(settings.resolve_mailbox(name), Ok(None), "{name}");
     assert_eq!(settings.mailbox_kind(name).map(MailboxKind::semantics), None, "{name}");
@@ -84,14 +109,18 @@ fn malformed_bounded_capacity_names_are_undefined() {
 fn builtin_mailbox_definitions_include_special_queue_names() {
   let settings = DispatchSettings::new();
   let default_bound = Some(limited(1000));
-  for (name, capacity) in [
-    ("pekko.actor.mailbox.unbounded-deque-based", None),
-    ("pekko.actor.mailbox.bounded-deque-based", default_bound),
-    ("pekko.actor.mailbox.unbounded-control-aware-queue-based", None),
-    ("pekko.actor.mailbox.bounded-control-aware-queue-based", default_bound),
-    ("pekko.actor.mailbox.logger-queue", None),
+  for (name, capacity, push_timeout) in [
+    ("bounded", default_bound, Some(PushTimeout::DEFAULT)),
+    ("pekko.actor.mailbox.bounded-queue-based", default_bound, Some(PushTimeout::DEFAULT)),
+    ("pekko.actor.mailbox.unbounded-deque-based", None, None),
+    ("pekko.actor.mailbox.bounded-deque-based", default_bound, Some(PushTimeout::DEFAULT)),
+    ("pekko.actor.mailbox.unbounded-control-aware-queue-based", None, None),
+    ("pekko.actor.mailbox.bounded-control-aware-queue-based", default_bound, Some(PushTimeout::DEFAULT)),
+    ("pekko.actor.mailbox.logger-queue", None, None),
   ] {
-    assert_eq!(settings.resolve_mailbox(name), Ok(Some(MailboxDefinition::new(capacity, None))), "{name}");
+    let mut expected = MailboxDefinition::new(capacity, None);
+    expected.push_timeout = push_timeout;
+    assert_eq!(settings.resolve_mailbox(name), Ok(Some(expected)), "{name}");
   }
 }
 
@@ -116,7 +145,7 @@ fn alias_cycle_and_unknown_target_and_depth_are_errors() {
   let mut settings = DispatchSettings::new();
   settings.define_dispatcher("d0", MailboxDefinition::bounded(1, 1));
   for i in 0..25 {
-    settings.alias_dispatcher(&alloc::format!("a{i}"), &alloc::format!("a{}", i + 1));
+    settings.alias_dispatcher(&format!("a{i}"), &format!("a{}", i + 1));
   }
   settings.alias_dispatcher("a25", "d0");
   assert!(matches!(settings.resolve_dispatcher("a0"), Err(DispatchResolutionError::AliasTooDeep { .. })));
@@ -359,7 +388,7 @@ fn a_bounded_capacity_id_is_a_bounded_mailbox_of_that_capacity() {
   let mut settings = DispatchSettings::new();
   settings.define_mailbox("bounded-capacity:5", MailboxDefinition::new(Some(limited(9)), None));
   let definition = settings.resolve_mailbox("bounded-capacity:5").expect("the id resolves");
-  assert_eq!(definition, Some(MailboxDefinition::new(Some(limited(5)), None)));
+  assert_eq!(definition, Some(MailboxDefinition::new(Some(limited(5)), None).with_push_timeout(PushTimeout::ZERO)));
   assert!(matches!(settings.mailbox_kind("bounded-capacity:5"), Some(MailboxKind::Bounded)));
   assert_eq!(settings.resolve_capacities(None, Some("bounded-capacity:5")).map(|(mailbox, _)| mailbox), Ok(limited(5)));
 }

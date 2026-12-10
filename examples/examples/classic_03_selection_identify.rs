@@ -28,6 +28,8 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_examples::run_example;
 struct PingSibling;
 
 struct LeafActor {
@@ -47,11 +49,7 @@ impl LeafActor {
 }
 
 impl Actor for LeafActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<PingSibling>().is_some() {
       ctx.actor_selection_from_string("../worker2").tell("ping-sibling".to_string(), ctx.self_ref());
       return Ok(());
@@ -76,21 +74,14 @@ impl ServiceActor {
 }
 
 impl Actor for ServiceActor {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     for name in &self.child_names {
       let _child = ctx.actor_of(LeafActor::props(Arc::clone(&self.events)), name);
     }
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -112,20 +103,13 @@ impl FollowerActor {
 }
 
 impl Actor for FollowerActor {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     ctx.actor_selection_from_string("/user/another").tell(Identify::new(1_u32), ctx.self_ref());
     ctx.actor_selection_from_string("/user/missing").tell(Identify::new(2_u32), ctx.self_ref());
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
       if let Some(&id) = identity.correlation_id().downcast_ref::<u32>() {
         match identity.actor_ref() {
@@ -212,5 +196,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

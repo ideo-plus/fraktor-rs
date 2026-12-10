@@ -30,6 +30,7 @@ use fraktor_actor_typed::behavior::Behaviors;
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe, FishingOutcome, TestKitSettings};
 
 /// TestProbeSpec.scala L27: `shortDuration`.
+use std::thread;
 const SHORT_DURATION: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +88,7 @@ fn panics_when_the_fishing_probe_times_out() {
   let probe = kit.create_test_probe::<&'static str>();
 
   probe.fish_for_message(Duration::from_millis(100), "", |_| {
-    std::thread::sleep(Duration::from_millis(150));
+    thread::sleep(Duration::from_millis(150));
     FishingOutcome::Complete
   });
 }

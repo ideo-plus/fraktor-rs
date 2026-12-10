@@ -34,6 +34,7 @@ use fraktor_actor_kernel_domain::supervision::RestartHistory;
 use core::time::Duration;
 
 /// Builds a handle the decider tests pass in place of a failing child.
+use core::hint;
 fn cause_of(kind: FailureKind) -> FailureCause {
   FailureCause::thrown(kind, None, None)
 }
@@ -260,7 +261,7 @@ fn dropping_a_strategy_releases_its_child_terminated_capture() {
   let weak = Arc::downgrade(&captured);
   {
     let _strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |_, _, _| {
-      core::hint::black_box(&captured);
+      hint::black_box(&captured);
     });
     assert!(weak.upgrade().is_some(), "the hook must retain its capture while the strategy lives");
   }
@@ -274,7 +275,7 @@ fn a_cloned_strategy_retains_the_child_terminated_capture_until_the_last_drop() 
   {
     let _cloned = {
       let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |_, _, _| {
-        core::hint::black_box(&captured);
+        hint::black_box(&captured);
       });
       let cloned = strategy.clone();
       assert!(weak.upgrade().is_some(), "the strategies must retain the child-terminated capture");

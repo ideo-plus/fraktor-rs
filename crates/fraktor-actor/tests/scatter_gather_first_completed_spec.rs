@@ -31,6 +31,10 @@ use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::routing::{AddRoutee, AskTimeoutException, Broadcast, Routee};
 use fraktor_actor_port::Clock;
 
+use core::error;
+use core::fmt;
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -82,11 +86,10 @@ impl World {
   }
 
   fn group(&mut self, workers: &[ActorRef], within: Duration) -> ActorRef {
-    let group = self.system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::ScatterGatherFirstCompleted { within },
-      paths: workers.iter().map(|actor| actor.path().to_string()).collect(),
-      router_dispatcher: None,
-    }));
+    let group = self.system.actor_of(Props::empty().with_group_router(GroupRouterConfig::new(
+      GroupKind::ScatterGatherFirstCompleted { within },
+      workers.iter().map(|actor| actor.path().to_string()).collect(),
+    )));
     self.system.run_until_idle();
     group
   }
@@ -102,7 +105,7 @@ impl World {
   }
 
   fn take_replies(&self) -> Vec<(ActorRef, Message)> {
-    core::mem::take(&mut *self.replies.lock().unwrap())
+    mem::take(&mut *self.replies.lock().unwrap())
   }
 
   fn record_routee(&mut self, log: &Requests, name: &str) -> ActorRef {
@@ -116,11 +119,7 @@ type Requests = Arc<Mutex<Vec<(ActorRef, ActorRef, Message)>>>;
 struct RecordRequest(Requests);
 
 impl Actor for RecordRequest {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.0.lock().unwrap().push((context.self_ref(), context.sender(), message));
     Ok(())
   }
@@ -137,11 +136,7 @@ struct BroadcastCounter {
 }
 
 impl Actor for BroadcastCounter {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(value) = message.downcast_ref::<i32>() {
       self.total += value;
     } else if message.downcast_ref::<&str>() == Some(&"end") {
@@ -175,11 +170,7 @@ struct NumberedActor {
 }
 
 impl Actor for NumberedActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(stop) = message.downcast_ref::<Stop>() {
       if stop.0.is_none_or(|id| id == self.id) {
         context.stop(&context.self_ref());
@@ -190,7 +181,7 @@ impl Actor for NumberedActor {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.stopped.lock().unwrap().push(self.id);
     Ok(())
   }
@@ -266,13 +257,13 @@ fn pool_scatter_gathers_once_and_dead_letters_only_duplicate_replies() {
 #[derive(Debug)]
 struct Rejected;
 
-impl core::fmt::Display for Rejected {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Rejected {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.write_str("routee rejected")
   }
 }
 
-impl core::error::Error for Rejected {}
+impl error::Error for Rejected {}
 
 #[test]
 fn group_scatter_gather_keeps_a_failing_first_reply_and_tries_the_live_selection() {
@@ -364,11 +355,7 @@ struct WatchingRoutee {
 }
 
 impl Actor for WatchingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(command) = message.downcast_ref::<ReplyWatch>() {
@@ -400,7 +387,7 @@ fn start_watched_gather(world: &mut World, notices: &Arc<Mutex<Vec<Terminated>>>
 }
 
 fn assert_terminated_once(notices: &Mutex<Vec<Terminated>>, replier: &ActorRef) {
-  let notices = core::mem::take(&mut *notices.lock().unwrap());
+  let notices = mem::take(&mut *notices.lock().unwrap());
   assert_eq!(notices.len(), 1);
   assert_eq!(notices[0].target(), replier);
   assert!(notices[0].existence_confirmed());

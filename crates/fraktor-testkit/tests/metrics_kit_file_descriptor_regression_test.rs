@@ -26,6 +26,12 @@ use std::{
 
 use fraktor_testkit::metrics_kit::{ConsoleReporter, Metric, MetricKey, MetricsKit, MetricsKitSettings};
 
+#[cfg(unix)]
+use std::env;
+use std::error;
+#[cfg(unix)]
+use std::fs;
+use std::thread;
 const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 const DEADLINE: Duration = Duration::from_secs(10);
 const FAULT_MESSAGE: &str = "file descriptor reading unavailable";
@@ -39,7 +45,7 @@ impl<const FLUSH: bool> fmt::Display for WriterError<FLUSH> {
   }
 }
 
-impl<const FLUSH: bool> std::error::Error for WriterError<FLUSH> {}
+impl<const FLUSH: bool> error::Error for WriterError<FLUSH> {}
 
 #[derive(Clone, Copy)]
 enum FailOnce {
@@ -306,7 +312,7 @@ fn assert_report_and_clear_shares_the_gauge(fault: Option<FailOnce>) {
   ConsoleReporter::new(false).report(&kit.registered_metrics(), &mut before).expect("report before registration");
   let registering_kit = Arc::clone(&kit);
   let original_for_writer = original.clone();
-  let registering = std::thread::spawn(move || {
+  let registering = thread::spawn(move || {
     writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
     let again = registering_kit.average_gauge(&same).expect("same gauge during reporting");
     again.add(33);
@@ -358,7 +364,7 @@ fn output_failure_during_clear_removes_explicit_replacement_too() {
     original.add(11);
     register_average(&kit, "old-only", 22);
     let registering_kit = Arc::clone(&kit);
-    let registering = std::thread::spawn(move || {
+    let registering = thread::spawn(move || {
       writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
       registering_kit.clear_metrics();
       register_average(&registering_kit, "same", 33);
@@ -390,7 +396,7 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
   original.add(11);
   register_average(&kit, "old-only", 22);
   let registering_kit = Arc::clone(&kit);
-  let registering = std::thread::spawn(move || {
+  let registering = thread::spawn(move || {
     writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
     // Explicitly clear before registering a fresh gauge. Ordinary same-key
     // lookup now has its own tests and must reuse the original gauge.
@@ -501,11 +507,11 @@ mod child {
   }
 
   fn in_child(test: &str, run: impl FnOnce()) {
-    if std::env::var_os(CHILD).is_some() {
+    if env::var_os(CHILD).is_some() {
       run();
       return;
     }
-    let output = Command::new(std::env::current_exe().expect("test executable"))
+    let output = Command::new(env::current_exe().expect("test executable"))
       .args(["--exact", test, "--test-threads=1", "--nocapture"])
       .env(CHILD, "1")
       .output()
@@ -566,7 +572,7 @@ mod child {
       let mut output = Output::default();
       let reporter = ConsoleReporter::new(false);
       let _restore = RestoreLimit::exhaust();
-      let expected = std::fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
+      let expected = fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
 
       let error = reporter.report(&metrics, &mut output).expect_err("the open gauge failed");
 
@@ -583,7 +589,7 @@ mod child {
       metrics.retain(|key, _| key == FD_RATIO);
       let mut output = Output::default();
       let _restore = RestoreLimit::exhaust();
-      let expected = std::fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
+      let expected = fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
 
       let error =
         ConsoleReporter::new(false).report(&metrics, &mut output).expect_err("the ratio needs the open gauge");
@@ -603,7 +609,7 @@ mod child {
       let restore = RestoreLimit::exhaust();
 
       let error = kit.report_metrics().expect_err("manual reporting returns the original getter error");
-      let expected = std::fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
+      let expected = fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
       assert_eq!(error.raw_os_error(), expected.raw_os_error());
       assert_same_prefix(&captured.lock().expect("manual capture"), &fd_failure_prefix());
       assert_eq!(keys(), [FD_MAX, FD_OPEN, FD_RATIO]);

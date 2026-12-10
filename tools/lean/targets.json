@@ -364,6 +364,18 @@
       "extract": null
     },
     {
+      "name": "RouterDelivery",
+      "lake_target": "RouterDelivery",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/RouterDelivery.lean",
+        "tools/lean/RouterDelivery/*"
+      ],
+      "axioms_file": "RouterDelivery/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "LoggerInit",
       "lake_target": "LoggerInit",
       "depends_on": ["RestartHistory"],
@@ -373,6 +385,18 @@
         "tools/lean/LoggerInit/*"
       ],
       "axioms_file": "LoggerInit/Axioms.lean",
+      "extract": null
+    },
+    {
+      "name": "DispatcherResolution",
+      "lake_target": "DispatcherResolution",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/DispatcherResolution.lean",
+        "tools/lean/DispatcherResolution/*"
+      ],
+      "axioms_file": "DispatcherResolution/Axioms.lean",
       "extract": null
     },
     {
@@ -487,6 +511,40 @@
         "aeneas_flags": [],
         "generated_files": [
           {"generated": "TypedLogLevel.lean", "committed": "tools/lean/TypedLogLevel/Generated.lean"}
+        ]
+      }
+    },
+    {
+      "name": "BoundedPushWait",
+      "lake_target": "BoundedPushWait",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/BoundedPushWait.lean",
+        "tools/lean/BoundedPushWait/*"
+      ],
+      "axioms_file": "BoundedPushWait/Axioms.lean",
+      "extract": null
+    },
+    {
+      "name": "TypedInterceptor",
+      "lake_target": "TypedInterceptor",
+      "rust_paths": [
+        "crates/fraktor-actor-typed/src/internal/behavior/interceptor_decision.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TypedInterceptor.lean",
+        "tools/lean/TypedInterceptor/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-typed",
+        "start_from": "crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_message_routing,crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_deduplicate,crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_transform_is_same,crate::internal::behavior::interceptor_decision::InterceptorDecision::decide_transform_match",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "TypedInterceptor.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {"generated": "TypedInterceptor.lean", "committed": "tools/lean/TypedInterceptor/Generated.lean"}
         ]
       }
     }

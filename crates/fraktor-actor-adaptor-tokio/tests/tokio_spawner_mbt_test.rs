@@ -35,6 +35,7 @@ use tokio::{
   task::JoinHandle,
 };
 
+use tokio::time::timeout;
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -206,14 +207,14 @@ fn replay(name: &str) -> Option<String> {
               | Err(_) => 0,
             }
           });
-          tokio::time::timeout(STEP_TIMEOUT, started_rx).await.expect("async task starts").unwrap();
+          timeout(STEP_TIMEOUT, started_rx).await.expect("async task starts").unwrap();
           async_cmd_tx = Some(cmd_tx);
           async_handle = Some(handle);
           observed.async_task = "Running";
         },
         | "completeAsyncOk" => {
           async_cmd_tx.take().expect("async cmd channel").send(AsyncCommand::FinishOk).ok();
-          let value = tokio::time::timeout(STEP_TIMEOUT, async_handle.take().expect("async handle"))
+          let value = timeout(STEP_TIMEOUT, async_handle.take().expect("async handle"))
             .await
             .expect("async task completes")
             .expect("async task succeeds");
@@ -222,7 +223,7 @@ fn replay(name: &str) -> Option<String> {
         },
         | "panicAsync" => {
           async_cmd_tx.take().expect("async cmd channel").send(AsyncCommand::Panic).ok();
-          let err = tokio::time::timeout(STEP_TIMEOUT, async_handle.take().expect("async handle"))
+          let err = timeout(STEP_TIMEOUT, async_handle.take().expect("async handle"))
             .await
             .expect("async task completes")
             .expect_err("async task panics");
@@ -232,7 +233,7 @@ fn replay(name: &str) -> Option<String> {
         | "cancelAsync" => {
           let handle = async_handle.take().expect("async handle");
           handle.abort();
-          let err = tokio::time::timeout(STEP_TIMEOUT, handle)
+          let err = timeout(STEP_TIMEOUT, handle)
             .await
             .expect("cancelled task finishes")
             .expect_err("cancelled task returns JoinError");
@@ -255,8 +256,7 @@ fn replay(name: &str) -> Option<String> {
             })
             .await
             .expect("worker spawns blocking task");
-          let blocking_tid =
-            tokio::time::timeout(STEP_TIMEOUT, entered_rx).await.expect("blocking task starts").unwrap();
+          let blocking_tid = timeout(STEP_TIMEOUT, entered_rx).await.expect("blocking task starts").unwrap();
           observed.blocking_task = "BlockingInFlight";
           observed.blocking_on_worker = blocking_tid == worker_tid;
           blocking_release_tx = Some(release_tx);
@@ -264,7 +264,7 @@ fn replay(name: &str) -> Option<String> {
         },
         | "completeBlocking" => {
           blocking_release_tx.take().expect("blocking release").send(()).ok();
-          tokio::time::timeout(STEP_TIMEOUT, blocking_handle.take().expect("blocking handle"))
+          timeout(STEP_TIMEOUT, blocking_handle.take().expect("blocking handle"))
             .await
             .expect("blocking task finishes")
             .expect("blocking task succeeds");
@@ -294,10 +294,8 @@ fn replay(name: &str) -> Option<String> {
             .await
             .expect("worker invokes detached_dropper");
 
-          let (on_worker, has_context) = tokio::time::timeout(STEP_TIMEOUT, entered_rx)
-            .await
-            .expect("detached drop thread enters Drop::drop")
-            .unwrap();
+          let (on_worker, has_context) =
+            timeout(STEP_TIMEOUT, entered_rx).await.expect("detached drop thread enters Drop::drop").unwrap();
           observed.dropper = "HandedOff";
           observed.dropper_returned = returned_before_reply.load(Ordering::Acquire);
           observed.drop_on_worker = on_worker;
@@ -323,7 +321,7 @@ fn replay(name: &str) -> Option<String> {
             })
             .await
             .expect("worker reply task runs");
-          tokio::time::timeout(STEP_TIMEOUT, dropper_completed_rx.take().expect("completed receiver"))
+          timeout(STEP_TIMEOUT, dropper_completed_rx.take().expect("completed receiver"))
             .await
             .expect("detached drop completes after reply")
             .unwrap();
@@ -343,13 +341,13 @@ fn replay(name: &str) -> Option<String> {
       tx.send(()).ok();
     }
     if let Some(handle) = blocking_handle.take() {
-      let _ = tokio::time::timeout(STEP_TIMEOUT, handle).await;
+      let _ = timeout(STEP_TIMEOUT, handle).await;
     }
     if let Some(tx) = dropper_reply_tx.take() {
       tx.send(()).ok();
     }
     if let Some(rx) = dropper_completed_rx.take() {
-      let _ = tokio::time::timeout(STEP_TIMEOUT, rx).await;
+      let _ = timeout(STEP_TIMEOUT, rx).await;
     }
     disagreement
   })

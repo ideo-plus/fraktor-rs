@@ -8,6 +8,7 @@ use fraktor_actor_port as port;
 use port::{ExecutionHost, PanicPayload};
 
 /// The context every caller is named by on this host.
+use std::panic;
 pub const HOST_ONLY_CONTEXT: usize = 1002;
 
 /// A host without a deadline timer.
@@ -15,11 +16,11 @@ pub struct HostOnly;
 
 impl ExecutionHost for HostOnly {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+    panic::catch_unwind(panic::AssertUnwindSafe(body))
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {

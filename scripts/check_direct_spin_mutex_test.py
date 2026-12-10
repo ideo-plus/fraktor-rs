@@ -274,12 +274,12 @@ class DirectSpinMutexGateTest(unittest.TestCase):
         self.assertIn(f"{KERNEL}/existing.rs", shown_paths)
         self.assertNotIn(f"{KERNEL}/lib.rs", shown_paths)
 
-    def test_real_repository_passes_with_three_approved_exclusions(self) -> None:
+    def test_real_repository_passes_with_one_approved_exclusion(self) -> None:
         exclusions_raw = json.loads(
             (REPO / "scripts/direct-spin-mutex-exclusions.json").read_text(encoding="utf-8")
         )
         self.assertIn(checker.REQUIRED_NOTICE, exclusions_raw["notice"])
-        self.assertEqual(len(exclusions_raw["entries"]), 3)
+        self.assertEqual(len(exclusions_raw["entries"]), 1)
         errors, _, counts = checker.check_repository(
             REPO,
             REPO / checker.DEFAULT_BASELINE_REL,

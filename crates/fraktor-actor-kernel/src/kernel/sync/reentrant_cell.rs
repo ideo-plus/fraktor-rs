@@ -50,6 +50,7 @@ mod tests;
 ///
 /// This module is the only place that reaches the value without the
 /// compiler's borrow check; every `unsafe` block says why it holds.
+use core::mem;
 pub(crate) struct ReentrantCell<T> {
   holder: LockCell<Holder>,
   borrowed: AtomicBool,
@@ -187,7 +188,7 @@ impl<'a, T> Entered<'a, T> {
   /// it waits, until [`Suspended::resume`] takes it back.
   pub(crate) fn suspend(self) -> Suspended<'a, T> {
     let cell = self.cell;
-    core::mem::forget(self);
+    mem::forget(self);
     Suspended { cell, levels: cell.leave_all(), on_this_thread: PhantomData }
   }
 }
@@ -213,7 +214,7 @@ impl<'a, T> Suspended<'a, T> {
   pub(crate) fn resume(self) -> Entered<'a, T> {
     let cell = self.cell;
     let levels = self.levels;
-    core::mem::forget(self);
+    mem::forget(self);
     cell.take(levels);
     Entered { cell, on_this_thread: PhantomData }
   }

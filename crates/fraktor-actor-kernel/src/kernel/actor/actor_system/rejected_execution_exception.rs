@@ -28,6 +28,7 @@ use core::fmt;
 /// it from `ActorSystem::register_on_termination` and
 /// `WeakActorSystem::register_on_termination`, so a caller can react to the
 /// refusal without unwinding.
+use core::error;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RejectedExecutionException;
 
@@ -45,4 +46,4 @@ impl fmt::Display for RejectedExecutionException {
   }
 }
 
-impl core::error::Error for RejectedExecutionException {}
+impl error::Error for RejectedExecutionException {}

@@ -25,6 +25,8 @@ use spin::Mutex;
 use crate::kernel::actor::scheduler::{Cancellable, FnSchedulerTask, InlineTaskExecutor, TaskExecutor, TaskHolder};
 use crate::kernel::sync::Arc;
 
+use alloc::string::String;
+use core::any;
 struct RecordingExecutor {
   submitted: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
@@ -174,7 +176,7 @@ impl FailureCatcher for FailingCatcher {
     body();
     RunOutcome::Failed {
       message: Some("close failed".into()),
-      cause_type: core::any::type_name::<&'static str>(),
+      cause_type: any::type_name::<&'static str>(),
       payload: Some(Box::new("close failed")),
     }
   }
@@ -182,7 +184,7 @@ impl FailureCatcher for FailingCatcher {
 
 #[derive(Default)]
 struct CauseRecordingExecutor {
-  reported: Mutex<Vec<(alloc::string::String, &'static str, bool)>>,
+  reported: Mutex<Vec<(String, &'static str, bool)>>,
 }
 
 impl TaskExecutor for CauseRecordingExecutor {

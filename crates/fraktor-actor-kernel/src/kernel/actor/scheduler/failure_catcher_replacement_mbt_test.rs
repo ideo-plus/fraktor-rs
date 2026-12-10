@@ -43,6 +43,8 @@ use fraktor_actor_port::{
   Clock,
 };
 
+use std::thread;
+use std::time;
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// The address of each installed catcher with its id, so that a read names the
@@ -109,7 +111,7 @@ impl Drop for Catcher {
 /// on their own thread and the wait for them is bounded.
 fn observe() -> Vec<String> {
   let (done, finished) = mpsc::channel();
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     let log = Log::default();
     let ids = Ids::default();
     let clock = Arc::new(ManualClock::new(0));
@@ -127,7 +129,7 @@ fn observe() -> Vec<String> {
     let seen = log.lock().clone();
     done.send(seen).expect("the test waits for the installs");
   });
-  match finished.recv_timeout(std::time::Duration::from_secs(10)) {
+  match finished.recv_timeout(time::Duration::from_secs(10)) {
     | Ok(seen) => seen,
     | Err(RecvTimeoutError::Timeout) => {
       panic!("set_failure_catcher did not return: the replaced catcher's drop waited on the lock it was dropped under")

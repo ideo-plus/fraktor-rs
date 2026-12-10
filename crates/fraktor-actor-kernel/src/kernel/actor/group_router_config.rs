@@ -20,6 +20,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::kernel::actor::deploy::GroupKind;
+use crate::kernel::routing::ConsistentHashMapping;
 
 /// Configuration for a group router that routes to pre-existing external actors
 /// addressed by path.
@@ -35,4 +36,36 @@ pub struct GroupRouterConfig {
   pub paths: Vec<String>,
   /// The dispatcher of the router head, when one is named.
   pub router_dispatcher: Option<String>,
+  hash_mapping: Option<ConsistentHashMapping>,
+}
+
+impl GroupRouterConfig {
+  /// Creates a group router configuration with `kind` and routee `paths`.
+  #[must_use]
+  pub fn new(kind: GroupKind, paths: Vec<String>) -> Self {
+    Self { kind, paths, router_dispatcher: None, hash_mapping: None }
+  }
+
+  /// Returns a copy of this configuration whose head runs on `dispatcher`.
+  #[must_use]
+  pub fn with_router_dispatcher(mut self, dispatcher: impl Into<String>) -> Self {
+    self.router_dispatcher = Some(dispatcher.into());
+    self
+  }
+
+  /// Returns a copy of this configuration with `hash_mapping` for consistent
+  /// hashing groups.
+  ///
+  /// Mirrors `ConsistentHashingGroup.hashMapping` / `withHashMapper`.
+  #[must_use]
+  pub fn with_hash_mapping(mut self, hash_mapping: ConsistentHashMapping) -> Self {
+    self.hash_mapping = Some(hash_mapping);
+    self
+  }
+
+  /// Returns the consistent hash mapping, when one is set.
+  #[must_use]
+  pub fn hash_mapping(&self) -> Option<&ConsistentHashMapping> {
+    self.hash_mapping.as_ref()
+  }
 }

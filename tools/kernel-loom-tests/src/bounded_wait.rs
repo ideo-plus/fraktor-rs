@@ -29,6 +29,7 @@ use crate::kernel::sync::{Arc, Weak};
 use crate::loom_lock_factory::LoomLockFactory;
 
 /// A push time-out no model runs out: the host's wait clock does not move.
+use loom::thread;
 const PUSH_TIME_OUT: Duration = Duration::from_secs(10);
 
 /// Which `wait_for_room` the queue runs.
@@ -59,7 +60,7 @@ pub fn close_while_a_sender_offers(version: Version) {
   let mailbox = Arc::new(mailbox(queue(0, version)));
   let sender = {
     let mailbox = Arc::clone(&mailbox);
-    loom::thread::spawn(move || mailbox.enqueue(envelope(1)).is_err())
+    thread::spawn(move || mailbox.enqueue(envelope(1)).is_err())
   };
 
   drop(mailbox.close());
@@ -76,9 +77,9 @@ pub fn wait_for_room_while_taken_and_closed(version: Version) {
   assert!(mailbox.enqueue(envelope(1)).is_ok(), "room for the first envelope");
   let sender = {
     let mailbox = Arc::clone(&mailbox);
-    loom::thread::spawn(move || mailbox.enqueue(envelope(2)).err().map(|refused| number(&refused)))
+    thread::spawn(move || mailbox.enqueue(envelope(2)).err().map(|refused| number(&refused)))
   };
-  let consumer = loom::thread::spawn(move || queue.dequeue().map(|taken| number(&taken)));
+  let consumer = thread::spawn(move || queue.dequeue().map(|taken| number(&taken)));
 
   let drained: Vec<u32> = mailbox.close().messages.iter().map(number).collect();
   let refused = sender.join().expect("the sender");

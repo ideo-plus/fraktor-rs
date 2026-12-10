@@ -44,6 +44,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{AddRoutee, AskTimeoutException, Routee};
 use fraktor_actor_port::Clock;
 
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -71,11 +73,7 @@ struct WatchingRoutee {
 }
 
 impl Actor for WatchingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(WatchAgain::Watch(target)) = message.downcast_ref::<WatchAgain>() {
@@ -138,7 +136,7 @@ fn start() -> Fixture {
 }
 
 fn assert_terminated_once(notices: &Notices, replier: &ActorRef) {
-  let notices = core::mem::take(&mut *notices.lock().unwrap());
+  let notices = mem::take(&mut *notices.lock().unwrap());
   assert_eq!(notices.len(), 1, "the watcher gets exactly one Terminated for the reply address");
   assert_eq!(notices[0].target(), replier);
   assert!(notices[0].existence_confirmed());
@@ -146,7 +144,7 @@ fn assert_terminated_once(notices: &Notices, replier: &ActorRef) {
 }
 
 fn assert_timed_out_once(replies: &Replies) {
-  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  let replies = mem::take(&mut *replies.lock().unwrap());
   assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
   let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
   assert!(cause.downcast_ref::<AskTimeoutException>().is_some(), "the ask fails with AskTimeoutException: {cause}");
@@ -193,7 +191,7 @@ fn an_answer_after_the_gathering_system_terminated_completes_the_ask() {
   fixture.replier.tell("answer", fixture.routee.clone());
   fixture.routee_system.run_until_idle();
 
-  let replies = core::mem::take(&mut *fixture.replies.lock().unwrap());
+  let replies = mem::take(&mut *fixture.replies.lock().unwrap());
   assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
   assert_eq!(replies[0].downcast_ref::<&str>(), Some(&"answer"));
   assert_terminated_once(&fixture.notices, &fixture.replier);

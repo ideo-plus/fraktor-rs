@@ -11,6 +11,7 @@ use fraktor_actor_kernel::{ActorSystem, PermitOutcome, ShardBoundary};
 
 /// A boundary of its own that does not wrap the standard one, and names no
 /// execution context.
+use std::thread;
 pub struct OwnBoundary;
 
 impl ShardBoundary for OwnBoundary {}
@@ -30,7 +31,7 @@ pub fn observe(label: &str, system: &ActorSystem) {
   println!("{label}.reentry={:?}", inner.expect("the outer work ran"));
 
   let here = system.execution_context();
-  let there = std::thread::scope(|scope| scope.spawn(|| system.execution_context()).join().expect("joined"));
+  let there = thread::scope(|scope| scope.spawn(|| system.execution_context()).join().expect("joined"));
   let contexts = match (here, there) {
     | (None, None) => "unnamed",
     | (Some(a), Some(b)) if a != b => "distinct",

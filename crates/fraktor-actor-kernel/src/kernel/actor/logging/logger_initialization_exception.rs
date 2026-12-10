@@ -27,6 +27,7 @@ use core::fmt;
 /// logger answers something else or does not answer within
 /// `pekko.logger-startup-timeout` (`event/Logging.scala:216-243`). As the
 /// port's other exceptions, it displays its message only.
+use core::error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoggerInitializationException {
   message: String,
@@ -53,4 +54,4 @@ impl fmt::Display for LoggerInitializationException {
   }
 }
 
-impl core::error::Error for LoggerInitializationException {}
+impl error::Error for LoggerInitializationException {}

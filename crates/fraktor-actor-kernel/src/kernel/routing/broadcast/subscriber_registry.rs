@@ -43,6 +43,7 @@ mod tests;
 /// [`WithSubscribers`] and the deliveries of [`Subscribers::broadcast`] follow
 /// `ActorRef.compareTo`, and two references that compare equal are one
 /// listener. The set keeps its actors sorted by that order.
+use core::any::Any;
 pub struct Subscribers {
   actors: Vec<ActorRef>,
 }
@@ -86,7 +87,7 @@ impl Subscribers {
   /// and cloned per subscriber so every delivery shares one payload.
   pub fn broadcast<M>(&self, message: M, context: &mut ActorContext<'_>)
   where
-    M: core::any::Any + Send + Sync,
+    M: Any + Send + Sync,
   {
     let delivery = Message::new(message);
     for actor in &self.actors {
@@ -101,7 +102,7 @@ impl Subscribers {
   /// Pekko's `Actor.noSender`).
   pub fn broadcast_with_sender<M>(&self, message: M, sender: ActorRef)
   where
-    M: core::any::Any + Send + Sync,
+    M: Any + Send + Sync,
   {
     let delivery = Message::new(message);
     for actor in &self.actors {

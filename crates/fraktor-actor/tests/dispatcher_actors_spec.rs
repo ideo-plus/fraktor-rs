@@ -35,6 +35,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const AWAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// Mirrors `java.util.concurrent.CountDownLatch`.
@@ -69,13 +71,9 @@ impl CountDownLatch {
 struct SlowActor(CountDownLatch);
 
 impl Actor for SlowActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<i32>().is_some() {
-      std::thread::sleep(Duration::from_millis(50));
+      thread::sleep(Duration::from_millis(50));
       self.0.count_down();
     };
     Ok(())
@@ -85,11 +83,7 @@ impl Actor for SlowActor {
 struct FastActor(CountDownLatch);
 
 impl Actor for FastActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<i32>().is_some() {
       self.0.count_down();
     };

@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 type Seen = Arc<Mutex<Vec<String>>>;
 
 fn record_info_and_warning(spec: &mut FraktorSpec) -> Seen {
@@ -202,11 +203,7 @@ struct Quiet {
 }
 
 impl Actor for Quiet {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.log::<&str>(LogLevel::Info, text, &[]);
       self.log.log::<&str>(LogLevel::Warning, text, &[]);

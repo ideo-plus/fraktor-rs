@@ -98,6 +98,18 @@ pub trait ShardBoundary: Send + Sync {
     None
   }
 
+  /// Returns the factory for `pekko.actor.internal-dispatcher`
+  /// (`reference.conf:643-653`), when the platform has threads.
+  fn internal_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    None
+  }
+
+  /// Returns the factory for `pekko.actor.default-blocking-io-dispatcher`
+  /// (`reference.conf:655-676`), when the platform has threads.
+  fn blocking_io_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    None
+  }
+
   /// Gives the platform a chance to exit the process after a fatal failure.
   ///
   /// With [`FatalErrorSettings`] on, the system invokes this hook when an

@@ -49,6 +49,8 @@ use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
 use fraktor_actor_port::Clock;
 
+use core::mem;
+use std::sync::TryLockError;
 type Hook = Box<dyn FnMut(&Mailbox<Recorder>, u32) + Send>;
 
 // Records what it handles. A Resume resumes the mailbox and a Terminate
@@ -139,7 +141,7 @@ impl Fixture {
   }
 
   fn log(&self) -> Vec<String> {
-    core::mem::take(&mut *self.log.lock().unwrap())
+    mem::take(&mut *self.log.lock().unwrap())
   }
 }
 
@@ -359,6 +361,9 @@ fn a_deadline_under_one_millisecond_counts_as_none() {
 // run of a closed mailbox (design of #234, sections 11.11.2 and 11.11.8;
 // `panicInvoke` and `panicSystem` of `specs/mailbox_scheduling.qnt`).
 mod unwind {
+  use crate::kernel::dispatch;
+  use crate::kernel::message;
+  use std::boxed;
   use std::panic;
   use std::sync::Mutex;
   use std::vec::Vec;
@@ -444,18 +449,18 @@ mod unwind {
       // envelope the mailbox turns away (nothing is refused in this fixture,
       // so the list stays empty). Issue #296 makes the route a required
       // argument of `for_actor` (design section 4.1).
-      let refused: Arc<Mutex<Vec<crate::kernel::message::Envelope>>> = Arc::new(Mutex::new(Vec::new()));
+      let refused: Arc<Mutex<Vec<message::Envelope>>> = Arc::new(Mutex::new(Vec::new()));
       let mailbox = Arc::new(Mailbox::for_actor(
         queue,
         limits,
         &SpinLockFactory,
         Arc::downgrade(&executor),
-        Arc::new(move |envelope: crate::kernel::message::Envelope| {
+        Arc::new(move |envelope: message::Envelope| {
           refused.lock().unwrap().push(envelope);
         }),
       ));
       let seen = Arc::new(Mutex::new(Vec::new()));
-      mailbox.put_back_cell(std::boxed::Box::new(Fragile {
+      mailbox.put_back_cell(boxed::Box::new(Fragile {
         seen: Arc::clone(&seen),
         system_seen: Vec::new(),
         enqueue_during_failure: false,
@@ -467,7 +472,7 @@ mod unwind {
       assert!(Mailbox::send(&self.mailbox, envelope(value)).is_ok());
     }
 
-    fn take_run(&self) -> crate::kernel::dispatch::MailboxRun<Fragile> {
+    fn take_run(&self) -> dispatch::MailboxRun<Fragile> {
       match self.executor.pop() {
         | Some((ManualTask::Run(run), None)) => run,
         | _ => panic!("no run waits"),
@@ -766,6 +771,8 @@ mod single_system {
 mod single_system_allocation {
   use core::cell::Cell;
   use std::alloc::{GlobalAlloc, Layout, System};
+  use std::println;
+  use std::thread_local;
 
   use crate::kernel::dispatch::{
     Mailbox, MailboxCell, Next, RunLimits, RunOutcome, SystemMessage, Throughput, UnboundedQueue,
@@ -792,7 +799,7 @@ mod single_system_allocation {
     }
   }
 
-  std::thread_local! {
+  thread_local! {
     static ACTIVE: Cell<Option<Counts>> = const { Cell::new(None) };
   }
 
@@ -932,13 +939,13 @@ mod single_system_allocation {
       }
     });
     assert_eq!((env.suspend, env.resume), (10_101, 10_101));
-    std::println!("system message bytes: {}", core::mem::size_of::<SystemMessage>());
-    std::println!("fixture setup: {setup:?}");
-    std::println!("empty 20000 reserves and drains: {empty:?}");
-    std::println!("cold Suspend: {first_suspend:?}");
-    std::println!("cold Resume: {first_resume:?}");
-    std::println!("warm-up 200 operations: {warm:?}");
-    std::println!("measured 20000 operations: {measured:?}");
+    println!("system message bytes: {}", core::mem::size_of::<SystemMessage>());
+    println!("fixture setup: {setup:?}");
+    println!("empty 20000 reserves and drains: {empty:?}");
+    println!("cold Suspend: {first_suspend:?}");
+    println!("cold Resume: {first_resume:?}");
+    println!("warm-up 200 operations: {warm:?}");
+    println!("measured 20000 operations: {measured:?}");
     for counts in [measured.enqueue, measured.reserve, measured.run, empty] {
       assert_eq!(counts.zeroed, 0);
       assert_eq!(counts.realloc, 0);
@@ -961,6 +968,7 @@ mod close_cell_race {
   use crate::kernel::dispatch::{ManualExecutor, UnboundedQueue};
   use crate::kernel::sync::SpinLockFactory;
   use fraktor_actor_port::sync::{LockFactory, RawLock};
+  use std::thread;
 
   type HookSlot = StdArc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
@@ -1003,8 +1011,8 @@ mod close_cell_race {
       }
       let _guard = match self.inner.try_lock() {
         | Ok(guard) => guard,
-        | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        | Err(std::sync::TryLockError::WouldBlock) => return false,
+        | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        | Err(TryLockError::WouldBlock) => return false,
       };
       section();
       true
@@ -1045,7 +1053,7 @@ mod close_cell_race {
 
   fn fatal_close_on_other_thread(mailbox: &Arc<Mailbox<TrackedCell>>) {
     let target = Arc::clone(mailbox);
-    std::thread::spawn(move || {
+    thread::spawn(move || {
       let drained = target.close();
       let cell = target.acquire_cell_for_run();
       drop(cell);
@@ -1163,6 +1171,7 @@ mod close_cell_race {
 }
 
 mod std_locks {
+  use std::vec;
   // D1's second condition: the mailbox takes its shape from the std lock too.
   // Four senders and a pool of two threads; every message is handled once, and
   // no two runs of the mailbox overlap (invariant I1).
@@ -1196,7 +1205,7 @@ mod std_locks {
     use crate::kernel::tests::StdLockFactory;
 
     struct Counter {
-      seen: Arc<Mutex<std::vec::Vec<u32>>>,
+      seen: Arc<Mutex<vec::Vec<u32>>>,
       running: Arc<AtomicBool>,
     }
 
@@ -1215,7 +1224,7 @@ mod std_locks {
 
     const SENDERS: u32 = 4;
     const EACH: u32 = 500;
-    let seen = Arc::new(Mutex::new(std::vec::Vec::new()));
+    let seen = Arc::new(Mutex::new(vec::Vec::new()));
     let cell = Counter { seen: Arc::clone(&seen), running: Arc::new(AtomicBool::new(false)) };
     let queue = Arc::new(UnboundedQueue::new(&StdLockFactory));
     let mailbox = Arc::new(Mailbox::new(cell, queue, RunLimits::new(Throughput::new(5)), &StdLockFactory));
@@ -1223,7 +1232,7 @@ mod std_locks {
     let (submit, submitted) = mpsc::channel::<MailboxRun<Counter>>();
     let submitted = Arc::new(Mutex::new(submitted));
 
-    let pool: std::vec::Vec<_> = (0..2)
+    let pool: vec::Vec<_> = (0..2)
       .map(|_| {
         let (submitted, again, seen) = (Arc::clone(&submitted), submit.clone(), Arc::clone(&seen));
         thread::spawn(move || loop {
@@ -1247,7 +1256,7 @@ mod std_locks {
         })
       })
       .collect();
-    let senders: std::vec::Vec<_> = (0..SENDERS)
+    let senders: vec::Vec<_> = (0..SENDERS)
       .map(|sender| {
         let (mailbox, submit) = (Arc::clone(&mailbox), submit.clone());
         thread::spawn(move || {
@@ -1271,7 +1280,7 @@ mod std_locks {
     }
 
     let mut seen = seen.lock().unwrap().clone();
-    let expected = (0..SENDERS * EACH).collect::<std::vec::Vec<_>>();
+    let expected = (0..SENDERS * EACH).collect::<vec::Vec<_>>();
     assert_eq!(seen.len(), expected.len(), "received message count");
     seen.sort_unstable();
     assert_eq!(seen, expected);

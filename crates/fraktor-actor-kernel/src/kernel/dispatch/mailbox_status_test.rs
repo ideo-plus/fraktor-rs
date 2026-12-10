@@ -31,6 +31,8 @@ mod mailbox_scheduling_mbt_test;
 
 /// The status part of the Quint state (`closed`, `scheduled`, `suspendCount`,
 /// `sysFlag`), changed as the actions of the spec change it.
+use core::cell::Cell;
+use std::vec;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Model {
   closed: bool,
@@ -146,7 +148,7 @@ fn check_queries(status: &MailboxStatus, model: Model, context: &dyn Fn() -> Str
   assert_eq!(status.is_closed(), model.closed, "is_closed after {}", context());
   if model.closed {
     // A closed mailbox asks no queue.
-    let asked = core::cell::Cell::new(false);
+    let asked = Cell::new(false);
     assert!(
       !status.can_be_scheduled(|| asked.replace(true), || asked.replace(true)),
       "a closed mailbox is never scheduled, after {}",
@@ -197,7 +199,7 @@ fn check_sequence(ops: &[Op]) -> BTreeSet<u32> {
 #[test]
 fn every_short_sequence_matches_the_spec() {
   let mut counts = BTreeSet::new();
-  let mut sequences: Vec<Vec<Op>> = std::vec![Vec::new()];
+  let mut sequences: Vec<Vec<Op>> = vec![Vec::new()];
   for _ in 0..6 {
     let mut longer = Vec::with_capacity(sequences.len() * OPS.len());
     for sequence in &sequences {

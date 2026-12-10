@@ -42,6 +42,7 @@ use crate::kernel::sync::Arc;
 use fraktor_actor_port::supervision::FailureCatcher;
 
 /// Expiry callback registered for a scatter-gather temporary reply address.
+use core::mem;
 pub(super) type ScatterGatherTimeout = Box<dyn FnOnce() + Send>;
 
 /// Minimum table length before registering a system-bound deadline prunes gone
@@ -51,7 +52,7 @@ pub(super) const SYSTEM_BOUND_PRUNE_MIN: usize = 16;
 
 impl ExecutorState {
   pub(super) fn rebase_scatter_gather_timeouts(&mut self, previous_now: Duration, installed_now: Duration) {
-    for ((deadline, key), expire) in core::mem::take(&mut self.scatter_gather_timeouts) {
+    for ((deadline, key), expire) in mem::take(&mut self.scatter_gather_timeouts) {
       let remaining = deadline.saturating_sub(previous_now);
       let deadline = installed_now.saturating_add(remaining);
       self.scatter_gather_timeout_deadlines.insert(key, deadline);
@@ -125,7 +126,7 @@ impl SharedTables {
       let mut forgotten = Vec::new();
       if state.system_bound_deadlines.len() >= state.system_bound_prune_at {
         let (gone, kept): (Vec<_>, Vec<_>) =
-          core::mem::take(&mut state.system_bound_deadlines).into_iter().partition(|d| d.is_gone());
+          mem::take(&mut state.system_bound_deadlines).into_iter().partition(|d| d.is_gone());
         state.system_bound_deadlines.extend(kept);
         forgotten = gone;
         state.system_bound_prune_at = (state.system_bound_deadlines.len() * 2).max(SYSTEM_BOUND_PRUNE_MIN);
@@ -154,7 +155,7 @@ impl SharedTables {
     mut due: Vec<ScatterGatherTimeout>,
     catcher: Option<&Arc<dyn FailureCatcher>>,
   ) -> Vec<ScatterGatherTimeout> {
-    let bound = self.inner.with(|state| core::mem::take(&mut state.system_bound_deadlines));
+    let bound = self.inner.with(|state| mem::take(&mut state.system_bound_deadlines));
     for deadline in &bound {
       let mut judge = || due.extend(deadline.end_with_system());
       match catcher {
@@ -222,7 +223,7 @@ impl SharedTables {
       state.scatter_gather_timeout_deadlines.clear();
       let mut due = Vec::new();
       let mut discarded = Vec::new();
-      for ((deadline, key), expire) in core::mem::take(&mut state.scatter_gather_timeouts) {
+      for ((deadline, key), expire) in mem::take(&mut state.scatter_gather_timeouts) {
         if now.is_some_and(|now| deadline <= now) {
           due.push(expire);
         } else {

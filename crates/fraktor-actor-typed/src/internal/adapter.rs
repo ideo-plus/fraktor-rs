@@ -31,6 +31,7 @@ mod ask_timeout_task;
 mod carried_message;
 mod classic_ref;
 mod erased_classic_ref;
+mod erased_watch_message;
 mod kernel_actor_logger;
 mod lent_message;
 
@@ -45,5 +46,6 @@ pub(crate) use ask_timeout_task::AskTimeoutTask;
 pub(crate) use carried_message::CarriedMessage;
 pub(crate) use classic_ref::ClassicRef;
 pub(crate) use erased_classic_ref::ErasedClassicRef;
+pub(crate) use erased_watch_message::ErasedWatchMessage;
 pub(crate) use kernel_actor_logger::KernelActorLogger;
 pub(crate) use lent_message::LentMessage;

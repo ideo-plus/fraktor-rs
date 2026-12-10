@@ -28,7 +28,7 @@ use fraktor_actor_kernel::kernel::{
   actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef, actor::InvalidMessageException,
 };
 
-use crate::internal::actor_ref::{ActorRefImpl, AnyActorRef, NothingRef};
+use crate::internal::actor_ref::{ActorRefImpl, AnyActorRef, NothingRef, UpcastRef};
 
 /// A handle that sends messages of type `T` to one actor.
 ///
@@ -101,6 +101,16 @@ impl<T: 'static> ActorRef<T> {
   /// `Infallible` plays the part of `Nothing`.
   pub fn to_nothing(&self) -> ActorRef<Infallible> {
     ActorRef::new(Arc::new(NothingRef::new(self.inner.clone())))
+  }
+
+  /// Returns a reference to the same actor that accepts messages of type `U`.
+  ///
+  /// Mirrors `ActorRef.unsafeUpcast`. Messages sent through the returned
+  /// reference are delivered type-erased so outer interceptors whose outer
+  /// message type does not match `U` bypass them to nested behaviors.
+  #[must_use]
+  pub fn unsafe_upcast<U: Send + 'static>(&self) -> ActorRef<U> {
+    ActorRef::new(Arc::new(UpcastRef::new(self.inner.clone())))
   }
 }
 

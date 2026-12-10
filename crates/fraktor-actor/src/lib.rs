@@ -12,6 +12,9 @@ extern crate std;
 #[cfg(feature = "std")]
 pub mod adaptor;
 
+#[cfg(feature = "std")]
+use fraktor_actor_port::define_execution_host;
+
 /// The execution host of a build without the standard library.
 ///
 /// The final binary links exactly one host (`fraktor_actor_port::ExecutionHost`).
@@ -25,6 +28,7 @@ pub mod adaptor;
 mod no_std_host {
   use alloc::boxed::Box;
   use core::any::Any;
+  use fraktor_actor_port::define_execution_host;
 
   use fraktor_actor_port::ExecutionHost;
 
@@ -60,7 +64,7 @@ mod no_std_host {
     }
   }
 
-  fraktor_actor_port::define_execution_host!(NoopExecutionHost);
+  define_execution_host!(NoopExecutionHost);
 }
 
 // The final binary links exactly one execution host
@@ -74,4 +78,4 @@ mod no_std_host {
 extern crate fraktor_actor_adaptor_std as _;
 
 #[cfg(feature = "std")]
-fraktor_actor_port::define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost, deadlines);
+define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost, deadlines);

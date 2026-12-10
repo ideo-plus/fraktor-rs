@@ -27,6 +27,7 @@ use core::fmt;
 /// which `AskableActorRef` and `AskableActorSelection` fail with instead of
 /// sending the question. An ask names no sender, so the message never carries
 /// the original's ` was sent by [...]`.
+use core::error;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NonPositiveAskTimeoutError {
   message: String,
@@ -55,4 +56,4 @@ impl fmt::Display for NonPositiveAskTimeoutError {
   }
 }
 
-impl core::error::Error for NonPositiveAskTimeoutError {}
+impl error::Error for NonPositiveAskTimeoutError {}

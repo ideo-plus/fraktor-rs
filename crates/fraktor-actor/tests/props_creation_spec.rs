@@ -61,6 +61,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
 /// The original's marker class `A`: a value with no content.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Debug, PartialEq)]
 struct A;
 
@@ -92,19 +93,12 @@ impl OneParamActor {
 }
 
 impl Actor for OneParamActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.unhandled(message);
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.lock().expect("observation log").push(Observed::One(self.param.is_some()));
     Ok(())
   }
@@ -126,19 +120,12 @@ impl TwoParamActor {
 }
 
 impl Actor for TwoParamActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.unhandled(message);
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let observed = Observed::Two(self.first.is_some(), self.second.is_some());
     self.log.lock().expect("observation log").push(observed);
     Ok(())

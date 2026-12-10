@@ -40,6 +40,11 @@ use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
 use super::TestFsmRef;
 
+use core::num;
+use fraktor_actor_kernel::kernel::dispatch;
+use std::sync::atomic::AtomicUsize;
+use std::thread;
+use std::time::Instant;
 const OVER_LIMIT_MESSAGE: &str =
   "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds";
 
@@ -69,11 +74,11 @@ fn the_timer_driver_ends_when_the_machine_stops_for_good() {
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
   let target = fsm.actor_ref();
   system.stop(&target);
-  let deadline = std::time::Instant::now() + Duration::from_secs(3);
+  let deadline = Instant::now() + Duration::from_secs(3);
   while !fsm.stop_driver.load(Ordering::Relaxed) {
     assert!(std::time::Instant::now() < deadline, "the timer driver kept running after the machine stopped for good");
     system.downgrade().run_until_idle();
-    std::thread::sleep(Duration::from_millis(5));
+    thread::sleep(Duration::from_millis(5));
   }
   system.terminate();
 }
@@ -172,7 +177,7 @@ fn a_stop_after_receive_preserves_the_callers_result() {
 }
 
 /// A machine that counts the events it handles in `seen`.
-fn counting_fsm(seen: Arc<std::sync::atomic::AtomicUsize>) -> Fsm<i32, ()> {
+fn counting_fsm(seen: Arc<AtomicUsize>) -> Fsm<i32, ()> {
   let mut fsm = Fsm::new();
   fsm.start_with(1, ());
   fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &()| {
@@ -188,7 +193,7 @@ fn counting_fsm(seen: Arc<std::sync::atomic::AtomicUsize>) -> Fsm<i32, ()> {
 #[test]
 fn a_machine_without_a_dispatcher_handles_a_tell_before_it_returns() {
   let mut system = system_with_calling_thread("TestFsmRefDefaultDispatcher");
-  let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let seen = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&seen);
   let fsm = TestFsmRef::new(&mut system, move || counting_fsm(Arc::clone(&counted)));
   fsm.tell("event", system.dead_letters());
@@ -202,12 +207,12 @@ fn a_machine_without_a_dispatcher_handles_a_tell_before_it_returns() {
 #[test]
 fn a_machine_with_a_dispatcher_runs_on_it() {
   let mut system = system_with_calling_thread("TestFsmRefNamedDispatcher");
-  let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let seen = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&seen);
   let fsm = TestFsmRef::with_dispatcher(
     &mut system,
     move || counting_fsm(Arc::clone(&counted)),
-    fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID,
+    dispatch::DEFAULT_DISPATCHER_ID,
   );
   fsm.tell("event", system.dead_letters());
   assert_eq!(seen.load(Ordering::SeqCst), 0, "the named dispatcher waits for the system to run");
@@ -229,7 +234,7 @@ fn a_machine_on_a_pooled_dispatcher_starts_before_the_reference_is_handed_out() 
   use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
   use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Throughput, DEFAULT_DISPATCHER_ID};
 
-  let pool = Arc::new(ThreadPoolExecutorFactory::new(core::num::NonZeroUsize::new(2).unwrap()));
+  let pool = Arc::new(ThreadPoolExecutorFactory::new(num::NonZeroUsize::new(2).unwrap()));
   let dispatchers = Dispatchers::new(vec![DispatcherConfig {
     id: CALLING_THREAD_DISPATCHER_ID.to_string(),
     kind: DispatcherKind::CallingThread,
@@ -239,7 +244,7 @@ fn a_machine_on_a_pooled_dispatcher_starts_before_the_reference_is_handed_out() 
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
     .with_setup(dispatchers);
   let mut system = ActorSystem::with_setup("TestFsmRefPooled", Arc::new(ChannelBoundary::new()), setup);
-  let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let seen = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&seen);
 
   let fsm = TestFsmRef::with_dispatcher(&mut system, move || counting_fsm(Arc::clone(&counted)), DEFAULT_DISPATCHER_ID);
@@ -270,7 +275,7 @@ fn start_times_out_within_default_timeout_when_pooled_factory_blocks() {
   let release_rx = Arc::new(Mutex::new(release_rx));
 
   let (done_tx, done_rx) = mpsc::channel();
-  let handle = std::thread::spawn(move || {
+  let handle = thread::spawn(move || {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
       TestFsmRef::with_dispatcher(
         &mut system,

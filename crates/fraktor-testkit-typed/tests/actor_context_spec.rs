@@ -46,6 +46,7 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
 
 // An ActorContext must "be usable from Behavior.interpretMessage".
+use std::time::Duration;
 #[test]
 fn an_actor_context_must_be_usable_from_behavior_interpret_message() {
   // The original only compiles this behavior and never runs it.
@@ -82,10 +83,16 @@ enum Decoration {
   Deferred,
   NestedDeferred,
   Intercept,
+  TransformMessages,
 }
 
-const DECORATIONS: [Decoration; 4] =
-  [Decoration::Normal, Decoration::Deferred, Decoration::NestedDeferred, Decoration::Intercept];
+const DECORATIONS: [Decoration; 5] = [
+  Decoration::Normal,
+  Decoration::Deferred,
+  Decoration::NestedDeferred,
+  Decoration::Intercept,
+  Decoration::TransformMessages,
+];
 
 impl Decoration {
   /// `ActorContextSpec.decoration`.
@@ -98,6 +105,7 @@ impl Decoration {
         Behaviors::setup(move |_: &mut dyn ActorContext<T>| behavior.clone())
       }),
       | Self::Intercept => Behaviors::intercept(|| Tap, behavior),
+      | Self::TransformMessages => behavior.transform_messages(Some),
     }
   }
 
@@ -110,7 +118,7 @@ impl Decoration {
 /// `InterceptActorContextSpec.tap`.
 struct Tap;
 
-impl<T: 'static> BehaviorInterceptor<T> for Tap {
+impl<T: Send + 'static> BehaviorInterceptor<T> for Tap {
   fn around_receive(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -438,7 +446,7 @@ fn an_actor_context_with_timers_delivers_single_timer_in_real_system() {
   let reply = probe.actor_ref().clone();
 
   let _actor = kit.spawn(Behaviors::with_timers(move |timers| {
-    timers.start_single_timer("k", String::from("tick"), std::time::Duration::from_millis(10));
+    timers.start_single_timer("k", String::from("tick"), Duration::from_millis(10));
     let reply = reply.clone();
     Behaviors::receive_message(move |msg: String| {
       reply.tell(msg);
@@ -458,7 +466,7 @@ fn an_actor_context_schedule_once_delivers_message_in_real_system() {
   let reply = probe.actor_ref().clone();
 
   let _actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
-    let _cancellable = context.schedule_once(std::time::Duration::from_millis(10), &reply, String::from("scheduled"));
+    let _cancellable = context.schedule_once(Duration::from_millis(10), &reply, String::from("scheduled"));
     Behaviors::empty()
   }));
 
@@ -475,9 +483,9 @@ fn an_actor_context_schedule_once_cancelled_sends_nothing_in_real_system() {
   let reply = probe.actor_ref().clone();
 
   let _actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
-    let cancellable = context.schedule_once(std::time::Duration::from_millis(50), &reply, String::from("cancelled"));
+    let cancellable = context.schedule_once(Duration::from_millis(50), &reply, String::from("cancelled"));
     assert!(cancellable.cancel());
-    context.schedule_once(std::time::Duration::from_millis(100), &reply, String::from("after"));
+    context.schedule_once(Duration::from_millis(100), &reply, String::from("after"));
     Behaviors::empty()
   }));
 

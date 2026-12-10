@@ -31,6 +31,7 @@ use std::time::Duration;
 use super::print_report;
 use super::watch;
 
+use std::thread;
 #[derive(Clone, Default)]
 struct Captured {
   bytes: Arc<Mutex<Vec<u8>>>,
@@ -93,7 +94,7 @@ fn print_report_starts_with_the_title_and_lists_the_process_facts_in_order() {
 #[test]
 fn print_report_carries_the_stack_of_the_reporting_thread() {
   let report = report_of("Stack test");
-  let name = std::thread::current().name().unwrap().to_string();
+  let name = thread::current().name().unwrap().to_string();
 
   let heading = format!("Stack of the reporting thread \"{name}\":");
   let (_, stack) = report.split_once(&heading).expect("the stack heading names the calling thread");
@@ -167,7 +168,7 @@ fn the_outcome_and_the_output_agree_whichever_of_cancel_and_expiry_comes_first()
     for delay in 0..=6 {
       let out = Captured::default();
       let coroner = watch(Duration::from_millis(duration), "Race", out.clone());
-      std::thread::sleep(Duration::from_millis(delay));
+      thread::sleep(Duration::from_millis(delay));
 
       coroner.cancel();
 

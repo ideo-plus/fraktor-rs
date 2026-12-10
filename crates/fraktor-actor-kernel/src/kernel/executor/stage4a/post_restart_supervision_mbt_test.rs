@@ -61,6 +61,11 @@ use crate::kernel::{
   sync::{Arc, Weak},
 };
 
+use crate::kernel::actor::supervision;
+use crate::kernel::actor::supervision::ActorError;
+use alloc::vec;
+#[cfg(test)]
+use std::sync::Mutex;
 #[derive(Debug, Deserialize)]
 struct Step {
   action: String,
@@ -231,7 +236,7 @@ struct Script {
   restart_requests_at_stop: Option<u32>,
 }
 
-type Shared = Arc<std::sync::Mutex<Script>>;
+type Shared = Arc<Mutex<Script>>;
 
 impl Script {
   fn of(run: &str, steps: &[Step]) -> Self {
@@ -267,11 +272,7 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "fail", "receive failed");
     self.shared.lock().unwrap().ran_user_message = true;
     Ok(())
@@ -280,9 +281,9 @@ impl Actor for Child {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let panics = {
       let mut script = self.shared.lock().unwrap();
       script.pre_hooks.push(self.instance);
@@ -292,11 +293,7 @@ impl Actor for Child {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let ok = {
       let mut script = self.shared.lock().unwrap();
       script.post_hooks.push(self.instance);
@@ -306,10 +303,7 @@ impl Actor for Child {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     // The parent's child record is still present when the final hook runs.
     let requests =
       self.tables.upgrade().and_then(|tables| restart_requests(&tables, &self.parent, &context.self_ref()));
@@ -345,7 +339,7 @@ fn spawn_child(system: &ActorSystem, parent: &ActorRef, shared: &Shared, creatio
     parent,
     Props::new({
       let (shared, creations) = (shared.clone(), creations.clone());
-      let tables = system.executor_for_test().executor().self_shared();
+      let tables = system.executor_for_test().self_shared();
       let parent = parent.clone();
       move || Child {
         instance: i64::try_from(creations.fetch_add(1, Ordering::SeqCst) + 1).expect("a small instance number"),
@@ -367,7 +361,7 @@ fn observe(
   creations: &AtomicUsize,
 ) -> Observed {
   let terminated = system.is_actor_terminated(child);
-  let requests = restart_requests(system.executor_for_test().executor(), parent, child);
+  let requests = restart_requests(system.executor_for_test(), parent, child);
   let script = shared.lock().unwrap();
   Observed {
     instance: if terminated {
@@ -388,7 +382,7 @@ fn observe(
 /// Replays one run and returns the first observation that differs.
 fn replay<'a>(run: &str, steps: &'a [Step]) -> Result<(), Rejection<'a>> {
   let mut system = with_catcher(run);
-  let shared: Shared = Arc::new(std::sync::Mutex::new(Script::of(run, steps)));
+  let shared: Shared = Arc::new(Mutex::new(Script::of(run, steps)));
   let creations = Arc::new(AtomicUsize::new(0));
   let parent = system.function_ref("parent", |_: Option<&ActorRef>, _: Message| {});
   let child = spawn_child(&system, &parent, &shared, &creations);
@@ -451,7 +445,7 @@ fn post_restart_supervision_replay_rejects_each_broken_mode() {
   let extra_pre_restart = Rejection {
     index: 9,
     action: "runRecreate(true, false)",
-    difference: Difference::PreHooks(Values { model: alloc::vec![1, 3], system: alloc::vec![1] }),
+    difference: Difference::PreHooks(Values { model: vec![1, 3], system: vec![1] }),
   };
   let fatal_restart = [("fatalSurvivesSuccessAndNextReceiveFailureTest", &extra_pre_restart)];
   assert_rejects_mode(
@@ -473,7 +467,7 @@ fn post_restart_supervision_replay_rejects_each_broken_mode() {
         &Rejection {
           index: 5,
           action: "handleTerminate",
-          difference: Difference::StopHooks(Values { model: Vec::new(), system: alloc::vec![2] }),
+          difference: Difference::StopHooks(Values { model: Vec::new(), system: vec![2] }),
         },
       ),
       (
@@ -481,7 +475,7 @@ fn post_restart_supervision_replay_rejects_each_broken_mode() {
         &Rejection {
           index: 9,
           action: "handleTerminate",
-          difference: Difference::StopHooks(Values { model: Vec::new(), system: alloc::vec![4] }),
+          difference: Difference::StopHooks(Values { model: Vec::new(), system: vec![4] }),
         },
       ),
     ],

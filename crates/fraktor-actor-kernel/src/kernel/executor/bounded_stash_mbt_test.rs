@@ -41,6 +41,10 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, assert_rejects_run_mutants, run_mbt, RunMutant, TraceMutant},
 };
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/bounded_stash.qnt";
 const SEED: &str = "0x12345";
 const TERMINATED_RUN: &str = "overflowedTerminatedIsReceivedOnceTest";
@@ -74,11 +78,7 @@ struct ControlledStasher {
 }
 
 impl Actor for ControlledStasher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if message.is::<Unstash>() {
       context.unstash_all();
       return Ok(());
@@ -102,10 +102,7 @@ impl Actor for ControlledStasher {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     context.unstash_all();
     Ok(())
   }
@@ -146,7 +143,10 @@ impl BoundedStashDriver {
     let executor = death_watch_executor();
     let mut settings = DispatchSettings::new();
     settings
-      .define_dispatcher("bounded3", MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP))
+      .define_dispatcher(
+        "bounded3",
+        MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP).with_push_timeout(PushTimeout::ZERO),
+      )
       .set_dispatcher_mailbox_kind("bounded3", kind);
     executor.set_dispatch_settings(settings);
 
@@ -254,12 +254,11 @@ impl State<BoundedStashDriver> for BoundedStashState {
     let stopped = driver.is_stopped();
     let expected_queued = (driver.next_id as usize)
       .checked_sub(stashed.len() + dead.len() + handled.len())
-      .ok_or_else(|| std::io::Error::other("message accounting underflow"))?;
+      .ok_or_else(|| io::Error::other("message accounting underflow"))?;
     let actual_queued = driver.queued_len();
     if actual_queued != expected_queued {
       return Err(
-        std::io::Error::other(format!("mailbox length mismatch: actual={actual_queued}, expected={expected_queued}"))
-          .into(),
+        io::Error::other(format!("mailbox length mismatch: actual={actual_queued}, expected={expected_queued}")).into(),
       );
     }
     let resent_receives = driver.notice.lock().receives;
@@ -283,7 +282,7 @@ impl Driver for BoundedStashDriver {
         self.mode.store(MODE_STASH, Ordering::SeqCst);
         let ran = self.executor.run_one();
         if !ran {
-          return Err(std::io::Error::other("stashNext expected one queued message to run").into());
+          return Err(io::Error::other("stashNext expected one queued message to run").into());
         }
       },
       | "UnstashAll" => self.unstash_all(),
@@ -291,7 +290,7 @@ impl Driver for BoundedStashDriver {
         self.mode.store(MODE_HANDLE, Ordering::SeqCst);
         let ran = self.executor.run_one();
         if !ran {
-          return Err(std::io::Error::other("handleOne expected one queued message to run").into());
+          return Err(io::Error::other("handleOne expected one queued message to run").into());
         }
       },
       | "Stop" => {
@@ -300,7 +299,7 @@ impl Driver for BoundedStashDriver {
       },
       | "ResendTerminated" => self.resend_terminated(),
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())

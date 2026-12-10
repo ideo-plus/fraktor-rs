@@ -20,6 +20,7 @@ use alloc::string::String;
 use core::fmt;
 
 /// A simple message-backed stream error.
+use core::error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageStreamError {
   message: String,
@@ -45,4 +46,4 @@ impl fmt::Display for MessageStreamError {
   }
 }
 
-impl core::error::Error for MessageStreamError {}
+impl error::Error for MessageStreamError {}

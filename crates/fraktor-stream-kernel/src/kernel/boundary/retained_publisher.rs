@@ -29,6 +29,7 @@ use crate::kernel::{
   sync::{Arc, LockCell, Weak},
 };
 
+use core::mem;
 struct RetainedSubState<T> {
   upstream: Option<Arc<dyn Subscription>>,
   downstream: Option<Arc<dyn Subscriber<T>>>,
@@ -114,7 +115,7 @@ impl<T: Send + 'static> Subscriber<T> for ReleasingSubscriber<T> {
       } else {
         st.subscribing = true;
         st.subscribed = true;
-        let prev = core::mem::replace(&mut st.upstream, sub_opt.take());
+        let prev = mem::replace(&mut st.upstream, sub_opt.take());
         (false, st.downstream.clone(), prev)
       }
     });

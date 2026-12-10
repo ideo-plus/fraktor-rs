@@ -49,6 +49,8 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException};
 
+use fraktor_testkit_typed::test_probe::TestProbe;
+use std::sync::Arc;
 #[derive(Clone, Debug)]
 enum Command {
   Msg(String),
@@ -251,7 +253,7 @@ impl ExtensibleBehavior<Command> for MutableStash {
 fn mutable_stash() -> Behavior<Command> {
   Behaviors::with_stash(10, |buffer| {
     Behaviors::setup(move |_: &mut dyn ActorContext<Command>| {
-      Behavior::from_extensible(std::sync::Arc::new(MutableStash {
+      Behavior::from_extensible(Arc::new(MutableStash {
         buffer: buffer.clone(),
         state: Mutex::new(MutableState::default()),
       }))
@@ -565,11 +567,7 @@ fn stashing_behavior(probe: ActorRef<String>) -> Behavior<String> {
 }
 
 /// `UnstashingSpec.testPostStop`.
-fn test_post_stop(
-  kit: &ActorTestKit,
-  probe: &fraktor_testkit_typed::test_probe::TestProbe<String>,
-  actor: &ActorRef<String>,
-) {
+fn test_post_stop(kit: &ActorTestKit, probe: &TestProbe<String>, actor: &ActorRef<String>) {
   actor.tell(String::from("stash"));
   actor.tell(String::from("stash"));
   actor.tell(String::from("stash-fail"));

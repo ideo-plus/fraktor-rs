@@ -45,6 +45,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn no_message_window() -> Duration {
   Duration::from_millis(100)
 }
@@ -95,11 +96,7 @@ struct RecordingBehaviorActor {
 }
 
 impl Actor for RecordingBehaviorActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Identify>() {
       self.seen.lock().unwrap().push("initial:Identify".to_string());
       return Ok(());
@@ -291,11 +288,7 @@ fn r5_stopped_actor_replies_none_without_publishing_dead_letter() {
 struct PassiveActor;
 
 impl Actor for PassiveActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -533,19 +526,12 @@ struct TimeoutWatcher {
 }
 
 impl Actor for TimeoutWatcher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(self.timeout));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<ReceiveTimeout>() {
       context.tell(&self.notify, "timeout-fired");
     };
@@ -624,11 +610,7 @@ fn r11_panicking_function_ref_reply_is_caught_by_supervision_and_guardian_failur
   }
 
   impl Actor for RecordingActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       self.seen.lock().unwrap().push(message.payload_type_name().to_owned());
       Ok(())
     }

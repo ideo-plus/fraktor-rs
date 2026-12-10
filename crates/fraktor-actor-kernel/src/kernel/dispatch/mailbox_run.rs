@@ -38,6 +38,7 @@ mod tests;
 /// where the kernel meets the dispatcher: the dispatcher calls [`run`](Self::run), and the run tells it whether
 /// to run again instead of scheduling itself. Only
 /// [`Mailbox::try_schedule`] makes one.
+use core::ptr;
 pub(crate) struct MailboxRun<C> {
   mailbox: Arc<Mailbox<C>>,
   /// The number the list gave this run when it was last submitted, so that
@@ -67,7 +68,7 @@ impl<C: MailboxCell> MailboxRun<C> {
 
   /// Returns whether this is a run of `mailbox`.
   pub(crate) fn is_for(&self, mailbox: &Mailbox<C>) -> bool {
-    core::ptr::eq(&*self.mailbox, mailbox)
+    ptr::eq(&*self.mailbox, mailbox)
   }
 
   /// Returns the mailbox of this run.

@@ -57,6 +57,8 @@ use fraktor_actor_kernel::kernel::routing::broadcast::{Subscribe, Subscribers, U
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::sync::Arc;
 const SPEC_SYSTEM_NAME: &str = "ListenerSpec";
 
 fn expect_timeout() -> Duration {
@@ -96,11 +98,7 @@ struct Broadcaster {
 }
 
 impl Actor for Broadcaster {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if self.subscribers.handle_management(&message) {
       return Ok(());
     }
@@ -120,15 +118,11 @@ impl Actor for Broadcaster {
 // `"bar"`. It holds no listener set and chooses no destination.
 struct Listener {
   probe: ActorRef,
-  bar_count: std::sync::Arc<AtomicUsize>,
+  bar_count: Arc<AtomicUsize>,
 }
 
 impl Actor for Listener {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "bar" {
       self.bar_count.fetch_add(1, Ordering::SeqCst);
     }
@@ -141,7 +135,7 @@ impl Actor for Listener {
 #[test]
 fn listen() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let bar_count = std::sync::Arc::new(AtomicUsize::new(0));
+  let bar_count = Arc::new(AtomicUsize::new(0));
 
   let mut a1_probe = TestProbe::new(spec.system_mut());
   let mut a2_probe = TestProbe::new(spec.system_mut());
@@ -205,7 +199,7 @@ fn listen() {
 #[test]
 fn subscribe_same_listener_twice_delivers_once_per_path() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let bar_count = std::sync::Arc::new(AtomicUsize::new(0));
+  let bar_count = Arc::new(AtomicUsize::new(0));
 
   let mut a1_probe = TestProbe::new(spec.system_mut());
 

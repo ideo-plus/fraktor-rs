@@ -51,6 +51,7 @@ use crate::test_kit_extension::TestKitSettings;
 mod tests;
 
 /// The name a test actor gets when its owner does not choose one.
+use std::panic;
 const DEFAULT_TEST_ACTOR_NAME: &str = "testActor";
 
 /// The interval that names one test actor apart from the next.
@@ -471,12 +472,12 @@ impl TestKitBase {
     let stop = Instant::now() + max;
     loop {
       let attempt = AssertUnwindSafe(&mut assertion);
-      match std::panic::catch_unwind(attempt) {
+      match panic::catch_unwind(attempt) {
         | Ok(value) => return value,
         | Err(failure) => {
           self.drive_for(POLL_INTERVAL);
           if Instant::now() + interval >= stop {
-            std::panic::resume_unwind(failure);
+            panic::resume_unwind(failure);
           }
           let remaining = stop.saturating_duration_since(Instant::now());
           self.drive_for(remaining.min(interval));
@@ -496,12 +497,12 @@ impl TestKitBase {
     let stop = Instant::now() + max;
     loop {
       let attempt = AssertUnwindSafe(&mut assertion);
-      match std::panic::catch_unwind(attempt) {
+      match panic::catch_unwind(attempt) {
         | Ok(()) => return,
         | Err(failure) => {
           let remaining = stop.saturating_duration_since(Instant::now());
           if remaining == Duration::ZERO {
-            std::panic::resume_unwind(failure);
+            panic::resume_unwind(failure);
           }
           self.drive_for(remaining.min(interval));
         },

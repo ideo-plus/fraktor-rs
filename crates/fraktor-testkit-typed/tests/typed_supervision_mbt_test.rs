@@ -39,6 +39,23 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::behavior_test_kit::StubbedActorContext;
 use serde::Deserialize;
 
+use fraktor_actor_typed::context;
+use fraktor_actor_typed::context::AskRequest;
+use fraktor_actor_typed::context::ChildBehavior;
+use fraktor_actor_typed::context::ErasedMessageAdapter;
+use fraktor_actor_typed::context::ScheduleOncePayload;
+use fraktor_actor_typed::internal::context as internal_context;
+use fraktor_actor_typed::internal::timer::TimerSchedulerImpl;
+use fraktor_actor_typed::logging;
+use fraktor_actor_typed::logging::ActorLogger;
+use fraktor_actor_typed::timer::TimerScheduler;
+use serde::de;
+use std::any;
+use std::any::Any;
+use std::any::TypeId;
+use std::convert;
+use std::convert::Infallible;
+use std::sync::Mutex;
 #[derive(Debug)]
 struct ErrA;
 
@@ -76,7 +93,7 @@ where
   }
   match ItfInt::deserialize(deserializer)? {
     | ItfInt::Plain(n) => Ok(n),
-    | ItfInt::BigInt { value } => value.parse::<i64>().map_err(serde::de::Error::custom),
+    | ItfInt::BigInt { value } => value.parse::<i64>().map_err(de::Error::custom),
   }
 }
 
@@ -130,8 +147,8 @@ struct ReplayContext {
   scheduled_restart: Option<SupervisorSignal>,
   reset_signal: Option<SupervisorSignal>,
   timers_active: Arc<AtomicBool>,
-  active_children: Vec<ActorRef<std::convert::Infallible>>,
-  waiting_children: Vec<ActorRef<std::convert::Infallible>>,
+  active_children: Vec<ActorRef<Infallible>>,
+  waiting_children: Vec<ActorRef<Infallible>>,
 }
 
 impl ReplayContext {
@@ -165,25 +182,21 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.send_to_dead_letters(message);
   }
 
-  fn children(&self) -> Vec<ActorRef<std::convert::Infallible>> {
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
     self.inner.children()
   }
 
-  fn child(&self, name: &str) -> Option<ActorRef<std::convert::Infallible>> {
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
     self.inner.child(name)
   }
 
-  fn spawn_child(
-    &mut self,
-    behavior: fraktor_actor_typed::context::ChildBehavior,
-    name: Option<&str>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     let child = self.inner.spawn_child(behavior, name);
     self.active_children.push(child.to_nothing());
     child
   }
 
-  fn stop_child(&mut self, child: &ActorRef<std::convert::Infallible>) {
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
     self.inner.stop_child(child);
     if let Some(pos) = self.active_children.iter().position(|c| c == child) {
       let stopped = self.active_children.swap_remove(pos);
@@ -191,22 +204,22 @@ impl ActorContext<Cmd> for ReplayContext {
     }
   }
 
-  fn watch_ref(&mut self, other: &ActorRef<std::convert::Infallible>) {
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
     self.inner.watch_ref(other);
   }
 
-  fn unwatch_ref(&mut self, other: &ActorRef<std::convert::Infallible>) {
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
     self.inner.unwatch_ref(other);
   }
 
-  fn watch_ref_with(&mut self, other: &ActorRef<std::convert::Infallible>, message: Cmd)
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Cmd)
   where
     Cmd: PartialEq,
   {
     self.inner.watch_ref_with(other, message);
   }
 
-  fn log(&self) -> &dyn fraktor_actor_typed::logging::ActorLogger {
+  fn log(&self) -> &dyn ActorLogger {
     self.inner.log()
   }
 
@@ -247,38 +260,200 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.schedule_supervisor_signal(delay, signal)
   }
 
-  fn timer_scheduler(&mut self) -> fraktor_actor_typed::timer::TimerScheduler<Cmd> {
+  fn timer_scheduler(&mut self) -> TimerScheduler<Cmd> {
     self.inner.timer_scheduler()
   }
 
   fn schedule_once_erased(
     &mut self,
     delay: Duration,
-    target: &ActorRef<std::convert::Infallible>,
-    payload: Box<dyn fraktor_actor_typed::context::ScheduleOncePayload>,
+    target: &ActorRef<Infallible>,
+    payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
     self.inner.schedule_once_erased(delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(
     &mut self,
-    adapt: fraktor_actor_typed::context::ErasedMessageAdapter<Cmd>,
+    adapt: ErasedMessageAdapter<Cmd>,
     name: Option<&str>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+  ) -> ActorRef<Box<dyn Any + Send>> {
     self.inner.spawn_message_adapter_erased(adapt, name)
   }
 
   fn message_adapter_erased(
     &mut self,
-    message_type: std::any::TypeId,
+    message_type: TypeId,
     message_type_name: &'static str,
-    adapt: fraktor_actor_typed::context::ErasedMessageAdapter<Cmd>,
-  ) -> ActorRef<Box<dyn std::any::Any + Send>> {
+    adapt: ErasedMessageAdapter<Cmd>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
     self.inner.message_adapter_erased(message_type, message_type_name, adapt)
   }
 
-  fn ask_erased(&mut self, request: fraktor_actor_typed::context::AskRequest<Cmd>) {
+  fn ask_erased(&mut self, request: AskRequest<Cmd>) {
     self.inner.ask_erased(request);
+  }
+
+  fn as_erased_context(&mut self) -> Option<&mut dyn internal_context::ErasedActorContext> {
+    Some(self)
+  }
+}
+
+impl internal_context::ErasedActorContext for ReplayContext {
+  fn self_ref(&self) -> ActorRef<Box<dyn any::Any + Send>> {
+    ActorContext::self_ref(&self.inner).unsafe_upcast()
+  }
+
+  fn on_unhandled(&mut self, message: Box<dyn any::Any + Send>) {
+    if let Ok(cmd) = message.downcast::<Cmd>() {
+      ActorContext::on_unhandled(&mut self.inner, *cmd);
+    }
+  }
+
+  fn send_to_dead_letters(&mut self, message: Box<dyn any::Any + Send>) {
+    if let Ok(cmd) = message.downcast::<Cmd>() {
+      ActorContext::send_to_dead_letters(&mut self.inner, *cmd);
+    }
+  }
+
+  fn children(&self) -> Vec<ActorRef<convert::Infallible>> {
+    ActorContext::children(&self.inner)
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<convert::Infallible>> {
+    ActorContext::child(&self.inner, name)
+  }
+
+  fn spawn_child(
+    &mut self,
+    behavior: context::ChildBehavior,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn any::Any + Send>> {
+    ActorContext::spawn_child(self, behavior, name)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<convert::Infallible>) {
+    ActorContext::stop_child(self, child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<convert::Infallible>) {
+    ActorContext::watch_ref(&mut self.inner, other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<convert::Infallible>) {
+    ActorContext::unwatch_ref(&mut self.inner, other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<convert::Infallible>, message: Box<dyn any::Any + Send>) {
+    if let Ok(cmd) = message.downcast::<Cmd>() {
+      ActorContext::watch_ref_with(&mut self.inner, other, *cmd);
+    }
+  }
+
+  fn log(&self) -> &dyn logging::ActorLogger {
+    ActorContext::log(&self.inner)
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    ActorContext::set_logger_name(&mut self.inner, name);
+  }
+
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn any::Any + Send + Sync)) -> Box<dyn any::Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn any::Any + Send + Sync>>> {
+    internal_context::ErasedActorContext::timer_scheduler_erased(&mut self.inner, clone_message)
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<convert::Infallible>,
+    payload: Box<dyn context::ScheduleOncePayload>,
+  ) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_once_erased(&mut self.inner, delay, target, payload)
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: context::ErasedMessageAdapter<Box<dyn any::Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn any::Any + Send>> {
+    internal_context::ErasedActorContext::spawn_message_adapter_erased(&mut self.inner, adapt, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: any::TypeId,
+    message_type_name: &'static str,
+    adapt: context::ErasedMessageAdapter<Box<dyn any::Any + Send>>,
+  ) -> ActorRef<Box<dyn any::Any + Send>> {
+    internal_context::ErasedActorContext::message_adapter_erased(
+      &mut self.inner,
+      message_type,
+      message_type_name,
+      adapt,
+    )
+  }
+
+  fn ask_erased(&mut self, request: context::AskRequest<Box<dyn any::Any + Send>>) {
+    internal_context::ErasedActorContext::ask_erased(&mut self.inner, request);
+  }
+
+  fn cancel_all_timers(&mut self) {
+    ActorContext::cancel_all_timers(self);
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    ActorContext::now_monotonic(self)
+  }
+
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_supervisor_signal(self, delay, signal)
+  }
+
+  fn current_behavior_erased(&self) -> Option<Box<dyn any::Any>> {
+    internal_context::ErasedActorContext::current_behavior_erased(&self.inner)
+  }
+
+  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn any::Any>) -> bool {
+    internal_context::ErasedActorContext::keep_behavior_on_failure_erased(&mut self.inner, behavior)
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    ActorContext::forget_behavior_on_failure(self);
+  }
+
+  fn take_behavior_on_failure_erased(&mut self, expected_type: any::TypeId) -> Option<Box<dyn any::Any>> {
+    internal_context::ErasedActorContext::take_behavior_on_failure_erased(&mut self.inner, expected_type)
+  }
+
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    nested_layers: Vec<(usize, Box<dyn any::Any + Send>)>,
+    outer: Box<dyn any::Any + Send>,
+  ) -> bool {
+    internal_context::ErasedActorContext::keep_nested_behavior_on_failure_erased(&mut self.inner, nested_layers, outer)
+  }
+
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    expected_type: any::TypeId,
+    expected_depth: usize,
+  ) -> Option<Box<dyn any::Any + Send>> {
+    internal_context::ErasedActorContext::take_nested_behavior_on_failure_erased(
+      &mut self.inner,
+      expected_type,
+      expected_depth,
+    )
+  }
+
+  fn publish_dropped(&mut self, reason: &str) {
+    ActorContext::publish_dropped(self, reason);
+  }
+
+  fn restart_stash_capacity(&self) -> usize {
+    ActorContext::restart_stash_capacity(self)
   }
 }
 
@@ -295,7 +470,7 @@ struct ReplayHarness {
   stash_len: i64,
   timers_active: Arc<AtomicBool>,
   pre_restart_count: Arc<AtomicUsize>,
-  start_fail_err: Arc<std::sync::Mutex<Option<String>>>,
+  start_fail_err: Arc<Mutex<Option<String>>>,
   escalated: bool,
   child_failed_sent: bool,
   last_action: String,
@@ -311,7 +486,7 @@ impl ReplayHarness {
   ) -> Self {
     let timers_active = Arc::new(AtomicBool::new(false));
     let pre_restart_count = Arc::new(AtomicUsize::new(0));
-    let start_fail_err: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let start_fail_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let timers_clone = Arc::clone(&timers_active);
     let pre_clone = Arc::clone(&pre_restart_count);

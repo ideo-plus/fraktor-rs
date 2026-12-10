@@ -33,6 +33,7 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
 
+use std::any;
 fn assert_dead_letter_received(dead_letter_probe: &TestProbe<DeadLetter>, expected_count: usize) {
   for _ in 0..expected_count {
     let _ = dead_letter_probe.receive_message();
@@ -197,7 +198,7 @@ fn message_adapters_must_not_break_if_wrong_or_unknown_response_type() {
   let snitch = Behaviors::setup(move |context: &mut dyn ActorContext<Wrapped>| {
     let reply_to1 = context.message_adapter_erased(
       TypeId::of::<Pong1>(),
-      std::any::type_name::<Pong1>(),
+      any::type_name::<Pong1>(),
       Arc::new(|boxed: Box<dyn Any + Send>| {
         let pong = *boxed.downcast::<Pong1>().expect("registered Pong1 adapter");
         Wrapped { qualifier: "1".to_owned(), greeting: pong.0 }

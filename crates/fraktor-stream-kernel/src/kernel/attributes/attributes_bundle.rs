@@ -29,6 +29,7 @@ use super::{
 use crate::kernel::{error::StreamError, stage::CancellationStrategy, supervision::SupervisionDecider, sync::Arc};
 
 /// Ordered collection of stream attributes, most-specific first (`Attributes.scala:54-383`).
+use alloc::format;
 #[derive(Debug, Clone)]
 pub struct Attributes {
   attribute_list: Vec<Arc<dyn Attribute>>,
@@ -112,7 +113,7 @@ impl Attributes {
   /// Creates an `Attributes` with a validated [`InputBufferAttribute`].
   pub fn input_buffer(initial: u32, max: u32) -> Result<Self, StreamError> {
     let attr = InputBufferAttribute::new(initial, max)
-      .map_err(|err| StreamError::from_message(alloc::format!("invalid input buffer: {err:?}")))?;
+      .map_err(|err| StreamError::from_message(format!("invalid input buffer: {err:?}")))?;
     Ok(Self::from_attribute(attr))
   }
 

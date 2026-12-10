@@ -26,6 +26,7 @@ use core::fmt;
 /// Mirrors the `IllegalArgumentException` the original's `insert` throws when
 /// an element uses a double wildcard as a suffix, such as `"a**"`. The port
 /// returns this error instead of throwing.
+use core::error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WildcardIndexError {
   /// An element other than `"**"` itself ends with `"**"`.
@@ -45,4 +46,4 @@ impl fmt::Display for WildcardIndexError {
   }
 }
 
-impl core::error::Error for WildcardIndexError {}
+impl error::Error for WildcardIndexError {}

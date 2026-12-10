@@ -42,6 +42,7 @@ mod tests;
 /// `TestActor.postStop` reads the whole queue without emptying it. The queue
 /// outlives every incarnation of the actor, as the deque outlives a restart
 /// of the `TestActor`.
+use core::mem;
 pub(crate) struct TestActorQueue {
   state: Mutex<QueueState>,
   started: AtomicBool,
@@ -104,7 +105,7 @@ impl TestActorQueue {
     let stopped = {
       let mut state = self.lock();
       state.messages.push_front(received.clone());
-      let taken_before_stop = core::mem::take(&mut state.taken_before_stop);
+      let taken_before_stop = mem::take(&mut state.taken_before_stop);
       state.stopped.clone().filter(|_| taken_before_stop)
     };
     if let Some(stopped) = stopped {

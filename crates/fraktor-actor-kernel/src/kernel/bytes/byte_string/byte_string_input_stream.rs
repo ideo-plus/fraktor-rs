@@ -38,6 +38,7 @@ mod tests;
 /// an `UnsynchronizedByteArrayInputStream` and supports marks. A byte string of
 /// several arrays is Pekko's `ByteStrings`, whose stream is a
 /// `java.io.SequenceInputStream` and does not.
+use alloc::vec;
 #[derive(Clone, Debug)]
 pub struct ByteStringInputStream {
   bytes: ByteIterator,
@@ -137,7 +138,7 @@ impl ByteStringInputStream {
   ///
   /// Corresponds to Java's `InputStream.readNBytes(len)`.
   pub fn read_n_bytes(&mut self, length: usize) -> Vec<u8> {
-    let mut bytes = alloc::vec![0_u8; self.bytes.remaining_up_to(length)];
+    let mut bytes = vec![0_u8; self.bytes.remaining_up_to(length)];
     self.bytes.copy_into(&mut bytes);
     bytes
   }

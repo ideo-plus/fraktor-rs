@@ -31,6 +31,8 @@ use tokio::sync::oneshot;
 
 use super::drive_cancellation::{CallbackProbe, ObservedBoundary, DRIVER_TIMEOUT};
 
+use tokio::time::sleep;
+use tokio::time::timeout;
 const LONG_SLEEP: Duration = Duration::from_secs(3600);
 
 struct Wheel {
@@ -129,7 +131,7 @@ fn replay(name: &str) -> Option<&'static str> {
             driver.close();
           } else if name == "losesWakeTest" {
             wheel.close();
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            sleep(Duration::from_secs(1)).await;
             assert!(Arc::strong_count(&wheel) > 2, "the task still holds the wheel without the wake");
             disagreement = Some("requestShutdown");
           } else {
@@ -138,11 +140,11 @@ fn replay(name: &str) -> Option<&'static str> {
         },
         | "stepSleeps" => {
           release.take().expect("the step is waiting").send(()).expect("the step can finish");
-          tokio::time::sleep(Duration::from_millis(2)).await;
+          sleep(Duration::from_millis(2)).await;
           assert!(!wheel.busy.load(Ordering::Acquire));
         },
         | "stopReady" | "wakeSleeper" => {
-          tokio::time::timeout(Duration::from_secs(1), joining.as_mut())
+          timeout(Duration::from_secs(1), joining.as_mut())
             .await
             .unwrap_or_else(|_| panic!("{}: the driver must finish before the wheel's timer", row.action))
             .expect("the driver joins");
@@ -182,7 +184,7 @@ fn replay_idle_abort(name: &str) -> Option<(String, bool)> {
   let mut reply = Some(reply);
 
   runtime.block_on(async {
-    tokio::time::timeout(DRIVER_TIMEOUT, async {
+    timeout(DRIVER_TIMEOUT, async {
       let mut disagreement = None;
       for row in trace(name) {
         match row.action.as_str() {

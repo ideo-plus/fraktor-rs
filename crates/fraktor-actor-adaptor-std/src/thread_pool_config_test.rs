@@ -18,6 +18,8 @@
 
 use super::{scaled, scaled_pool_size};
 
+use std::num;
+use std::thread;
 #[test]
 fn the_processors_times_the_multiplier_round_up() {
   assert_eq!(scaled(4, 1, 1.5, 2000), 6);
@@ -37,7 +39,7 @@ fn a_size_too_large_saturates_before_the_ceiling() {
 
 #[test]
 fn the_size_reads_the_processors_of_this_machine() {
-  let processors = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+  let processors = thread::available_parallelism().map_or(1, num::NonZeroUsize::get);
 
   assert_eq!(scaled_pool_size(1, 1.5, 2000), scaled(processors, 1, 1.5, 2000));
   assert!(scaled_pool_size(1, 1.5, 2000) > processors, "ConsistencySpec relies on more threads than cores");

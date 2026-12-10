@@ -35,6 +35,7 @@ use crate::test_kit::AutoPilotControl;
 mod tests;
 
 /// The filter that decides which messages the test actor drops.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 pub(crate) type Ignore = Box<dyn Fn(&Message) -> bool + Send>;
 
 /// Forwards every message it receives to the queue of the test kit.
@@ -78,19 +79,12 @@ impl TestActor {
 }
 
 impl Actor for TestActor {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.queue.mark_started();
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(set) = message.downcast_ref::<SetIgnore>() {
       self.ignore = set.take();
       return Ok(());
@@ -107,10 +101,7 @@ impl Actor for TestActor {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.queue.post_stop(&context.self_ref(), context.system().dead_letters());
     Ok(())
   }

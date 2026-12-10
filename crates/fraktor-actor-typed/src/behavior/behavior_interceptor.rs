@@ -16,24 +16,33 @@
 
 //! A wrapper that sees the inputs of a behavior first.
 
-use core::any::{Any, TypeId};
+use alloc::boxed::Box;
+use core::{
+  any::{Any, TypeId},
+  panic::Location,
+};
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
-  behavior::{Behavior, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
+  behavior::{AnyBehaviorInterceptor, Behavior, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
-  internal::supervision::SupervisorSignal,
+  internal::{
+    context::{ErasedContextView, RewrapBehaviorFn},
+    supervision::SupervisorSignal,
+  },
 };
 
 /// Sees the start, the messages and the signals of a behavior before it does.
 ///
-/// Mirrors `org.apache.pekko.actor.typed.BehaviorInterceptor` with the same
-/// outer and inner message type. One interceptor instance stays with the
-/// behavior stack it was made for across every message, so state an
+/// Mirrors `org.apache.pekko.actor.typed.BehaviorInterceptor[Outer, Inner]`.
+/// The outer message type `O` and inner message type `I` may differ; `I`
+/// defaults to `O` for same-type interceptors. One interceptor instance stays
+/// with the behavior stack it was made for across every message, so state an
 /// interceptor keeps lives in the interceptor itself. Only one interceptor
 /// that [`is_same`](Self::is_same) as another stays in one behavior stack.
-pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
+use core::ptr;
+pub trait BehaviorInterceptor<O: Send + 'static, I: Send + 'static = O>: Any + Send + Sync {
   /// Intercepts the start of the behavior.
   ///
   /// Mirrors `aroundStart`. The default starts the intercepted behavior.
@@ -43,9 +52,9 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   /// Returns [`ActorError`] when starting the intercepted behavior fails.
   fn around_start(
     &self,
-    ctx: &mut dyn ActorContext<T>,
-    target: &PreStartTarget<'_, T>,
-  ) -> Result<Behavior<T>, ActorError> {
+    ctx: &mut dyn ActorContext<O>,
+    target: &PreStartTarget<'_, I>,
+  ) -> Result<Behavior<I>, ActorError> {
     target.start(ctx)
   }
 
@@ -58,10 +67,10 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   /// Returns [`ActorError`] when message interception or delegation fails.
   fn around_receive(
     &self,
-    ctx: &mut dyn ActorContext<T>,
-    message: T,
-    target: &ReceiveTarget<'_, T>,
-  ) -> Result<Behavior<T>, ActorError>;
+    ctx: &mut dyn ActorContext<O>,
+    message: O,
+    target: &ReceiveTarget<'_, I>,
+  ) -> Result<Behavior<I>, ActorError>;
 
   /// Intercepts a signal.
   ///
@@ -72,10 +81,10 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   /// Returns [`ActorError`] when signal interception or delegation fails.
   fn around_signal(
     &self,
-    ctx: &mut dyn ActorContext<T>,
+    ctx: &mut dyn ActorContext<O>,
     signal: &Signal,
-    target: &SignalTarget<'_, T>,
-  ) -> Result<Behavior<T>, ActorError> {
+    target: &SignalTarget<'_, I>,
+  ) -> Result<Behavior<I>, ActorError> {
     target.apply(ctx, signal)
   }
 
@@ -83,8 +92,8 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   /// stack keeps only one of them.
   ///
   /// Mirrors `isSame`. The default is identity.
-  fn is_same(&self, other: &dyn BehaviorInterceptor<T>) -> bool {
-    core::ptr::addr_eq(self as *const Self, other as *const dyn BehaviorInterceptor<T>)
+  fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
+    ptr::addr_eq(self as *const Self, other.as_any() as *const dyn Any)
   }
 
   /// Delivers an internal supervision timer signal through the interceptor stack.
@@ -95,16 +104,35 @@ pub trait BehaviorInterceptor<T: 'static>: Any + Send + Sync {
   #[doc(hidden)]
   fn around_supervisor_signal(
     &self,
-    ctx: &mut dyn ActorContext<T>,
+    ctx: &mut dyn ActorContext<O>,
     signal: SupervisorSignal,
-    target: &Behavior<T>,
-  ) -> Result<Behavior<T>, ActorError> {
-    target.interpret_supervisor_signal(ctx, signal)
+    target: &Behavior<I>,
+    rewrap: Option<RewrapBehaviorFn<'_, I>>,
+  ) -> Result<Behavior<I>, ActorError> {
+    if let Some(erased) = ctx.as_erased_context() {
+      let mut view =
+        ErasedContextView::<I>::with_nested(erased, target, rewrap, TypeId::of::<O>() != TypeId::of::<I>());
+      return target.interpret_supervisor_signal(&mut view, signal);
+    }
+    if TypeId::of::<O>() == TypeId::of::<I>() {
+      let nested: Behavior<O> =
+        *(Box::new(target.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals I");
+      let next = nested.interpret_supervisor_signal(ctx, signal)?;
+      return Ok(*(Box::new(next) as Box<dyn Any>).downcast::<Behavior<I>>().expect("O equals I"));
+    }
+    Ok(Behavior::same())
   }
 
   /// Returns the target error matcher when this interceptor is a typed supervisor.
   #[doc(hidden)]
   fn supervisor_matcher(&self) -> Option<Option<TypeId>> {
+    None
+  }
+
+  /// Returns the matcher identity and definition location when this interceptor
+  /// is a `transform_messages` interceptor.
+  #[doc(hidden)]
+  fn transform_messages_info(&self) -> Option<(u64, &'static Location<'static>)> {
     None
   }
 }

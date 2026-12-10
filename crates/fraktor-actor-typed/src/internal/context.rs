@@ -25,5 +25,7 @@ mod typed_schedule_once_payload;
 
 pub use erased_actor_context::ErasedActorContext;
 pub(crate) use erased_context_view::ErasedContextView;
+#[doc(hidden)]
+pub use erased_context_view::RewrapBehaviorFn;
 pub(crate) use erased_timer_scheduler_view::ErasedTimerSchedulerView;
 pub(crate) use typed_schedule_once_payload::TypedScheduleOncePayload;
