@@ -296,7 +296,6 @@ impl<T: Send + 'static> ActorAdapter<T> {
       watched.iter().position(|w| w == terminated.target()).map(|idx| watched.swap_remove(idx))
     };
     drop(removed_watch);
-    self.state.forget_typed_child(terminated.target());
     let cause = {
       let mut failures = self.state.child_failures.lock();
       failures.iter().position(|(child, _)| child == terminated.target()).map(|idx| failures.swap_remove(idx).1)
