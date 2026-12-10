@@ -5,12 +5,15 @@
 
 use std::{
   collections::BTreeSet,
+  env::consts::EXE_SUFFIX,
   fs,
   path::{Path, PathBuf},
   process::Command,
+  thread,
 };
 
 use fraktor_examples::verify_output;
+
 fn manifest_dir() -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -30,13 +33,31 @@ fn stems_with_extension(dir: &Path, extension: &str) -> BTreeSet<String> {
     .collect()
 }
 
-fn run_example_binary(example: &str) -> String {
-  let workspace_root = manifest_dir().parent().expect("examples crate sits under workspace root").to_path_buf();
+fn build_examples(workspace_root: &Path) -> PathBuf {
+  let target_dir =
+    Path::new(env!("CARGO_TARGET_TMPDIR")).parent().expect("Cargo puts its test scratch directory under target");
   let output = Command::new(env!("CARGO"))
-    .current_dir(&workspace_root)
-    .args(["run", "--quiet", "--locked", "-p", "fraktor-examples", "--example", example])
+    .current_dir(workspace_root)
+    .args(["build", "--examples", "--quiet", "--locked", "-p", "fraktor-examples", "--profile", "test", "--target-dir"])
+    .arg(target_dir)
     .output()
-    .unwrap_or_else(|err| panic!("failed to execute example `{example}`: {err}"));
+    .expect("failed to start Cargo to build the examples");
+
+  assert!(
+    output.status.success(),
+    "building the examples exited with {}\nstderr:\n{}",
+    output.status,
+    String::from_utf8_lossy(&output.stderr)
+  );
+  target_dir.join("debug").join("examples")
+}
+
+fn run_example_binary(workspace_root: &Path, binary_dir: &Path, example: &str) -> String {
+  let executable = binary_dir.join(format!("{example}{EXE_SUFFIX}"));
+  let output = Command::new(&executable)
+    .current_dir(workspace_root)
+    .output()
+    .unwrap_or_else(|err| panic!("failed to execute {}: {err}", executable.display()));
 
   assert!(
     output.status.success(),
@@ -82,20 +103,25 @@ fn every_example_matches_its_expected_stdout() {
   let examples = stems_with_extension(&root.join("examples"), "rs");
   assert!(!examples.is_empty(), "expected at least one runnable example under examples/examples/");
 
-  for example in examples {
-    let expected_path = root.join("expected").join(format!("{example}.out"));
-    let expected = fs::read_to_string(&expected_path)
-      .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
-    let actual = run_example_binary(&example);
-    verify_output(&example, &actual, &expected).unwrap_or_else(|err| panic!("{err}"));
-  }
+  let workspace_root = root.parent().expect("examples crate sits under workspace root");
+  let binary_dir = &build_examples(workspace_root);
+  let expected_dir = &root.join("expected");
+  thread::scope(|scope| {
+    for example in &examples {
+      scope.spawn(move || {
+        let expected_path = expected_dir.join(format!("{example}.out"));
+        let expected = fs::read_to_string(&expected_path)
+          .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
+        let actual = run_example_binary(workspace_root, binary_dir, example);
+        verify_output(example, &actual, &expected).unwrap_or_else(|err| panic!("{err}"));
+      });
+    }
+  });
 }
 
 #[test]
 fn broken_expected_output_fails_verification() {
-  let actual = run_example_binary("smoke_hello");
-  let broken_expected = "hello, broken\n";
-  let result = verify_output("smoke_hello", &actual, broken_expected);
+  let result = verify_output("smoke_hello", "hello, fraktor\n", "hello, broken\n");
   let err = result.expect_err("corrupted expected output must fail verification");
   assert!(err.contains("hello, broken"), "error should include expected output: {err}");
   assert!(err.contains("hello, fraktor"), "error should include actual output: {err}");
