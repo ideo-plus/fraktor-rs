@@ -25,6 +25,7 @@
 //! - Negative (`PushTimeout::INFINITE`) waits until room opens or the mailbox closes.
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
@@ -305,20 +306,28 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
   target.tell("fill", sender.clone());
 
   let (started_tx, started_rx) = mpsc::channel();
+  let tell_finished = Arc::new(AtomicBool::new(false));
   let waiting_sender = {
     let target = target.clone();
     let sender = sender.clone();
+    let tell_finished = Arc::clone(&tell_finished);
     thread::spawn(move || {
       let started = Instant::now();
       started_tx.send(()).unwrap();
       target.tell("blocked-until-stop", sender);
+      tell_finished.store(true, Ordering::Release);
       started.elapsed()
     })
   };
 
   assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)), Ok(()));
-  let hold = Duration::from_millis(40);
+  let hold = Duration::from_millis(50);
   thread::sleep(hold);
+  assert!(
+    !tell_finished.load(Ordering::Acquire),
+    "infinite pushTimeOut sender must still be blocked before the mailbox closes"
+  );
+  assert!(dead_letters.lock().unwrap().is_empty(), "no dead letters may be published before the mailbox closes");
   release_tx.send(()).unwrap();
   let elapsed = waiting_sender.join().expect("waiting sender woken by close");
   assert!(elapsed >= hold / 2, "infinite pushTimeOut must wait until mailbox closes, took {elapsed:?}");
