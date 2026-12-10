@@ -196,17 +196,12 @@ impl OptimalResizerPolicy {
 
   /// Half-step movement toward `optimal_size`.
   ///
-  /// Mirrors `val movement = (optimalSize - currentSize) / 2.0; if (movement < 0) floor else ceil`.
+  /// Mirrors `val movement = (optimalSize - currentSize) / 2.0; if (movement < 0) floor else ceil`,
+  /// computed as `(diff / 2) + (diff % 2)` so `diff == i32::MAX` never overflows.
   #[must_use]
   pub fn optimize_movement(current_size: i32, optimal_size: i32) -> i32 {
     let diff = optimal_size - current_size;
-    if diff == 0 {
-      0
-    } else if diff > 0 {
-      (diff + 1) / 2
-    } else {
-      (diff - 1) / 2
-    }
+    (diff / 2) + (diff % 2)
   }
 
   /// Signed exploration step of magnitude at least 1.

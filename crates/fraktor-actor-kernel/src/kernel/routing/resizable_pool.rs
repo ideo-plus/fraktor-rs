@@ -19,7 +19,7 @@
 use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::kernel::{
-  routing::{Resizer, Routee},
+  routing::{DefaultOptimalSizeExploringResizer, ResizeRecord, Resizer, Routee},
   sync::Arc,
 };
 
@@ -88,6 +88,21 @@ impl ResizablePool {
   pub(crate) fn try_report_message_count(&self, current_routees: &[Routee]) {
     if let Some(exploring) = self.resizer.as_optimal_size_exploring() {
       exploring.report_message_count(current_routees, self.resize_counter.load(Ordering::Acquire));
+    }
+  }
+
+  /// Captures the current [`ResizeRecord`] of a
+  /// [`DefaultOptimalSizeExploringResizer`] so an aborted initial resize can
+  /// restore it before a supervisor restart retries within `action_interval`.
+  pub(crate) fn snapshot_exploring_record(&self) -> Option<ResizeRecord> {
+    self.resizer.downcast_ref::<DefaultOptimalSizeExploringResizer>().map(DefaultOptimalSizeExploringResizer::record)
+  }
+
+  /// Restores a previously captured [`ResizeRecord`] after an initial resize
+  /// fails before its routees are created.
+  pub(crate) fn restore_exploring_record(&self, record: ResizeRecord) {
+    if let Some(exploring) = self.resizer.downcast_ref::<DefaultOptimalSizeExploringResizer>() {
+      exploring.set_record(record);
     }
   }
 

@@ -2393,22 +2393,17 @@ def routing.optimal_resizer_policy.OptimalResizerPolicy.downsize_delta
   else ok 0#i32
 
 /-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::optimize_movement]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 201:2-210:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 202:2-205:3
     Visibility: public -/
 def routing.optimal_resizer_policy.OptimalResizerPolicy.optimize_movement
   (current_size : Std.I32) (optimal_size : Std.I32) : Result Std.I32 := do
   let diff ← optimal_size - current_size
-  if diff = 0#i32
-  then ok 0#i32
-  else
-    if diff > 0#i32
-    then let i ← diff + 1#i32
-         i / 2#i32
-    else let i ← diff - 1#i32
-         i / 2#i32
+  let i ← diff / 2#i32
+  let i1 ← diff % 2#i32
+  i + i1
 
 /-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::explore_delta]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 214:2-221:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 209:2-216:3
     Visibility: public -/
 def routing.optimal_resizer_policy.OptimalResizerPolicy.explore_delta
   (sampled_step : Std.I32) (scale_down : Bool) : Result Std.I32 := do
@@ -2454,7 +2449,7 @@ def routing.resizer_bounds.ResizerBounds.new
   ok { lower_bound, upper_bound, messages_per_resize }
 
 /-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::clamp_size]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 225:2-227:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 220:2-222:3
     Visibility: public -/
 def routing.optimal_resizer_policy.OptimalResizerPolicy.clamp_size
   (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
@@ -2489,7 +2484,7 @@ def routing.resizer_bounds.ResizerBounds.clamp_delta
     else ok delta
 
 /-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::clamp_delta]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 231:2-233:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 226:2-228:3
     Visibility: public -/
 def routing.optimal_resizer_policy.OptimalResizerPolicy.clamp_delta
   (self : routing.optimal_resizer_policy.OptimalResizerPolicy)

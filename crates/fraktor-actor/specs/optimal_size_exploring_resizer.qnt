@@ -228,31 +228,60 @@ module optimal_size_exploring_resizer {
     lastAction' = "reportFullyUtilized",
   }
 
-  // Execute pending Resize in head actor: calls tryReportMessageCount first, then resize.
-  action handleResizeOptimize = all {
+  // Execute pending Resize in head actor: calls tryReportMessageCount first, then
+  // computes the resize delta from the post-report utilization and performance state.
+  action handleResizeWith(currentFullyUtilized: bool, name: str): bool = all {
     state.headAlive,
     state.pendingResize,
     state.resizeInProgress,
     val reported = state.mode != BugSkipReportBeforeResize
-    val downsizeDue = shouldDownsize(state.inStreak, state.streakStart, state.now)
+    val utilized = if (currentFullyUtilized) state.poolSize else (if (state.poolSize > 1) state.poolSize - 1 else 0)
+    val postInStreak =
+      if (not(reported)) state.inStreak
+      else not(currentFullyUtilized)
+    val postStreakStart =
+      if (not(reported)) state.streakStart
+      else if (currentFullyUtilized) state.streakStart
+      else if (state.inStreak and state.mode != BugResetStreakStart) state.streakStart
+      else state.now
+    val postHighest =
+      if (not(reported)) state.highestUtilization
+      else if (currentFullyUtilized) state.highestUtilization
+      else if (state.inStreak) (if (utilized > state.highestUtilization) utilized else state.highestUtilization)
+      else utilized
+    val processed = processedMessages(state.lastMessageCount, state.messageCounter, state.lastTotalQueue, utilized)
+    val canRecord =
+      reported and currentFullyUtilized and (
+        if (state.mode == BugRecordOnSingleFullCheck) state.hasCheckTime and processed > 0
+        else not(state.inStreak) and state.hasCheckTime and processed > 0
+      )
+    val postPerfLogCount = if (canRecord) state.perfLogCount + 1 else state.perfLogCount
+    val postOptimalSize =
+      if (canRecord) (if (state.poolSize < upperBound) upperBound + 2 else lowerBound)
+      else state.optimalSize
+    val startPreserved =
+      (not(reported)) or currentFullyUtilized or (not(state.inStreak)) or (postStreakStart == state.streakStart)
+    val validRecord =
+      (not(canRecord)) or (not(state.inStreak) and state.hasCheckTime and processed > 0)
+    val downsizeDue = shouldDownsize(postInStreak, postStreakStart, state.now)
     val rawDelta =
       if (downsizeDue) {
-        val target = state.highestUtilization + 2
+        val target = postHighest + 2
         if (state.mode == BugDownsizeCanGrow) target - state.poolSize
         else downsizeDelta(state.poolSize, target)
-      } else if (state.perfLogCount == 0 or state.inStreak) {
+      } else if (postPerfLogCount == 0 or postInStreak) {
         0
       } else {
-        val diff = state.optimalSize - state.poolSize
+        val diff = postOptimalSize - state.poolSize
         if (state.mode == BugWrongOptimizeStep) diff
-        else optimizeMovement(state.poolSize, state.optimalSize)
+        else optimizeMovement(state.poolSize, postOptimalSize)
       }
     val appliedDelta =
       if (state.mode == BugNoClamp) rawDelta
       else clampDelta(state.poolSize, rawDelta)
     val nextSize = state.poolSize + appliedDelta
-    val optDiff = if (not(downsizeDue) and state.perfLogCount > 0 and not(state.inStreak)) state.optimalSize - state.poolSize else 0
-    val optStep = if (not(downsizeDue) and state.perfLogCount > 0 and not(state.inStreak)) rawDelta else 0
+    val optDiff = if (not(downsizeDue) and postPerfLogCount > 0 and not(postInStreak)) postOptimalSize - state.poolSize else 0
+    val optStep = if (not(downsizeDue) and postPerfLogCount > 0 and not(postInStreak)) rawDelta else 0
     state' = {
       ...state,
       poolSize: nextSize,
@@ -261,13 +290,24 @@ module optimal_size_exploring_resizer {
       hasCheckTime: if (reported) true else state.hasCheckTime,
       checkTime: if (reported) state.now else state.checkTime,
       lastMessageCount: if (reported) state.messageCounter else state.lastMessageCount,
+      lastTotalQueue: if (reported) utilized else state.lastTotalQueue,
+      inStreak: postInStreak,
+      streakStart: postStreakStart,
+      highestUtilization: postHighest,
+      perfLogCount: postPerfLogCount,
+      optimalSize: postOptimalSize,
       lastResizeReported: state.lastResizeReported and reported,
+      lastRecordWasConsecutiveFull: state.lastRecordWasConsecutiveFull and validRecord,
+      streakStartMonotonicOk: state.streakStartMonotonicOk and startPreserved,
       lastDownsizeDelta: if (downsizeDue) rawDelta else 0,
       lastOptimizeDiff: optDiff,
       lastOptimizeStep: optStep,
     },
-    lastAction' = "handleResizeOptimize",
+    lastAction' = name,
   }
+
+  action handleResizeOptimize = handleResizeWith(not(state.inStreak), "handleResizeOptimize")
+  action handleResizeUnderutilized = handleResizeWith(false, "handleResizeUnderutilized")
 
   // Stop pool while Resize may be pending (Rust anomaly: dropped/stopped pool).
   action stopPool = all {
@@ -287,6 +327,7 @@ module optimal_size_exploring_resizer {
     reportUnderutilized,
     reportFullyUtilized,
     handleResizeOptimize,
+    handleResizeUnderutilized,
     stopPool,
   }
 
@@ -356,6 +397,15 @@ module optimal_size_exploring_resizer {
       .then(tick)
       .then(sendMessage)
       .then(handleResizeOptimize).expect(invariant and state.poolSize == upperBound)
+
+  run fullThenUnderutilizedAtResizeTest =
+    init
+      .then(reportFullyUtilized)
+      .then(tick)
+      .then(reportFullyUtilized)
+      .then(tick)
+      .then(sendMessage)
+      .then(handleResizeUnderutilized).expect(invariant and state.inStreak and state.poolSize == lowerBound)
 
   run bugSkipReportBeforeResizeTest =
     initBugSkipReportBeforeResize

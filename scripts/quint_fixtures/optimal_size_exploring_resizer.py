@@ -10,6 +10,7 @@ RUNS = (
     "stopWithPendingResizeTest",
     "underutilizedThenFullNoLogTest",
     "optimizeClampsToUpperBoundTest",
+    "fullThenUnderutilizedAtResizeTest",
 )
 
 
@@ -23,7 +24,11 @@ FIXTURE = actor_fixture(
     runs=RUNS,
     fields=("state",),
     mutants=(
-        Mutant("skip_report_before_resize", (started_in("BugSkipReportBeforeResize"),), ("normalOptimizeCycleTest",)),
+        Mutant(
+            "skip_report_before_resize",
+            (started_in("BugSkipReportBeforeResize"),),
+            ("normalOptimizeCycleTest", "fullThenUnderutilizedAtResizeTest"),
+        ),
         Mutant(
             "record_on_single_full_check",
             (started_in("BugRecordOnSingleFullCheck"),),

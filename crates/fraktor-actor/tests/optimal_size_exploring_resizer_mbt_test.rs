@@ -63,6 +63,7 @@ struct Traces {
   stop_with_pending_resize_test: Vec<Step>,
   underutilized_then_full_no_log_test: Vec<Step>,
   optimize_clamps_to_upper_bound_test: Vec<Step>,
+  full_then_underutilized_at_resize_test: Vec<Step>,
 }
 
 #[derive(Debug)]
@@ -195,6 +196,14 @@ impl Harness {
           self.routees = fetch_routees(&mut self.system, &self.router);
         }
       },
+      | "handleResizeUnderutilized" => {
+        if !self.system.is_actor_terminated(&self.router) {
+          // Leave routees underutilized (only the single routed message from sendMessage is queued)
+          // so `try_report_message_count` starts an underutilization streak and `resize` returns 0.
+          self.system.run_until_idle();
+          self.routees = fetch_routees(&mut self.system, &self.router);
+        }
+      },
       | "stopPool" => {
         self.system.stop(&self.router);
         self.system.run_until_idle();
@@ -250,8 +259,11 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     harness.apply(&step.action);
     let actual = harness.observe();
     // Compare streak_start only when in_streak is true (spec keeps stale streakStart when cleared).
-    let expected =
-      ObservedState { streak_start: if step.state.in_streak { step.state.streak_start } else { 0 }, ..step.state };
+    let expected = ObservedState {
+      streak_start: if step.state.in_streak { step.state.streak_start } else { 0 },
+      perf_log_count: usize::from(step.state.perf_log_count > 0),
+      ..step.state
+    };
     if actual != expected {
       return Err(Difference { action: step.action.clone(), model: expected, actual });
     }
@@ -267,6 +279,7 @@ fn optimal_size_exploring_resizer_replays_the_runs() {
   replay(&traces.stop_with_pending_resize_test).expect("stopWithPendingResizeTest");
   replay(&traces.underutilized_then_full_no_log_test).expect("underutilizedThenFullNoLogTest");
   replay(&traces.optimize_clamps_to_upper_bound_test).expect("optimizeClampsToUpperBoundTest");
+  replay(&traces.full_then_underutilized_at_resize_test).expect("fullThenUnderutilizedAtResizeTest");
 }
 
 #[test]
@@ -275,6 +288,9 @@ fn optimal_size_exploring_resizer_rejects_skip_report_before_resize() {
   let diff = replay(&traces.normal_optimize_cycle_test).unwrap_err();
   assert_eq!(diff.action, "handleResizeOptimize");
   assert_eq!((diff.model.check_time, diff.actual.check_time), (7, 13));
+  let diff = replay(&traces.full_then_underutilized_at_resize_test).unwrap_err();
+  assert_eq!(diff.action, "handleResizeUnderutilized");
+  assert_eq!((diff.model.pool_size, diff.actual.pool_size), (5, 2));
 }
 
 #[test]

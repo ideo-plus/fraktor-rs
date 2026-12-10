@@ -17,7 +17,7 @@
 //! Metrics-based pool resizer that explores and optimizes for throughput.
 
 use alloc::{collections::BTreeMap, format};
-use core::{fmt, mem, time::Duration};
+use core::{fmt, mem, ops::Bound, time::Duration};
 
 use fraktor_actor_kernel_domain::routing::{OptimalResizerAction, OptimalResizerPolicy};
 use fraktor_actor_port::{sync::LockFactory, Clock};
@@ -280,7 +280,11 @@ impl DefaultOptimalSizeExploringResizer {
   fn optimize_from_log(&self, log: &BTreeMap<i32, Duration>, current_size: i32) -> i32 {
     let each_side = (self.num_of_adjacent_sizes_to_consider_during_optimization / 2) as usize;
     let left_boundary = log.range(..current_size).rev().take(each_side).last().map_or(current_size, |(size, _)| *size);
-    let right_boundary = log.range(current_size..).take(each_side).last().map_or(current_size, |(size, _)| *size);
+    let right_boundary = log
+      .range((Bound::Excluded(current_size), Bound::Unbounded))
+      .take(each_side)
+      .last()
+      .map_or(current_size, |(size, _)| *size);
     let Some((&optimal_size, _)) = log.range(left_boundary..=right_boundary).min_by_key(|(_, duration)| *duration)
     else {
       return 0;
@@ -290,7 +294,7 @@ impl DefaultOptimalSizeExploringResizer {
 
   fn explore_with_samples(&self, current_size: i32, step_sample: u64, scale_down_sample: f64) -> i32 {
     let max_step = ceil_to_int(f64::from(current_size) * self.explore_step_size);
-    let sampled = if max_step <= 1 { 0 } else { (step_sample % (max_step as u64)) as i32 };
+    let sampled = if max_step <= 1 { 1 } else { ((step_sample % (max_step as u64)) as i32).saturating_add(1) };
     OptimalResizerPolicy::explore_delta(sampled, scale_down_sample < self.chance_of_scaling_down_when_full)
   }
 }
@@ -458,7 +462,7 @@ impl fmt::Debug for DefaultOptimalSizeExploringResizer {
 }
 
 fn check_param_as_probability(value: f64, param_name: &str) -> Result<(), DeployError> {
-  if !(0.0..=1.0).contains(&value) && !value.is_nan() {
+  if !(0.0..=1.0).contains(&value) {
     return Err(DeployError::InvalidResizer {
       reason: format!("{param_name} must be between 0 and 1 (inclusive), was: [{value}]"),
     });
@@ -467,7 +471,7 @@ fn check_param_as_probability(value: f64, param_name: &str) -> Result<(), Deploy
 }
 
 fn check_param_as_positive_num(value: f64, param_name: &str) -> Result<(), DeployError> {
-  if value < 0.0 {
+  if value.is_nan() || value < 0.0 {
     return Err(DeployError::InvalidResizer { reason: format!("{param_name} must be >= 0, was: [{value}]") });
   }
   Ok(())

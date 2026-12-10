@@ -729,12 +729,16 @@ impl SharedTables {
       return Ok(());
     }
     let current = endpoint.routees();
+    let prior_record = pool.snapshot_exploring_record();
     let requested = match catch_unwind(|| {
       pool.try_report_message_count(&current);
       pool.resizer().resize(&current)
     }) {
       | Ok(requested) => requested,
       | Err(payload) => {
+        if let Some(record) = prior_record {
+          pool.restore_exploring_record(record);
+        }
         self.abandon_initial_routees(head, endpoint);
         return Err(Self::refuse_queue(problem, payload));
       },
@@ -747,6 +751,9 @@ impl SharedTables {
             endpoint.add_routee(Routee::ActorRef(routee));
           },
           | Err(error) => {
+            if let Some(record) = prior_record {
+              pool.restore_exploring_record(record);
+            }
             self.abandon_initial_routees(head, endpoint);
             return Err(error);
           },

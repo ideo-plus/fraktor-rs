@@ -48,12 +48,10 @@ def DownsizeNeverGrows (delta : Int) : Prop :=
   delta ≤ 0
 
 /-- `optimizeMovement`: half-step movement toward `optimalSize` (ceil for positive,
-floor for negative, 0 for equal). -/
+floor for negative, 0 for equal), computed without overflow as `diff.tdiv 2 + diff.tmod 2`. -/
 def optimizeMovement (currentSize optimalSize : Int) : Int :=
   let diff := optimalSize - currentSize
-  if diff = 0 then 0
-  else if diff > 0 then (diff + 1).tdiv 2
-  else (diff - 1).tdiv 2
+  diff.tdiv 2 + diff.tmod 2
 
 /-- `optimizeMovesHalfStep`: the step matches `optimizeMovement`. -/
 def OptimizeMovesHalfStep (currentSize optimalSize step : Int) : Prop :=

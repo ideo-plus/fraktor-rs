@@ -182,33 +182,27 @@ theorem downsize_delta_never_grows (current_size downsize_to : Std.I32)
 
 /-! ## Optimization half-step: `optimize_movement` -/
 
-/- Informal: for pool sizes in `[0, I32.max - 1]`, `optimal_size - current_size` and its `± 1`
-adjustment stay inside `I32`, so `optimize_movement` never overflows and matches
-`Spec.optimizeMovement` (`optimizeMovesHalfStep`). -/
+/- Informal: for pool sizes in `[0, I32.max]`, `optimal_size - current_size` lies in
+`[-I32.max, I32.max]`, and `(diff / 2) + (diff % 2)` stays inside `I32` even at `diff = I32.max`
+(`1073741823 + 1 = 1073741824`), matching `Spec.optimizeMovement` (`optimizeMovesHalfStep`). -/
 theorem optimize_movement_refines (current_size optimal_size : Std.I32)
-    (hc0 : 0 ≤ current_size.val) (ho0 : 0 ≤ optimal_size.val)
-    (hcmax : current_size.val < IScalar.max .I32) (homax : optimal_size.val < IScalar.max .I32) :
+    (hc0 : 0 ≤ current_size.val) (ho0 : 0 ≤ optimal_size.val) :
     routing.optimal_resizer_policy.OptimalResizerPolicy.optimize_movement current_size optimal_size ⦃ r =>
       OptimalSizeExploringResizer.Spec.OptimizeMovesHalfStep current_size.val optimal_size.val r.val ⦄ := by
   unfold routing.optimal_resizer_policy.OptimalResizerPolicy.optimize_movement
   unfold OptimalSizeExploringResizer.Spec.OptimizeMovesHalfStep
   unfold OptimalSizeExploringResizer.Spec.optimizeMovement
   step as ⟨diff, hdiff⟩
-  split
-  · simp only [WP.spec_ok]
-    have h0 : optimal_size.val - current_size.val = 0 := by scalar_tac
-    simp [h0]
-  · split
-    · step as ⟨inc, hinc⟩
-      step as ⟨q, hq⟩
-      have hlt : current_size.val < optimal_size.val := by scalar_tac
-      have hne : optimal_size.val - current_size.val ≠ 0 := by scalar_tac
-      simp [hne, hlt, hq, hinc, hdiff]
-    · step as ⟨dec, hdec⟩
-      step as ⟨q, hq⟩
-      have hnlt : ¬ (current_size.val < optimal_size.val) := by scalar_tac
-      have hne : optimal_size.val - current_size.val ≠ 0 := by scalar_tac
-      simp [hne, hnlt, hq, hdec, hdiff]
+  step as ⟨q, hq⟩
+  step as ⟨rem, hrem⟩
+  have hmul : 2 * (diff.val.tdiv 2) + diff.val.tmod 2 = diff.val := Int.mul_tdiv_add_tmod diff.val 2
+  have hrem_hi : diff.val.tmod 2 < 2 := Int.tmod_lt_of_pos diff.val (by decide)
+  have hrem_lo : -2 < diff.val.tmod 2 := by
+    have h := Int.tmod_lt_of_pos (-diff.val) (by decide : (0 : Int) < 2)
+    rw [Int.neg_tmod] at h
+    scalar_tac
+  step as ⟨sum, hsum⟩
+  rw [hsum, hq, hrem, hdiff]
 
 /-! ## Exploration step: `explore_delta` -/
 
