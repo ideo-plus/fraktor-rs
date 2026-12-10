@@ -28,8 +28,8 @@ fn the_sends_of_past_bugs_are_reported() {
   // 70: a type annotation, 77: an assignment, 84: `let sender = sender.clone();`,
   // 91 and 97: the scrutinees of `if let` and `while let`, 111: after a closure that assigned,
   // 122: after an `if` whose both branches assign the recipient, 134: two names the same on every
-  // path, 144: after a `while` condition that assigned.
-  assert_eq!(lines, vec![5, 13, 23, 28, 47, 54, 64, 70, 77, 84, 91, 97, 111, 122, 134, 144]);
+  // path, 144: after a `while` condition that assigned, 150: once in a `while` condition read twice.
+  assert_eq!(lines, vec![5, 13, 23, 28, 47, 54, 64, 70, 77, 84, 91, 97, 111, 122, 134, 144, 150]);
   assert!(violations[0].message.contains("recipient.no_sender()"), "{}", violations[0].message);
   assert!(violations[2].message.contains("`send_message`"), "{}", violations[2].message);
 }

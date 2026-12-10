@@ -1,13 +1,18 @@
-use std::{collections::HashMap, mem};
+use std::{
+  collections::{BTreeSet, HashMap},
+  mem,
+};
 
 use quote::ToTokens;
 use syn::{
-  Arm, Block, Expr, ExprAssign, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprLoop, ExprMatch, ExprMethodCall,
-  ExprWhile, ImplItemFn, ItemFn, Local, Pat, PatIdent, TraitItemFn,
+  Arm, BinOp, Block, Expr, ExprAssign, ExprBinary, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprLoop, ExprMatch,
+  ExprMethodCall, ExprWhile, ImplItemFn, ItemFn, Local, Pat, PatIdent, TraitItemFn,
   visit::{self, Visit},
 };
 
-use crate::{ast, check_context::CheckContext, paths, rule::Rule, sink::Sink, source_file::SourceFile};
+use crate::{
+  ast, check_context::CheckContext, paths, position::Position, rule::Rule, sink::Sink, source_file::SourceFile,
+};
 
 /// Forbids a `tell` or `send_message` whose sender is the recipient itself
 /// (#1845).
@@ -49,7 +54,7 @@ impl Rule for TellSelfSender {
     let Some(ast) = file.ast() else {
       return;
     };
-    let mut visitor = Visitor { sink, scopes: vec![HashMap::new()], bindings: 0 };
+    let mut visitor = Visitor { sink, scopes: vec![HashMap::new()], bindings: 0, reported: BTreeSet::new() };
     visitor.visit_file(ast);
   }
 }
@@ -60,6 +65,8 @@ struct Visitor<'a> {
   scopes: Vec<HashMap<String, String>>,
   /// How many bindings have been made, to give each a fresh identity.
   bindings: usize,
+  /// The calls already reported, since a `while` condition is read twice.
+  reported: BTreeSet<Position>,
 }
 
 impl Visitor<'_> {
@@ -101,10 +108,11 @@ impl Visitor<'_> {
     }
     let recipient = self.resolve(&call.receiver);
     let sender = self.resolve(&call.args[1]);
-    if recipient == sender && !is_dead_letters(&recipient) {
+    let at = ast::start(call);
+    if recipient == sender && !is_dead_letters(&recipient) && self.reported.insert(at) {
       let recipient = display(&recipient);
       self.sink.report(
-        ast::start(call),
+        at,
         format!(
           "`{}` の送り手に宛先 `{recipient}` 自身を渡している。原典が noSender なら `{recipient}.no_sender()`（`ActorRef::no_sender`、crates/fraktor-actor-kernel/src/kernel/actor/actor_ref/actor_ref_value.rs）を、原典の送り手が別にあるならその参照を渡す（#1845）",
           call.method
@@ -256,12 +264,26 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     self.visit_pat(&expr_let.pat);
   }
 
+  /// Reads the condition, then the body as a skippable path that ends with the
+  /// condition read again.
   fn visit_expr_while(&mut self, expr_while: &'ast ExprWhile) {
-    // The condition runs at least once; the body may not run at all.
     self.scoped(|this| {
       this.visit_expr(&expr_while.cond);
-      this.maybe(|this| this.visit_block(&expr_while.body));
+      this.maybe(|this| {
+        this.visit_block(&expr_while.body);
+        this.visit_expr(&expr_while.cond);
+      });
     });
+  }
+
+  fn visit_expr_binary(&mut self, binary: &'ast ExprBinary) {
+    // The right side of `&&` and `||` may not run.
+    self.visit_expr(&binary.left);
+    if matches!(binary.op, BinOp::And(_) | BinOp::Or(_)) {
+      self.maybe(|this| this.visit_expr(&binary.right));
+    } else {
+      self.visit_expr(&binary.right);
+    }
   }
 
   fn visit_local(&mut self, local: &'ast Local) {

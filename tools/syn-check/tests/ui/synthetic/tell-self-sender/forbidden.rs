@@ -143,3 +143,11 @@ fn while_condition(target: ActorRef, other: ActorRef) {
   } {}
   target.tell("after the while condition", sender);
 }
+
+// A send in a `while` condition is reported once, though the condition is read twice.
+fn send_in_while_condition(target: ActorRef) {
+  while {
+    target.tell("in the condition", target.clone());
+    false
+  } {}
+}

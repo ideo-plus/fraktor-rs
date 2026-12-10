@@ -127,3 +127,31 @@ fn condition_assignment(target: ActorRef, other: ActorRef, flag: bool) {
     target.tell("from other", sender.clone());
   }
 }
+
+// The right side of `&&` may not run, so the else-branch may see `other`
+// (PR #2312 review).
+fn short_circuit(target: ActorRef, other: ActorRef, flag: bool) {
+  let mut sender = other.clone();
+  if flag && {
+    sender = target.clone();
+    true
+  } {
+  } else {
+    target.tell("maybe from other", sender.clone());
+  }
+}
+
+// The condition runs again after the body before the loop ends.
+fn while_condition_again(target: ActorRef, other: ActorRef) {
+  let mut sender = other.clone();
+  let mut source = target.clone();
+  let mut again = true;
+  while {
+    sender = source.clone();
+    again
+  } {
+    source = other.clone();
+    again = false;
+  }
+  target.tell("from the last condition", sender);
+}
