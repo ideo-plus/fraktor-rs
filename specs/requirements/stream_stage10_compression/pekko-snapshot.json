@@ -281,6 +281,9 @@
     "stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/CompressionUtils.scala": {
       "lines": 64
     },
+    "stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressor.scala": {
+      "lines": 40
+    },
     "stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressorBase.scala": {
       "lines": 67
     },

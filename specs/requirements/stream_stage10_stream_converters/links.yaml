@@ -24,12 +24,14 @@ scenarios:
     - inputStreamReadsChunksTest
     - inputStreamBackpressureTest
     - inputStreamFailurePropagatesTest
+    - inputStreamCapacityAfterInitTest
     quint_invariants:
     - queueWithinCapacity
     - atMostOnePullOutstanding
     - ackOnlyAfterChunkConsumed
     quint_actions:
     - sinkOnPush
+    - readerInit
     - readerTakeChunk
     - readerPartialRead
     - readerFinishChunk
@@ -52,6 +54,7 @@ scenarios:
     - stoppedStageWakesReader
     quint_actions:
     - sinkAbruptStop
+    - readerInit
     - readerSeeMarker
     - sinkOnPush
     - readerClose
@@ -107,50 +110,58 @@ negative_control_runs:
     - EARS-SSC-001
     breaks:
     - queueWithinCapacity
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugDoublePullOnAckTest:
     ears_ids:
     - EARS-SSC-001
     breaks:
     - atMostOnePullOutstanding
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugAckPartialChunkTest:
     ears_ids:
     - EARS-SSC-002
     breaks:
     - ackOnlyAfterChunkConsumed
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugAbruptStopWithoutMarkerTest:
     ears_ids:
     - EARS-SSC-003
     - EARS-SSC-004
     breaks:
     - stoppedStageWakesReader
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugEmitWithoutReleasingPermitTest:
     ears_ids:
     - EARS-SSC-005
     breaks:
     - permitsConserved
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugStopLeavesWriterBlockedTest:
     ears_ids:
     - EARS-SSC-006
     breaks:
     - stoppedStageReleasesWriter
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCloseStreamTwiceTest:
     ears_ids:
     - EARS-SSC-007
     breaks:
     - resourceStreamsClosedOnce
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugPostStopOverridesFailureTest:
     ears_ids:
     - EARS-SSC-008
     breaks:
     - firstIoResultWins
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: read bytes from InputStream

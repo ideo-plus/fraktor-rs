@@ -64,7 +64,8 @@ module io_framing {
 
   // Framing.scala:46-52 — allowTruncation is fixed when the stage is created
   action selectAllowTruncation: bool = all {
-    st.emitted == 0, st.tail == 0, st.ready == 0, not(terminal), not(st.allowTruncation),
+    st.emitted == 0, st.tail == 0, st.ready == 0, st.inFlight == 0, st.depth == 0, not(st.upstreamClosed),
+    not(st.parsing), not(st.pendingPull), not(terminal), not(st.allowTruncation),
     st' = { ...st, allowTruncation: true },
   }
 
@@ -152,7 +153,13 @@ module io_framing {
 
   action endParse: bool = all {
     not(terminal), st.parsing,
-    st' = { ...st, parsing: false, parseDepth: 0, steps: 0, pendingPull: false },
+    st' = { ...st, parsing: false, parseDepth: 0, steps: 0 },
+  }
+
+  // ByteStringParser.scala:122 — the remembered pull runs as the next, separate parse loop
+  action resumeDeferredPull: bool = all {
+    not(terminal), not(st.parsing), st.pendingPull,
+    st' = { ...st, parsing: true, parseDepth: 1, steps: 0, pendingPull: false },
   }
 
   action idle: bool = st' = st
@@ -172,6 +179,7 @@ module io_framing {
     parseNoProgress,
     reentrantPull,
     endParse,
+    resumeDeferredPull,
     idle,
   }
 
@@ -324,10 +332,12 @@ module io_framing {
       .then(beginParse)
       .then(reentrantPull)
       .then(endParse)
+      .then(resumeDeferredPull)
+      .then(endParse)
       .then(pushDelimiter)
       .then(beginEmit)
       .then(finishEmit)
-      .expect(and { invariant, st.emitted == 1, not(st.pendingPull), st.parseDepth == 0 })
+      .expect(and { invariant, st.emitted == 1, not(st.pendingPull), not(st.parsing), st.parseDepth == 0 })
 
   run cancelDropsQueuedFramesTest =
     init

@@ -9,7 +9,7 @@
     もし 区切りつきのフレームと未完のバイトを送り、上流を完了させてから pull する
     ならば allowTruncation が偽なら FramingException で失敗し、真なら最後のフレームを放出してから完了する
 
-  @SCN-SFR-002 @EARS-SFR-001 @EARS-SFR-003 @status:reverse-draft
+  @SCN-SFR-002 @EARS-SFR-001 @EARS-SFR-003 @EARS-SFR-010 @status:reverse-draft
   シナリオ: lengthField framing はヘッダの長さを検証して不正なフレームを失敗させる
     前提 lengthField framing のステージは最大フレーム長を持つ
     もし 最大長を超えるヘッダや負の長さや最小チャンク長未満のヘッダを受け取る

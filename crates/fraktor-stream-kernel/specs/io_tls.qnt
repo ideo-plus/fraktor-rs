@@ -99,7 +99,7 @@ module io_tls {
   // TlsGraphStage.scala:857-871 — plaintext is accepted into the user batch
   action userPush: bool = all {
     running, st.sessionEstablished, not(st.userInDepleted), not(st.outboundDone),
-    st.phase == BIDIRECTIONAL or st.phase == INBOUND_CLOSED, st.accepted < MAX_ACCEPTED,
+    st.phase == BIDIRECTIONAL or (st.phase == INBOUND_CLOSED and st.ignoreCancel), st.accepted < MAX_ACCEPTED,
     st' = { ...st, accepted: st.accepted + 1 },
   }
 
@@ -116,11 +116,15 @@ module io_tls {
     st' = { ...st, userInDepleted: true },
   }
 
-  // TlsGraphStage.scala:398-408 — a drained, finished user input closes the outbound side
-  // unless IgnoreComplete keeps it open
+  // TlsGraphStage.scala:263-265, 398-408 — a drained, finished user input closes the outbound side
+  // unless IgnoreComplete keeps it open while the inbound side is still open; with the inbound
+  // side already closed (InboundClosed phase or close_notify received) the stage moves on to completion
   action closeOutboundOnUserFinish: bool = all {
-    running, st.phase == BIDIRECTIONAL, st.userInDepleted, st.accepted == 0,
-    st' = { ...st, phase: OUTBOUND_CLOSED, outboundDone: not(st.ignoreComplete) },
+    running, st.userInDepleted, st.accepted == 0,
+    st.phase == BIDIRECTIONAL or (st.phase == INBOUND_CLOSED and st.ignoreCancel),
+    st' = { ...st,
+            outboundDone: st.phase == INBOUND_CLOSED or not(st.ignoreComplete),
+            phase: if (st.inboundDone) COMPLETED else OUTBOUND_CLOSED },
   }
 
   // TlsGraphStage.scala:359-373 — the plaintext output cancels: IgnoreCancel keeps going,
@@ -165,6 +169,13 @@ module io_tls {
     running, st.phase == TRANSPORT_OUTPUT_CANCELLED,
     st' = { ...st, phase: COMPLETED,
             truncationPending: shouldReportInboundTruncation(st.sessionEstablished, st.inboundDone, st.userOutCancelled) },
+  }
+
+  // TlsGraphStage.scala:763-769 — a plaintext output cancelled while the truncation report waits
+  // drops the report and lets the stage complete
+  action cancelWhileTruncationPending: bool = all {
+    running, st.phase == COMPLETED, st.truncationPending, not(st.userOutCancelled),
+    st' = { ...st, userOutCancelled: true, truncationPending: false },
   }
 
   // TlsGraphStage.scala:763-769 — SessionTruncated is delivered before the output completes
@@ -221,6 +232,7 @@ module io_tls {
     transportOutCancel,
     runTransportOutputCancelled,
     deliverTruncation,
+    cancelWhileTruncationPending,
     completeStage,
     failTls,
     unwrapNeedsWrap,
@@ -362,6 +374,35 @@ module io_tls {
         hasCompleteTlsRecord(5, 3, 23, 100, 64),
         not(hasCompleteTlsRecord(4, 3, 23, 0, 64)),
       })
+
+  run ignoreCancelThenUserFinishClosesOutboundTest =
+    init
+      .then(selectIgnoreCancel)
+      .then(handshakeFinished)
+      .then(userOutCancel)
+      .then(userInFinish)
+      .then(closeOutboundOnUserFinish)
+      .then(peerCloseNotify)
+      .then(completeStage)
+      .expect(and { invariant, st.stageClosed, st.outboundDone })
+
+  run peerCloseBeforeUserFinishCompletesTest =
+    init
+      .then(handshakeFinished)
+      .then(peerCloseNotify)
+      .then(userInFinish)
+      .then(closeOutboundOnUserFinish)
+      .then(completeStage)
+      .expect(and { invariant, st.stageClosed, st.phase == COMPLETED })
+
+  run cancelWhileTruncationPendingTest =
+    init
+      .then(handshakeFinished)
+      .then(transportOutCancel)
+      .then(runTransportOutputCancelled)
+      .then(cancelWhileTruncationPending)
+      .then(completeStage)
+      .expect(and { invariant, st.stageClosed, not(st.truncationReported) })
 
   run unwrapReentryBoundTest =
     init

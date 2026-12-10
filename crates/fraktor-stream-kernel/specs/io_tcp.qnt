@@ -115,7 +115,7 @@ module io_tcp {
     not(terminal), st.connection == 1, not(st.downstreamClosed),
     st' = { ...st, downstreamClosed: true,
             sentClose: if (downstreamCancelCommand(st.halfClose, st.upstreamFinished, st.writeInFlight == 1) == 2
-                            and st.sentClose == 0) 2 else st.sentClose },
+                            and st.sentClose != 3) 2 else st.sentClose },
   }
 
   // TcpStages.scala:456-463, 491-500 — a failure on either side aborts the connection
@@ -239,6 +239,15 @@ module io_tcp {
       .then(pushBytes)
       .then(writeAck)
       .then(upstreamFinish)
+      .then(closedEvent)
+      .expect(and { invariant, st.completed, st.sentClose == 2 })
+
+  // TcpStages.scala:426-438 — after ConfirmedClose a non-failure cancel of the read side sends Close
+  run upstreamFinishThenCancelSendsCloseTest =
+    init
+      .then(connected)
+      .then(upstreamFinish)
+      .then(downstreamCancel)
       .then(closedEvent)
       .expect(and { invariant, st.completed, st.sentClose == 2 })
 

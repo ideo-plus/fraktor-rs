@@ -5,22 +5,22 @@ requirements:
 - id: EARS-SFR-001
   parent: SRS-SFR-001
   pattern: unwanted
-  text: もし区切りを見ないまま蓄積したバイト数が最大フレーム長を超えた場合、framing ステージは FramingException で失敗しなければならない。
+  text: もし区切りの候補より前にある未終端のバイト数が最大フレーム長を超えた場合、delimiter framing は FramingException で失敗しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:271-281
 - id: EARS-SFR-002
   parent: SRS-SFR-001
   pattern: event_driven
-  text: 上流が完了し未完のフレームがバッファに残っていたとき、framing ステージは allowTruncation が偽なら FramingException で失敗し、真なら残りを最後のフレームとして放出して完了しなければならない。
+  text: 上流が完了し未完のフレームがバッファに残っていたとき、delimiter framing は allowTruncation が偽なら FramingException で失敗し、真なら残りを最後のフレームとして放出して完了しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:242-257
-  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:445-449
 - id: EARS-SFR-003
   parent: SRS-SFR-001
   pattern: event_driven
-  text: 長さフィールドを復号したとき、framing ステージは最大長を超えるか負の長さか最小チャンク長未満のフレームを FramingException で失敗させなければならない。
+  text: 長さフィールドを復号したとき、lengthField framing は最大長を超えるフレームと最小チャンク長未満のフレームを失敗させ、computeFrameSize が無い場合に限り負の長さも FramingException
+    で失敗させなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:420-443
@@ -60,6 +60,14 @@ requirements:
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/JsonFraming.scala:87-106
+- id: EARS-SFR-010
+  parent: SRS-SFR-001
+  pattern: event_driven
+  text: 上流が完了し未完のフレームがバッファに残っていたとき、lengthField framing は設定によらず FramingException で失敗しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:445-449
+  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:458-464
 - id: EARS-SFR-009
   parent: SRS-SFR-002
   pattern: ubiquitous

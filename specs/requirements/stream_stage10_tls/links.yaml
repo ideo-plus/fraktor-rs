@@ -48,11 +48,15 @@ scenarios:
     quint_runs:
     - userFinishClosesOutboundTest
     - ignoreCompleteKeepsOutboundTest
+    - ignoreCancelThenUserFinishClosesOutboundTest
+    - peerCloseBeforeUserFinishCompletesTest
     quint_invariants:
     - ignoreCompleteKeepsOutboundOpen
     - acceptedPlaintextDrainedBeforeClose
     quint_actions:
     - selectIgnoreComplete
+    - selectIgnoreCancel
+    - userOutCancel
     - handshakeFinished
     - userPush
     - wrapAccepted
@@ -69,6 +73,7 @@ scenarios:
     quint_runs:
     - transportCancelReportsTruncationTest
     - transportCancelBeforeHandshakeTest
+    - cancelWhileTruncationPendingTest
     quint_invariants:
     - truncationOnlyForEstablishedSession
     - noCompletionWithPendingTruncation
@@ -77,6 +82,7 @@ scenarios:
     - transportOutCancel
     - runTransportOutputCancelled
     - deliverTruncation
+    - cancelWhileTruncationPending
     - completeStage
     mbt_replays:
     - mbt-replays/stream-io-tls.json
@@ -120,43 +126,50 @@ negative_control_runs:
     - EARS-STL-001
     breaks:
     - acceptedPlaintextDrainedBeforeClose
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugIgnoreCancelClosesOutboundTest:
     ears_ids:
     - EARS-STL-001
     breaks:
     - ignoreCancelKeepsOutboundOpen
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugIgnoreCompleteClosesOutboundTest:
     ears_ids:
     - EARS-STL-002
     breaks:
     - ignoreCompleteKeepsOutboundOpen
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugTruncationBeforeHandshakeTest:
     ears_ids:
     - EARS-STL-003
     breaks:
     - truncationOnlyForEstablishedSession
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCompleteWithPendingTruncationTest:
     ears_ids:
     - EARS-STL-003
     breaks:
     - noCompletionWithPendingTruncation
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugReleaseBuffersTwiceTest:
     ears_ids:
     - EARS-STL-004
     breaks:
     - buffersReleasedOnce
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugUnboundedUnwrapReentryTest:
     ears_ids:
     - EARS-STL-005
     breaks:
     - reentriesBounded
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/TlsSpec.scala
   case: work in mode ${commPattern.name} while sending ${scenario.name}

@@ -12,7 +12,7 @@ requirements:
 - id: EARS-SFI-002
   parent: SRS-SFI-001
   pattern: unwanted
-  text: もしファイルを開けないか書き込みか上流が失敗した場合、FileSink はチャネルを閉じて書けたバイト数つきの IOOperationIncompleteException で失敗しなければならない。
+  text: もしファイルを開けないか書き込みか上流が失敗した場合、FileSink は取得済みのチャネルがあればそれを1回閉じて書けたバイト数つきの IOOperationIncompleteException で失敗しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/FileOutputStage.scala:56-85

@@ -20,11 +20,12 @@ requirements:
 - id: SRS-SCO-002
   parent: SRS-SCO-000
   title: gzip と deflate の復号
-  description: member の境界でだけ完了し、途中の打ち切りと壊れたヘッダや trailer で失敗し、連結した member を続けて復号すること。
+  description: gzip は member の境界でだけ完了して途中の打ち切りと壊れたヘッダや trailer で失敗し、連結した member を続けて復号し、deflate は途中の打ち切りでも完了すること。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressorBase.scala:42-62
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:29-73
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressor.scala:28-38
 - id: SRS-SCO-003
   parent: SRS-SCO-000
   title: zstd の設定と辞書の検証

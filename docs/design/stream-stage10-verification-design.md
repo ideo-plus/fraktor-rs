@@ -43,18 +43,18 @@
 
 ---
 
-## 3. crate 境界（`fraktor-stream-port`・adaptor・バンドル）：提案と判断待ち
+## 3. crate 境界（`fraktor-stream-port`・adaptor・バンドル）：案 A で確定
 
-`docs/design/stream-port-plan.md` §1.5 の依存の表では、`fraktor-stream-adaptor-std`・`-tokio` が依存できるのは `fraktor-stream-port` だけで、kernel にも stream の DSL にも依存できない。だから io のステージの状態機械（GraphStage の論理）は adaptor に置けず、kernel かバンドル `fraktor-stream` のどちらかに置くことになる。同じ表の §1.4 は「ファイル・TCP・TLS・`InputStream` の橋渡し・圧縮」を「no_std にできない（adaptor-std・adaptor-tokio）」とし、「ブロックする変換」も no_std にできないとする。どちらに置くかは段 10A では決めず、次の 2 案をオーナーの判断に上げる。
+`docs/design/stream-port-plan.md` §1.5 の依存の表では、`fraktor-stream-adaptor-std`・`-tokio` が依存できるのは `fraktor-stream-port` だけで、kernel にも stream の DSL にも依存できない。だから io のステージの状態機械（GraphStage の論理）は adaptor に置けず、kernel かバンドル `fraktor-stream` のどちらかに置くことになる。同じ表の §1.4 は「ファイル・TCP・TLS・`InputStream` の橋渡し・圧縮」を「no_std にできない（adaptor-std・adaptor-tokio）」とし、「ブロックする変換」も no_std にできないとする。2026-12-10 にオーナーが **案 A** を承認し、境界はこれで確定した。比べた 2 案を記録として残す。
 
 | 案 | ステージの状態機械 | OS の入出力 | MBT の再生 | 計画 §1 との関係・費用 |
 |---|---|---|---|---|
-| **案 A（提案、推奨）**：kernel ＋ sans-IO の port | `fraktor-stream-kernel`（no_std・alloc）。port の trait object 越しに入出力を呼ぶ | `fraktor-stream-adaptor-std`・`-tokio` が `fraktor-stream-port` の trait を実装 | `fraktor-stream-kernel` の試験で偽の port を使い、`.qnt` の run を OS なしで再生できる | §1.5 の依存の表には合う。§1.4 の「io は no_std にできない」は、入出力そのもの（adaptor）に限ると読み替える変更になる。kernel に io の状態機械が入るぶん kernel が大きくなる |
-| **案 B**：バンドル | `fraktor-stream`（std）にステージを置き、adaptor の port を直接使う | 案 A と同じ | `fraktor-stream` の試験で再生する。偽の port は同じく使える | §1.4 の文言どおり。no_std の利用者は io のステージを持てない。バンドルが利用者向けのまとめ以上の論理を持つ |
+| **案 A（2026-12-10 オーナー承認で採用）**：kernel ＋ sans-IO の port | `fraktor-stream-kernel`（no_std・alloc）。port の trait object 越しに入出力を呼ぶ | `fraktor-stream-adaptor-std`・`-tokio` が `fraktor-stream-port` の trait を実装 | `fraktor-stream-kernel` の試験で偽の port を使い、`.qnt` の run を OS なしで再生できる | §1.5 の依存の表には合う。§1.4 の「io は no_std にできない」は、入出力そのもの（adaptor）に限ると読み替える変更になる。kernel に io の状態機械が入るぶん kernel が大きくなる |
+| 案 B（不採用）：バンドル | `fraktor-stream`（std）にステージを置き、adaptor の port を直接使う | 案 A と同じ | `fraktor-stream` の試験で再生する。偽の port は同じく使える | §1.4 の文言どおり。no_std の利用者は io のステージを持てない。バンドルが利用者向けのまとめ以上の論理を持つ |
 
 どちらの案でも、**ブロックする半分は kernel に置かない**。`asInputStream` の読み手の待ち（`InputStreamSinkStage.scala:171`・`:232` の `poll` の待ち）と `asOutputStream` の書き手の待ち（`OutputStreamSourceStage.scala:85` の `Semaphore.tryAcquire`）は、スレッドを止める待ちなので adaptor-std の `std::sync` で作る（`parking_lot` は使わない）。kernel（案 A）またはバンドル（案 B）に置くのは、待ち行列への投入・pull の可否（`mayPull`）・許可の数え方というステージ側の判断だけで、`io_stream_converters.qnt` はこの境目で書いた。
 
-段 10A の 12 の再生の登録は案 A に合わせて `package: fraktor-stream-kernel` で書いた。案 B に決まった場合は、段 10B の最初の PR で `package`・`target_crate`・`source` を `fraktor-stream` に書き換える（`.qnt` と `links.yaml` は変わらない）。
+段 10A の 12 の再生の登録は案 A に合わせて `package: fraktor-stream-kernel` で書いた。
 
 | crate | 案 A で置くもの | 置かないもの |
 |---|---|---|
@@ -99,7 +99,7 @@
 ## 5. MBT 再生の形
 
 - 再生の登録は `.qnt` 1 つにつき正（`stream-io-<x>.json`、`role: positive`）と負の対照（`stream-io-<x>-negative.json`、`role: negative`）の 2 つ。`layer: runtime`、`mode: quint-connect`、`job: quint`・`step: quint-connect MBT`（既存の quint-connect の登録と同じ）、`package`・`target_crate` は `fraktor-stream-kernel`（§3 の案 A）、試験は `crates/fraktor-stream-kernel/tests/io_<x>_mbt_test.rs` の `io_<x>_runs_replay_on_interpreter` と `io_<x>_rejects_negative_controls`。
-- §3 の案 A ではステージの状態機械を kernel に置き、試験は偽の port で `.qnt` の run を再生する。adaptor の実物の入出力は adaptor の結合試験と原典 Spec の移植で確かめる。
+- §3 の案 A のとおりステージの状態機械を kernel に置き、試験は偽の port で `.qnt` の run を再生する。adaptor の実物の入出力は adaptor の結合試験と原典 Spec の移植で確かめる。
 - どの登録にも `selection_tracking_issue: 1900` がある。各実装 PR は、その PR で足した MBT 再生が CI に選ばれるようになった同じ PR で対応する登録の `selection_tracking_issue` を外す（`docs/design/stream-port-plan.md` §4.6）。
 - `scripts/check_mbt_gate.py`（CI には入っていない構造検査）は、段 10A の 12 登録について `DEAD_REGISTRATION`（試験のファイルがまだ無い）を 12 件出す。試験のファイルは段 10B 以降の実装 PR で足し、その時点で 0 件になる。それ以外の指摘（`INVALID_SCHEMA`・`LAYER_CRATE_MISMATCH`・`MISSING_NEGATIVE_CONTROL` など）は 0 件。
 
@@ -108,7 +108,7 @@
 ## 6. 段階 PR 引き継ぎ順（段 10A → 段 10B〜10F）
 
 1. **段 10A（本設計の対象）**: 6 ドメインの仕様鎖、6 `.qnt`、6 `quint-verify/io_*.json`、12 `mbt-replays/stream-io-*.json`。製品コードなし。
-2. **段 10B**: §3 の案 A／案 B の判断、試行（TCP の std／tokio、TLS 実装、圧縮の依存）と判断の材料、`fraktor-stream-port`・`fraktor-stream-adaptor-std`・バンドル `fraktor-stream` の作成、framing と `ByteStringParser`（`SFR` の 3 Spec）、`domain::framing`・`domain::byte_string_parser`（7 定理）、`io_framing` の MBT 再生と負の対照、`stream-io-framing*.json` の `selection_tracking_issue` 解除。
+2. **段 10B**: 試行（TCP の std／tokio、TLS 実装、圧縮の依存）と判断の材料、`fraktor-stream-port`・`fraktor-stream-adaptor-std`・バンドル `fraktor-stream` の作成、framing と `ByteStringParser`（`SFR` の 3 Spec）、`domain::framing`・`domain::byte_string_parser`（7 定理）、`io_framing` の MBT 再生と負の対照、`stream-io-framing*.json` の `selection_tracking_issue` 解除。
 3. **段 10C（並列可）**: 圧縮（`SCO` の 10 Spec）、`domain::compression`（4 定理）、`io_compression` の MBT、登録の解除。
 4. **段 10D（`#256` 依存）**: FileIO と StreamConverters（`SFI`・`SSC` の 6 Spec）、`domain::file_io`・`domain::converters`（5 定理）、`io_file`・`io_stream_converters` の MBT、登録の解除。
 5. **段 10E（`#1390` 依存）**: TCP（`STC`）、`domain::tcp`（3 定理）、`io_tcp` の MBT、登録の解除、`TcpSpec.scala:696`・`:892` の 2 件の移植。
@@ -122,12 +122,12 @@
 
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]`（`max_steps=6`） | Apalache ミュータント（`--step=mutantStep`） | ミュータントと破れる不変条件・反例の状態 |
 |---|---:|---|---|---|
-| `io_framing.qnt` | 16 passing | `[ok]` 4.48s（壁時計 5.33s） | `[violation]` 3.84s（壁時計 4.66s） | `bugCompleteWithTruncatedFrame` → State 3 で `completionLeavesNoTruncatedFrame` が破れる |
-| `io_compression.qnt` | 13 passing | `[ok]` 4.14s（壁時計 4.94s） | `[violation]` 3.88s（壁時計 4.73s） | `bugCompleteTruncatedMember` → State 2 で `decoderCompletesOnMemberBoundary` が破れる |
-| `io_file.qnt` | 17 passing | `[ok]` 5.32s（壁時計 6.26s） | `[violation]` 4.66s（壁時計 5.58s） | `bugCompleteBeforeChunksDelivered` → State 5 で `sourceCompletesAfterAllChunks` が破れる |
-| `io_stream_converters.qnt` | 19 passing | `[ok]` 7.54s（壁時計 8.41s） | `[violation]` 4.84s（壁時計 5.79s） | `bugAckPartialChunk` → State 4 で `ackOnlyAfterChunkConsumed` が破れる |
-| `io_tcp.qnt` | 14 passing | `[ok]` 3.82s（壁時計 4.57s） | `[violation]` 3.48s（壁時計 4.23s） | `bugCloseWithWriteInFlight` → State 3 で `closeOnlyAfterWritesDrained` が破れる |
-| `io_tls.qnt` | 16 passing | `[ok]` 4.29s（壁時計 5.07s） | `[violation]` 3.79s（壁時計 4.59s） | `bugCloseOutboundDroppingAccepted` → State 3 で `acceptedPlaintextDrainedBeforeClose` が破れる |
+| `io_framing.qnt` | 16 passing | `[ok]` 5.95s（壁時計 6.75s） | `[violation]` 3.93s（壁時計 4.91s） | `bugCompleteWithTruncatedFrame` → State 3 で `completionLeavesNoTruncatedFrame` が破れる |
+| `io_compression.qnt` | 15 passing | `[ok]` 5.52s（壁時計 6.28s） | `[violation]` 7.85s（壁時計 8.84s） | `bugCompleteTruncatedMember` → State 2 で `decoderCompletesOnMemberBoundary` が破れる |
+| `io_file.qnt` | 17 passing | `[ok]` 5.10s（壁時計 5.95s） | `[violation]` 5.61s（壁時計 7.44s） | `bugCompleteBeforeChunksDelivered` → State 5 で `sourceCompletesAfterAllChunks` が破れる |
+| `io_stream_converters.qnt` | 20 passing | `[ok]` 7.17s（壁時計 8.12s） | `[violation]` 5.52s（壁時計 6.72s） | `bugAckPartialChunk` → State 5 で `ackOnlyAfterChunkConsumed` が破れる |
+| `io_tcp.qnt` | 15 passing | `[ok]` 3.91s（壁時計 4.67s） | `[violation]` 3.65s（壁時計 4.53s） | `bugCloseWithWriteInFlight` → State 3 で `closeOnlyAfterWritesDrained` が破れる |
+| `io_tls.qnt` | 19 passing | `[ok]` 4.75s（壁時計 5.60s） | `[violation]` 4.21s（壁時計 5.14s） | `bugCloseOutboundDroppingAccepted` → State 3 で `acceptedPlaintextDrainedBeforeClose` が破れる |
 
-- 最も遅い `io_stream_converters.qnt` でも 8.41s で、CI の目安 60 秒の 80%（48 秒）を大きく下回る。`quint-verify/io_*.json` の `timeout_sec` は段 6A と同じ 48。
+- 最も遅い `io_compression.qnt` のミュータントでも 8.84s で、CI の目安 60 秒の 80%（48 秒）を大きく下回る。`quint-verify/io_*.json` の `timeout_sec` は段 6A と同じ 48。
 - ミュータントのほかに、各 `.qnt` は EARS ごとの負の対照の run（`bug*Test`）を持ち、`quint test` で不変条件が破れることを確かめている（`links.yaml` の `negative_control_runs`）。

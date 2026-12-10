@@ -13,7 +13,7 @@ requirements:
 - id: SRS-SSC-001
   parent: SRS-SSC-000
   title: asInputStream の待ち行列と読み手
-  description: 待ち行列を maxBuffer 以下に保ち、読み切ったチャンクだけを知らせ、ステージの停止で読み手を失敗で起こすこと。
+  description: maxBuffer + 2 の待ち行列に Initialized と終端通知の枠を残して pull し、読み切ったチャンクだけを知らせ、ステージの停止で読み手を失敗で起こすこと。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/InputStreamSinkStage.scala:53-256

@@ -22,6 +22,7 @@ scenarios:
     - downstreamCancelThenUpstreamFinishTest
     - peerClosedDuringPendingCloseTest
     - fullCloseCancelDuringWriteDefersCloseTest
+    - upstreamFinishThenCancelSendsCloseTest
     quint_invariants:
     - singleWriteInFlight
     - closeOnlyAfterWritesDrained
@@ -84,31 +85,36 @@ negative_control_runs:
     - EARS-STC-001
     breaks:
     - singleWriteInFlight
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCloseWithWriteInFlightTest:
     ears_ids:
     - EARS-STC-002
     breaks:
     - closeOnlyAfterWritesDrained
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugConfirmedCloseInFullCloseTest:
     ears_ids:
     - EARS-STC-003
     breaks:
     - confirmedCloseOnlyInHalfClose
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCloseMissingConnectionTest:
     ears_ids:
     - EARS-STC-004
     breaks:
     - noCommandBeforeConnection
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugConnectFailKeepsPromisePendingTest:
     ears_ids:
     - EARS-STC-005
     breaks:
     - bindingPromiseCompletedOnce
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/TcpSpec.scala
   case: work in the happy case

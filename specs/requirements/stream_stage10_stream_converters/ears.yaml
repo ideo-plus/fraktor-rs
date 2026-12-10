@@ -5,10 +5,12 @@ requirements:
 - id: EARS-SSC-001
   parent: SRS-SSC-001
   pattern: ubiquitous
-  text: InputStream の橋渡しは、常に待ち行列の要素を maxBuffer 以下に保ち空きがあって pull が出ていないときだけ上流を pull しなければならない。
+  text: InputStream の橋渡しは、常に maxBuffer + 2 の待ち行列で Initialized が残る間はその枠と終端通知の1枠を残し、空きが2以上あって pull が出ていないときだけ上流を pull しなければならない。
   status: reverse-draft
   sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/InputStreamSinkStage.scala:64-64
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/InputStreamSinkStage.scala:78-95
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/InputStreamSinkStage.scala:230-237
 - id: EARS-SSC-002
   parent: SRS-SSC-001
   pattern: event_driven

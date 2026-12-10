@@ -43,6 +43,7 @@ module io_compression {
     dictCloses: int,
     compressAfterFinish: bool,
     decPhase: int,
+    deflateMode: bool,
     decAcceptFinish: bool,
     decOutput: int,
     memberOutput: int,
@@ -60,7 +61,7 @@ module io_compression {
   action init: bool = st' = {
     encChunks: 0, finishing: false, pendingFinal: false, finalEmitted: false, encCompleted: false,
     encStopped: false, ctxCloses: 0, dictCloses: 0, compressAfterFinish: false,
-    decPhase: 0, decAcceptFinish: true, decOutput: 0, memberOutput: 0, decUpstreamClosed: false,
+    decPhase: 0, deflateMode: false, decAcceptFinish: true, decOutput: 0, memberOutput: 0, decUpstreamClosed: false,
     decCompleted: false, decFailed: false, headerRejected: false,
   }
 
@@ -103,15 +104,21 @@ module io_compression {
     st' = { ...st, encStopped: true, ctxCloses: 1, dictCloses: 1 },
   }
 
+  // DeflateDecompressor.scala:28-38 — the deflate decoder has no header or trailer and starts inflating
+  action selectDeflate: bool = all {
+    not(decTerminal), st.decPhase == 0, not(st.deflateMode), st.decOutput == 0, not(st.decUpstreamClosed),
+    st' = { ...st, deflateMode: true, decPhase: 1 },
+  }
+
   // GzipDecompressor.scala:44-58 — a valid header starts inflating and refuses upstream finish
   action decHeaderOk: bool = all {
-    not(decTerminal), st.decPhase == 0,
+    not(decTerminal), not(st.deflateMode), st.decPhase == 0,
     st' = { ...st, decPhase: 1, decAcceptFinish: false, memberOutput: 0 },
   }
 
   // GzipDecompressor.scala:47-54, DeflateSpec "throw early if header is corrupt"
   action decHeaderCorrupt: bool = all {
-    not(decTerminal), st.decPhase == 0, st.decAcceptFinish,
+    not(decTerminal), not(st.deflateMode), st.decPhase == 0, st.decAcceptFinish,
     st' = { ...st, decFailed: true, headerRejected: true },
   }
 
@@ -123,7 +130,7 @@ module io_compression {
 
   // DeflateDecompressorBase.scala:53-56 — the inflater finished: read the trailer next
   action decInflateEnd: bool = all {
-    not(decTerminal), st.decPhase == 1,
+    not(decTerminal), not(st.deflateMode), st.decPhase == 1,
     st' = { ...st, decPhase: 2 },
   }
 
@@ -138,11 +145,12 @@ module io_compression {
     st' = { ...st, decFailed: true },
   }
 
-  // ByteStringParser.scala:97-103, GzipDecompressor.scala:37-38 — finish completes only on a
-  // member boundary, otherwise "Truncated GZIP stream"
+  // ByteStringParser.scala:97-103, GzipDecompressor.scala:37-38 — gzip completes only on a
+  // member boundary, otherwise "Truncated GZIP stream"; DeflateDecompressor.scala:31-33 — deflate
+  // completes on truncation
   action decUpstreamFinish: bool = all {
     not(decTerminal), not(st.decUpstreamClosed),
-    if (st.decAcceptFinish and st.decPhase == 0)
+    if (st.deflateMode or (st.decAcceptFinish and st.decPhase == 0))
       st' = { ...st, decUpstreamClosed: true, decCompleted: true }
     else
       st' = { ...st, decUpstreamClosed: true, decFailed: true },
@@ -157,6 +165,7 @@ module io_compression {
     encReentrantPull,
     encStop,
     encSetupFails,
+    selectDeflate,
     decHeaderOk,
     decHeaderCorrupt,
     decInflateChunk,
@@ -172,7 +181,8 @@ module io_compression {
   val stopReleasesNativeContext = st.encStopped implies (st.ctxCloses == 1 and st.dictCloses == 1)
   val finalBlockBeforeCompletion = st.encCompleted implies (st.finalEmitted and not(st.pendingFinal))
   val noCompressAfterFinish = not(st.compressAfterFinish)
-  val decoderCompletesOnMemberBoundary = st.decCompleted implies (st.decPhase == 0 and st.decAcceptFinish)
+  val decoderCompletesOnMemberBoundary = (st.decCompleted and not(st.deflateMode)) implies (st.decPhase == 0 and st.decAcceptFinish)
+  val deflateTruncationCompletes = (st.deflateMode and st.decUpstreamClosed) implies st.decCompleted
   val corruptHeaderFailsEarly = st.headerRejected implies (st.decFailed and st.memberOutput == 0)
 
   val invariant = and {
@@ -181,6 +191,7 @@ module io_compression {
     finalBlockBeforeCompletion,
     noCompressAfterFinish,
     decoderCompletesOnMemberBoundary,
+    deflateTruncationCompletes,
     corruptHeaderFailsEarly,
   }
 
@@ -213,6 +224,11 @@ module io_compression {
   action bugInflateBeforeHeaderCheck: bool = all {
     not(decTerminal), st.decPhase == 0,
     st' = { ...st, decOutput: st.decOutput + 1, memberOutput: st.memberOutput + 1, decFailed: true, headerRejected: true },
+  }
+
+  action bugDeflateFailsOnTruncation: bool = all {
+    not(decTerminal), st.deflateMode, not(st.decUpstreamClosed),
+    st' = { ...st, decUpstreamClosed: true, decFailed: true },
   }
 
   action mutantStep: bool = any { step, bugCompleteTruncatedMember }
@@ -281,6 +297,13 @@ module io_compression {
       .then(decUpstreamFinish)
       .expect(and { invariant, st.decFailed, not(st.decCompleted) })
 
+  run deflateTruncationCompletesTest =
+    init
+      .then(selectDeflate)
+      .then(decInflateChunk)
+      .then(decUpstreamFinish)
+      .expect(and { invariant, st.decCompleted, not(st.decFailed) })
+
   run corruptHeaderFailsEarlyTest =
     init
       .then(decHeaderCorrupt)
@@ -329,4 +352,11 @@ module io_compression {
     init
       .then(bugInflateBeforeHeaderCheck)
       .expect(not(corruptHeaderFailsEarly) and not(invariant))
+
+  run bugDeflateFailsOnTruncationTest =
+    init
+      .then(selectDeflate)
+      .then(decInflateChunk)
+      .then(bugDeflateFailsOnTruncation)
+      .expect(not(deflateTruncationCompletes) and not(invariant))
 }

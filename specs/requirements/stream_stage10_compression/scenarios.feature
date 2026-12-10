@@ -15,11 +15,11 @@
     もし 最後のブロックの放出前に止まるか、準備の途中で失敗する
     ならば 文脈と辞書はちょうど1回閉じられる
 
-  @SCN-SCO-003 @EARS-SCO-005 @EARS-SCO-007 @status:reverse-draft
-  シナリオ: gzip の復号は連結した member を続けて復号し途中の打ち切りで失敗する
+  @SCN-SCO-003 @EARS-SCO-005 @EARS-SCO-007 @EARS-SCO-009 @status:reverse-draft
+  シナリオ: gzip の復号は連結した member を続けて復号し途中の打ち切りで失敗し deflate は打ち切りでも完了する
     前提 gzip の復号ステージはヘッダを待っている
     もし 2つの member を続けて送るか、member の途中で上流を完了させる
-    ならば 両方の member を復号して完了するか、打ち切りとして失敗する
+    ならば gzip は両方の member を復号して完了するか打ち切りとして失敗し、deflate は打ち切りでも完了する
 
   @SCN-SCO-004 @EARS-SCO-006 @status:reverse-draft
   シナリオ: 壊れたヘッダや trailer で復号ステージは失敗する

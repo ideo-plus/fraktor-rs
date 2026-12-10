@@ -34,6 +34,8 @@ module io_stream_converters {
     detached: bool,
     partlyRead: bool,
     acksSent: int,
+    pendingAcks: int,
+    initPending: bool,
     chunksTaken: int,
     stageAlive: bool,
     completionSignalled: bool,
@@ -59,19 +61,22 @@ module io_stream_converters {
 
   action init: bool = st' = {
     queued: 0, marker: 0, pulled: true, pullsOutstanding: 1, detached: false, partlyRead: false,
-    acksSent: 0, chunksTaken: 0, stageAlive: true, completionSignalled: false, readerResult: 0,
+    acksSent: 0, pendingAcks: 0, initPending: true, chunksTaken: 0, stageAlive: true, completionSignalled: false, readerResult: 0,
     adapterClosed: false, permits: MAX_BUFFER, inFlightSends: 0, emitted: 0, writerBlocked: false,
     writerResult: 0, outStageAlive: true,
     issCloses: 0, issMat: 0, issMatCompletions: 0, issStopped: false,
     ossMat: 0, ossMatCompletions: 0, ossCloses: 0, ossStopped: false,
   }
 
+  // InputStreamSinkStage.scala:64, 82-84 — the queue of maxBuffer + 2 starts with Initialized
+  val queueSlotsUsed: int = st.queued + (if (st.initPending) 1 else 0)
+
   // InputStreamSinkStage.scala:87-95 — an element is queued; pull again while capacity allows
   action sinkOnPush: bool = all {
-    st.stageAlive, st.pulled, st.queued < MAX_BUFFER,
+    st.stageAlive, st.pulled, mayPull(CAPACITY - queueSlotsUsed, false),
     st' = { ...st, queued: st.queued + 1,
-            pulled: mayPull(CAPACITY - (st.queued + 2), false),
-            pullsOutstanding: if (mayPull(CAPACITY - (st.queued + 2), false)) 1 else 0 },
+            pulled: mayPull(CAPACITY - (queueSlotsUsed + 1), false),
+            pullsOutstanding: if (mayPull(CAPACITY - (queueSlotsUsed + 1), false)) 1 else 0 },
   }
 
   // InputStreamSinkStage.scala:97-101 — upstream finish queues Finished and completes the stage
@@ -92,9 +97,15 @@ module io_stream_converters {
             pullsOutstanding: 0 },
   }
 
+  // InputStreamSinkStage.scala:230-237 — the first read removes Initialized from the queue
+  action readerInit: bool = all {
+    not(st.adapterClosed), st.initPending,
+    st' = { ...st, initPending: false },
+  }
+
   // InputStreamSinkStage.scala:240-246 — the adapter polls a chunk into detachedChunk
   action readerTakeChunk: bool = all {
-    not(st.adapterClosed), not(st.detached), st.queued > 0, st.readerResult == 0,
+    not(st.adapterClosed), not(st.initPending), not(st.detached), st.queued > 0, st.readerResult == 0,
     st' = { ...st, queued: st.queued - 1, detached: true, chunksTaken: st.chunksTaken + 1 },
   }
 
@@ -107,24 +118,24 @@ module io_stream_converters {
   // InputStreamSinkStage.scala:193-198 — consuming the chunk acknowledges it to the stage
   action readerFinishChunk: bool = all {
     st.detached,
-    st' = { ...st, detached: false, partlyRead: false, acksSent: st.acksSent + 1 },
+    st' = { ...st, detached: false, partlyRead: false, acksSent: st.acksSent + 1, pendingAcks: st.pendingAcks + 1 },
   }
 
   // InputStreamSinkStage.scala:70-72, 78-80 — the acknowledgement callback pulls if allowed
   action stageOnAck: bool = all {
-    st.stageAlive, st.acksSent > 0, not(st.pulled), st.queued < MAX_BUFFER,
-    st' = { ...st, pulled: true, pullsOutstanding: 1 },
+    st.stageAlive, st.pendingAcks > 0, not(st.pulled), mayPull(CAPACITY - queueSlotsUsed, false),
+    st' = { ...st, pulled: true, pullsOutstanding: 1, pendingAcks: st.pendingAcks - 1 },
   }
 
   // Rust (3): an acknowledgement while a pull is outstanding does not pull again
   action stageOnAckWhilePulled: bool = all {
-    st.stageAlive, st.acksSent > 0, st.pulled,
-    st' = st,
+    st.stageAlive, st.pendingAcks > 0, st.pulled,
+    st' = { ...st, pendingAcks: st.pendingAcks - 1 },
   }
 
   // InputStreamSinkStage.scala:171-182, 247-250 — the reader sees -1 or an IOException
   action readerSeeMarker: bool = all {
-    not(st.adapterClosed), not(st.detached), st.queued == 0, st.marker != 0, st.readerResult == 0,
+    not(st.adapterClosed), not(st.initPending), not(st.detached), st.queued == 0, st.marker != 0, st.readerResult == 0,
     st' = { ...st, readerResult: if (st.marker == 1) 1 else 2 },
   }
 
@@ -218,6 +229,7 @@ module io_stream_converters {
     sinkUpstreamFinish,
     sinkUpstreamFails,
     sinkAbruptStop,
+    readerInit,
     readerTakeChunk,
     readerPartialRead,
     readerFinishChunk,
@@ -240,7 +252,7 @@ module io_stream_converters {
   }
 
   // --- Invariants ---
-  val queueWithinCapacity = st.queued <= MAX_BUFFER
+  val queueWithinCapacity = queueSlotsUsed + 1 <= CAPACITY
   val atMostOnePullOutstanding = st.pullsOutstanding <= 1
   val ackOnlyAfterChunkConsumed = st.acksSent + (if (st.detached) 1 else 0) == st.chunksTaken or st.adapterClosed
   val stoppedStageWakesReader = (not(st.stageAlive) and not(st.adapterClosed)) implies st.marker != 0
@@ -264,7 +276,7 @@ module io_stream_converters {
 
   // --- Negative-control bug actions ---
   action bugPushBeyondCapacity: bool = all {
-    st.stageAlive, st.queued == MAX_BUFFER,
+    st.stageAlive, queueSlotsUsed + 1 == CAPACITY,
     st' = { ...st, queued: st.queued + 1 },
   }
 
@@ -309,6 +321,7 @@ module io_stream_converters {
   run inputStreamReadsChunksTest =
     init
       .then(sinkOnPush)
+      .then(readerInit)
       .then(readerTakeChunk)
       .then(readerPartialRead)
       .then(readerFinishChunk)
@@ -331,6 +344,7 @@ module io_stream_converters {
     init
       .then(sinkOnPush)
       .then(sinkUpstreamFails)
+      .then(readerInit)
       .then(readerTakeChunk)
       .then(readerFinishChunk)
       .then(readerSeeMarker)
@@ -339,8 +353,17 @@ module io_stream_converters {
   run inputStreamAbruptStopWakesReaderTest =
     init
       .then(sinkAbruptStop)
+      .then(readerInit)
       .then(readerSeeMarker)
       .expect(and { invariant, st.readerResult == 2 })
+
+  run inputStreamCapacityAfterInitTest =
+    init
+      .then(readerInit)
+      .then(sinkOnPush)
+      .then(sinkOnPush)
+      .then(sinkOnPush)
+      .expect(and { invariant, st.queued == MAX_BUFFER + 1, not(st.pulled) })
 
   run inputStreamCloseCompletesStageTest =
     init
@@ -352,6 +375,7 @@ module io_stream_converters {
     init
       .then(sinkOnPush)
       .then(sinkOnPush)
+      .then(readerInit)
       .then(readerTakeChunk)
       .then(readerFinishChunk)
       .then(stageOnAck)
@@ -392,6 +416,7 @@ module io_stream_converters {
   run bugAckPartialChunkTest =
     init
       .then(sinkOnPush)
+      .then(readerInit)
       .then(readerTakeChunk)
       .then(readerPartialRead)
       .then(bugAckPartialChunk)

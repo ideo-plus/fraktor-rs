@@ -35,7 +35,7 @@ requirements:
 - id: EARS-SCO-005
   parent: SRS-SCO-002
   pattern: event_driven
-  text: 入力が member の途中で終わったとき、gzip と deflate の復号ステージは打ち切りとして失敗しなければならない。
+  text: 入力が member の途中で終わったとき、gzip の復号ステージは打ち切りとして失敗しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:37-38
@@ -54,6 +54,13 @@ requirements:
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:65-72
+- id: EARS-SCO-009
+  parent: SRS-SCO-002
+  pattern: event_driven
+  text: 入力が圧縮の途中で終わったとき、deflate の復号ステージは失敗せずに完了しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressor.scala:31-33
 - id: EARS-SCO-008
   parent: SRS-SCO-003
   pattern: ubiquitous

@@ -13,7 +13,8 @@ requirements:
 - id: SRS-SFR-001
   parent: SRS-SFR-000
   title: 区切り・長さフィールドのフレーム境界と打ち切り
-  description: フレームは最大長を超えず、完了時に残った未完のフレームは allowTruncation に従って放出か失敗になり、emitMultiple の後始末の前に完了しないこと。
+  description: フレームは最大長を超えず、完了時に残った未完のフレームは delimiter framing では allowTruncation に従って放出か失敗になり、lengthField framing では常に失敗し、emitMultiple
+    の後始末の前に完了しないこと。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Framing.scala:209-468

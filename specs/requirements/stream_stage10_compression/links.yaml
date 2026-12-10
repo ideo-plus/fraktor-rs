@@ -64,9 +64,12 @@ scenarios:
     quint_runs:
     - gzipConcatenatedMembersTest
     - gzipTruncatedInputFailsTest
+    - deflateTruncationCompletesTest
     quint_invariants:
     - decoderCompletesOnMemberBoundary
+    - deflateTruncationCompletes
     quint_actions:
+    - selectDeflate
     - decHeaderOk
     - decInflateChunk
     - decInflateEnd
@@ -78,6 +81,7 @@ scenarios:
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:44-72
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressorBase.scala:42-58
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressor.scala:31-33
   SCN-SCO-004:
     quint_runs:
     - corruptHeaderFailsEarlyTest
@@ -115,38 +119,51 @@ negative_control_runs:
     - EARS-SCO-004
     breaks:
     - nativeContextClosedAtMostOnce
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugStopLeaksContextTest:
     ears_ids:
     - EARS-SCO-003
     breaks:
     - stopReleasesNativeContext
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCompleteBeforeFinalBlockTest:
     ears_ids:
     - EARS-SCO-001
     breaks:
     - finalBlockBeforeCompletion
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCompressOnReentrantPullTest:
     ears_ids:
     - EARS-SCO-002
     breaks:
     - noCompressAfterFinish
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugCompleteTruncatedMemberTest:
     ears_ids:
     - EARS-SCO-005
     - EARS-SCO-007
     breaks:
     - decoderCompletesOnMemberBoundary
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
   bugInflateBeforeHeaderCheckTest:
     ears_ids:
     - EARS-SCO-006
     breaks:
     - corruptHeaderFailsEarly
-    mbt_excluded_reason: 壊れたモード。段 10A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 10B 以降（#1900）で Rust 負の対照へ接続する
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
+  bugDeflateFailsOnTruncationTest:
+    ears_ids:
+    - EARS-SCO-009
+    breaks:
+    - deflateTruncationCompletes
+    mbt_excluded_reason: 壊れたモード。段 10A では quint test の負の run（CI の quint (specs)）で不変条件破綻を検証する。Apalache の mutantStep は手元の実測だけで
+      CI では流れない（設計書 §7）。段 10B 以降（#1900）で Rust 負の対照へ接続する
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/CoderSpec.scala
   case: produce valid data on immediate finish
