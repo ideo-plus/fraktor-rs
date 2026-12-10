@@ -1,0 +1,41 @@
+//! Cases for `tell-self-sender` (#1845): the sends that shipped the bugs
+//! #1810, #1844 and #1927 are reported, their fixes and the noSender of dead
+//! letters are not, and test files are out of scope.
+
+use std::path::PathBuf;
+
+use syn_check::{layout::Layout, options::Options, violation::Violation};
+
+fn run_fixture(fixture: &str) -> Vec<Violation> {
+  let path = PathBuf::from("tests/ui/synthetic/tell-self-sender").join(fixture);
+  let options = Options { layout: Layout::Ng, rules: Some(vec!["tell-self-sender".to_string()]) };
+  let report = syn_check::run(&[path], &options).expect("run the checker");
+  assert!(report.parse_failures.is_empty(), "{:?}", report.parse_failures);
+  report.violations
+}
+
+#[test]
+fn rule_is_enabled_by_default() {
+  assert!(syn_check::rule_ids().contains(&("tell-self-sender", true)));
+}
+
+#[test]
+fn the_sends_of_past_bugs_are_reported() {
+  let violations = run_fixture("forbidden.rs");
+  let lines: Vec<usize> = violations.iter().map(|violation| violation.position.line).collect();
+  // 5: #1810, 13: #1844, 23: #1927 through `let sender = reply_to.clone()`, 28: `&target`.
+  assert_eq!(lines, vec![5, 13, 23, 28]);
+  assert!(violations[0].message.contains("recipient.no_sender()"), "{}", violations[0].message);
+  assert!(violations[2].message.contains("`send_message`"), "{}", violations[2].message);
+}
+
+#[test]
+fn fixes_and_the_no_sender_of_dead_letters_are_not_reported() {
+  let violations = run_fixture("allowed.rs");
+  assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+}
+
+#[test]
+fn test_files_are_out_of_scope() {
+  assert!(run_fixture("tests/sample_test.rs").is_empty());
+}

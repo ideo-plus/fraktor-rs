@@ -1,0 +1,34 @@
+# tell-self-sender（#1845、旧 lint なし）
+
+`tell` と `send_message` の送り手に、宛先そのものを渡す形を違反にする。
+
+## なぜ要るか
+
+原典で actor の外から `!` を呼ぶと、送り手は `Actor.noSender` になり、受け手の `sender()` はその系の dead letters になる。fraktor の `ActorRef::tell(message, sender)` は送り手を必ず取るので、書き手は手近な参照（宛先自身）を渡しがちだった。同じ形の bug が3件、別々の PR で入り、試験の支えの2か所も同じ形だった。
+
+| bug | 直す前のコミット | 箇所 |
+|---|---|---|
+| #1810 | `aab6865a0` | `event_stream_bus.rs:177`・`actor_event_bus.rs:202`・`executor_value.rs:1076`・`fsm_handle.rs:224・434` |
+| #1844 | `115fd32e0` | `event_stream.rs:425`（`logger.tell(InitializeLogger::new(..), logger.clone())`） |
+| #1927 | `e0d2a6d05` | `executor_value.rs:7058`（`let sender = reply_to.clone(); reply_to.send_message(message, sender)`） |
+| #259 | `e0d2a6d05` | `test_fsm_ref_value.rs:633`（#1980 で直した） |
+
+この規則は、上の直す前の木をそのまま検査すると全箇所を報告する（`tests/tell_self_sender.rs` の `forbidden.rs` は、その一部を写したもの）。
+
+## 何を違反にするか
+
+- メソッド名が `tell` か `send_message` で、引数が2つの呼び出し。
+- 送り手の式が、宛先の式と同じとき。`&` と括弧と末尾の `.clone()` は外して比べる。
+- 送り手が、同じ関数の閉じていないブロックで `let s = <宛先>(.clone())?;` と束ねた名前のときも同じとみなす。
+
+直し方は、原典が noSender なら `recipient.no_sender()`（`ActorRef::no_sender`）を渡す。原典の送り手が別にあるなら（#1927 は停止したアクター自身）、その参照を渡す。
+
+## 違反にしないもの
+
+- 宛先が dead letters のとき（式の最後が `dead_letters` の欄か `dead_letters()` の呼び出し）。fraktor の noSender は系の dead letters なので（`ActorRef::no_sender`）、dead letters が自分を送り手にするのは noSender そのものである。原典も `provider.deadLetters ! message` を noSender で送る（`pattern/AskSupport.scala:617,628`、v2.0.0）。
+- 試験・ベンチ・example のファイル。試験で宛先に自分を送り手として渡すのは、noSender の代わりではない。
+
+## 既知の限界
+
+- 名前解決をしないので、別の関数を経て同じ参照を得た形（`let s = recipient_of(x)` と `recipient_of(x).tell(m, s)` 以外）や、構造体の欄を経た形は見ない。
+- `tell` という名前の別の型のメソッドも対象になる。引数が2つで送り手が宛先と同じ形に限るので、今のコードで誤検出は無い。

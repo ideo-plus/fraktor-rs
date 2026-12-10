@@ -1,0 +1,43 @@
+// The fixes of #1810 and #1844 send with noSender.
+fn publish_through(recipients: Vec<ActorRef>, message: Message) {
+  for recipient in recipients {
+    recipient.tell(message.clone(), recipient.no_sender());
+  }
+}
+
+// The fix of #1927 names the stopped actor as the sender.
+fn flush_deferred_replies(cell: &mut ActorCell) {
+  let sender = cell.self_ref();
+  for DeferredReply { reply_to, message } in cell.take_deferred_replies() {
+    reply_to.send_message(message, sender.clone());
+  }
+}
+
+// Dead letters sending to itself is noSender (AskSupport.scala:617,628).
+impl ScatterGatherReply {
+  fn post(&self, message: Message, sender: ActorRef, recipient: ActorRef) {
+    self.dead_letters.tell(DeadLetter::from_message(message, sender, recipient), self.dead_letters.clone());
+  }
+
+  fn late_reply(&self, payload: Payload) {
+    let no_sender = self.classic.dead_letters();
+    let no_sender_reply = no_sender.clone();
+    no_sender_reply.tell(CarriedMessage::new(payload), no_sender_reply.clone());
+  }
+}
+
+// A local bound in a block that has closed is no longer an alias.
+fn closed_scope(target: ActorRef, other: ActorRef) {
+  {
+    let sender = target.clone();
+    other.tell("in scope", sender);
+  }
+  let sender = other;
+  target.tell("out of scope", sender);
+}
+
+// Other methods and other arities are not sends.
+fn other_calls(target: ActorRef) {
+  target.compare(target.clone());
+  target.tell_all("x", target.clone());
+}
