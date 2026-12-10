@@ -34,6 +34,8 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Pool {
@@ -76,11 +78,7 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(props) = message.downcast_ref::<Props>() {
       let router = context.actor_of(props.clone(), "router").expect("the router starts");
       context.watch(&router);
@@ -106,28 +104,20 @@ struct Routed {
 }
 
 impl Actor for Routed {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       panic!("{text}");
     };
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.restarted.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 }
 
-fn ask(system: &mut ActorSystem, target: &ActorRef, message: impl core::any::Any + Send + Sync) -> Message {
+fn ask(system: &mut ActorSystem, target: &ActorRef, message: impl Any + Send + Sync) -> Message {
   let reply = target.ask(message);
   system.run_until_idle();
   reply.try_await_result(Duration::from_secs(1)).expect("the actor answers")

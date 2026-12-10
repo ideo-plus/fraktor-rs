@@ -32,6 +32,7 @@ use crate::kernel::tests::{
   assert_all_rejected, pick_enum, pick_i64, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
 };
 
+use std::io;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
 enum Dir {
@@ -130,8 +131,8 @@ impl DoubleLinkedListDriver {
       let handle = *self
         .id_to_handle
         .get(&id)
-        .ok_or_else(|| std::io::Error::other(format!("unregistered NodeId {id:?} in list {list_idx}")))?;
-      let value = *list.get(id).ok_or_else(|| std::io::Error::other("NodeId from forward_iter missing value"))?;
+        .ok_or_else(|| io::Error::other(format!("unregistered NodeId {id:?} in list {list_idx}")))?;
+      let value = *list.get(id).ok_or_else(|| io::Error::other("NodeId from forward_iter missing value"))?;
       out.push(GEntry { h: handle, v: value });
     }
     Ok(out)
@@ -141,7 +142,7 @@ impl DoubleLinkedListDriver {
     self.lists[list_idx]
       .forward_iter()
       .nth(index)
-      .ok_or_else(|| std::io::Error::other(format!("index {index} out of bounds for list {list_idx}")).into())
+      .ok_or_else(|| io::Error::other(format!("index {index} out of bounds for list {list_idx}")).into())
   }
 }
 
@@ -346,7 +347,7 @@ impl Driver for DoubleLinkedListDriver {
         self.verify_links(l);
       },
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())

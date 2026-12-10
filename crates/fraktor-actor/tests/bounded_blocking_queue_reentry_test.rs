@@ -33,6 +33,7 @@ use fraktor_actor_adaptor_std::CondvarQueueConditionFactory;
 use fraktor_actor_kernel::kernel::collections::bounded_blocking_queue::{BoundedBlockingQueue, DrainTarget, Tagged};
 use fraktor_actor_kernel::kernel::sync::SpinLockFactory;
 
+use core::ptr;
 type Queue<E> = BoundedBlockingQueue<E, VecDeque<Tagged<E>>>;
 
 fn queue<E>(capacity: usize) -> Queue<E> {
@@ -265,8 +266,7 @@ fn iterator_remove_without_identity_leaves_the_same_object_put_in_again() {
 // the insert `next` returned, by its serial.
 #[test]
 fn iterator_remove_with_an_identity_a_copy_does_not_keep_still_takes_out_the_insert() {
-  let source =
-    queue::<Box<i64>>(2).with_identity(|left, right| core::ptr::eq(left.as_ref() as *const i64, right.as_ref()));
+  let source = queue::<Box<i64>>(2).with_identity(|left, right| ptr::eq(left.as_ref() as *const i64, right.as_ref()));
   source.put(Box::new(1));
   source.put(Box::new(2));
   let mut iterator = source.iterator();

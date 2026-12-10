@@ -45,6 +45,7 @@ use fraktor_testkit_typed::{
   behavior_test_kit::{BehaviorTestKit, TestInbox},
 };
 
+use core::error;
 struct NoCatcherBoundary {
   inner: ChannelBoundary,
 }
@@ -93,7 +94,7 @@ impl fmt::Display for DomainErr {
   }
 }
 
-impl core::error::Error for DomainErr {}
+impl error::Error for DomainErr {}
 
 fn fail_domain(code: u32, detail: &'static str) -> Result<(), DomainErr> {
   Err(DomainErr { code, detail })
@@ -224,7 +225,7 @@ struct PassThroughInterceptor {
   seen_signals: Arc<AtomicUsize>,
 }
 
-impl<T: 'static> BehaviorInterceptor<T> for PassThroughInterceptor {
+impl<T: Send + 'static> BehaviorInterceptor<T> for PassThroughInterceptor {
   fn around_receive(
     &self,
     ctx: &mut dyn ActorContext<T>,

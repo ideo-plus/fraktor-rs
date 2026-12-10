@@ -21,8 +21,8 @@ use super::{
 
 /// A `let` binding of the scan, as the judge reads it.
 pub(super) struct ScopeBinding<'b> {
-  pub(super) name:   Option<&'b str>,
-  pub(super) kind:   BindingKind,
+  pub(super) name: Option<&'b str>,
+  pub(super) kind: BindingKind,
   pub(super) fields: &'b [FieldUse],
 }
 
@@ -39,22 +39,22 @@ pub(super) fn replaced_drop(
   let mut aliases = AliasParts::default();
   let self_struct = cx.self_struct().map(|name| names.id(name));
   let context = Context {
-    fields:   cx
+    fields: cx
       .owned_fields()
       .iter()
       .map(|field| FieldDecl {
-        owner:    names.id(&field.owner),
-        name:     names.id(&field.name),
+        owner: names.id(&field.owner),
+        name: names.id(&field.name),
         generics: generics(&cx.struct_generics(&field.owner), &mut names),
-        ty:       type_nodes(&field.ty, &field.owner, cx, &mut aliases, &mut names),
+        ty: type_nodes(&field.ty, &field.owner, cx, &mut aliases, &mut names),
       })
       .collect(),
     generics: generics(cx.generics(), &mut names),
     bindings: bindings
       .iter()
       .map(|binding| Binding {
-        name:   binding.name.map(|name| names.id(name)),
-        kind:   binding.kind,
+        name: binding.name.map(|name| names.id(name)),
+        kind: binding.kind,
         fields: binding.fields.iter().filter_map(|field| field_ref(field, self_struct, &mut names)).collect(),
       })
       .collect(),
@@ -111,7 +111,7 @@ enum AliasRefShape {
 
 #[derive(Default)]
 struct RefAliasCache {
-  shapes:   BTreeMap<String, Option<AliasRefShape>>,
+  shapes: BTreeMap<String, Option<AliasRefShape>>,
   defaults: BTreeMap<(String, usize), Option<bool>>,
 }
 
@@ -243,7 +243,7 @@ fn generics(by_param: &BTreeMap<String, BTreeSet<String>>, names: &mut Names) ->
   by_param
     .iter()
     .map(|(name, bounds)| Generic {
-      name:   names.id(name),
+      name: names.id(name),
       bounds: bounds.iter().map(|bound| trait_of(bound)).collect(),
     })
     .collect()
@@ -261,7 +261,7 @@ fn field_ref(field: &FieldUse, self_struct: Option<Name>, names: &mut Names) -> 
 
 #[derive(Default)]
 struct Names {
-  ids:   BTreeMap<String, Name>,
+  ids: BTreeMap<String, Name>,
   names: Vec<String>,
 }
 
@@ -424,12 +424,12 @@ fn same_trait(a: Trait, b: Trait) -> bool {
 /// alias that is being expanded maps to `None`, so that a cycle stops.
 #[derive(Default)]
 struct AliasParts {
-  parts:      BTreeMap<String, Option<Vec<Part>>>,
+  parts: BTreeMap<String, Option<Vec<Part>>>,
   /// The parameters, by alias and position, whose omitted arguments are being
   /// read from their defaults.
   defaulting: BTreeSet<(String, usize)>,
   /// The parts of the defaults read so far, by alias and position.
-  defaults:   BTreeMap<(String, usize), Vec<Part>>,
+  defaults: BTreeMap<(String, usize), Vec<Part>>,
 }
 
 /// The parts of `ty`, written in `scope`. `params` are the type parameters of
@@ -445,13 +445,13 @@ fn parts(
   names: &mut Names,
 ) -> Vec<Part> {
   struct Collector<'n, 'c, 'p> {
-    names:           &'n mut Names,
-    cx:              &'c FnContext<'c>,
-    aliases:         &'n mut AliasParts,
-    scope:           &'p ResolveScope,
-    params:          &'p [String],
-    hidden:          &'p BTreeSet<String>,
-    parts:           Vec<Part>,
+    names: &'n mut Names,
+    cx: &'c FnContext<'c>,
+    aliases: &'n mut AliasParts,
+    scope: &'p ResolveScope,
+    params: &'p [String],
+    hidden: &'p BTreeSet<String>,
+    parts: Vec<Part>,
     in_trait_object: usize,
   }
   impl Collector<'_, '_, '_> {

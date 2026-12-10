@@ -25,6 +25,8 @@ use crate::kernel::{
   sync::{Arc, LockCell},
 };
 
+use alloc::format;
+use alloc::vec;
 struct DetacherState<T> {
   held: Option<T>,
   upstream_finished: bool,
@@ -41,10 +43,8 @@ impl<T: Send + 'static> InHandler for DetacherInHandler<T> {
   fn on_push(&mut self, ctx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let elem: T = ctx.grab(self.inlet)?;
     if ctx.is_available_out(self.outlet) {
-      ctx
-        .push(self.outlet, elem)
-        .map_err(|err| StreamError::from_message(alloc::format!("detacher push error: {err:?}")))?;
-      ctx.pull(self.inlet).map_err(|err| StreamError::from_message(alloc::format!("detacher pull error: {err:?}")))?;
+      ctx.push(self.outlet, elem).map_err(|err| StreamError::from_message(format!("detacher push error: {err:?}")))?;
+      ctx.pull(self.inlet).map_err(|err| StreamError::from_message(format!("detacher pull error: {err:?}")))?;
     } else {
       let mut pending = Some(elem);
       let prev = self.state.with(|st| pending.take().and_then(|e| st.held.replace(e)));
@@ -98,20 +98,16 @@ impl<T: Send + 'static> OutHandler for DetacherOutHandler<T> {
       (elem, done)
     });
     if let Some(elem) = held {
-      ctx
-        .push(self.outlet, elem)
-        .map_err(|err| StreamError::from_message(alloc::format!("detacher push error: {err:?}")))?;
+      ctx.push(self.outlet, elem).map_err(|err| StreamError::from_message(format!("detacher push error: {err:?}")))?;
       if upstream_finished {
         ctx.complete_stage();
       } else if !ctx.has_been_pulled(self.inlet) {
-        ctx
-          .pull(self.inlet)
-          .map_err(|err| StreamError::from_message(alloc::format!("detacher pull error: {err:?}")))?;
+        ctx.pull(self.inlet).map_err(|err| StreamError::from_message(format!("detacher pull error: {err:?}")))?;
       }
     } else if upstream_finished {
       ctx.complete_stage();
     } else if !ctx.has_been_pulled(self.inlet) {
-      ctx.pull(self.inlet).map_err(|err| StreamError::from_message(alloc::format!("detacher pull error: {err:?}")))?;
+      ctx.pull(self.inlet).map_err(|err| StreamError::from_message(format!("detacher pull error: {err:?}")))?;
     }
     Ok(())
   }
@@ -139,10 +135,10 @@ impl<T: Send + 'static> DetacherLogic<T> {
   /// Builds a [`StageLogic`] wired to `in_conn` and `out_conn` for execution inside `GraphInterpreter`.
   #[must_use]
   pub fn build_stage_logic(&self, in_conn: usize, out_conn: usize) -> StageLogic {
-    let mut logic = StageLogic::new(alloc::vec![in_conn], alloc::vec![out_conn]);
+    let mut logic = StageLogic::new(vec![in_conn], vec![out_conn]);
     let inlet = self.inlet;
     logic.set_pre_start(move |ctx| {
-      ctx.pull(inlet).map_err(|err| StreamError::from_message(alloc::format!("detacher pre_start pull error: {err:?}")))
+      ctx.pull(inlet).map_err(|err| StreamError::from_message(format!("detacher pre_start pull error: {err:?}")))
     });
     logic.set_in_handler(
       inlet.index(),

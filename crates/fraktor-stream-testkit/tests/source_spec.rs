@@ -35,6 +35,8 @@ use fraktor_stream_kernel::kernel::{
 use fraktor_stream_testkit::testkit::TestSubscriber;
 
 /// Port of `SourceSpec.scala:56-64`: "Single Source must produce element".
+use std::thread;
+use std::time::Duration;
 #[test]
 fn single_source_must_produce_element() {
   let mat = StreamMaterializer::new(StreamAttributes::default());
@@ -149,8 +151,8 @@ fn test_subscriber_awaits_async_publisher_from_other_thread() {
   let upstream = TestPublisher::<i32>::probe();
   let probe = Source::from_publisher(upstream.clone()).run_with(TestSink::probe(), &mat);
 
-  let producer = std::thread::spawn(move || {
-    std::thread::sleep(std::time::Duration::from_millis(20));
+  let producer = thread::spawn(move || {
+    thread::sleep(Duration::from_millis(20));
     upstream.send_next(10);
     upstream.send_next(20);
     upstream.send_complete();

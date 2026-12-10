@@ -35,6 +35,7 @@ use alloc::string::String;
 /// remainder of the timestamp, so a time before the epoch keeps its minus
 /// signs, and a part below ten (below a hundred for the milliseconds) gets the
 /// same leading zeros.
+use alloc::format;
 pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
   let time_of_day = timestamp % 86_400_000;
   let hours = time_of_day / 3_600_000;
@@ -47,7 +48,7 @@ pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
     if part < 10 {
       text.push('0');
     }
-    text.push_str(&alloc::format!("{part}{separator}"));
+    text.push_str(&format!("{part}{separator}"));
   }
   if ms < 100 {
     text.push('0');
@@ -55,6 +56,6 @@ pub fn current_time_millis_to_utc_string(timestamp: i64) -> String {
   if ms < 10 {
     text.push('0');
   }
-  text.push_str(&alloc::format!("{ms}UTC"));
+  text.push_str(&format!("{ms}UTC"));
   text
 }

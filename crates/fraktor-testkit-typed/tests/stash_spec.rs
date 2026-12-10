@@ -56,6 +56,8 @@ use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, test_probe::TestProbe, TestException,
 };
 
+use fraktor_testkit_typed::test_probe::TestProbe;
+use std::sync::Arc;
 #[derive(Clone, Debug)]
 enum Command {
   Msg(String),

@@ -30,6 +30,7 @@ use crate::kernel::{
 };
 
 /// The boxed panic payload the catcher hands over.
+use core::mem;
 type Payload = Box<dyn Any + Send>;
 
 /// The value a failure threw.
@@ -206,7 +207,7 @@ impl Drop for CauseLoan<'_> {
     // The slot holds nothing while the loan lives, so the swap puts the
     // payload back and leaves this field empty. The swap never drops an
     // external value under the lock.
-    self.slot.with(|slot| core::mem::swap(slot, &mut self.payload));
+    self.slot.with(|slot| mem::swap(slot, &mut self.payload));
   }
 }
 

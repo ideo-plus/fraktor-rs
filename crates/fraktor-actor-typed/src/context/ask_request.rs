@@ -28,6 +28,7 @@ use fraktor_actor_kernel::kernel::routing::TimeoutException;
 use crate::{actor_ref::ActorRef, context::SentAsk};
 
 /// Erased ask response mapper (`Result<Res, TimeoutException> -> T`).
+use core::any;
 pub type ErasedAskResponseMapper<T> = Arc<dyn Fn(Result<Box<dyn Any + Send>, TimeoutException>) -> T + Send + Sync>;
 
 /// Erased ask request sender.
@@ -76,8 +77,8 @@ impl<T: 'static> AskRequest<T> {
       target: target_nothing,
       response_timeout,
       response_type: TypeId::of::<Res>(),
-      response_type_name: core::any::type_name::<Res>(),
-      request_type_name: core::any::type_name::<Req>(),
+      response_type_name: any::type_name::<Res>(),
+      request_type_name: any::type_name::<Req>(),
       send_request,
       map_response: mapper,
     }

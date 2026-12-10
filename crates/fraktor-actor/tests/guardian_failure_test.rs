@@ -49,6 +49,10 @@
 // failure catcher, so a panic is a failure the executor decides, and records
 // the `Error` events it publishes.
 
+use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::LoggingSettings;
 mod support {
   mod guardian_shutdown_replay;
 }
@@ -133,26 +137,19 @@ struct Member {
 }
 
 impl Actor for Member {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(child) = self.child {
       context.actor_of(member(child, None, &self.log), child).expect("the child is started");
     };
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
     Ok(())
   }
@@ -173,10 +170,10 @@ impl World {
   /// The system of every case, with the failure catcher that its
   /// `ChannelBoundary` supplies.
   fn new() -> Self {
-    let setup = fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup::empty()
-      .with_setup(fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
+    let setup = ActorSystemSetup::empty()
+      .with_setup(LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
       .with_setup(
-        fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+        LoggersSetup::defaults()
           .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
       );
     let system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
@@ -602,25 +599,18 @@ struct OrderedMember {
 }
 
 impl Actor for OrderedMember {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(child) = self.child {
       context.actor_of(ordered_member(child, None, &self.log), child).expect("the child is started");
     };
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(format!("post_stop:{}", self.name));
     Ok(())
   }
@@ -800,18 +790,14 @@ struct GuardianStopper {
 }
 
 impl Actor for GuardianStopper {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(target) = message.downcast_ref::<ActorRef>() {
       context.stop(target);
     };
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
     Ok(())
   }

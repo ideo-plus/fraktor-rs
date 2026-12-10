@@ -41,6 +41,7 @@ use crate::test_kit_extension::TestKitSettings;
 #[path = "test_kit_value_test.rs"]
 mod tests;
 
+use fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy;
 /// Owns an actor system and the test actor whose messages a test inspects.
 ///
 /// Mirrors `org.apache.pekko.testkit.TestKit`: it owns the system and the test
@@ -51,6 +52,7 @@ mod tests;
 /// mutex. That difference is invisible to a test: `expect_msg` still waits for
 /// the dilated single-expect-default timeout and still fails on a timeout or on
 /// a mismatch.
+use fraktor_actor_kernel::kernel::actor::Terminated;
 pub struct TestKit {
   system: ActorSystem,
   base: TestKitBase,
@@ -257,12 +259,7 @@ impl TestKit {
   }
 
   /// Starts a child of the test actor with `name` and `strategy`.
-  pub fn child_actor_of(
-    &mut self,
-    props: Props,
-    name: Option<&str>,
-    strategy: fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy,
-  ) -> ActorRef {
+  pub fn child_actor_of(&mut self, props: Props, name: Option<&str>, strategy: SupervisorStrategy) -> ActorRef {
     self.base.child_actor_of(props, name, strategy)
   }
 
@@ -282,13 +279,13 @@ impl TestKit {
   ///
   /// Panics when no message arrives before `max`, or when the next message is not
   /// a `Terminated`.
-  pub fn expect_msg_terminated(&mut self, max: Duration) -> fraktor_actor_kernel::kernel::actor::Terminated {
+  pub fn expect_msg_terminated(&mut self, max: Duration) -> Terminated {
     let max = self.base.settings().dilated(max);
     let Some(received) = self.base.receive_one(max) else {
       panic!("timeout ({max:?}) during expectMsg waiting for Terminated");
     };
     let found = received.message();
-    match found.downcast_ref::<fraktor_actor_kernel::kernel::actor::Terminated>() {
+    match found.downcast_ref::<Terminated>() {
       | Some(terminated) => terminated.clone(),
       | None => panic!("expected Terminated, found {found:?}"),
     }

@@ -32,6 +32,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const HOOK_FAILED_MESSAGE: &str = "handleChildTerminated failed";
 
 type Slot = Arc<Mutex<Option<ActorRef>>>;
@@ -56,11 +57,7 @@ impl EventSink for Errors {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -72,10 +69,7 @@ struct Inner {
 }
 
 impl Actor for Inner {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = context
       .actor_of(Props::new(|| Idle).with_dispatcher(CALLING_THREAD_DISPATCHER_ID), "c")
       .expect("the inner child starts");
@@ -83,11 +77,7 @@ impl Actor for Inner {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -103,19 +93,12 @@ struct Outer {
 }
 
 impl Actor for Outer {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.actor_of(Props::new(|| Idle), "w").expect("the worker starts");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 

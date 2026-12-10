@@ -80,6 +80,8 @@ use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use serde::Deserialize;
 
+use fraktor_actor::adaptor;
+use std::thread;
 const TICK: Duration = Duration::from_millis(10);
 /// The finite default timeout of state 2 (`DEFAULT_MS` of the generator).
 const DEFAULT_MS: u64 = 1_000_000_000;
@@ -241,7 +243,7 @@ impl World {
       setup,
       Arc::new(UnwindCatcher),
     );
-    fraktor_actor::adaptor::attach_wait_driver(&system);
+    adaptor::attach_wait_driver(&system);
     let clock = ControlledClock(Arc::new(AtomicU64::new(0)));
     system.set_clock(Arc::new(clock.clone()));
     let cell: Cell = Arc::new(Mutex::new(None));
@@ -381,7 +383,7 @@ fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), String> {
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
   let reached = Arc::clone(&progress);
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     let _ = answer.send(replay(&trace, &reached));
   });
   match answered.recv_timeout(REPLAY_LIMIT) {

@@ -42,6 +42,7 @@ use fraktor_actor_kernel::kernel::{
   routing::{CustomRoutee, GetRoutees, Routee, Routees, Router, RoutingLogic},
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 type Deliveries = Arc<Mutex<BTreeMap<String, usize>>>;
 
 const POOL_DISPATCHER: &str = "pekko.actor.deployment./config.pool-dispatcher";
@@ -51,11 +52,7 @@ const MY_ROUTER: &str = "org.apache.pekko.routing.ConfiguredLocalRoutingSpec$MyR
 struct CountingRoutee(Deliveries);
 
 impl Actor for CountingRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     *self.0.lock().unwrap().entry(context.self_ref().path().to_string()).or_insert(0) += 1;
     Ok(())
   }
@@ -196,19 +193,12 @@ fn fail_with_an_exception_if_not_correct() {
 struct SendRefAtStartup(Arc<Mutex<Vec<ActorRef>>>);
 
 impl Actor for SendRefAtStartup {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.0.lock().unwrap().push(context.self_ref());
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -257,11 +247,7 @@ fn a_router_name_nothing_is_registered_under_is_refused() {
 struct Parent;
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some((props, name)) = message.downcast_ref::<(Props, &'static str)>() else {
       return Ok(());
     };
@@ -279,11 +265,7 @@ struct Echo;
 struct Fail;
 
 impl Actor for Echo {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<Fail>().is_none(), "the routee fails");
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       let sender = context.sender();
@@ -296,11 +278,7 @@ impl Actor for Echo {
 struct Replies(Arc<Mutex<Vec<(&'static str, ActorRef)>>>);
 
 impl Actor for Replies {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       self.0.lock().unwrap().push((text, context.sender()));
     };

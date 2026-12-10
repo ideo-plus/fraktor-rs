@@ -47,6 +47,7 @@ use fraktor_actor_typed::{
 };
 use no_std_reentry_verify::LocalBoundary;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 #[derive(Debug)]
 struct DomainErr(&'static str);
 
@@ -289,7 +290,7 @@ fn no_std_classic_all_five_hooks_err_actor_error_converge_without_catcher() {
   struct RestartParent {
     fail_stage: Arc<AtomicUsize>,
     events: Arc<spin::Mutex<Vec<&'static str>>>,
-    child: Option<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef>,
+    child: Option<ActorRef>,
   }
 
   impl Actor for RestartParent {

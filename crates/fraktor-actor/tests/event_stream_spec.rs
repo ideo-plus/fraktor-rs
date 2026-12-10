@@ -77,6 +77,9 @@ use fraktor_testkit::test_kit::TestProbe;
 
 // Pekko's argument-less expects use `single-expect-default`; the port spells
 // that wait out.
+use core::fmt;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 fn default_timeout() -> Duration {
   Duration::from_secs(3)
 }
@@ -120,11 +123,7 @@ impl MyLog {
 }
 
 impl Actor for MyLog {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
       bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
@@ -165,11 +164,7 @@ impl ForwardToProbe {
 }
 
 impl Actor for ForwardToProbe {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.target.forward(message, context);
     Ok(())
   }
@@ -179,11 +174,7 @@ impl Actor for ForwardToProbe {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -253,7 +244,7 @@ fn declare_event_stream_hierarchy(stream: &EventStream) {
 }
 
 // Original: `expectMsg(event)`.
-fn expect_event<E: Any + Clone + PartialEq + core::fmt::Debug>(spec: &mut FraktorSpec, expected: &E) {
+fn expect_event<E: Any + Clone + PartialEq + fmt::Debug>(spec: &mut FraktorSpec, expected: &E) {
   let received: E = spec.expect_msg_type();
   assert_eq!(&received, expected);
 }
@@ -375,7 +366,7 @@ fn an_event_stream_must_not_allow_null_as_unsubscriber() {
 /// Returns the text of the panic `body` raises, as `intercept` returns the
 /// exception the original expects; a body that returns fails the test.
 fn panic_text<R>(body: impl FnOnce() -> R) -> String {
-  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+  let payload = panic::catch_unwind(panic::AssertUnwindSafe(body))
     .err()
     .expect("a null subscriber is refused with a panic, as Pekko throws IllegalArgumentException");
   payload

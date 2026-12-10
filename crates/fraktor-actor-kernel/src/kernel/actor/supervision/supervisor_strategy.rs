@@ -42,6 +42,7 @@ mod tests;
 /// without a borrowed context, which a failure has already unwound. The
 /// second argument is the cause, which a decider may match by its
 /// [`kind`](FailureCause::kind) or by the value it carries.
+use core::fmt;
 pub type Decider = dyn Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync;
 
 /// Notified once a child of the strategy's owner has terminated.
@@ -476,8 +477,8 @@ impl SupervisorStrategy {
   }
 }
 
-impl core::fmt::Debug for SupervisorStrategy {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for SupervisorStrategy {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self.policy {
       | Policy::RestartAlways => formatter.write_str("SupervisorStrategy::RestartAlways"),
       | Policy::StopAlways => formatter.write_str("SupervisorStrategy::StopAlways"),

@@ -25,6 +25,7 @@ use core::{
 use super::SegmentedRecencyList;
 use fraktor_actor_port::Clock;
 
+use core::cmp;
 struct SecondsClock(AtomicU64);
 
 impl Clock for SecondsClock {
@@ -90,13 +91,13 @@ impl PartialEq for Keyed {
 impl Eq for Keyed {}
 
 impl PartialOrd for Keyed {
-  fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+  fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
     Some(self.cmp(other))
   }
 }
 
 impl Ord for Keyed {
-  fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+  fn cmp(&self, other: &Self) -> cmp::Ordering {
     self.id.cmp(&other.id)
   }
 }

@@ -24,6 +24,7 @@ use core::fmt;
 /// `org.apache.pekko.util.TokenBucket`, which the original reports as
 /// `IllegalArgumentException`. The checks run in the original's order, so the
 /// first failure wins.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenBucketError {
   /// The capacity is negative.
@@ -55,4 +56,4 @@ impl fmt::Display for TokenBucketError {
   }
 }
 
-impl core::error::Error for TokenBucketError {}
+impl error::Error for TokenBucketError {}

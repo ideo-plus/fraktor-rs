@@ -25,6 +25,7 @@ use fraktor_actor_kernel_domain::receive_timeout::{
 use crate::kernel::actor::ReceiveTimeoutSetting;
 
 /// Kernel adapter around the pure domain [`DomainReceiveTimeoutState`].
+use core::fmt;
 #[derive(Clone, Copy)]
 pub(crate) struct ReceiveTimeoutState(DomainReceiveTimeoutState);
 
@@ -94,8 +95,8 @@ impl ReceiveTimeoutState {
   }
 }
 
-impl core::fmt::Debug for ReceiveTimeoutState {
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for ReceiveTimeoutState {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self.0.task() {
       | DomainReceiveTimeoutTask::Empty => {
         write!(

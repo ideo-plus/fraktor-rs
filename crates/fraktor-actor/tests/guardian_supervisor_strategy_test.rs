@@ -58,6 +58,9 @@ use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::Clock;
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 const SYSTEM_NAME: &str = "Stop";
 const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";
 
@@ -95,11 +98,7 @@ impl Member {
 }
 
 impl Actor for Member {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"die") => panic!("hello"),
       | Some(&"stop_and_die") => {
@@ -115,23 +114,19 @@ impl Actor for Member {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.record("pre_restart");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.record("post_restart");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.record("post_stop");
     Ok(())
   }
@@ -410,18 +405,11 @@ fn a_started_all_for_one_strategy_under_the_default_user_guardian_strategy_resta
 struct FailingStart;
 
 impl Actor for FailingStart {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     panic!("start failure");
   }
 }
@@ -433,11 +421,7 @@ struct Starter {
 }
 
 impl Actor for Starter {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"go") {
       let x = context
         .try_spawn_test_actor(None, Props::new(|| FailingStart), Some("x"), ActorHandle::new())
@@ -565,37 +549,26 @@ fn replay_user_guardian_supervision(steps: Vec<SupervisionStep>) {
   struct FailingParent(Arc<AtomicUsize>);
 
   impl Actor for FailingParent {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.actor_of(Props::empty(), "child").expect("the child starts");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       panic!("the parent fails");
     }
 
     fn pre_restart(
       &mut self,
       _: &mut ActorContext<'_>,
-      _: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+      _: &supervision::FailureCause,
       _: Option<&Message>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.0.fetch_add(1, Ordering::Relaxed);
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -652,7 +625,7 @@ fn user_guardian_supervision_replays_quint_traces() {
 /// Replays a mutant's run and returns the message of the check that
 /// rejected it.
 fn supervision_rejection(steps: Vec<SupervisionStep>) -> String {
-  let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay_user_guardian_supervision(steps)))
+  let error = panic::catch_unwind(panic::AssertUnwindSafe(|| replay_user_guardian_supervision(steps)))
     .expect_err("the real /user replays the mutant's run");
   error.downcast_ref::<String>().cloned().unwrap_or_default()
 }
@@ -875,16 +848,12 @@ fn reentry_during_the_failing_run_cannot_overtake_its_failed_notice() {
   }
 
   impl Actor for StopsAndFails {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       context.stop(&context.self_ref());
       panic!("fail on the stopping turn");
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.guardian.tell(Kill, self.guardian.clone());
       assert!(self.delivered.set(self.system.run_one()).is_ok());
       Ok(())
@@ -932,12 +901,8 @@ fn discarding_a_queued_failure_drops_its_cause_outside_the_dispatch_locks() {
   struct Fails(Option<ReenterOnDrop>);
 
   impl Actor for Fails {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-      std::panic::panic_any(self.0.take().expect("the actor fails once"));
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
+      panic::panic_any(self.0.take().expect("the actor fails once"));
     }
   }
 
@@ -966,11 +931,7 @@ fn all_for_one_uses_the_history_of_a_sibling_whose_cell_is_out() {
   }
 
   impl Actor for DrivesSibling {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(message.downcast_ref::<&str>() != Some(&"die"), "first failure uses the only restart");
       let next = self.next.get().expect("the sibling is installed");
       let weak = context.system();

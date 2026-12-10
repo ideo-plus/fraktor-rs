@@ -24,6 +24,7 @@ use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, FailureCause}
 use crate::{context::ActorContext, logging::LogLevel};
 
 /// Matches an [`ActorError`] against a concrete Rust error type `E` or any error.
+use fraktor_actor_port::execution_host;
 #[derive(Clone, Copy)]
 pub(crate) struct FailureMatcher {
   target: Option<TypeId>,
@@ -59,7 +60,7 @@ impl FailureMatcher {
   {
     let mut body = Some(body);
     let mut outcome: Option<Result<R, ActorError>> = None;
-    let catch_result = fraktor_actor_port::execution_host().catch(&mut || {
+    let catch_result = execution_host().catch(&mut || {
       if let Some(run) = body.take() {
         outcome = Some(run());
       }

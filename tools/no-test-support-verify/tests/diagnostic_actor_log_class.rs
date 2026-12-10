@@ -15,6 +15,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLo
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct First;
 struct Second;
 
@@ -25,7 +26,7 @@ impl<Tag> Actor for Logger<Tag> {
     &mut self,
     _context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     for level in [LogLevel::Debug, LogLevel::Info, LogLevel::Warning, LogLevel::Error] {
       self.0.log::<&str>(level, "probe", &[]);
     }
@@ -60,7 +61,7 @@ impl Actor for Subscriber {
     &mut self,
     _context: &mut ActorContext<'_>,
     message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let event = message
       .downcast_ref::<Debug>()
       .map(|event| event as &dyn LogEvent)

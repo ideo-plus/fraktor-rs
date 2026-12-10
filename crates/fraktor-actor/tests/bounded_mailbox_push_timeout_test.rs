@@ -41,6 +41,7 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatcher
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
 
 struct GatedActor {
@@ -50,11 +51,7 @@ struct GatedActor {
 }
 
 impl Actor for GatedActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&text) = message.downcast_ref::<&'static str>() {
       self.received.lock().unwrap().push(text);
       let _ = self.entered.send(text);

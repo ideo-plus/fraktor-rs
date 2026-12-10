@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::{
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const PERIOD: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
@@ -56,11 +57,7 @@ struct Scheduled;
 struct ObserveDeliveries(Arc<Mutex<Deliveries>>);
 
 impl Actor for ObserveDeliveries {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Scheduled>() {
       self.0.lock().unwrap().live += 1;
     } else if message.downcast_ref::<DeadLetter>().is_some_and(|letter| letter.message().is::<Scheduled>()) {

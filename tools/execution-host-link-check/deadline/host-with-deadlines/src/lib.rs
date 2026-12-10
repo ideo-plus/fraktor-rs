@@ -17,6 +17,8 @@ use port_v0_99_0 as port;
 use port::{DeadlineDecision, DeadlineJob, DeadlineTimer, ExecutionHost, PanicPayload};
 
 /// The context every caller is named by on this host.
+use std::panic;
+use std::thread;
 pub const WITH_DEADLINES_CONTEXT: usize = 1001;
 
 /// A host with a deadline timer.
@@ -24,11 +26,11 @@ pub struct HostWithDeadlines;
 
 impl ExecutionHost for HostWithDeadlines {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+    panic::catch_unwind(panic::AssertUnwindSafe(body))
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {
@@ -45,11 +47,11 @@ impl DeadlineTimer for HostWithDeadlines {
   fn schedule_after(&self, delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
     let state = Arc::new(AtomicU8::new(0));
     let claimed = Arc::clone(&state);
-    std::thread::spawn(move || {
-      std::thread::sleep(delay);
+    thread::spawn(move || {
+      thread::sleep(delay);
       if claimed.compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         if let Some(delivery) = decide() {
-          std::thread::spawn(delivery);
+          thread::spawn(delivery);
         }
       }
     });

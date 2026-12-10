@@ -28,9 +28,10 @@
 use alloc::{format, string::String, vec::Vec};
 
 /// Formats a non-negative finite `value` like Java's `%.<precision>g`.
+use alloc::vec;
 pub(crate) fn format_g(value: f64, precision: usize) -> String {
   if value == 0.0 {
-    let digits = alloc::vec![b'0'; precision];
+    let digits = vec![b'0'; precision];
     return render(&digits, 0, precision);
   }
 
@@ -93,7 +94,7 @@ fn render(digits: &[u8], exponent: i32, precision: usize) -> String {
     if magnitude < 10 {
       out.push('0');
     }
-    out.push_str(&alloc::format!("{magnitude}"));
+    out.push_str(&format!("{magnitude}"));
     return out;
   }
 

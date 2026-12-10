@@ -28,6 +28,8 @@ use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, 
 use fraktor_actor_kernel::kernel::message::Envelope;
 
 /// An extension this binary registers at link time.
+use core::ptr;
+use fraktor_actor_kernel::library_extension;
 struct RegisteredHere;
 
 impl Extension for RegisteredHere {}
@@ -43,7 +45,7 @@ impl ExtensionId for RegisteredHereId {
   }
 }
 
-fraktor_actor_kernel::library_extension!(RegisteredHereId);
+library_extension!(RegisteredHereId);
 
 /// The boundary of a single-shard system on a board.
 struct LocalBoundary;
@@ -97,7 +99,7 @@ unsafe impl GlobalAlloc for Bump {
       let start = (base + next + layout.align() - 1) & !(layout.align() - 1);
       let end = start - base + layout.size();
       if end > ARENA {
-        return core::ptr::null_mut();
+        return ptr::null_mut();
       }
       match self.next.compare_exchange_weak(next, end, Ordering::Relaxed, Ordering::Relaxed) {
         | Ok(_) => return start as *mut u8,

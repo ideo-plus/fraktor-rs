@@ -21,7 +21,7 @@ pub(super) struct TypePaths {
   /// Per module, the names a `use` brings in and the candidate paths they
   /// stand for. Value- and type-namespace imports may share a name in the same
   /// module.
-  uses:    BTreeMap<String, BTreeMap<String, Vec<Vec<String>>>>,
+  uses: BTreeMap<String, BTreeMap<String, Vec<Vec<String>>>>,
 }
 
 /// How many `use` and `self`/`super` steps a resolution follows. A cycle of

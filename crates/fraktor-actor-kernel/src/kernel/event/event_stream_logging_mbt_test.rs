@@ -72,6 +72,7 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/event_stream_logging.qnt";
 const SEED: &str = "0x1225";
 const SAMPLES: usize = 80;
@@ -91,7 +92,7 @@ fn level_of(id: i64) -> Result<LogLevel> {
     | 2 => Ok(LogLevel::Warning),
     | 3 => Ok(LogLevel::Info),
     | 4 => Ok(LogLevel::Debug),
-    | other => Err(std::io::Error::other(format!("level `{other}` out of range")).into()),
+    | other => Err(io::Error::other(format!("level `{other}` out of range")).into()),
   }
 }
 
@@ -106,7 +107,7 @@ fn id_of(level: LogLevel) -> i64 {
 }
 
 fn context_of(c: i64) -> Result<usize> {
-  usize::try_from(c).map_err(|_| std::io::Error::other(format!("context `{c}` out of range")).into())
+  usize::try_from(c).map_err(|_| io::Error::other(format!("context `{c}` out of range")).into())
 }
 
 struct World {
@@ -195,7 +196,7 @@ struct EventStreamLoggingDriver {
 
 impl EventStreamLoggingDriver {
   fn world(&self) -> Result<&World> {
-    self.world.as_ref().ok_or_else(|| std::io::Error::other("no stream before init").into())
+    self.world.as_ref().ok_or_else(|| io::Error::other("no stream before init").into())
   }
 
   fn init(&mut self, start: i64) -> Result {
@@ -226,7 +227,7 @@ impl EventStreamLoggingDriver {
     if self.try_enter(c, lvl)? {
       Ok(())
     } else {
-      Err(std::io::Error::other(format!("the guard refused context `{c}`, which the model lets in")).into())
+      Err(io::Error::other(format!("the guard refused context `{c}`, which the model lets in")).into())
     }
   }
 
@@ -237,10 +238,10 @@ impl EventStreamLoggingDriver {
       return Ok(());
     };
     let Some((level, subscribe)) = call.changes.pop_front() else {
-      return Err(std::io::Error::other(format!("the call of context `{c}` has no change left")).into());
+      return Err(io::Error::other(format!("the call of context `{c}` has no change left")).into());
     };
     let loggers = call.loggers.clone();
-    let world = self.world.as_ref().ok_or_else(|| std::io::Error::other("no stream before init"))?;
+    let world = self.world.as_ref().ok_or_else(|| io::Error::other("no stream before init"))?;
     world.stream.change_logger_subscriptions(&loggers, level, subscribe);
     Ok(())
   }
@@ -294,7 +295,7 @@ impl Driver for EventStreamLoggingDriver {
         Ok(())
       },
       | "bugFwdCheck" => Ok(()),
-      | other => Err(std::io::Error::other(format!("unexpected event stream logging action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected event stream logging action `{other}`")).into()),
     }
   }
 }

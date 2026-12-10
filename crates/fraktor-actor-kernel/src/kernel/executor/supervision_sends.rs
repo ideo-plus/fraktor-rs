@@ -28,6 +28,7 @@ mod tests;
 /// The system messages a supervision decision sends to the children it
 /// concerns, in the order it sends them. The executor delivers them as they
 /// stand.
+use alloc::vec;
 pub(super) struct SupervisionSends {
   sends: Vec<(ActorRef, SystemMessage)>,
 }
@@ -60,7 +61,7 @@ impl SupervisionSends {
 
   /// Resumes the failed `child` with the `cause` of its failure.
   pub(super) fn resume_failed(child: &ActorRef, cause: RestartCause) -> Self {
-    Self { sends: alloc::vec![(child.clone(), SystemMessage::Resume { cause: Some(cause) })] }
+    Self { sends: vec![(child.clone(), SystemMessage::Resume { cause: Some(cause) })] }
   }
 
   /// Wraps sends that a decision has already put in order.

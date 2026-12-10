@@ -35,6 +35,8 @@ use crate::kernel::message::Message;
 /// when the instance starts, before `pre_start` or, on a restart, before
 /// `post_restart`, since the recipe builds the instance before it has a
 /// context.
+#[cfg(feature = "test-support")]
+use alloc::boxed::Box;
 pub(crate) struct DiagnosticActorAdapter<A> {
   actor: A,
 }
@@ -124,7 +126,7 @@ impl<A: DiagnosticActorLogging + 'static> Actor for DiagnosticActorAdapter<A> {
   }
 
   #[cfg(feature = "test-support")]
-  fn underlying_snapshot(&self) -> Option<alloc::boxed::Box<dyn Any + Send + Sync>> {
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
     self.actor.underlying_snapshot()
   }
 }

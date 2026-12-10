@@ -31,6 +31,7 @@ use crate::{behavior::Behavior, context::ActorContext, stash::StashOverflowExcep
 /// the caller's functions run in between, without any lock, so they may use
 /// the buffer. A message only has to be `Send` for the buffer to be `Send` and
 /// `Sync`, because no two contexts share a reference to it.
+use core::mem;
 struct StashState<T: 'static> {
   messages: VecDeque<StashEntry<T>>,
   next_key: u64,
@@ -119,7 +120,7 @@ impl<T: 'static> StashBuffer<T> {
 
   /// Removes every message from the buffer.
   pub fn clear(&self) {
-    let cleared = core::mem::take(&mut self.lock().messages);
+    let cleared = mem::take(&mut self.lock().messages);
     drop(cleared);
   }
 

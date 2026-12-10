@@ -45,6 +45,11 @@ use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_run_mutants, pick_i64, RunMutant};
 use fraktor_actor_port::Clock;
 
+use crate::kernel::actor::supervision::ActorError;
+use core::error;
+use core::iter;
+use core::mem;
+use core::result;
 struct ManualClock(Mutex<Duration>);
 
 impl Clock for ManualClock {
@@ -72,11 +77,7 @@ struct Probe {
 }
 
 impl Actor for Probe {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(reply) = message.downcast_ref::<ReplyAt>() {
       *reply.clock.0.lock() = reply.now;
       context.sender().tell("reply", context.self_ref());
@@ -151,11 +152,11 @@ fn shared_of(system: &ActorSystem) -> Result<Arc<SharedTables>> {
     .ok_or_else(|| IllegalStateException::new("the system's tables are missing".into()).into())
 }
 
-fn is_stopped(cause: &(dyn core::error::Error + Send + Sync + 'static)) -> bool {
+fn is_stopped(cause: &(dyn error::Error + Send + Sync + 'static)) -> bool {
   cause.downcast_ref::<ActorKilledException>().is_some_and(|stopped| stopped.message() == "Stopped")
 }
 
-fn is_reply_failure(cause: &(dyn core::error::Error + Send + Sync + 'static)) -> bool {
+fn is_reply_failure(cause: &(dyn error::Error + Send + Sync + 'static)) -> bool {
   cause.downcast_ref::<IllegalStateException>().is_some_and(|failure| failure.to_string() == "reply failure")
 }
 
@@ -302,11 +303,7 @@ struct RaceProbe {
 }
 
 impl Actor for RaceProbe {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     self.asked.lock().push((context.self_ref(), context.sender()));
     Ok(())
   }
@@ -381,7 +378,7 @@ impl GatherFixture {
       system.actor_of(props.with_router(RouterConfig::new(PoolKind::ScatterGatherFirstCompleted { within }, 2)));
     pool.tell("question", recorder(&mut system, &replies));
     system.run_until_idle();
-    let mut race_asks = core::mem::take(&mut *asked.lock());
+    let mut race_asks = mem::take(&mut *asked.lock());
     race_asks.sort_by_key(|(_, replier)| {
       replier.path().name().strip_prefix("ask-$").and_then(|id| id.parse::<u64>().ok()).unwrap_or(0)
     });
@@ -572,7 +569,7 @@ impl GatherFixture {
       },
       | other => return Err(IllegalStateException::new(format!("unexpected scatter-gather action {other}")).into()),
     }
-    for system in core::iter::once(&mut self.system).chain(self.routee_system.as_mut()) {
+    for system in iter::once(&mut self.system).chain(self.routee_system.as_mut()) {
       if !system.is_terminated() {
         system.run_until_idle();
       }
@@ -681,7 +678,7 @@ impl GatherFixture {
 }
 
 /// The failure an asker got, when it got one.
-fn cause_of(message: &Message) -> Option<&(dyn core::error::Error + Send + Sync + 'static)> {
+fn cause_of(message: &Message) -> Option<&(dyn error::Error + Send + Sync + 'static)> {
   message.downcast_ref::<Status>().and_then(Status::cause)
 }
 

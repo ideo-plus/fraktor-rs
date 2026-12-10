@@ -44,6 +44,9 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 const TICK: Duration = Duration::from_millis(10);
 
 struct ManualClock {
@@ -173,19 +176,12 @@ struct TimerProbeActor {
 }
 
 impl Actor for TimerProbeActor {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.starts.fetch_add(1, Ordering::AcqRel);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(cmd) = message.downcast_ref::<Command>().cloned() else {
       return Ok(());
     };
@@ -218,7 +214,7 @@ impl Actor for TimerProbeActor {
         slot.store(context.timers().is_timer_active(key), Ordering::Release);
       },
       | Command::StartFixedRateCatchingRejection { key, id, interval, rejected, active_after } => {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
           context.timers().start_timer_at_fixed_rate(key, Message::new(Command::Tick(id)), interval);
         }));
         rejected.store(outcome.is_err(), Ordering::Release);
@@ -261,7 +257,7 @@ fn query_active(system: &mut ActorSystem, actor: &ActorRef, key: &'static str) -
 }
 
 fn take_ticks(ticks: &Arc<Mutex<Vec<RecordedTick>>>) -> Vec<RecordedTick> {
-  core::mem::take(&mut *ticks.lock().unwrap())
+  mem::take(&mut *ticks.lock().unwrap())
 }
 
 // Pekko v2.0.0 Timers.scala:224-249

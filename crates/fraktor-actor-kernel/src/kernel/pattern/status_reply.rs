@@ -44,6 +44,7 @@ mod tests;
 /// error given to [`error`](Self::error), and renders the error only through
 /// its own `Debug`, so an error that hides its value from `Debug` stays hidden.
 /// The type name is the compiler's rendering and is not a stable string.
+use core::any;
 pub struct StatusReply {
   result: Result<Message, Arc<dyn Error + Send + Sync>>,
   // The type name of the error, recorded where its concrete type is known.
@@ -69,7 +70,7 @@ impl StatusReply {
   /// Creates a failed reply preserving the original error and its concrete type.
   pub fn error<E: Error + Send + Sync + 'static>(error: E) -> Self {
     let error: Box<dyn Error + Send + Sync> = Box::new(error);
-    Self { result: Err(Arc::from(error)), error_type: Some(core::any::type_name::<E>()) }
+    Self { result: Err(Arc::from(error)), error_type: Some(any::type_name::<E>()) }
   }
 
   /// Creates a reply from `result`, keeping only the text of an error.
@@ -93,7 +94,7 @@ impl StatusReply {
       | Err(error) => {
         let text = error.to_string();
         if text.is_empty() {
-          Self::error_message(core::any::type_name::<E>())
+          Self::error_message(any::type_name::<E>())
         } else {
           Self::error_message(text)
         }

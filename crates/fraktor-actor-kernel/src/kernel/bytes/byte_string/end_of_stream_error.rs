@@ -23,6 +23,7 @@ use core::fmt;
 /// to.
 ///
 /// Mirrors the `java.io.EOFException` that `InputStream.skipNBytes` throws.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndOfStreamError;
 
@@ -32,4 +33,4 @@ impl fmt::Display for EndOfStreamError {
   }
 }
 
-impl core::error::Error for EndOfStreamError {}
+impl error::Error for EndOfStreamError {}

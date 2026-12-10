@@ -26,6 +26,7 @@ use fraktor_actor_port::sync::LockFactory;
 #[path = "atomic_cancellable_test.rs"]
 mod tests;
 
+use core::mem;
 struct SlotState {
   current: Option<Arc<dyn Cancellable>>,
   swapped: bool,
@@ -62,7 +63,7 @@ impl AtomicCancellable {
   pub fn swap(&self, next: Arc<dyn Cancellable>) {
     let (replaced, cancel_incoming) = self.slot.with(|guard| {
       if let Some(current) = guard.current.as_mut() {
-        let replaced = core::mem::replace(current, next);
+        let replaced = mem::replace(current, next);
         guard.swapped = true;
         (Some(replaced), None)
       } else {
@@ -81,7 +82,7 @@ impl AtomicCancellable {
     let (replaced, cancel_incoming) = self.slot.with(|guard| match guard.current.as_mut() {
       | None => (None, Some(next)),
       | Some(current) if !guard.swapped => {
-        let replaced = core::mem::replace(current, next);
+        let replaced = mem::replace(current, next);
         guard.swapped = true;
         (Some(replaced), None)
       },

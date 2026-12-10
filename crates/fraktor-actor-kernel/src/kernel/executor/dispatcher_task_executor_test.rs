@@ -28,6 +28,8 @@ use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 
+use core::any;
+use core::any::TypeId;
 #[derive(Debug, PartialEq, Eq)]
 struct Recorded {
   level: LogLevel,
@@ -49,7 +51,7 @@ impl EventSink for RecordingSink {
       source: event.log_source().to_string(),
       message: event.message().to_string(),
       cause_name: event.cause_name().map(ToString::to_string),
-      cause_is_str: event.cause_type_id() == Some(core::any::TypeId::of::<&'static str>()),
+      cause_is_str: event.cause_type_id() == Some(TypeId::of::<&'static str>()),
     });
   }
 
@@ -70,7 +72,7 @@ fn reports_a_failure_with_its_cause_as_one_error_from_the_default_dispatcher() {
   let (executor, sink) = executor_with_sink();
 
   let cause: Box<dyn Any + Send> = Box::new("TEST");
-  executor.report_failure_with_cause(Some("TEST"), core::any::type_name::<&'static str>(), Some(cause));
+  executor.report_failure_with_cause(Some("TEST"), any::type_name::<&'static str>(), Some(cause));
 
   let events = sink.events.lock();
   assert_eq!(events.len(), 1);

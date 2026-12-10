@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "ActorSelectionSpec";
 
 // Original: `final case class Create(child: String)`.
@@ -66,11 +67,7 @@ fn node_props() -> Props {
 }
 
 impl Actor for Node {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let sender = context.sender();
     if let Some(Create(name)) = message.downcast_ref::<Create>() {
       let child = context.actor_of(node_props(), name).expect("the child name is free");

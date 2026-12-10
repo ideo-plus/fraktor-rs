@@ -34,6 +34,7 @@ use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 
 use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/restart_permission.qnt";
 const SEED: &str = "0x1687";
 const SAMPLES: usize = 200;
@@ -100,7 +101,7 @@ impl Driver for RestartPermissionDriver {
         self.requested = true;
       },
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())

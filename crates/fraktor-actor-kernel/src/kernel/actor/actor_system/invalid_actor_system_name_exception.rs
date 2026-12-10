@@ -28,6 +28,7 @@ use core::fmt;
 /// then ASCII letters, digits, `-` and `_`. The message is the original's.
 /// `ActorSystem::try_new` returns it; the other constructors panic with its
 /// message, as the original throws.
+use core::error;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct InvalidActorSystemNameException {
   name: String,
@@ -63,4 +64,4 @@ impl fmt::Display for InvalidActorSystemNameException {
   }
 }
 
-impl core::error::Error for InvalidActorSystemNameException {}
+impl error::Error for InvalidActorSystemNameException {}

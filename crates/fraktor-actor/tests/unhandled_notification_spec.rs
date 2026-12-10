@@ -46,6 +46,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
 /// A message type that the empty actor cannot know about.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Custom(u8);
 
@@ -56,11 +57,7 @@ struct Custom(u8);
 struct Rejector;
 
 impl Actor for Rejector {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.unhandled(message);
     Ok(())
   }
@@ -257,11 +254,7 @@ struct Pusher {
 }
 
 impl Actor for Pusher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let number = number_of(&message);
     self.trace.lock().unwrap().push(format!("base:{number}"));
     if number == 0 {
@@ -337,11 +330,7 @@ impl Stasher {
 }
 
 impl Actor for Stasher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "release" {
       self.released = true;
       context.unstash_all();

@@ -43,6 +43,13 @@ use crate::kernel::{
   tests::ChannelBoundary,
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::execution_host::catch_unwind;
+use crate::kernel::tests::UnwindCatcher;
+use core::error;
+use core::slice;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::supervision::RunOutcome;
 struct RecordingLogger {
   answer: Option<&'static str>,
   started: Arc<spin::Mutex<Vec<String>>>,
@@ -51,11 +58,7 @@ struct RecordingLogger {
 }
 
 impl Actor for RecordingLogger {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<InitializeLogger>() {
       self.started.lock().push(context.self_ref().path().name().to_string());
       match self.answer {
@@ -71,7 +74,7 @@ impl Actor for RecordingLogger {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.stopped.store(true, Ordering::SeqCst);
     Ok(())
   }
@@ -218,7 +221,7 @@ fn try_with_setup_returns_error_when_loggers_dispatcher_is_missing() {
     .expect_err("system startup must fail when pekko.loggers-dispatcher does not exist");
 
   assert!(failure.to_string().contains("Could not start logger due to"), "unexpected failure message: {failure}");
-  let cause = core::error::Error::source(&failure)
+  let cause = error::Error::source(&failure)
     .expect("ConfigurationException must preserve the inner verify_configuration error as source");
   assert!(
     cause.to_string().contains("Dispatcher [missing-logger-dispatcher] not configured"),
@@ -295,7 +298,7 @@ fn start_default_loggers_unsubscribes_auto_started_default_logger() {
 
   system
     .event_stream()
-    .start_default_loggers(core::slice::from_ref(&custom), LogLevel::Info)
+    .start_default_loggers(slice::from_ref(&custom), LogLevel::Info)
     .expect("replacing auto-started DefaultLogger must succeed");
 
   assert!(
@@ -309,11 +312,7 @@ fn with_setup_and_failure_catcher_catches_panicking_configured_logger_during_sta
   struct PanickingLogger;
 
   impl Actor for PanickingLogger {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(!message.is::<InitializeLogger>(), "logger boom");
       Ok(())
     }
@@ -323,9 +322,9 @@ fn with_setup_and_failure_catcher_catches_panicking_configured_logger_during_sta
     caught: Arc<AtomicBool>,
   }
 
-  impl fraktor_actor_port::supervision::FailureCatcher for RecordingCatcher {
-    fn run(&self, body: &mut dyn FnMut()) -> fraktor_actor_port::supervision::RunOutcome {
-      let outcome = crate::kernel::tests::UnwindCatcher.run(body);
+  impl FailureCatcher for RecordingCatcher {
+    fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+      let outcome = UnwindCatcher.run(body);
       if matches!(outcome, fraktor_actor_port::supervision::RunOutcome::Failed { .. }) {
         self.caught.store(true, Ordering::SeqCst);
       }
@@ -339,7 +338,7 @@ fn with_setup_and_failure_catcher_catches_panicking_configured_logger_during_sta
     .and(LoggingSettings::defaults().with_logger_startup_timeout(Duration::from_millis(20)))
     .and(LoggersSetup::defaults().with_loggers(vec![LoggerSpec::new("Panicking", Props::new(|| PanickingLogger))]));
 
-  let outcome = crate::kernel::execution_host::catch_unwind(|| {
+  let outcome = catch_unwind(|| {
     let _system = ActorSystem::with_setup_and_failure_catcher(
       "PanickingLoggerBoot",
       Arc::new(ChannelBoundary::new()),

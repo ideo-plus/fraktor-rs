@@ -33,6 +33,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "PreRestartUnwatchSpec";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,15 +56,11 @@ struct TrackedChild {
 }
 
 impl Actor for TrackedChild {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.post_stop_count.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -71,11 +69,7 @@ impl Actor for TrackedChild {
 struct PassiveActor;
 
 impl Actor for PassiveActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -85,11 +79,7 @@ struct ThirdPartyWatcher {
 }
 
 impl Actor for ThirdPartyWatcher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       let _ = context.watch(target);
       return Ok(());
@@ -118,11 +108,7 @@ struct MultiChildDefaultPreRestartParent {
 }
 
 impl Actor for MultiChildDefaultPreRestartParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated_log.lock().expect("terminated log is not poisoned").push(terminated.target().clone());
@@ -140,10 +126,7 @@ impl Actor for MultiChildDefaultPreRestartParent {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let mut children = self.children_log.lock().expect("children log is not poisoned");
     for name in ["child-1", "child-2"] {
       let child = spawn_tracked_child(context, name, &self.child_post_stop_count);
@@ -153,16 +136,12 @@ impl Actor for MultiChildDefaultPreRestartParent {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.parent_post_stop_count.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
     Ok(())
@@ -177,11 +156,7 @@ struct WatchWithDefaultPreRestartParent {
 }
 
 impl Actor for WatchWithDefaultPreRestartParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart with watch_with");
     if message.downcast_ref::<CustomChildStopped>().is_some() {
       self.custom_terminated_count.fetch_add(1, Ordering::SeqCst);
@@ -199,21 +174,14 @@ impl Actor for WatchWithDefaultPreRestartParent {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = spawn_tracked_child(context, "watch-with-child", &self.child_post_stop_count);
     let _ = context.watch_with(&child, CustomChildStopped);
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
     Ok(())
@@ -227,11 +195,7 @@ struct SharedChildDefaultPreRestartParent {
 }
 
 impl Actor for SharedChildDefaultPreRestartParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart with third-party watcher");
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
@@ -245,21 +209,14 @@ impl Actor for SharedChildDefaultPreRestartParent {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = spawn_tracked_child(context, "shared-child", &self.child_post_stop_count);
     let _ = context.watch(&child);
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
     Ok(())
@@ -274,11 +231,7 @@ struct NonChildWatchParent {
 }
 
 impl Actor for NonChildWatchParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart while watching non-child");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if terminated.target() == &self.outsider {
@@ -298,21 +251,14 @@ impl Actor for NonChildWatchParent {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = spawn_tracked_child(context, "child", &self.child_post_stop_count);
     let _ = context.watch(&child);
     let _ = context.watch(&self.outsider);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
     Ok(())
@@ -328,11 +274,7 @@ struct OverriddenPreRestartWithoutUnwatchParent {
 }
 
 impl Actor for OverriddenPreRestartWithoutUnwatchParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger overridden pre_restart without unwatch");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated_log.lock().expect("terminated log is not poisoned").push(terminated.target().clone());
@@ -350,10 +292,7 @@ impl Actor for OverriddenPreRestartWithoutUnwatchParent {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = spawn_tracked_child(context, "overridden-child", &self.child_post_stop_count);
     let _ = context.watch(&child);
     *self.child_slot.lock().expect("child slot is not poisoned") = Some(child.clone());
@@ -364,9 +303,9 @@ impl Actor for OverriddenPreRestartWithoutUnwatchParent {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     if let Some(child) = self.child.take() {
       context.stop(&child);
     }
@@ -374,11 +313,7 @@ impl Actor for OverriddenPreRestartWithoutUnwatchParent {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let self_ref = context.self_ref();
     context.tell(&self_ref, PingMyself);
     Ok(())

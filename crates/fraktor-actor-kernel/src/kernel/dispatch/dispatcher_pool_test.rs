@@ -27,8 +27,12 @@ use crate::kernel::sync::Arc;
 // Replays specs/dispatcher_pool_slots.qnt traces on the pool (#1565).
 mod dispatcher_pool_slots_mbt_test;
 
+use alloc::vec;
+use alloc::vec::Vec;
+use std::panic;
+use std::thread;
 impl DispatcherPool {
-  pub(crate) fn parked_slots(&self) -> alloc::vec::Vec<usize> {
+  pub(crate) fn parked_slots(&self) -> Vec<usize> {
     self.parked_counts().into_iter().map(|(slot, _)| slot).collect()
   }
 }
@@ -58,7 +62,7 @@ impl DispatcherExecutor for Counting {
 fn pool() -> DispatcherPool {
   let default: Arc<dyn DispatcherExecutor> = Arc::new(Counting::default());
   let ticket = Box::new(|_slot: usize| -> Ticket { Box::new(|| {}) });
-  DispatcherPool::new(alloc::vec![default], Some(0), ticket, Box::new(|| {}))
+  DispatcherPool::new(vec![default], Some(0), ticket, Box::new(|| {}))
 }
 
 #[test]
@@ -110,7 +114,7 @@ fn a_ticket_parked_while_its_slot_is_removed_is_not_left_behind() {
   for _ in 0..2_000 {
     let slot = pool.add(Arc::new(Counting::default()));
     let parking = Arc::clone(&pool);
-    let parker = std::thread::spawn(move || {
+    let parker = thread::spawn(move || {
       for _ in 0..8 {
         parking.park(slot);
       }
@@ -145,7 +149,7 @@ fn publish_once_suppresses_same_context_reentry_but_allows_other_context() {
   assert_eq!(other_count.load(Ordering::Acquire), 1, "different-context report is not suppressed");
 
   // Unwinding releases the context so a later report on the same context runs again.
-  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| {
     pool.publish_once(Some(11), || panic!("report failure"));
   }));
   assert!(unwound.is_err());

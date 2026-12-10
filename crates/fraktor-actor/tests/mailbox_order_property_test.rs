@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 
 /// A sender's tag: the external senders are 0, 1, 2, and actor `i` is
 /// `ACTOR_TAG + i`.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const ACTOR_TAG: usize = 100;
 
 /// A message that carries its sender's tag, its number in the order that
@@ -89,11 +90,7 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(tagged) = message.downcast_ref::<Tagged>() {
       let mut record = self.shared.record.lock().unwrap();
       record.received.push((self.index, tagged.from, tagged.seq));

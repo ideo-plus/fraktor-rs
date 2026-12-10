@@ -41,6 +41,7 @@ mod tests;
 /// waits for the monitor to be free, so entering again from inside a
 /// section never returns there. It waits by spinning, as the kernel's spin
 /// lock does.
+use core::hint;
 pub(crate) struct ReentrantMonitor {
   held: AtomicBool,
   pub(super) owner: OwnerRecord,
@@ -84,7 +85,7 @@ impl ReentrantMonitor {
       return Exit { monitor: self };
     }
     while self.held.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-      core::hint::spin_loop();
+      hint::spin_loop();
     }
     self.owner.record(context);
     Exit { monitor: self }

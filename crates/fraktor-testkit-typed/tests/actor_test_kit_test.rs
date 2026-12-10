@@ -42,6 +42,8 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestException, TestKitSettings};
 
+use std::any;
+use std::mem;
 const SHORT: Duration = Duration::from_millis(50);
 
 fn panic_message(action: impl FnOnce()) -> String {
@@ -262,7 +264,7 @@ struct LoggedFailure {
 
 /// Spawns an actor on `kit` that panics with what `payload` returns when it
 /// gets a message, sends it one, and returns the errors the system published.
-fn failures_of<P: std::any::Any + Send + 'static>(
+fn failures_of<P: any::Any + Send + 'static>(
   kit: &ActorTestKit,
   payload: impl Fn() -> P + Send + Sync + 'static,
 ) -> Vec<LoggedFailure> {
@@ -281,7 +283,7 @@ fn failures_of<P: std::any::Any + Send + 'static>(
   let actor = kit.spawn(Behaviors::receive_message(move |(): ()| -> Behavior<()> { panic_any(payload()) }));
   actor.tell(());
   system.run_until_idle();
-  let logged = std::mem::take(&mut *logged.lock().expect("lock logged"));
+  let logged = mem::take(&mut *logged.lock().expect("lock logged"));
   logged
 }
 

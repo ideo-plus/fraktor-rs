@@ -30,6 +30,7 @@ mod tests;
 /// port renames Pekko to Fraktor and returns this value from
 /// [`FraktorVersion::require`](super::FraktorVersion::require) instead of
 /// throwing.
+use core::error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsupportedFraktorVersion {
   library_name: String,
@@ -71,4 +72,4 @@ impl fmt::Display for UnsupportedFraktorVersion {
   }
 }
 
-impl core::error::Error for UnsupportedFraktorVersion {}
+impl error::Error for UnsupportedFraktorVersion {}

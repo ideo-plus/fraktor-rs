@@ -40,6 +40,7 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
 
+use std::thread;
 #[derive(Debug)]
 struct Exc1(&'static str);
 
@@ -294,7 +295,7 @@ fn live_death_pact_exception_is_recoverable_with_supervise() {
   doomed.tell("stop".to_string());
   probe.expect_terminated(&doomed);
   // Wait briefly for watcher to process Terminated -> DeathPactException -> Restart
-  std::thread::sleep(Duration::from_millis(80));
+  thread::sleep(Duration::from_millis(80));
   watcher.tell(Msg::Ping(probe.actor_ref().clone()));
   assert_eq!(probe.receive_message(), "pong-2");
 }
@@ -555,7 +556,7 @@ fn live_signal_handler_failure_receives_pre_restart() {
 
   doomed.tell(());
   probe.expect_terminated(&doomed);
-  std::thread::sleep(Duration::from_millis(60));
+  thread::sleep(Duration::from_millis(60));
   actor.tell(());
   assert_eq!(probe.receive_message(), 1);
 }

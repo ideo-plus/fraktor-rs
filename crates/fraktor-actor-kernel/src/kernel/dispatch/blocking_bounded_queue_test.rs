@@ -33,6 +33,8 @@ use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::sync::{Arc, SpinLockFactory};
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
+use alloc::vec;
 const LONG: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(50);
 
@@ -187,11 +189,7 @@ fn a_queue_of_capacity_zero_never_waits() {
 
 #[test]
 fn infinite_push_timeout_waits_until_woken_even_after_long_spent() {
-  let queue = Arc::new(BlockingBoundedQueue::with_push_timeout(
-    1,
-    crate::kernel::actor::dispatch_settings::PushTimeout::INFINITE,
-    &SpinLockFactory,
-  ));
+  let queue = Arc::new(BlockingBoundedQueue::with_push_timeout(1, PushTimeout::INFINITE, &SpinLockFactory));
   assert!(queue.enqueue(envelope(1)).is_ok());
   let waiter = {
     let queue = Arc::clone(&queue);
@@ -209,7 +207,7 @@ fn infinite_push_timeout_waits_until_woken_even_after_long_spent() {
 fn enqueue_first_prepends_in_order_and_returns_overflow_oldest_first() {
   let queue = BlockingBoundedQueue::new(2, LONG, &SpinLockFactory);
   assert!(queue.enqueue(envelope(10)).is_ok());
-  let overflow = queue.enqueue_first(alloc::vec![envelope(1), envelope(2)]).expect_err("capacity 2 overflows oldest");
+  let overflow = queue.enqueue_first(vec![envelope(1), envelope(2)]).expect_err("capacity 2 overflows oldest");
   assert_eq!(overflow.len(), 1);
   assert_eq!(overflow[0].message().downcast_ref::<u32>().copied(), Some(1));
   assert_eq!(queue.dequeue().and_then(|e| e.message().downcast_ref::<u32>().copied()), Some(2));

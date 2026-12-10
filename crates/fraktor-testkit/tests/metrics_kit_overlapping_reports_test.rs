@@ -27,6 +27,7 @@ use std::{
 
 use fraktor_testkit::metrics_kit::{AveragingGauge, MetricKey, MetricsError, MetricsKit, MetricsKitSettings};
 
+use std::mem;
 const DEADLINE: Duration = Duration::from_secs(10);
 const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
@@ -59,7 +60,7 @@ struct Writer {
 impl Writer {
   fn pause(&mut self) {
     let (release, action) = mpsc::channel();
-    let text = String::from_utf8(std::mem::take(&mut self.bytes)).expect("UTF-8 output");
+    let text = String::from_utf8(mem::take(&mut self.bytes)).expect("UTF-8 output");
     self.paused.send(Pause { text, release }).expect("observe the writer");
     match action.recv_timeout(DEADLINE).expect("test releases the writer") {
       | PauseAction::Continue => (),

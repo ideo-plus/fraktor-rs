@@ -41,6 +41,9 @@ use fraktor_testkit::metrics_kit::{
 };
 
 /// The line separator of a report: `System.lineSeparator` of the original.
+use std::env;
+use std::process;
+use std::sync::Mutex;
 const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 const AVERAGING_GAUGE_BANNER: &str = "-- AveragingGauge --------------------------------------------------------------";
@@ -239,7 +242,7 @@ const ISOLATED_ENV: &str = "FRAKTOR_TESTKIT_R6W_ISOLATED";
 #[cfg(unix)]
 #[test]
 fn r6w_isolated_the_open_count_of_a_report_is_exact() {
-  if std::env::var_os(ISOLATED_ENV).is_some() {
+  if env::var_os(ISOLATED_ENV).is_some() {
     let kit = quiet_kit();
     ok(kit.measure_file_descriptors(&MetricKey::from_string("metrics-kit").child("file-desc")));
     let before = open_file_descriptors_without_opening_one();
@@ -254,7 +257,7 @@ fn r6w_isolated_the_open_count_of_a_report_is_exact() {
     );
     return;
   }
-  let child = std::process::Command::new(std::env::current_exe().expect("the path of this test binary"))
+  let child = process::Command::new(env::current_exe().expect("the path of this test binary"))
     .args(["--exact", "r6w_isolated_the_open_count_of_a_report_is_exact", "--test-threads=1", "--nocapture"])
     .env(ISOLATED_ENV, "1")
     .output()
@@ -376,7 +379,7 @@ fn r9_keys_are_ordered_by_utf16_code_units() {
 struct RegisteringOutput {
   kit: Weak<MetricsKit>,
   registered: bool,
-  bytes: Arc<std::sync::Mutex<Vec<u8>>>,
+  bytes: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Write for RegisteringOutput {
@@ -398,7 +401,7 @@ impl Write for RegisteringOutput {
 // R12. Pekko MetricsKit.scala:96-99 clears the registry after reporting.
 #[test]
 fn r12_a_metric_registered_while_reporting_is_cleared() {
-  let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let bytes = Arc::new(Mutex::new(Vec::new()));
   let kit = Arc::new_cyclic(|weak: &Weak<MetricsKit>| {
     MetricsKit::with_output(
       MetricsKitSettings::default(),

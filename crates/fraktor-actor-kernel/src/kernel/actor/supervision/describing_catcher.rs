@@ -32,6 +32,7 @@ use crate::kernel::sync::Arc;
 /// system wraps it once, when it is installed, so every failure it reports
 /// carries what [`FailureDescriptions`] knows, as Pekko's `Error` carries
 /// `getMessage` and the class of the cause.
+use core::mem;
 pub(crate) struct DescribingCatcher {
   inner: Arc<dyn FailureCatcher>,
   descriptions: FailureDescriptions,
@@ -68,7 +69,7 @@ impl DescribingCatcher {
         | RunOutcome::Completed | RunOutcome::Failed { payload: None, .. } => return,
       }
     }
-    core::mem::forget(later);
+    mem::forget(later);
   }
 }
 

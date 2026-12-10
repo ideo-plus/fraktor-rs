@@ -16,6 +16,7 @@ use kernel_loom_tests::shutdown_wake::{self, Version};
 
 /// The host of the model. The shutdown neither waits on a signal nor reads
 /// the clock, and the host names no context.
+use fraktor_actor_port::define_execution_host;
 struct LoomHost;
 
 impl ExecutionHost for LoomHost {
@@ -44,7 +45,7 @@ impl ExecutionHost for LoomHost {
   }
 }
 
-fraktor_actor_port::define_execution_host!(LoomHost);
+define_execution_host!(LoomHost);
 
 /// Runs `model` under loom, prints how many interleavings it tried and how
 /// long that took, and returns the message of the failure it found, if any.

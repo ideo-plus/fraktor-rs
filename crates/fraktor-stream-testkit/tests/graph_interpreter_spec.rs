@@ -32,6 +32,7 @@ use fraktor_stream_kernel::kernel::{
 };
 use fraktor_stream_testkit::testkit::{GraphInterpreterSpecKit, InterpreterTestEvent};
 
+use core::iter;
 struct IdentityIn;
 impl InHandler for IdentityIn {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -587,7 +588,7 @@ fn reclaim_chased_pull_on_close_and_isolate_panicking_push_hook() {
 struct LazyRepeatOut;
 impl OutHandler for LazyRepeatOut {
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    cx.emit_multiple(OutletId::new(0), core::iter::repeat(5_i32)).map_err(|_| StreamError::from_message("emit failed"))
+    cx.emit_multiple(OutletId::new(0), iter::repeat(5_i32)).map_err(|_| StreamError::from_message("emit failed"))
   }
 
   fn on_downstream_finish(

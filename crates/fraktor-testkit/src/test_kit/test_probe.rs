@@ -37,6 +37,7 @@ use crate::test_kit_extension::TestKitSettings;
 mod tests;
 
 /// The name a probe uses when it is given none.
+use core::fmt;
 const DEFAULT_PROBE_NAME: &str = "testProbe";
 
 /// A test actor that a test uses directly, without owning the system.
@@ -138,7 +139,7 @@ impl TestProbe {
   /// Waits for the next message and checks it.
   pub fn expect_msg<E>(&mut self, expected: &E) -> Message
   where
-    E: ?Sized + core::fmt::Debug,
+    E: ?Sized + fmt::Debug,
     Message: PartialEq<E>,
   {
     let max = self.default_timeout();
@@ -148,7 +149,7 @@ impl TestProbe {
   /// Waits at most `max` for the next message and checks it.
   pub fn expect_msg_within<E>(&mut self, max: Duration, expected: &E) -> Message
   where
-    E: ?Sized + core::fmt::Debug,
+    E: ?Sized + fmt::Debug,
     Message: PartialEq<E>,
   {
     let max = self.base.settings().dilated(max);
@@ -159,7 +160,7 @@ impl TestProbe {
   /// when it fails.
   pub fn expect_msg_hint<E>(&mut self, max: Duration, hint: &str, expected: &E) -> Message
   where
-    E: ?Sized + core::fmt::Debug,
+    E: ?Sized + fmt::Debug,
     Message: PartialEq<E>,
   {
     let max = self.base.settings().dilated(max);

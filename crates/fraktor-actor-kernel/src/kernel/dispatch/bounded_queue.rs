@@ -31,6 +31,7 @@ use fraktor_actor_port::sync::LockFactory;
 /// zero: a full queue hands the envelope back at once, and the mailbox sends
 /// it to dead letters. Waiting for room needs a condition variable, so the
 /// queue that waits lives in the std adaptor.
+use core::mem;
 pub struct BoundedQueue {
   capacity: usize,
   envelopes: LockCell<VecDeque<Envelope>>,
@@ -92,6 +93,6 @@ impl MessageQueue for BoundedQueue {
   fn drain(&self) -> Vec<Envelope> {
     // The queue is swapped out whole, so a closed mailbox keeps no buffer
     // and no envelope is dropped inside the lock.
-    Vec::from(self.envelopes.with(core::mem::take))
+    Vec::from(self.envelopes.with(mem::take))
   }
 }
