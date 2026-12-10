@@ -175,6 +175,7 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
                 "category: 一時的\ncategory: 環境の違い\ntopic: t\npekko_source: ''\n"
                 "current_behavior: b\nissue: '#311'\nresolution_plan: ''\nstatus: —\n",
             ),
+            ("unhashable-key", "? [category]\n: x\n"),
         )
         for label, content in cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
