@@ -18,6 +18,8 @@
 
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::dispatch::PushTimeout as DomainPushTimeout;
+
 /// How long a sender waits when enqueueing into a full bounded mailbox.
 ///
 /// Mirrors `mailbox-push-timeout-time` in Pekko's `reference.conf:689-694` and
@@ -42,23 +44,19 @@ pub enum PushTimeout {
 
 impl PushTimeout {
   /// The default `mailbox-push-timeout-time` of Pekko's `reference.conf:694` (10 seconds).
-  pub const DEFAULT: Self = Self::Finite(Duration::from_secs(10));
+  pub const DEFAULT: Self = Self::from_domain(DomainPushTimeout::DEFAULT);
 
   /// Immediate refusal with no wait (`Duration.Zero`).
-  pub const ZERO: Self = Self::Immediate;
+  pub const ZERO: Self = Self::from_domain(DomainPushTimeout::ZERO);
 
   /// Unbounded wait until room opens or the mailbox closes (negative duration).
-  pub const INFINITE: Self = Self::Infinite;
+  pub const INFINITE: Self = Self::from_domain(DomainPushTimeout::INFINITE);
 
   /// Converts a non-negative [`Duration`] into a [`PushTimeout`]: zero becomes
   /// [`Self::Immediate`], and any positive duration becomes [`Self::Finite`].
   #[must_use]
   pub const fn from_duration(duration: Duration) -> Self {
-    if duration.is_zero() {
-      Self::Immediate
-    } else {
-      Self::Finite(duration)
-    }
+    Self::from_domain(DomainPushTimeout::from_duration(duration))
   }
 
   /// Interprets a signed nanosecond count as Pekko's `mailbox-push-timeout-time`:
@@ -66,13 +64,7 @@ impl PushTimeout {
   /// is [`Self::Finite`].
   #[must_use]
   pub const fn from_signed_nanos(nanos: i64) -> Self {
-    if nanos < 0 {
-      Self::Infinite
-    } else if nanos == 0 {
-      Self::Immediate
-    } else {
-      Self::Finite(Duration::from_nanos(nanos.unsigned_abs()))
-    }
+    Self::from_domain(DomainPushTimeout::from_signed_nanos(nanos))
   }
 
   /// Resolves the effective push time-out for a bounded mailbox section.
@@ -82,22 +74,38 @@ impl PushTimeout {
   /// falling back to `default-mailbox` and finally [`Self::DEFAULT`] (`10s`).
   #[must_use]
   pub const fn resolve(explicit: Option<Self>, default_mailbox: Option<Self>, is_bounded_capacity_id: bool) -> Self {
-    if is_bounded_capacity_id {
-      return Self::Immediate;
-    }
-    if let Some(timeout) = explicit {
-      return timeout;
-    }
-    if let Some(timeout) = default_mailbox {
-      return timeout;
-    }
-    Self::DEFAULT
+    let explicit = Self::option_to_domain(explicit);
+    let default_mailbox = Self::option_to_domain(default_mailbox);
+    Self::from_domain(DomainPushTimeout::resolve(explicit, default_mailbox, is_bounded_capacity_id))
   }
 
   /// Returns `true` when this policy never waits on a full queue.
   #[must_use]
   pub const fn is_immediate(self) -> bool {
-    matches!(self, Self::Immediate)
+    self.to_domain().is_immediate()
+  }
+
+  const fn to_domain(self) -> DomainPushTimeout {
+    match self {
+      | Self::Immediate => DomainPushTimeout::Immediate,
+      | Self::Finite(duration) => DomainPushTimeout::Finite(duration),
+      | Self::Infinite => DomainPushTimeout::Infinite,
+    }
+  }
+
+  const fn from_domain(timeout: DomainPushTimeout) -> Self {
+    match timeout {
+      | DomainPushTimeout::Immediate => Self::Immediate,
+      | DomainPushTimeout::Finite(duration) => Self::Finite(duration),
+      | DomainPushTimeout::Infinite => Self::Infinite,
+    }
+  }
+
+  const fn option_to_domain(timeout: Option<Self>) -> Option<DomainPushTimeout> {
+    match timeout {
+      | Some(timeout) => Some(timeout.to_domain()),
+      | None => None,
+    }
   }
 }
 

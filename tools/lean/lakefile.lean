@@ -69,7 +69,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedLogLevel» {}
 
-@[default_target] lean_lib «BoundedPushWait» {}
+@[default_target] lean_lib «BoundedPushWait» where
+  roots := #[`BoundedPushWait, `BoundedPushWait.Axioms]
 
 @[default_target] lean_lib «TypedInterceptor» {}
 

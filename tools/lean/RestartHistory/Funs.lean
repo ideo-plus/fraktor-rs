@@ -50,6 +50,15 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- Trait implementation: [core::time::{impl core::fmt::Debug for core::time::Duration}]
+    Source: '/rustc/library/core/src/time.rs', lines 1699:0-1699:28
+    Name pattern: [core::fmt::Debug<core::time::Duration>] -/
+@[reducible, rust_trait_impl "core::fmt::Debug<core::time::Duration>"]
+def core.time.Duration.Insts.CoreFmtDebug : core.fmt.Debug core.time.Duration
+  := {
+  fmt := core.time.Duration.Insts.CoreFmtDebug.fmt
+}
+
 /-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:9-21:14
     Visibility: public -/
@@ -771,6 +780,212 @@ def dispatch.dispatcher_selection.DispatcherSelection.resolve_for_user_guardian
   if b
   then ok dispatch.dispatcher_selection.DispatcherSelection.UseDefault
   else ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:9-33:14
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone.clone
+  (self : dispatch.push_timeout.PushTimeout) :
+  Result dispatch.push_timeout.PushTimeout
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:9-33:14 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone : core.clone.Clone
+  dispatch.push_timeout.PushTimeout := {
+  clone := dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:16-33:20 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreMarkerCopy : core.marker.Copy
+  dispatch.push_timeout.PushTimeout := {
+  cloneInst := dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout> for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:22-33:31
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout.eq
+  (self : dispatch.push_timeout.PushTimeout)
+  (other : dispatch.push_timeout.PushTimeout) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | dispatch.push_timeout.PushTimeout.Immediate => ok true
+    | dispatch.push_timeout.PushTimeout.Finite __self_0 =>
+      match other with
+      | dispatch.push_timeout.PushTimeout.Immediate => ok true
+      | dispatch.push_timeout.PushTimeout.Finite __arg1_0 =>
+        core.time.Duration.Insts.CoreCmpPartialEqDuration.eq __self_0 __arg1_0
+      | dispatch.push_timeout.PushTimeout.Infinite => ok true
+    | dispatch.push_timeout.PushTimeout.Infinite => ok true
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout> for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:22-33:31 -/
+@[reducible]
+impl_def dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout :
+  core.cmp.PartialEq dispatch.push_timeout.PushTimeout
+  dispatch.push_timeout.PushTimeout := {
+  eq := dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:22-33:31 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq dispatch.push_timeout.PushTimeout := {
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:33-33:35
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : dispatch.push_timeout.PushTimeout) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:33-33:35 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreCmpEq : core.cmp.Eq
+  dispatch.push_timeout.PushTimeout := {
+  partialEqInst :=
+    dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout
+  assert_fields_are_eq :=
+    dispatch.push_timeout.PushTimeout.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::fmt::Debug for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:37-33:42
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreFmtDebug.fmt
+  (self : dispatch.push_timeout.PushTimeout) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | dispatch.push_timeout.PushTimeout.Immediate =>
+    core.fmt.Formatter.write_str f (toStr "Immediate")
+  | dispatch.push_timeout.PushTimeout.Finite __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared core.time.Duration.Insts.CoreFmtDebug)
+        __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Finite") __self_01
+  | dispatch.push_timeout.PushTimeout.Infinite =>
+    core.fmt.Formatter.write_str f (toStr "Infinite")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::fmt::Debug for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:37-33:42 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreFmtDebug : core.fmt.Debug
+  dispatch.push_timeout.PushTimeout := {
+  fmt := dispatch.push_timeout.PushTimeout.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::DEFAULT]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 45:2-45:66
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.push_timeout.PushTimeout.DEFAULT
+  : Result dispatch.push_timeout.PushTimeout := do
+  let d ← core.time.Duration.from_secs 10#u64
+  ok (dispatch.push_timeout.PushTimeout.Finite d)
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::ZERO]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 48:2-48:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.push_timeout.PushTimeout.ZERO
+  : dispatch.push_timeout.PushTimeout :=
+  dispatch.push_timeout.PushTimeout.Immediate
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::INFINITE]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 51:2-51:44
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.push_timeout.PushTimeout.INFINITE
+  : dispatch.push_timeout.PushTimeout :=
+  dispatch.push_timeout.PushTimeout.Infinite
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::from_duration]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 56:2-62:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.from_duration
+  (duration : core.time.Duration) :
+  Result dispatch.push_timeout.PushTimeout
+  := do
+  let b ← core.time.Duration.is_zero duration
+  if b
+  then ok dispatch.push_timeout.PushTimeout.Immediate
+  else ok (dispatch.push_timeout.PushTimeout.Finite duration)
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::from_signed_nanos]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 68:2-76:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.from_signed_nanos
+  (nanos : Std.I64) : Result dispatch.push_timeout.PushTimeout := do
+  if nanos < 0#i64
+  then ok dispatch.push_timeout.PushTimeout.Infinite
+  else
+    if nanos = 0#i64
+    then ok dispatch.push_timeout.PushTimeout.Immediate
+    else
+      let i ← core.num.I64.unsigned_abs nanos
+      let d ← core.time.Duration.from_nanos i
+      ok (dispatch.push_timeout.PushTimeout.Finite d)
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::resolve]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 84:2-95:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.resolve
+  (explicit : Option dispatch.push_timeout.PushTimeout)
+  (default_mailbox : Option dispatch.push_timeout.PushTimeout)
+  (is_bounded_capacity_id : Bool) :
+  Result dispatch.push_timeout.PushTimeout
+  := do
+  if is_bounded_capacity_id
+  then ok dispatch.push_timeout.PushTimeout.Immediate
+  else
+    match explicit with
+    | none =>
+      match default_mailbox with
+      | none => dispatch.push_timeout.PushTimeout.DEFAULT
+      | some timeout => ok timeout
+    | some timeout => ok timeout
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::is_immediate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 99:2-101:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.is_immediate
+  (self : dispatch.push_timeout.PushTimeout) : Result Bool := do
+  match self with
+  | dispatch.push_timeout.PushTimeout.Immediate => ok true
+  | dispatch.push_timeout.PushTimeout.Finite _ => ok false
+  | dispatch.push_timeout.PushTimeout.Infinite => ok false
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::default::Default for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::default]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 105:2-107:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault.default
+  : Result dispatch.push_timeout.PushTimeout := do
+  dispatch.push_timeout.PushTimeout.DEFAULT
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::default::Default for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 104:0-108:1 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault :
+  core.default.Default dispatch.push_timeout.PushTimeout := {
+  default := dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault.default
+}
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 25:9-25:14

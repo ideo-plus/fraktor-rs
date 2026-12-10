@@ -81,6 +81,15 @@ inductive dispatch.dispatcher_selection.DispatcherSelection where
 | FromProps : dispatch.dispatcher_selection.DispatcherSelection
 | UseDefault : dispatch.dispatcher_selection.DispatcherSelection
 
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 34:0-41:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.push_timeout.PushTimeout where
+| Immediate : dispatch.push_timeout.PushTimeout
+| Finite : core.time.Duration → dispatch.push_timeout.PushTimeout
+| Infinite : dispatch.push_timeout.PushTimeout
+
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply]
     Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 26:0-35:1
     Visibility: public -/
