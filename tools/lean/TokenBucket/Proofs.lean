@@ -12,10 +12,10 @@ open kernel.timing.token_bucket.token_bucket_value
 
 theorem sat_add_val (x y : I64) :
     (core.num.I64.saturating_add x y).val = max I64.min (min I64.max (x.val + y.val)) := by
-  simp only [core.num.I64.saturating_add, IScalar.saturating_add, IScalar.val, BitVec.toInt_ofInt,
-    IScalar.min_IScalarTy_I64_eq, IScalar.max_IScalarTy_I64_eq, I64.min_eq, I64.max_eq, IScalarTy.numBits]
-  rw [Int.bmod_def]
-  split <;> scalar_tac
+  -- The clamped sum already fits in the signed bit vector.
+  change (BitVec.ofInt 64 (max (IScalar.min .I64) (min (IScalar.max .I64) (x.val + y.val)))).toInt = _
+  rw [IScalar.min_IScalarTy_I64_eq, IScalar.max_IScalarTy_I64_eq]
+  apply BitVec.toInt_ofInt_eq_self (by decide) <;> scalar_tac
 
 theorem offer_negative {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : TokenBucket C)
     (cost : I64) (h : cost.val < 0) :
@@ -31,8 +31,7 @@ def Kept {C : Type} (s : TokenBucket C) (p : core.result.Result I64
   p.2.capacity = s.capacity ∧ p.2.nanos_between_tokens = s.nanos_between_tokens
 
 theorem bmod_small (v : Int) (h1 : -2 ^ 63 ≤ v) (h2 : v < 2 ^ 63) : v.bmod (2 ^ 64) = v := by
-  rw [Int.bmod_def]
-  split <;> scalar_tac
+  exact bmod_pow_numBits_eq_of_lt .I64 v h1 h2
 
 /-- The part of `offer` after the arrived tokens are counted, with `x` the new last update and
 `ta` the arrived tokens. -/
@@ -65,9 +64,11 @@ theorem tail {C : Type} (s : TokenBucket C) (cost now x ta : I64)
   · rename_i hle
     have hle' : cost.val ≤ i2.val := hle
     step*
-    exact ⟨by simp only; scalar_tac, by simp only; scalar_tac, rfl, rfl⟩
+    refine ⟨?_, ?_, rfl, rfl⟩ <;> dsimp <;> scalar_tac
   · step*
-    exact ⟨by simp, by simp only; simp; scalar_tac, rfl, rfl⟩
+    refine ⟨by simp, ?_, rfl, rfl⟩
+    dsimp
+    scalar_tac
 
 /-- Without wrap-around, the part of `offer` after the arrived tokens are counted is the step of
 `offerWith("none", cost)` in `token_bucket.qnt`, with `A = min (available + ta) capacity` the
@@ -135,19 +136,12 @@ theorem tail_exact {C : Type} (s : TokenBucket C) (cost now x ta : I64)
     have hd : (core.num.I64.wrapping_sub (core.num.I64.wrapping_mul remaining_cost s.nanos_between_tokens)
         (core.num.I64.wrapping_sub now x)).val =
         remaining_cost.val * s.nanos_between_tokens.val - (now.val - x.val) := by
-      simp only [core.num.I64.wrapping_sub_val_eq, core.num.I64.wrapping_mul_val_eq]
-      have e1 := hnx0
-      have e2 := hnx1
-      rw [bmod_small (remaining_cost.val * s.nanos_between_tokens.val) (by scalar_tac) (by scalar_tac),
+      rw [core.num.I64.wrapping_sub_val_eq, core.num.I64.wrapping_mul_val_eq, core.num.I64.wrapping_sub_val_eq,
+        bmod_small (remaining_cost.val * s.nanos_between_tokens.val) (by scalar_tac) (by scalar_tac),
         bmod_small (now.val - x.val) (by scalar_tac) (by scalar_tac)]
       exact bmod_small _ (by scalar_tac) (by scalar_tac)
     refine Or.inr ⟨hgt', _, rfl, by rw [hd, remaining_cost_post], by simp, ?_⟩
-    simp only [core.num.I64.wrapping_add_val_eq, hd]
-    rw [remaining_cost_post]
-    have e1 := hnx0
-    have e2 := hmul
-    have e3 := hfit2
-    rw [← remaining_cost_post]
+    rw [core.num.I64.wrapping_add_val_eq, hd]
     rw [show now.val + (remaining_cost.val * s.nanos_between_tokens.val - (now.val - x.val)) =
       x.val + remaining_cost.val * s.nanos_between_tokens.val by ring]
     rw [bmod_small _ (by scalar_tac) (by scalar_tac), remaining_cost_post]
@@ -162,7 +156,8 @@ theorem offer_keeps_state {C : Type} (inst : fraktor_actor_port.time.Clock C) (s
       0 ≤ p.2.available_tokens.val ∧ p.2.available_tokens.val ≤ p.2.capacity.val ∧
       p.2.capacity = s.capacity ∧ p.2.nanos_between_tokens = s.nanos_between_tokens ⦄ := by
   unfold TokenBucket.offer TokenBucket.current_time
-  simp only [show ¬ cost < 0#i64 by scalar_tac, ite_false, hclk, core.time.Duration.as_nanos]
+  rw [ite_eq_right (show ¬ cost < 0#i64 by scalar_tac), hclk]
+  simp only [core.time.Duration.as_nanos]
   step*
   split
   · rename_i hge
@@ -278,7 +273,7 @@ theorem offer_step {C : Type} (inst : fraktor_actor_port.time.Clock C) (s : Toke
     · refine Or.inr ⟨h1, d, h2, by rw [h3]; scalar_tac, h4, ?_⟩
       rw [h5]; ring
   unfold TokenBucket.offer
-  simp only [show ¬ cost < 0#i64 by scalar_tac, ite_false, hcur, bind_ok]
+  rw [ite_eq_right (show ¬ cost < 0#i64 by scalar_tac), hcur, bind_ok]
   step as ⟨E, hE⟩
   have hEv : E.val = now.val - s.last_update.val := by
     rw [hE, core.num.I64.wrapping_sub_val_eq]; exact bmod_small _ (by scalar_tac) (by scalar_tac)
