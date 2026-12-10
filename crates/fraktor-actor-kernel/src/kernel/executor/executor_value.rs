@@ -6432,7 +6432,7 @@ impl SharedTables {
   }
 
   fn take_one_from_boundary(&self) -> bool {
-    let owner = self.effective_context_key().max(1);
+    let owner = self.effective_context_key().saturating_add(1);
     let acquired = loop {
       match self.boundary_poll_owner.compare_exchange_weak(0, owner, Ordering::Acquire, Ordering::Relaxed) {
         | Ok(_) => break true,
@@ -9359,7 +9359,7 @@ impl<'a> InRunGuard<'a> {
       s.run_returned.entry(context).or_default().push(None);
       true
     });
-    entered.then_some(Self { shared, context, finished: false })
+    entered.then(|| Self { shared, context, finished: false })
   }
 
   fn finish(mut self) -> bool {
