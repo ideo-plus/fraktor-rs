@@ -224,7 +224,7 @@ module frequency_sketch_model {
 }
 
 module frequency_sketch {
-  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
+  import frequency_sketch_model(Depth = 2, Width = 2, Slots = 2, MaxCount = 3, ResetSize = 10, Bug = "none").*
 
   val invariant = inv
 

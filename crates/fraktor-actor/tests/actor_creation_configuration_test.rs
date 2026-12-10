@@ -30,7 +30,7 @@ use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
-  DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics,
+  DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics, PushTimeout,
 };
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error as ErrorEvent, LogEvent};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
@@ -1949,7 +1949,7 @@ fn group_head_whose_queue_throws_routes_nothing() {
 #[test]
 fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1).with_push_timeout(PushTimeout::ZERO));
   settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
   let mut system = ActorSystem::with_setup(
     "BoundedInGuardianTurn",
@@ -1987,7 +1987,7 @@ fn attached_actor_with_a_full_bounded_mailbox_refuses_in_the_guardians_turn() {
 #[test]
 fn a_send_from_a_dead_letter_subscriber_during_the_move_goes_on_after_it() {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1));
+  settings.define_mailbox("bounded-one", MailboxDefinition::bounded(1, 1).with_push_timeout(PushTimeout::ZERO));
   settings.set_mailbox_kind("bounded-one", MailboxKind::Bounded);
   let mut system = ActorSystem::with_setup(
     "SendFromDeadLetterDuringMove",

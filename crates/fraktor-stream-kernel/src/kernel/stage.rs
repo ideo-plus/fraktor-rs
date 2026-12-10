@@ -17,11 +17,14 @@
 //! Stage handler traits and logic container (`GraphStage.scala`, unified `Result<_, StreamError>`
 //! contract).
 
+mod cancellation_strategy;
+mod deferred_cancel;
 mod in_handler;
 mod out_handler;
 mod stage_context;
 mod stage_logic;
 
+pub use cancellation_strategy::CancellationStrategy;
 pub use in_handler::InHandler;
 pub use out_handler::OutHandler;
 pub use stage_context::StageContext;

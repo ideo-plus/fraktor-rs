@@ -27,7 +27,6 @@ use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef as ClassicActorRef,
     scheduler::{Cancellable, FnSchedulerTask},
-    supervision::SupervisorStrategy,
     ActorContext as ClassicActorContext, ActorCreationError, DeadLetter, Dropped, Props as ClassicProps,
   },
   routing::TimeoutException,
@@ -180,14 +179,13 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   /// for an anonymous child.
   ///
   /// Mirrors `ActorRefFactoryAdapter.spawn` and `spawnAnonymous`, which call
-  /// the classic `actorOf(props, name)` and `actorOf(props)`. The kernel
-  /// places an anonymous child under the strategy it is given, which is the
-  /// typed parent's own: it stops a child that fails.
+  /// the classic `actorOf(props, name)` and `actorOf(props)`. Both named and
+  /// anonymous children inherit this actor's `Actor::supervisor_strategy`.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     let props = behavior.classic_props();
     let child = match name {
       | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
-      | None => self.classic.actor_of_with_strategy(props, SupervisorStrategy::stopping_strategy()),
+      | None => self.classic.actor_of_anonymous(props),
     };
     self.state.remember_typed_child(child.clone());
     ActorRef::new(Arc::new(ErasedClassicRef::new(child, self.classic.dead_letters(), behavior.tell_classic())))
@@ -196,9 +194,8 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   /// Starts a classic child under `name`, or under the name the kernel
   /// generates.
   ///
-  /// A named child takes this actor's strategy through the kernel's
-  /// `actor_of`; an anonymous child is given the same strategy, which this
-  /// actor's state builds.
+  /// Both a named and an anonymous child take this actor's strategy, through
+  /// the kernel's `actor_of` and `actor_of_anonymous`.
   fn classic_actor_of(
     &mut self,
     props: ClassicProps,
@@ -206,7 +203,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
     let child = match name {
       | Some(name) => self.classic.actor_of(props, name),
-      | None => Ok(self.classic.actor_of_with_strategy(props, self.state.supervisor_strategy())),
+      | None => Ok(self.classic.actor_of_anonymous(props)),
     };
     Some(child)
   }

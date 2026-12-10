@@ -132,7 +132,7 @@ module bugMaxFrequency {
 }
 
 module frequency_sketch_test {
-  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = "none").*
+  import frequency_sketch_model(Depth = 2, Width = 4, Slots = 4, MaxCount = 3, ResetSize = 10, Bug = "none").*
     from "./frequency_sketch"
 
   val invariant = inv

@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{CapacityLimit, DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{
+  CapacityLimit, DispatchSettings, MailboxDefinition, PushTimeout,
+};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 use fraktor_actor_kernel::kernel::actor::supervision::{Directive, SupervisorStrategy};
@@ -340,7 +342,8 @@ fn external_spawn_with_bounded_mailbox_delivers_after_supervise() {
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(
     "bounded-2",
-    MailboxDefinition::new(Some(CapacityLimit::from_count(2)), Some(CapacityLimit::Unlimited)),
+    MailboxDefinition::new(Some(CapacityLimit::from_count(2)), Some(CapacityLimit::Unlimited))
+      .with_push_timeout(PushTimeout::ZERO),
   );
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("issue-483-bounded", Arc::new(ChannelBoundary::new()), setup);

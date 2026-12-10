@@ -84,20 +84,19 @@ impl<T: 'static> ActorAdapterState<T> {
   /// supervision, and a classic child is decided by the classic
   /// `defaultDecider`, which restarts it after an exception and stops it
   /// after a failure to start. The kernel logs the failure at `Error`, as
-  /// the original logs it before it decides.
+  /// the original logs it before it decides, except a `TypedActorFailedError`,
+  /// which the child's typed supervision has already logged
+  /// (`ActorAdapter.scala:240-243`).
   pub(crate) fn supervisor_strategy(&self) -> SupervisorStrategy {
     let failures = Arc::clone(&self.child_failures);
     let watched_refs = Arc::clone(&self.watched_refs);
     let typed_children = Arc::clone(&self.typed_children);
-    SupervisorStrategy::stopping_strategy().with_decider(move |child: &ClassicActorRef, cause: &FailureCause| {
+    let strategy = SupervisorStrategy::stopping_strategy().with_log_filter(|cause| !is_typed_actor_failed(cause));
+    strategy.with_decider(move |child: &ClassicActorRef, cause: &FailureCause| {
       let is_typed = typed_children.lock().iter().any(|typed| typed == child);
       let is_watched = watched_refs.lock().iter().any(|w| w == child);
       if is_watched {
-        let recorded_cause = cause
-          .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
-          .ok()
-          .flatten()
-          .unwrap_or_else(|| cause.clone());
+        let recorded_cause = unwrap_typed_actor_failed(cause).unwrap_or_else(|| cause.clone());
         let replaced = {
           let mut guard = failures.lock();
           if let Some(existing) = guard.iter_mut().find(|(c, _)| c == child) {
@@ -166,4 +165,15 @@ impl<T: 'static> Drop for ActorAdapterState<T> {
       timers.cancel_every_timer();
     }
   }
+}
+
+/// Returns whether `cause` is a failure the child's typed supervision has
+/// already handled, directly or inside the wrapper of a failure to start.
+fn is_typed_actor_failed(cause: &FailureCause) -> bool {
+  cause.is::<TypedActorFailedError>() || cause.cause().is_some_and(FailureCause::is::<TypedActorFailedError>)
+}
+
+/// Returns the cause a `TypedActorFailedError` carries.
+fn unwrap_typed_actor_failed(cause: &FailureCause) -> Option<FailureCause> {
+  cause.with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone())).ok().flatten()
 }
