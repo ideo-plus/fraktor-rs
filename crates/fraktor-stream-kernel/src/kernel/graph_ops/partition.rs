@@ -19,6 +19,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::{any::type_name, mem};
 
+use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::{
   graph_ops::{PartitionDownstreams, PartitionTarget},
   supervision::SupervisionDirective,
@@ -60,9 +61,7 @@ impl<T: Send + 'static> Partition<T> {
     output_ports: usize,
     partitioner: impl Fn(&T) -> Result<i64, StreamError> + Send + Sync + 'static,
   ) -> Result<Self, JunctionConfigError> {
-    if output_ports == 0 {
-      return Err(JunctionConfigError::NoPorts);
-    }
+    JunctionConfigError::port_count(output_ports)?;
     let partitioner: Partitioner<T> =
       Arc::from(Box::new(partitioner) as Box<dyn Fn(&T) -> Result<i64, StreamError> + Send + Sync>);
     Ok(Self { output_ports, partitioner, eager_cancel: false, decider: SupervisionDecider::stopping() })
@@ -108,7 +107,15 @@ impl<T: Send + 'static> InHandler for PartitionInHandler<T> {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let element: T = cx.grab(InletId::new(0))?;
     let ports = i64::try_from(self.output_ports).unwrap_or(i64::MAX);
-    let routed = (self.partitioner)(&element).and_then(|index| match PartitionTarget::classify(index, ports) {
+    let partitioner = &self.partitioner;
+    let mut outcome = None;
+    let caught = execution_host().catch(&mut || outcome = Some(partitioner(&element)));
+    let chosen = match (caught, outcome) {
+      | (Ok(()), Some(chosen)) => chosen,
+      | (Err(payload), _) => Err(StreamError::from_panic_payload(payload)),
+      | (Ok(()), None) => Err(StreamError::from_message("partitioner returned no result")),
+    };
+    let routed = chosen.and_then(|index| match PartitionTarget::classify(index, ports) {
       | PartitionTarget::Route(target) => Ok(usize::try_from(target).unwrap_or(usize::MAX)),
       | PartitionTarget::OutOfBounds => {
         Err(StreamError::from_error(PartitionOutOfBoundsError::new(index, self.output_ports, type_name::<T>())))
@@ -224,7 +231,7 @@ impl<T: Send + 'static> GraphStage for Partition<T> {
   }
 
   fn create_logic(self, in_connections: Vec<usize>, out_connections: Vec<usize>) -> StageLogic {
-    let ports = u32::try_from(self.output_ports).unwrap_or(u32::MAX);
+    let ports = JunctionConfigError::port_count(self.output_ports).unwrap_or(u32::MAX);
     let state =
       Arc::new(LockCell::new(PartitionState::<T> { downstreams: PartitionDownstreams::new(ports), pending: None }));
     let mut logic = StageLogic::new(in_connections, out_connections);

@@ -24,7 +24,7 @@
 
 extern crate fraktor_actor;
 
-use std::{collections::BTreeMap, panic};
+use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
@@ -209,23 +209,38 @@ fn apply(interpreter: &mut GraphInterpreter, action: &str) {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+/// The first step and spec field whose observed value differs from the trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mismatch {
+  step: usize,
+  field: &'static str,
+}
+
+fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
+  if actual == expected {
+    Ok(())
+  } else {
+    Err(Mismatch { step, field })
+  }
+}
+
+fn replay_run(rows: &[TraceRow]) -> Result<(), Mismatch> {
   let mut interpreter = build(&rows[0].action);
   for (idx, row) in rows.iter().enumerate() {
     if idx > 0 {
       apply(&mut interpreter, &row.action);
     }
-    let step = format!("{run_name} step {idx} ({})", row.action);
     let actual_state = stage_state(&interpreter);
-    assert_eq!(actual_state, row.stage_state, "{step}: stageState");
-    assert_eq!(has_demand(interpreter.port_state(0)), row.in_pulled, "{step}: inPulled");
+    check(idx, "stageState", actual_state, row.stage_state)?;
+    check(idx, "inPulled", has_demand(interpreter.port_state(0)), row.in_pulled)?;
     if actual_state == 0 {
-      assert_eq!(is_open(interpreter.port_state(1)), row.out0_open, "{step}: out0Open");
-      assert_eq!(is_open(interpreter.port_state(2)), row.out1_open, "{step}: out1Open");
-      assert_eq!(has_demand(interpreter.port_state(1)), row.out0_pulled, "{step}: out0Pulled");
-      assert_eq!(has_demand(interpreter.port_state(2)), row.out1_pulled, "{step}: out1Pulled");
+      check(idx, "out0Open", is_open(interpreter.port_state(1)), row.out0_open)?;
+      check(idx, "out1Open", is_open(interpreter.port_state(2)), row.out1_open)?;
+      check(idx, "out0Pulled", has_demand(interpreter.port_state(1)), row.out0_pulled)?;
+      check(idx, "out1Pulled", has_demand(interpreter.port_state(2)), row.out1_pulled)?;
     }
   }
+  Ok(())
 }
 
 fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
@@ -237,9 +252,16 @@ fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
 #[test]
 fn fanout_routing_runs_replay() {
   for (run_name, rows) in &traces(include_str!("fanout_routing_traces.json")) {
-    replay_run(run_name, rows);
+    replay_run(rows).unwrap_or_else(|mismatch| panic!("{run_name}: {mismatch:?}"));
   }
 }
+
+const EXPECTED_REJECTIONS: [(&str, Mismatch); 4] = [
+  ("bugBalanceDropsWaitForAllTest", Mismatch { step: 1, field: "inPulled" }),
+  ("bugBroadcastIgnoresEagerCancelTest", Mismatch { step: 1, field: "stageState" }),
+  ("bugBroadcastPullsWithOneMissingTest", Mismatch { step: 1, field: "inPulled" }),
+  ("broadcastSyncPullPushTest", Mismatch { step: 1, field: "inPulled" }),
+];
 
 #[test]
 fn fanout_routing_rejects_broken_modes() {
@@ -248,9 +270,15 @@ fn fanout_routing_rejects_broken_modes() {
     include_str!("fanout_routing_pull_with_one_missing_traces.json"),
   ] {
     for (run_name, rows) in &traces(fixture) {
-      assert!(
-        panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-        "{run_name}: the real fan-out stages must reject the broken trace"
+      let expected = EXPECTED_REJECTIONS
+        .iter()
+        .find(|(name, _)| name == run_name)
+        .map(|(_, mismatch)| *mismatch)
+        .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
+      assert_eq!(
+        replay_run(rows).err(),
+        Some(expected),
+        "{run_name}: the broken trace must fail on its own step and field"
       );
     }
   }

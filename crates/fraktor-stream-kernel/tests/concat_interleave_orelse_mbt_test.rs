@@ -24,7 +24,7 @@
 
 extern crate fraktor_actor;
 
-use std::{collections::BTreeMap, panic};
+use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
@@ -170,6 +170,10 @@ fn has_demand(state: PortState) -> bool {
   !state.in_closed && !state.out_closed && matches!(state.phase, PortPhase::Pulling | PortPhase::OutReady)
 }
 
+fn demanded_inputs(interpreter: &GraphInterpreter) -> Vec<usize> {
+  SOURCES.into_iter().filter(|&conn| has_demand(interpreter.port_state(conn))).collect()
+}
+
 fn active_input(interpreter: &GraphInterpreter) -> Option<usize> {
   SOURCES.into_iter().find(|&conn| has_demand(interpreter.port_state(conn)))
 }
@@ -242,28 +246,43 @@ fn measured_seg_count(init: &Init, rows: &[TraceRow]) -> Option<usize> {
   Some(init.segment_size)
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+/// The first step and spec field whose observed value differs from the trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mismatch {
+  step: usize,
+  field: &'static str,
+}
+
+fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
+  if actual == expected {
+    Ok(())
+  } else {
+    Err(Mismatch { step, field })
+  }
+}
+
+fn replay_run(rows: &[TraceRow]) -> Result<(), Mismatch> {
   let init = parse_init(&rows[0].action);
   let mut interpreter = build(&init);
   for (idx, row) in rows.iter().enumerate() {
     if idx > 0 {
       apply(&mut interpreter, &row.action);
     }
-    let step = format!("{run_name} step {idx} ({})", row.action);
     let state = stage_state(&interpreter);
-    assert_eq!(state, row.stage_state, "{step}: stageState");
-    assert_eq!(interpreter.port_state(SOURCES[0]).in_closed, row.in0_closed, "{step}: in0Closed");
-    assert_eq!(interpreter.port_state(SOURCES[1]).in_closed, row.in1_closed, "{step}: in1Closed");
+    check(idx, "stageState", state, row.stage_state)?;
+    check(idx, "in0Closed", interpreter.port_state(SOURCES[0]).in_closed, row.in0_closed)?;
+    check(idx, "in1Closed", interpreter.port_state(SOURCES[1]).in_closed, row.in1_closed)?;
     if state != 0 {
       continue;
     }
-    assert_eq!(active_input(&interpreter), Some(row.active_idx), "{step}: activeIdx");
+    check(idx, "activeIdx", demanded_inputs(&interpreter), vec![row.active_idx])?;
     if init.kind == 1 {
       if let Some(seg_count) = measured_seg_count(&init, &rows[..=idx]) {
-        assert_eq!(seg_count, row.seg_count, "{step}: segCount");
+        check(idx, "segCount", seg_count, row.seg_count)?;
       }
     }
   }
+  Ok(())
 }
 
 fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
@@ -276,9 +295,15 @@ fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
 #[test]
 fn concat_interleave_orelse_runs_replay() {
   for (run_name, rows) in &traces(include_str!("concat_interleave_orelse_traces.json")) {
-    replay_run(run_name, rows);
+    replay_run(rows).unwrap_or_else(|mismatch| panic!("{run_name}: {mismatch:?}"));
   }
 }
+
+const EXPECTED_REJECTIONS: [(&str, Mismatch); 3] = [
+  ("bugConcatPullsSecondEarlyTest", Mismatch { step: 1, field: "activeIdx" }),
+  ("bugInterleaveForgetsCounterResetTest", Mismatch { step: 1, field: "segCount" }),
+  ("interleaveSegmentSwitchAndFinishTest", Mismatch { step: 2, field: "activeIdx" }),
+];
 
 #[test]
 fn concat_interleave_orelse_rejects_broken_modes() {
@@ -287,9 +312,15 @@ fn concat_interleave_orelse_rejects_broken_modes() {
     include_str!("concat_interleave_orelse_never_switch_segment_traces.json"),
   ] {
     for (run_name, rows) in &traces(fixture) {
-      assert!(
-        panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-        "{run_name}: the real Concat and Interleave stages must reject the broken trace"
+      let expected = EXPECTED_REJECTIONS
+        .iter()
+        .find(|(name, _)| name == run_name)
+        .map(|(_, mismatch)| *mismatch)
+        .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
+      assert_eq!(
+        replay_run(rows).err(),
+        Some(expected),
+        "{run_name}: the broken trace must fail on its own step and field"
       );
     }
   }

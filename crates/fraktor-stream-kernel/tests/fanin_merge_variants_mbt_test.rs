@@ -25,7 +25,7 @@ extern crate fraktor_actor;
 
 use std::{
   collections::BTreeMap,
-  panic,
+  fmt,
   sync::{
     atomic::{AtomicI64, AtomicUsize, Ordering},
     Arc,
@@ -221,22 +221,37 @@ fn available(interpreter: &GraphInterpreter, conn: usize) -> bool {
   interpreter.connection(conn).has_available_element()
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+/// The first step and spec field whose observed value differs from the trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mismatch {
+  step: usize,
+  field: &'static str,
+}
+
+fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
+  if actual == expected {
+    Ok(())
+  } else {
+    Err(Mismatch { step, field })
+  }
+}
+
+fn replay_run(rows: &[TraceRow]) -> Result<(), Mismatch> {
   let received = Received { count: Arc::new(AtomicUsize::new(0)), last_side: Arc::new(AtomicI64::new(-1)) };
   let mut interpreter = build(&rows[0].action, received.clone());
   for (idx, row) in rows.iter().enumerate() {
     if idx > 0 {
       apply(&mut interpreter, &row.action);
     }
-    let step = format!("{run_name} step {idx} ({})", row.action);
-    assert_eq!(!interpreter.port_state(IN0).in_closed, row.in0_open, "{step}: in0Open");
-    assert_eq!(!interpreter.port_state(IN1).in_closed, row.in1_open, "{step}: in1Open");
-    assert_eq!(available(&interpreter, IN0), row.in0_avail, "{step}: in0Avail");
-    assert_eq!(available(&interpreter, IN1), row.in1_avail, "{step}: in1Avail");
-    assert_eq!(received.count.load(Ordering::SeqCst), row.emit_count, "{step}: emitCount");
-    assert_eq!(received.last_side.load(Ordering::SeqCst), row.last_emitted_side, "{step}: lastEmittedSide");
-    assert_eq!(stage_state(&interpreter), row.stage_state, "{step}: stageState");
+    check(idx, "in0Open", !interpreter.port_state(IN0).in_closed, row.in0_open)?;
+    check(idx, "in1Open", !interpreter.port_state(IN1).in_closed, row.in1_open)?;
+    check(idx, "in0Avail", available(&interpreter, IN0), row.in0_avail)?;
+    check(idx, "in1Avail", available(&interpreter, IN1), row.in1_avail)?;
+    check(idx, "emitCount", received.count.load(Ordering::SeqCst), row.emit_count)?;
+    check(idx, "lastEmittedSide", received.last_side.load(Ordering::SeqCst), row.last_emitted_side)?;
+    check(idx, "stageState", stage_state(&interpreter), row.stage_state)?;
   }
+  Ok(())
 }
 
 fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
@@ -248,9 +263,14 @@ fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
 #[test]
 fn fanin_merge_variants_runs_replay() {
   for (run_name, rows) in &traces(include_str!("fanin_merge_variants_traces.json")) {
-    replay_run(run_name, rows);
+    replay_run(rows).unwrap_or_else(|mismatch| panic!("{run_name}: {mismatch:?}"));
   }
 }
+
+const EXPECTED_REJECTIONS: [(&str, Mismatch); 2] = [
+  ("bugMergePrioritizedPicksUnavailableTest", Mismatch { step: 1, field: "emitCount" }),
+  ("mergeEagerCompleteTest", Mismatch { step: 2, field: "in1Open" }),
+];
 
 #[test]
 fn fanin_merge_variants_rejects_broken_modes() {
@@ -259,9 +279,15 @@ fn fanin_merge_variants_rejects_broken_modes() {
     include_str!("fanin_merge_variants_eager_keeps_other_open_traces.json"),
   ] {
     for (run_name, rows) in &traces(fixture) {
-      assert!(
-        panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-        "{run_name}: the real fan-in stages must reject the broken trace"
+      let expected = EXPECTED_REJECTIONS
+        .iter()
+        .find(|(name, _)| name == run_name)
+        .map(|(_, mismatch)| *mismatch)
+        .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
+      assert_eq!(
+        replay_run(rows).err(),
+        Some(expected),
+        "{run_name}: the broken trace must fail on its own step and field"
       );
     }
   }

@@ -33,6 +33,22 @@ pub enum JunctionConfigError {
   NonPositivePriority,
   /// `segmentSize` must be positive (`Graph.scala:471`).
   ZeroSegmentSize,
+  /// The port count does not fit the stage's `u32` counters.
+  TooManyPorts(usize),
+  /// `segmentSize` does not fit the interleave cursor's `u32` counter.
+  SegmentSizeTooLarge(usize),
+  /// The priorities add up to more than `u64::MAX`, so the weighted draw cannot represent them.
+  PrioritySumOverflow,
+}
+
+impl JunctionConfigError {
+  /// Validates a port count: at least one port, and no more than the `u32` counters hold.
+  pub(crate) fn port_count(ports: usize) -> Result<u32, Self> {
+    if ports == 0 {
+      return Err(Self::NoPorts);
+    }
+    u32::try_from(ports).map_err(|_| Self::TooManyPorts(ports))
+  }
 }
 
 impl From<InterleaveConfigError> for JunctionConfigError {
@@ -56,6 +72,9 @@ impl fmt::Display for JunctionConfigError {
       },
       | Self::NonPositivePriority => f.write_str("priorities should be positive integers"),
       | Self::ZeroSegmentSize => f.write_str("segmentSize must be > 0"),
+      | Self::TooManyPorts(ports) => write!(f, "a junction supports at most {} ports, got {ports}", u32::MAX),
+      | Self::SegmentSizeTooLarge(size) => write!(f, "segmentSize must be at most {}, got {size}", u32::MAX),
+      | Self::PrioritySumOverflow => f.write_str("the sum of the priorities must not exceed u64::MAX"),
     }
   }
 }

@@ -52,9 +52,7 @@ impl<T> Balance<T> {
     wait_for_all_downstreams: bool,
     eager_cancel: bool,
   ) -> Result<Self, JunctionConfigError> {
-    if output_ports == 0 {
-      return Err(JunctionConfigError::NoPorts);
-    }
+    JunctionConfigError::port_count(output_ports)?;
     Ok(Self { output_ports, wait_for_all_downstreams, eager_cancel, _marker: PhantomData })
   }
 }
@@ -169,7 +167,7 @@ impl<T: Send + 'static> GraphStage for Balance<T> {
   }
 
   fn create_logic(self, in_connections: Vec<usize>, out_connections: Vec<usize>) -> StageLogic {
-    let ports = u32::try_from(self.output_ports).unwrap_or(u32::MAX);
+    let ports = JunctionConfigError::port_count(self.output_ports).unwrap_or(u32::MAX);
     let state = Arc::new(LockCell::new(BalanceState {
       demand: BalanceDemand::new(ports, self.wait_for_all_downstreams),
       pending_queue: VecDeque::with_capacity(self.output_ports),

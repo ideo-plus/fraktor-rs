@@ -54,16 +54,17 @@ impl<T> Broadcast<T> {
     eager_cancel: bool,
     non_eager_cancel_outputs: &[usize],
   ) -> Result<Self, JunctionConfigError> {
-    if output_ports == 0 {
-      return Err(JunctionConfigError::NoPorts);
-    }
+    JunctionConfigError::port_count(output_ports)?;
     let policy = BroadcastCancelPolicy::new(eager_cancel, !non_eager_cancel_outputs.is_empty())
       .ok_or(JunctionConfigError::NonEagerOutputsRequireEagerCancel)?;
+    if let Some(&index) = non_eager_cancel_outputs
+      .iter()
+      .find(|&&index| !BroadcastCancelPolicy::accepts_non_eager_index(index, output_ports))
+    {
+      return Err(JunctionConfigError::NonEagerOutputOutOfRange(index));
+    }
     let mut non_eager = vec![false; output_ports];
     for &index in non_eager_cancel_outputs {
-      if !BroadcastCancelPolicy::accepts_non_eager_index(index, output_ports) {
-        return Err(JunctionConfigError::NonEagerOutputOutOfRange(index));
-      }
       non_eager[index] = true;
     }
     Ok(Self { output_ports, policy, non_eager, _marker: PhantomData })
@@ -160,7 +161,7 @@ impl<T: Clone + Send + 'static> GraphStage for Broadcast<T> {
   }
 
   fn create_logic(self, in_connections: Vec<usize>, out_connections: Vec<usize>) -> StageLogic {
-    let ports = u32::try_from(self.output_ports).unwrap_or(u32::MAX);
+    let ports = JunctionConfigError::port_count(self.output_ports).unwrap_or(u32::MAX);
     let state = Arc::new(LockCell::new(BroadcastState {
       demand: BroadcastDemand::new(ports),
       pending: vec![true; self.output_ports],

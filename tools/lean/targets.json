@@ -552,6 +552,8 @@
       "name": "StreamStage5",
       "lake_target": "StreamStage5",
       "rust_paths": [
+        "crates/fraktor-stream-kernel-domain/Cargo.toml",
+        "crates/fraktor-stream-kernel-domain/src/lib.rs",
         "crates/fraktor-stream-kernel-domain/src/graph_ops.rs",
         "crates/fraktor-stream-kernel-domain/src/graph_ops/*"
       ],

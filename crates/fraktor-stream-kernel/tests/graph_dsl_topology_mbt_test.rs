@@ -22,7 +22,7 @@
 
 extern crate fraktor_actor;
 
-use std::{collections::BTreeMap, panic};
+use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   attributes::Attributes,
@@ -169,20 +169,35 @@ fn status_code(status: GraphBuildStatus) -> u8 {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+/// The first step and spec field whose observed value differs from the trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mismatch {
+  step: usize,
+  field: &'static str,
+}
+
+fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
+  if actual == expected {
+    Ok(())
+  } else {
+    Err(Mismatch { step, field })
+  }
+}
+
+fn replay_run(rows: &[TraceRow]) -> Result<(), Mismatch> {
   let mut topology = Topology::new();
   for (idx, row) in rows.iter().enumerate() {
     if idx > 0 {
       topology.apply(&row.action);
     }
-    let step = format!("{run_name} step {idx} ({})", row.action);
-    assert_eq!(topology.wiring.in0, row.in0_wired, "{step}: in0Wired");
-    assert_eq!(topology.wiring.in1, row.in1_wired, "{step}: in1Wired");
-    assert_eq!(topology.wiring.out0, row.out0_wired, "{step}: out0Wired");
-    assert_eq!(topology.wiring.out1, row.out1_wired, "{step}: out1Wired");
-    assert_eq!(status_code(topology.status), row.build_status, "{step}: buildStatus");
-    assert_eq!(topology.port_ops_attr_rejected, row.port_ops_attr_rejected, "{step}: portOpsAttrRejected");
+    check(idx, "in0Wired", topology.wiring.in0, row.in0_wired)?;
+    check(idx, "in1Wired", topology.wiring.in1, row.in1_wired)?;
+    check(idx, "out0Wired", topology.wiring.out0, row.out0_wired)?;
+    check(idx, "out1Wired", topology.wiring.out1, row.out1_wired)?;
+    check(idx, "buildStatus", status_code(topology.status), row.build_status)?;
+    check(idx, "portOpsAttrRejected", topology.port_ops_attr_rejected, row.port_ops_attr_rejected)?;
   }
+  Ok(())
 }
 
 fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
@@ -194,9 +209,16 @@ fn traces(json: &str) -> BTreeMap<String, Vec<TraceRow>> {
 #[test]
 fn graph_dsl_topology_runs_replay() {
   for (run_name, rows) in &traces(include_str!("graph_dsl_topology_traces.json")) {
-    replay_run(run_name, rows);
+    replay_run(rows).unwrap_or_else(|mismatch| panic!("{run_name}: {mismatch:?}"));
   }
 }
+
+const EXPECTED_REJECTIONS: [(&str, Mismatch); 4] = [
+  ("bugAllowUnwiredInternalPortTest", Mismatch { step: 1, field: "buildStatus" }),
+  ("bugAutoAllocReusesWiredPortTest", Mismatch { step: 2, field: "in1Wired" }),
+  ("bugDoubleWireAcceptedTest", Mismatch { step: 2, field: "buildStatus" }),
+  ("duplicateWireAndPortOpsAttrRejectTest", Mismatch { step: 3, field: "buildStatus" }),
+];
 
 #[test]
 fn graph_dsl_topology_rejects_broken_modes() {
@@ -205,9 +227,15 @@ fn graph_dsl_topology_rejects_broken_modes() {
     include_str!("graph_dsl_topology_duplicate_accepted_traces.json"),
   ] {
     for (run_name, rows) in &traces(fixture) {
-      assert!(
-        panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-        "{run_name}: the real GraphDsl must reject the broken trace"
+      let expected = EXPECTED_REJECTIONS
+        .iter()
+        .find(|(name, _)| name == run_name)
+        .map(|(_, mismatch)| *mismatch)
+        .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
+      assert_eq!(
+        replay_run(rows).err(),
+        Some(expected),
+        "{run_name}: the broken trace must fail on its own step and field"
       );
     }
   }

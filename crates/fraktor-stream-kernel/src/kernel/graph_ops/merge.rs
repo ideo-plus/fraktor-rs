@@ -42,9 +42,7 @@ pub struct Merge<T> {
 impl<T> Merge<T> {
   /// Creates a merge with `input_ports` inputs (`Merge.apply`, `Graph.scala:84`).
   pub fn new(input_ports: usize, eager_complete: bool) -> Result<Self, JunctionConfigError> {
-    if input_ports == 0 {
-      return Err(JunctionConfigError::NoPorts);
-    }
+    JunctionConfigError::port_count(input_ports)?;
     Ok(Self { input_ports, eager_complete, _marker: PhantomData })
   }
 }
@@ -145,7 +143,7 @@ impl<T: Send + 'static> GraphStage for Merge<T> {
   }
 
   fn create_logic(self, in_connections: Vec<usize>, out_connections: Vec<usize>) -> StageLogic {
-    let ports = u32::try_from(self.input_ports).unwrap_or(u32::MAX);
+    let ports = JunctionConfigError::port_count(self.input_ports).unwrap_or(u32::MAX);
     let state = Arc::new(LockCell::new(MergeState {
       upstreams: FanInUpstreams::new(ports, self.eager_complete),
       pending_queue: VecDeque::with_capacity(self.input_ports),

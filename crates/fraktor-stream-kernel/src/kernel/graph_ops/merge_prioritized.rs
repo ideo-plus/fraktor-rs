@@ -47,11 +47,12 @@ impl<T> MergePrioritized<T> {
   /// Creates a prioritized merge with one input per priority (`MergePrioritized.apply`,
   /// `Graph.scala:318-320`).
   pub fn new(priorities: &[u64], eager_complete: bool) -> Result<Self, JunctionConfigError> {
-    if priorities.is_empty() {
-      return Err(JunctionConfigError::NoPorts);
-    }
+    JunctionConfigError::port_count(priorities.len())?;
     if priorities.contains(&0) {
       return Err(JunctionConfigError::NonPositivePriority);
+    }
+    if priorities.iter().try_fold(0_u64, |total, &priority| total.checked_add(priority)).is_none() {
+      return Err(JunctionConfigError::PrioritySumOverflow);
     }
     Ok(Self { priorities: priorities.to_vec(), eager_complete, seed: DEFAULT_SEED, _marker: PhantomData })
   }
@@ -69,6 +70,18 @@ struct SplitMix64 {
 }
 
 impl SplitMix64 {
+  /// Draws until the value lies in the largest range that is a whole multiple of `total`, so
+  /// `value % total` is uniform (`SplittableRandom.nextInt(bound)`, rejection sampling).
+  fn next_below_multiple_of(&mut self, total: u64) -> u64 {
+    let rejected_below = total.wrapping_neg() % total;
+    loop {
+      let value = self.next();
+      if value >= rejected_below {
+        return value;
+      }
+    }
+  }
+
   fn next(&mut self) -> u64 {
     self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = self.state;
@@ -97,9 +110,9 @@ struct PrioritizedInHandler<T> {
 impl<T: Send + 'static> InHandler for PrioritizedInHandler<T> {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let inlet = InletId::new(self.index);
-    let other_available =
-      (0..self.input_ports).any(|index| index != self.index && cx.is_available_in(InletId::new(index)));
-    if cx.is_available_out(OutletId::new(0)) && !other_available {
+    if cx.is_available_out(OutletId::new(0))
+      && !(0..self.input_ports).any(|index| index != self.index && cx.is_available_in(InletId::new(index)))
+    {
       let element: T = cx.grab(inlet)?;
       push_element(cx, OutletId::new(0), element)?;
       try_pull_inlet(cx, inlet)?;
@@ -141,7 +154,10 @@ impl<T: Send + 'static> PrioritizedOutHandler<T> {
       .iter()
       .zip(&self.priorities)
       .fold(0, |total, (&is_available, &priority)| PriorityDraw::add_available(total, is_available, priority));
-    let random = self.state.with(|state| state.random.next());
+    if total == 0 {
+      return None;
+    }
+    let random = self.state.with(|state| state.random.next_below_multiple_of(total));
     let mut draw = PriorityDraw::start(random, total)?;
     for (index, (&is_available, &priority)) in available.iter().zip(&self.priorities).enumerate() {
       match draw.offer(is_available, priority) {
@@ -191,7 +207,7 @@ impl<T: Send + 'static> GraphStage for MergePrioritized<T> {
 
   fn create_logic(self, in_connections: Vec<usize>, out_connections: Vec<usize>) -> StageLogic {
     let input_ports = self.priorities.len();
-    let ports = u32::try_from(input_ports).unwrap_or(u32::MAX);
+    let ports = JunctionConfigError::port_count(input_ports).unwrap_or(u32::MAX);
     let state = Arc::new(LockCell::new(PrioritizedState {
       upstreams: FanInUpstreams::new(ports, self.eager_complete),
       random: SplitMix64 { state: self.seed },

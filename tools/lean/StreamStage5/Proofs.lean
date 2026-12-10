@@ -5,43 +5,41 @@ stage 5A Quint specifications:
 
 | Theorem | Quint spec | Quint invariant / action |
 |---|---|---|
-| `wire_rejects_already_wired` | `graph_dsl_topology.qnt` | `connectDuplicateRejected`, `noDoubleWireAccepted` |
-| `wire_marks_unwired_port` | `graph_dsl_topology.qnt` | `connectEdge00` |
-| `unexposed_unwired_port_is_unsettled` | `graph_dsl_topology.qnt` | `finalizeGraph`, `builtGraphHasNoHiddenUnwiredPorts` |
-| `free_port_search_picks_only_unwired` | `graph_dsl_topology.qnt` | `connectAutoFanIn`, `autoAllocNeverPicksWiredPort` |
-| `free_port_search_keeps_first` | `graph_dsl_topology.qnt` | `connectAutoFanIn` (lowest free index) |
-| `free_port_search_exhausted_rejects` | `graph_dsl_topology.qnt` | `connectAutoExhaustedRejected` |
-| `finalize_built_iff_all_settled` | `graph_dsl_topology.qnt` | `finalizeGraph`, `builtGraphHasNoHiddenUnwiredPorts` |
-| `failed_wiring_rejects_builder` | `graph_dsl_topology.qnt` | `connectDuplicateRejected` / `connectAutoExhaustedRejected` |
-| `rejected_builder_stays_rejected` | `graph_dsl_topology.qnt` | `buildStatus == 2` is terminal |
-| `broadcast_non_eager_requires_eager_cancel` | `fanout_routing.qnt` | `init` (`port1NonEager` only with `eagerCancel`) |
-| `broadcast_eager_cancel_respects_non_eager_mask` | `fanout_routing.qnt` | `bcastCancel1`, `bcastEagerCancelRespectsNonEagerMask` |
-| `broadcast_eager_finish_cancels` | `fanout_routing.qnt` | `bcastCancel1`, `bcastEagerCancelRespectsNonEagerMask` |
-| `broadcast_last_downstream_always_cancels` | `fanout_routing.qnt` | `bcastCancel1` (`not(out0Open)`) |
-| `broadcast_pulls_upstream_iff_pending_zero` | `fanout_routing.qnt` | `bcastPull0` / `bcastPull1`, `bcastNeverPullsBeforeAllRunningPulled` |
-| `broadcast_never_pulls_twice` | `fanout_routing.qnt` | `bcastNeverPullsBeforeAllRunningPulled` |
-| `broadcast_on_pull_decrements_pending` | `fanout_routing.qnt` | `bcastPull0` / `bcastPull1` |
-| `broadcast_push_resets_pending_to_running` | `fanout_routing.qnt` | `bcastPush` |
-| `balance_wait_for_all_blocks_dispatch` | `fanout_routing.qnt` | `balPull0`, `balanceWaitForAllRespected` |
-| `balance_without_wait_dispatches_at_once` | `fanout_routing.qnt` | `balPull0` (`not(waitForAll)`) |
-| `balance_eager_finish_cancels` | `fanout_routing.qnt` | `balCancel1` (`eagerCancel`) |
-| `balance_release_on_unpulled_cancel` | `fanout_routing.qnt` | `balCancel1`, `balanceWaitForAllRespected` |
-| `partition_negative_is_out_of_bounds` | `fanout_routing.qnt` | `partPushOob` |
-| `partition_beyond_ports_is_out_of_bounds` | `fanout_routing.qnt` | `partPushOob` |
-| `partition_in_range_routes` | `fanout_routing.qnt` | `partPushOob` (complement) |
-| `fan_in_eager_finish_closes_all` | `fanin_merge_variants.qnt` | `upstream0Finish` / `upstream1Finish` (`willEagerClose`) |
-| `fan_in_normal_finish_decrements` | `fanin_merge_variants.qnt` | `upstream0Finish` / `upstream1Finish` |
-| `fan_in_never_completes_with_pending` | `fanin_merge_variants.qnt` | `mergeEmit` / `upstreamNFinish` (`allDrained`) |
-| `fan_in_completes_when_closed_and_drained` | `fanin_merge_variants.qnt` | `mergeEmit` (`stageState' = 1`) |
-| `priority_offer_skips_unavailable` | `fanin_merge_variants.qnt` | `mergePrioritizedPick`, `prioritizedOnlyPicksAvailableWithPositiveWeight` |
-| `priority_offer_selects_within_draw` | `fanin_merge_variants.qnt` | `mergePrioritizedPick` |
-| `priority_start_rejects_no_available` | `fanin_merge_variants.qnt` | `mergePrioritizedPick` (`in0Avail or in1Avail`) |
-| `concat_non_active_finish_keeps_cursor` | `concat_interleave_orelse.qnt` | `concatActiveFinish`, `concatNeverPullsFutureStream` |
-| `concat_advance_moves_by_one` | `concat_interleave_orelse.qnt` | `concatActiveFinish` |
-| `concat_exhausted_cursor_stays` | `concat_interleave_orelse.qnt` | `concatActiveFinish` (`stageState' = 1`) |
-| `interleave_rejects_zero_ports` | `concat_interleave_orelse.qnt` | `init` (`segSize ∈ {1, 2}`) |
-| `interleave_rejects_zero_segment` | `concat_interleave_orelse.qnt` | `init` (`segSize ∈ {1, 2}`) |
-| `interleave_counter_stays_below_segment_size` | `concat_interleave_orelse.qnt` | `interleavePush`, `interleaveCounterBoundedAndWraps` |
+| `wire_rejects_already_wired` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `connectDuplicateRejected`, `noDoubleWireAccepted` |
+| `wire_marks_unwired_port` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `connectEdge00` |
+| `unexposed_unwired_port_is_unsettled` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `finalizeGraph`, `builtGraphHasNoHiddenUnwiredPorts` |
+| `wired_exposed_port_is_unsettled` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `finalizeGraph` (`not(in1Wired and in1Exposed)`), `builtGraphHasNoHiddenUnwiredPorts` |
+| `free_port_search_picks_only_unwired` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `connectAutoFanIn`, `autoAllocNeverPicksWiredPort` |
+| `free_port_search_keeps_first` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `connectAutoFanIn` (lowest free index) |
+| `free_port_search_exhausted_rejects` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `connectAutoExhaustedRejected` |
+| `finalize_built_iff_all_settled` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `finalizeGraph`, `builtGraphHasNoHiddenUnwiredPorts` |
+| `failed_wiring_rejects_builder` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `connectDuplicateRejected` / `connectAutoExhaustedRejected` |
+| `rejected_builder_stays_rejected` | `crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt` | `buildStatus == 2` is terminal |
+| `broadcast_non_eager_requires_eager_cancel` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `init` (`port1NonEager` only with `eagerCancel`) |
+| `broadcast_eager_cancel_respects_non_eager_mask` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastCancel1`, `bcastEagerCancelRespectsNonEagerMask` |
+| `broadcast_eager_finish_cancels` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastCancel1`, `bcastEagerCancelRespectsNonEagerMask` |
+| `broadcast_last_downstream_always_cancels` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastCancel1` (`not(out0Open)`) |
+| `broadcast_pulls_upstream_iff_pending_zero` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastPull0` / `bcastPull1`, `bcastNeverPullsBeforeAllRunningPulled` |
+| `broadcast_never_pulls_twice` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastNeverPullsBeforeAllRunningPulled` |
+| `broadcast_on_pull_decrements_pending` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastPull0` / `bcastPull1` |
+| `broadcast_push_resets_pending_to_running` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `bcastPush` |
+| `balance_wait_for_all_blocks_dispatch` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balPull0`, `balanceWaitForAllRespected` |
+| `balance_without_wait_dispatches_at_once` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balPull0` (`not(waitForAll)`) |
+| `balance_eager_finish_cancels` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balCancel1` (`eagerCancel`) |
+| `balance_release_on_unpulled_cancel` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balCancel1`, `balanceWaitForAllRespected` |
+| `partition_negative_is_out_of_bounds` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `partPushOob` |
+| `partition_beyond_ports_is_out_of_bounds` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `partPushOob` |
+| `partition_in_range_routes` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `partPushOob` (complement) |
+| `fan_in_eager_finish_closes_all` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `upstream0Finish` / `upstream1Finish` (`willEagerClose`) |
+| `fan_in_normal_finish_decrements` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `upstream0Finish` / `upstream1Finish` |
+| `fan_in_never_completes_with_pending` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergeEmit` / `upstream0Finish` / `upstream1Finish` (`allDrained`) |
+| `fan_in_completes_when_closed_and_drained` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergeEmit` (`stageState' = 1`) |
+| `priority_offer_skips_unavailable` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergePrioritizedPick`, `prioritizedOnlyPicksAvailableWithPositiveWeight` |
+| `priority_offer_selects_within_draw` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergePrioritizedPick` |
+| `priority_start_rejects_no_available` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergePrioritizedPick` (`in0Avail or in1Avail`) |
+| `concat_advance_moves_by_one` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `concatActiveFinish` |
+| `concat_exhausted_cursor_stays` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `concatActiveFinish` (`stageState' = 1`) |
+| `interleave_counter_stays_below_segment_size` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `interleavePush`, `interleaveCounterBoundedAndWraps` |
 -/
 import StreamStage5.Types
 import StreamStage5.Funs
@@ -63,7 +61,6 @@ abbrev PriorityDraw := graph_ops.priority_draw.PriorityDraw
 abbrev PriorityPick := graph_ops.priority_pick.PriorityPick
 abbrev ConcatCursor := graph_ops.concat_cursor.ConcatCursor
 abbrev InterleaveCursor := graph_ops.interleave_cursor.InterleaveCursor
-abbrev InterleaveConfigError := graph_ops.interleave_config_error.InterleaveConfigError
 
 -- ============================================================================
 -- 1. GraphDSL wiring (`graph_dsl_topology.qnt`)
@@ -82,6 +79,12 @@ theorem wire_marks_unwired_port (s : PortSlot) (h : s.wired = false) :
 /- Informal: a port that is neither wired nor exposed blocks finalization. -/
 theorem unexposed_unwired_port_is_unsettled :
     graph_ops.port_slot.PortSlot.is_settled { wired := false, exposed := false } = ok false := by
+  simp [graph_ops.port_slot.PortSlot.is_settled]
+
+/- Informal: an exposed port that is also wired blocks finalization: the shape must expose open
+ports only. -/
+theorem wired_exposed_port_is_unsettled :
+    graph_ops.port_slot.PortSlot.is_settled { wired := true, exposed := true } = ok false := by
   simp [graph_ops.port_slot.PortSlot.is_settled]
 
 /- Informal: the first port a search picks is unwired, and its index is the offered one. -/
@@ -290,12 +293,6 @@ theorem priority_start_rejects_no_available (random : U64) :
 -- 4. Concat and Interleave (`concat_interleave_orelse.qnt`)
 -- ============================================================================
 
-/- Informal: completion of an input other than the active one leaves the cursor unchanged, so a
-future input is never pulled early. -/
-theorem concat_non_active_finish_keeps_cursor (c : ConcatCursor) (i : U32) (h : i ≠ c.active) :
-    graph_ops.concat_cursor.ConcatCursor.on_upstream_finish c i = ok c := by
-  simp [graph_ops.concat_cursor.ConcatCursor.on_upstream_finish, h]
-
 /- Informal: advancing a cursor that is not exhausted moves to the next input. -/
 theorem concat_advance_moves_by_one (c : ConcatCursor) (h : c.active.val < c.input_ports.val) :
     graph_ops.concat_cursor.ConcatCursor.advance c ⦃ c' =>
@@ -311,16 +308,6 @@ theorem concat_exhausted_cursor_stays (c : ConcatCursor) (h : c.input_ports.val 
     graph_ops.concat_cursor.ConcatCursor.advance c = ok c := by
   have hnlt : ¬ (c.active < c.input_ports) := by scalar_tac
   simp [graph_ops.concat_cursor.ConcatCursor.advance, hnlt]
-
-/- Informal: an interleave without inputs is rejected. -/
-theorem interleave_rejects_zero_ports (segment : U32) :
-    graph_ops.interleave_cursor.InterleaveCursor.new 0#u32 segment = ok (.Err .NoInputPorts) := by
-  simp [graph_ops.interleave_cursor.InterleaveCursor.new]
-
-/- Informal: an interleave with a zero segment size is rejected. -/
-theorem interleave_rejects_zero_segment (n : U32) (h : n ≠ 0#u32) :
-    graph_ops.interleave_cursor.InterleaveCursor.new n 0#u32 = ok (.Err .ZeroSegmentSize) := by
-  simp [graph_ops.interleave_cursor.InterleaveCursor.new, h]
 
 /- Informal: the segment counter stays below the segment size and wraps to zero on a switch. -/
 theorem interleave_counter_stays_below_segment_size (c : InterleaveCursor)

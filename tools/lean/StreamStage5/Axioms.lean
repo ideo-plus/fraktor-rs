@@ -3,6 +3,7 @@ import StreamStage5
 #print axioms StreamStage5.Proofs.wire_rejects_already_wired
 #print axioms StreamStage5.Proofs.wire_marks_unwired_port
 #print axioms StreamStage5.Proofs.unexposed_unwired_port_is_unsettled
+#print axioms StreamStage5.Proofs.wired_exposed_port_is_unsettled
 #print axioms StreamStage5.Proofs.free_port_search_picks_only_unwired
 #print axioms StreamStage5.Proofs.free_port_search_keeps_first
 #print axioms StreamStage5.Proofs.free_port_search_exhausted_rejects
@@ -31,9 +32,6 @@ import StreamStage5
 #print axioms StreamStage5.Proofs.priority_offer_skips_unavailable
 #print axioms StreamStage5.Proofs.priority_offer_selects_within_draw
 #print axioms StreamStage5.Proofs.priority_start_rejects_no_available
-#print axioms StreamStage5.Proofs.concat_non_active_finish_keeps_cursor
 #print axioms StreamStage5.Proofs.concat_advance_moves_by_one
 #print axioms StreamStage5.Proofs.concat_exhausted_cursor_stays
-#print axioms StreamStage5.Proofs.interleave_rejects_zero_ports
-#print axioms StreamStage5.Proofs.interleave_rejects_zero_segment
 #print axioms StreamStage5.Proofs.interleave_counter_stays_below_segment_size

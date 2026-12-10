@@ -507,13 +507,11 @@ def graph_ops.port_slot.PortSlot.expose
   ok { self with exposed := true }
 
 /-- [fraktor_stream_kernel_domain::graph_ops::port_slot::{fraktor_stream_kernel_domain::graph_ops::port_slot::PortSlot}::is_settled]:
-    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/port_slot.rs', lines 55:2-57:3
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/port_slot.rs', lines 56:2-58:3
     Visibility: public -/
 def graph_ops.port_slot.PortSlot.is_settled
   (self : graph_ops.port_slot.PortSlot) : Result Bool := do
-  if self.wired
-  then ok true
-  else ok self.exposed
+  ok (self.wired != self.exposed)
 
 /-- [fraktor_stream_kernel_domain::graph_ops::priority_draw::{fraktor_stream_kernel_domain::graph_ops::priority_draw::PriorityDraw}::add_available]:
     Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/priority_draw.rs', lines 31:2-37:3

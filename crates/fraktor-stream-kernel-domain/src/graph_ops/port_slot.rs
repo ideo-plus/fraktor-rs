@@ -49,11 +49,12 @@ impl PortSlot {
     Self { wired: self.wired, exposed: true }
   }
 
-  /// Returns `true` when the port is acceptable in a built graph: wired or exposed
-  /// (`Graph.scala:1711-1745`, `Flow.scala:514`).
+  /// Returns `true` when the port is acceptable in a built graph: wired inside the graph, or
+  /// exposed and still open; an exposed port must not be wired (`Graph.scala:1711-1745`,
+  /// `Flow.scala:514`).
   #[must_use]
   pub const fn is_settled(self) -> bool {
-    self.wired || self.exposed
+    self.wired != self.exposed
   }
 }
 
