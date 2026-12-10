@@ -20,13 +20,14 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
+use core::time::Duration;
 
 use fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy;
 use fraktor_actor_port::DispatcherExecutorFactory;
 
 use crate::kernel::{
   actor::setup::Setup,
-  dispatch::{DispatcherConfig, DispatcherExecutorRegistration, DispatcherKind, Throughput},
+  dispatch::{DispatcherConfig, DispatcherExecutorRegistration, DispatcherKind, Throughput, DEFAULT_SHUTDOWN_TIMEOUT},
   sync::Arc,
 };
 
@@ -61,17 +62,23 @@ pub struct Dispatchers {
   configs: Vec<DispatcherConfig>,
   default_id: String,
   executors: Vec<DispatcherExecutorRegistration>,
+  shutdown_timeouts: Vec<(String, Duration)>,
 }
 
 impl Dispatchers {
   /// Creates a table holding `configs` plus the default dispatcher.
   pub fn new(configs: Vec<DispatcherConfig>) -> Self {
-    Self { configs, default_id: DEFAULT_DISPATCHER_ID.to_string(), executors: Vec::new() }
+    Self {
+      configs,
+      default_id: DEFAULT_DISPATCHER_ID.to_string(),
+      executors: Vec::new(),
+      shutdown_timeouts: Vec::new(),
+    }
   }
 
   /// Registers how a system makes the executor of the dispatcher `id`, a
   /// pool its mailboxes run on, taking at most `throughput` messages per
-  /// run. The executor is made when the system starts, with its threads
+  /// run. Work creates the executor on demand, with its threads
   /// named `<system name>-<id>`.
   ///
   /// Mirrors `Dispatchers.registerConfigurator`. A system whose dispatchers
@@ -124,6 +131,30 @@ impl Dispatchers {
     self.executors.retain(|existing| existing.id != registration.id);
     self.executors.push(registration);
     self
+  }
+
+  /// Sets how long the thread pool dispatcher `id` waits without actors or tasks before
+  /// it shuts its executor down. The executor is made again when work comes
+  /// back.
+  ///
+  /// Mirrors a dispatcher's `shutdown-timeout` (`reference.conf:617-618`,
+  /// `Dispatcher.shutdownTimeout`). A dispatcher without one waits as long
+  /// as the default dispatcher, whose own default is
+  /// [`DEFAULT_SHUTDOWN_TIMEOUT`], as every dispatcher's configuration falls
+  /// back to `pekko.actor.default-dispatcher`.
+  #[must_use]
+  pub fn with_shutdown_timeout(mut self, id: &str, timeout: Duration) -> Self {
+    self.shutdown_timeouts.retain(|(existing, _)| existing != id);
+    self.shutdown_timeouts.push((id.to_string(), timeout));
+    self
+  }
+
+  /// Returns the `shutdown-timeout` of the dispatcher `id`.
+  pub(crate) fn shutdown_timeout_of(&self, id: &str) -> Duration {
+    let configured = |wanted: &str| {
+      self.shutdown_timeouts.iter().find(|(existing, _)| existing == wanted).map(|(_, timeout)| *timeout)
+    };
+    configured(id).or_else(|| configured(&self.default_id)).unwrap_or(DEFAULT_SHUTDOWN_TIMEOUT)
   }
 
   /// Returns how the system makes the executor of each dispatcher that has

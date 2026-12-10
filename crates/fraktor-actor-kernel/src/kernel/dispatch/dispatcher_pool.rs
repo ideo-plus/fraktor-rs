@@ -22,9 +22,10 @@ use alloc::vec::Vec;
 
 use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 
-use portable_atomic::{AtomicUsize, Ordering};
+use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::execution_context_executor::ExecutionContextExecutor;
+use super::{LazyDispatcherExecutor, PoolAttachment};
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 
@@ -69,12 +70,62 @@ impl Drop for ParkOnUnwind<'_> {
   }
 }
 
+/// The executor of one slot.
+enum PoolSlot {
+  /// An executor made once and kept until its slot leaves, as a pinned
+  /// actor's.
+  Fixed(Arc<dyn DispatcherExecutor>),
+  /// The executor of a dispatcher's thread pool, shut down once it stays
+  /// without inhabitants for its `shutdown-timeout` and made again when work
+  /// comes back (#1513).
+  Lazy(Arc<LazyDispatcherExecutor>),
+}
+
+impl PoolSlot {
+  fn share(&self) -> Self {
+    match self {
+      | Self::Fixed(executor) => Self::Fixed(Arc::clone(executor)),
+      | Self::Lazy(dispatcher) => Self::Lazy(Arc::clone(dispatcher)),
+    }
+  }
+
+  /// The executor to hand work to. A lazy one is made when an inhabitant
+  /// holds the dispatcher and none exists; with no inhabitant there is none.
+  fn executor(&self) -> Option<Arc<dyn DispatcherExecutor>> {
+    match self {
+      | Self::Fixed(executor) => Some(Arc::clone(executor)),
+      | Self::Lazy(dispatcher) => dispatcher.executor(),
+    }
+  }
+
+  /// Runs `task` on the slot, trying once more when it is refused
+  /// (`Dispatcher.executeTask`).
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    match self {
+      | Self::Fixed(executor) => match executor.execute(task) {
+        | Ok(()) => Ok(()),
+        | Err(refused) => executor.execute(refused.into_task()),
+      },
+      | Self::Lazy(dispatcher) => dispatcher.execute(task),
+    }
+  }
+
+  /// Shuts the slot's executor down for good: a pinned actor stopped, or
+  /// the system terminates.
+  fn shutdown(&self) {
+    match self {
+      | Self::Fixed(executor) => executor.shutdown(),
+      | Self::Lazy(dispatcher) => dispatcher.terminate(),
+    }
+  }
+}
+
 /// The executors of a pool by slot, and the tickets each slot keeps. Both
 /// are behind one lock, so that a ticket is kept only while its slot has an
 /// executor: a slot that leaves takes its tickets with it in the same step,
 /// and a ticket kept after that finds no executor and is not kept (#1565).
 struct Slots {
-  executors: BTreeMap<usize, Arc<dyn DispatcherExecutor>>,
+  executors: BTreeMap<usize, PoolSlot>,
   /// The tickets of each slot that found no runnable task. A slot with none
   /// kept has no entry.
   parked: BTreeMap<usize, usize>,
@@ -115,6 +166,11 @@ pub(crate) struct DispatcherPool {
   /// concurrently (C6).
   reporting: LockCell<Vec<usize>>,
   default_slot: Option<usize>,
+  /// Whether the system still holds its inhabitant of the default slot's
+  /// dispatcher. The system's guardians run on that dispatcher, so it stays
+  /// up while the system runs, as the guardian actors attached to Pekko's
+  /// default dispatcher keep it up (#1513).
+  system_attached: AtomicBool,
   /// Set when `default_slot` is backed by a `BootstrapSetup`
   /// [`ExecutionContextExecutor`], so internal tasks can detect whether they
   /// are running inline inside its outer `execute` loop on the calling thread
@@ -125,23 +181,49 @@ pub(crate) struct DispatcherPool {
 }
 
 impl DispatcherPool {
-  /// A pool of `executors`, whose slot `default_slot` runs the work that
-  /// belongs to no mailbox, handing each the tickets `ticket` makes, and
-  /// reporting through `rejected` a task an executor refused twice.
-  pub(crate) fn new(
-    executors: Vec<Arc<dyn DispatcherExecutor>>,
+  /// A pool of the thread pool `dispatchers`, each of which makes its
+  /// executor when work first comes and shuts it down when idle (#1513).
+  /// The system holds an inhabitant of the shared `default_slot` until
+  /// [`shutdown`](Self::shutdown). A pinned default has a fixed executor
+  /// for work that belongs to no mailbox.
+  pub(crate) fn with_dispatchers(
+    dispatchers: Vec<Arc<LazyDispatcherExecutor>>,
+    default_slot: Option<usize>,
+    pinned_default: Option<Arc<dyn DispatcherExecutor>>,
+    ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
+    rejected: Box<dyn Fn() + Send + Sync>,
+  ) -> Self {
+    let mut slots: Vec<PoolSlot> = dispatchers.into_iter().map(PoolSlot::Lazy).collect();
+    let default_slot = default_slot.or_else(|| {
+      let slot = slots.len();
+      slots.push(PoolSlot::Fixed(pinned_default?));
+      Some(slot)
+    });
+    Self::from_slots(slots, default_slot, ticket, rejected)
+  }
+
+  fn from_slots(
+    slots: Vec<PoolSlot>,
     default_slot: Option<usize>,
     ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
     rejected: Box<dyn Fn() + Send + Sync>,
   ) -> Self {
-    let next_slot = AtomicUsize::new(executors.len());
-    let slots = Slots { executors: executors.into_iter().enumerate().collect(), parked: BTreeMap::new() };
+    let system_attached = match default_slot.and_then(|slot| slots.get(slot)) {
+      | Some(PoolSlot::Lazy(dispatcher)) => {
+        dispatcher.attach();
+        true
+      },
+      | _ => false,
+    };
+    let next_slot = AtomicUsize::new(slots.len());
+    let slots = Slots { executors: slots.into_iter().enumerate().collect(), parked: BTreeMap::new() };
     Self {
       slots: LockCell::new(SpinLockFactory.new_lock(), "DispatcherPool::slots", slots),
       next_slot,
       parked_total: AtomicUsize::new(0),
       reporting: LockCell::new(SpinLockFactory.new_lock(), "DispatcherPool::reporting", Vec::new()),
       default_slot,
+      system_attached: AtomicBool::new(system_attached),
       default_execution_context: LockCell::new(
         SpinLockFactory.new_lock(),
         "DispatcherPool::default_execution_context",
@@ -228,10 +310,31 @@ impl DispatcherPool {
 
   /// Adds `executor` and returns its slot, as for a pinned actor.
   pub(crate) fn add(&self, executor: Arc<dyn DispatcherExecutor>) -> usize {
+    self.add_slot(PoolSlot::Fixed(executor))
+  }
+
+  /// Adds the thread pool `dispatcher` and returns its slot, as for a
+  /// configured dispatcher that inherits the default executor (#1753).
+  pub(crate) fn add_dispatcher(&self, dispatcher: Arc<LazyDispatcherExecutor>) -> usize {
+    self.add_slot(PoolSlot::Lazy(dispatcher))
+  }
+
+  fn add_slot(&self, entry: PoolSlot) -> usize {
     let slot = self.next_slot.fetch_add(1, Ordering::AcqRel);
-    let previous = self.slots.with(|slots| slots.executors.insert(slot, executor));
+    let previous = self.slots.with(|slots| slots.executors.insert(slot, entry));
     drop(previous);
     slot
+  }
+
+  /// Attaches a mailbox to the dispatcher of `slot`, when that dispatcher
+  /// shuts down when idle: the mailbox is an inhabitant until the returned
+  /// attachment is released or dropped (#1513).
+  pub(crate) fn attach(&self, slot: usize) -> Option<PoolAttachment> {
+    let dispatcher = self.slots.with(|slots| match slots.executors.get(&slot) {
+      | Some(PoolSlot::Lazy(dispatcher)) => Some(Arc::clone(dispatcher)),
+      | Some(PoolSlot::Fixed(_)) | None => None,
+    });
+    dispatcher.map(|dispatcher| PoolAttachment::shared(&dispatcher))
   }
 
   /// Removes the executor of `slot` and shuts it down, as when a pinned
@@ -247,8 +350,8 @@ impl DispatcherPool {
       }
       slots.executors.remove(&slot)
     });
-    if let Some(executor) = removed {
-      executor.shutdown();
+    if let Some(entry) = removed {
+      entry.shutdown();
     }
   }
 
@@ -256,14 +359,19 @@ impl DispatcherPool {
   /// refuses it, as `Dispatcher.registerForExecution` does. Returns `false`
   /// when it refused both, or `slot` has no executor.
   pub(crate) fn dispatch(&self, slot: usize) -> bool {
-    let executor = self.slots.with(|slots| slots.executors.get(&slot).cloned());
-    let Some(executor) = executor else {
+    let entry = self.slots.with(|slots| slots.executors.get(&slot).map(PoolSlot::share));
+    let Some(executor) = entry.as_ref().and_then(PoolSlot::executor) else {
       return false;
     };
     let mut unwinding = ParkOnUnwind { pool: self, slot: Some(slot) };
+    // The retry reads the slot's executor again, as Pekko's reads
+    // `executorService` again (`Dispatcher.registerForExecution`).
     let accepted = match executor.execute((self.ticket)(slot)) {
       | Ok(()) => true,
-      | Err(refused) => executor.execute(refused.into_task()).is_ok(),
+      | Err(refused) => match entry.as_ref().and_then(PoolSlot::executor) {
+        | Some(again) => again.execute(refused.into_task()).is_ok(),
+        | None => false,
+      },
     };
     unwinding.slot = None;
     accepted
@@ -287,35 +395,49 @@ impl DispatcherPool {
     context.is_some_and(|context| context.is_handing_on_current_context())
   }
 
-  /// Returns the executor of `default_slot`, when the pool has one.
-  pub(crate) fn default_executor(&self) -> Option<Arc<dyn DispatcherExecutor>> {
-    let slot = self.default_slot?;
-    self.slots.with(|slots| slots.executors.get(&slot).cloned())
+  /// Returns whether the pool has a slot for the work of no mailbox.
+  pub(crate) fn has_default_executor(&self) -> bool {
+    self.default_slot.is_some_and(|slot| self.slots.with(|slots| slots.executors.contains_key(&slot)))
   }
 
   /// Hands `task` directly to the executor of `default_slot`, without taking
   /// the system's permit first, as Pekko's `internalDispatcher` runs
   /// `CoordinatedShutdown` continuations (`CoordinatedShutdown.scala:717`).
+  /// The task is an inhabitant of the dispatcher until it ends
+  /// (`unbatchedExecute`), and makes its executor again after a shutdown, as
+  /// after the system terminated (#1513). A refused task is tried once more
+  /// (`Dispatcher.executeTask`).
   ///
   /// # Errors
   ///
   /// Returns `task` inside [`RejectedExecution`] when no default pool
-  /// executor exists or the executor has shut down.
+  /// executor exists, or the executor refused it twice.
   pub(crate) fn execute_default(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
     let Some(slot) = self.default_slot else {
       return Err(RejectedExecution::new(task));
     };
-    let executor = self.slots.with(|slots| slots.executors.get(&slot).cloned());
-    match executor {
-      | Some(executor) => executor.execute(task),
+    let entry = self.slots.with(|slots| slots.executors.get(&slot).map(PoolSlot::share));
+    match entry {
+      | Some(entry) => entry.execute(task),
       | None => Err(RejectedExecution::new(task)),
     }
   }
 
-  /// Shuts every executor down, for a system that terminates. The tasks
-  /// they already took still run.
+  /// Shuts every executor down, for a system that terminates, after the
+  /// system lets go of the default dispatcher. The tasks the executors
+  /// already took still run. A task handed over afterwards makes its
+  /// dispatcher's executor again, which shuts down once the task ends.
   pub(crate) fn shutdown(&self) {
-    let executors: Vec<_> = self.slots.with(|slots| slots.executors.values().cloned().collect());
-    executors.iter().for_each(|executor| executor.shutdown());
+    let default_slot = self.default_slot;
+    let (entries, default) = self.slots.with(|slots| {
+      let entries: Vec<PoolSlot> = slots.executors.values().map(PoolSlot::share).collect();
+      (entries, default_slot.and_then(|slot| slots.executors.get(&slot).map(PoolSlot::share)))
+    });
+    if let Some(PoolSlot::Lazy(dispatcher)) = default {
+      if self.system_attached.swap(false, Ordering::AcqRel) {
+        dispatcher.detach();
+      }
+    }
+    entries.iter().for_each(PoolSlot::shutdown);
   }
 }

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
@@ -65,7 +65,7 @@ struct Traces {
   #[serde(default)]
   retry_once_accepts_and_double_rejection_panics_test: Vec<State>,
   #[serde(default)]
-  shutdown_causes_double_rejection_test: Vec<State>,
+  shutdown_recreates_executor_test: Vec<State>,
   #[serde(default)]
   inline_mode_runs_and_catches_panic_test: Vec<State>,
 }
@@ -75,7 +75,7 @@ impl Traces {
     [
       ("poolExecutesOffCallerAndCatchesPanicTest", self.pool_executes_off_caller_and_catches_panic_test),
       ("retryOnceAcceptsAndDoubleRejectionPanicsTest", self.retry_once_accepts_and_double_rejection_panics_test),
-      ("shutdownCausesDoubleRejectionTest", self.shutdown_causes_double_rejection_test),
+      ("shutdownRecreatesExecutorTest", self.shutdown_recreates_executor_test),
       ("inlineModeRunsAndCatchesPanicTest", self.inline_mode_runs_and_catches_panic_test),
     ]
     .into_iter()
@@ -371,15 +371,30 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
     exec
   };
 
-  let ran = Arc::new(AtomicUsize::new(0));
-  let flag = Arc::clone(&ran);
-  let result = panic::catch_unwind(AssertUnwindSafe(move || {
-    exec.execute(Box::new(move || {
-      flag.fetch_add(1, Ordering::Relaxed);
+  // A pool thread finishing its last ticket may keep the dropped system's
+  // dispatcher a moment longer. Until it lets go, a task still runs there,
+  // on an executor made again as after the system terminated (#1513); what
+  // must never happen is a task running inline on the caller.
+  let caller = thread::current().id();
+  let inline = Arc::new(AtomicUsize::new(0));
+  let deadline = Instant::now() + WAIT;
+  let rejected = loop {
+    let flag = Arc::clone(&inline);
+    let exec = Arc::clone(&exec);
+    let result = panic::catch_unwind(AssertUnwindSafe(move || {
+      exec.execute(Box::new(move || {
+        if thread::current().id() == caller {
+          flag.fetch_add(1, Ordering::Relaxed);
+        }
+      }));
     }));
-  }));
-  assert!(result.is_err(), "execution_context must reject after pooled system is dropped");
-  assert_eq!(ran.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");
+    if result.is_err() || Instant::now() >= deadline {
+      break result.is_err();
+    }
+    thread::sleep(Duration::from_millis(10));
+  };
+  assert!(rejected, "execution_context must reject once the pooled system is gone");
+  assert_eq!(inline.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");
   let (source, message) = rx.recv_timeout(WAIT).expect("double rejection emits Error");
   assert_eq!(source, "org.apache.pekko.dispatch.Dispatcher");
   assert_eq!(message, "executeTask was rejected twice!");

@@ -9,7 +9,7 @@ FIXTURE = actor_fixture(
     runs=(
         "poolExecutesOffCallerAndCatchesPanicTest",
         "retryOnceAcceptsAndDoubleRejectionPanicsTest",
-        "shutdownCausesDoubleRejectionTest",
+        "shutdownRecreatesExecutorTest",
         "inlineModeRunsAndCatchesPanicTest",
     ),
     fields=(

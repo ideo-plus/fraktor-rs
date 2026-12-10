@@ -118,7 +118,8 @@ fn context_with_sink(
   let sink = Arc::new(RecordingSink::default());
   let slot: Arc<LockCell<Option<Arc<dyn EventSink>>>> =
     Arc::new(LockCell::new(SpinLockFactory.new_lock(), "test::event_sink", Some(sink.clone() as Arc<dyn EventSink>)));
-  let ctx = Arc::new(DispatcherExecutionContext::new(String::from("sys-default"), Weak::new(), slot, factory));
+  let ctx =
+    Arc::new(DispatcherExecutionContext::new(String::from("sys-default"), Weak::new(), slot, factory, Weak::new()));
   (ctx, sink)
 }
 

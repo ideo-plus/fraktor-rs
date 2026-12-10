@@ -1292,6 +1292,7 @@ impl Executor {
       Arc::downgrade(&manual),
       Arc::clone(&event_sink),
       boundary.default_dispatcher_executor_factory(),
+      Arc::downgrade(&scheduler),
     ));
     let internal_task_executor = InternalTaskExecutor::new(
       Arc::clone(&boundary),

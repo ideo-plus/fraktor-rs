@@ -16,6 +16,10 @@
 // reports with log source `"org.apache.pekko.dispatch.Dispatcher"`.
 // In `inline` mode (`no_std` boundary without threads), tasks run inline while
 // still catching panics and reporting `"TaskInvocation"`.
+// After the system shut the executor down, a task makes it again, as
+// `Dispatcher.shutdown` swaps in a fresh `LazyExecutorServiceDelegate`
+// (`Dispatcher.scala:52-56, 146-150`, #1513); the shutdown that follows the
+// task is `dispatcher_lifecycle.qnt`'s.
 module dispatcher_execution_context {
   var executorMode: str
   var shutDown: bool
@@ -69,11 +73,11 @@ module dispatcher_execution_context {
   }
 
   action executeTask(panics: bool): bool = {
-    val effectiveRejections = if (executorMode == "inline") 0 else if (shutDown) 2 else pendingRejections
+    val effectiveRejections = if (executorMode == "inline") 0 else pendingRejections
     if (effectiveRejections >= 2) all {
       executorMode' = executorMode,
       shutDown' = shutDown,
-      pendingRejections' = if (shutDown) 0 else pendingRejections - 2,
+      pendingRejections' = pendingRejections - 2,
       callerBlocked' = false,
       callerPanicked' = true,
       lastLogSource' = "org.apache.pekko.dispatch.Dispatcher",
@@ -163,10 +167,10 @@ module dispatcher_execution_context {
     .then(executeTask(false))
     .expect(invariant and callerPanicked and lastLogSource == "org.apache.pekko.dispatch.Dispatcher")
 
-  run shutdownCausesDoubleRejectionTest = init
+  run shutdownRecreatesExecutorTest = init
     .then(shutdown)
     .then(executeTask(false))
-    .expect(invariant and callerPanicked and lastLogMessage == "executeTask was rejected twice!")
+    .expect(invariant and not(callerPanicked) and lastOutcome == "ok" and lastRanOffCaller)
 
   run inlineModeRunsAndCatchesPanicTest = init
     .then(setMode("inline"))

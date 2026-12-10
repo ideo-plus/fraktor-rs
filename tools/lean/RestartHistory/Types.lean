@@ -49,6 +49,33 @@ inductive dispatch.dispatcher_kind_tag.DispatcherKindTag where
 | Manual : dispatch.dispatcher_kind_tag.DispatcherKindTag
 | CallingThread : dispatch.dispatcher_kind_tag.DispatcherKindTag
 
+/-- [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 25:0-35:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.shutdown_schedule.ShutdownSchedule where
+| Unscheduled : dispatch.shutdown_schedule.ShutdownSchedule
+| Scheduled : dispatch.shutdown_schedule.ShutdownSchedule
+| Rescheduled : dispatch.shutdown_schedule.ShutdownSchedule
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 40:0-44:1
+    Visibility: public -/
+structure dispatch.dispatcher_lifecycle.DispatcherLifecycle where
+  inhabitants : Std.U64
+  schedule : dispatch.shutdown_schedule.ShutdownSchedule
+  live : Bool
+
+/-- [fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 23:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.lifecycle_step.LifecycleStep where
+| Nothing : dispatch.lifecycle_step.LifecycleStep
+| ScheduleShutdown : dispatch.lifecycle_step.LifecycleStep
+| ShutdownExecutor : dispatch.lifecycle_step.LifecycleStep
+| CreateExecutor : dispatch.lifecycle_step.LifecycleStep
+
 /-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 39:0-44:1
     Visibility: public -/

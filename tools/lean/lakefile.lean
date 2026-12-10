@@ -58,6 +58,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «PoolDrain» {}
 
+@[default_target] lean_lib «DispatcherLifecycle» {}
+
 @[default_target] lean_lib «HookOutcomeResolution» {}
 
 @[default_target] lean_lib «StreamDomain» {}
