@@ -57,18 +57,24 @@ impl<O: Send + 'static, I: Send + 'static> InterceptorBehavior<O, I> {
     Self::new(self.interceptor.clone(), nested)
   }
 
+  fn rewrap_boxed(&self, nested: &Behavior<I>) -> Box<dyn Any> {
+    Box::new(Behavior::intercepted(Arc::new(self.replace_nested(nested.clone()))))
+  }
+
   /// Starts the intercepted behavior through the interceptor.
   ///
   /// Mirrors `InterceptorImpl.preStart`.
   pub(crate) fn pre_start(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<O>, ActorError> {
-    let started = self.interceptor.around_start(ctx, &PreStartTarget::new(&self.nested))?;
+    let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
+    let started = self.interceptor.around_start(ctx, &PreStartTarget::new(&self.nested, Some(&rewrap)))?;
     self.deduplicate(started, ctx)
   }
 
   fn deduplicate(&self, result: Behavior<I>, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<O>, ActorError> {
+    let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let started = {
       let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for deduplicate");
-      let mut view = ErasedContextView::<I>::new(erased);
+      let mut view = ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap));
       result.start(&mut view)?
     };
     if matches!(
@@ -98,8 +104,9 @@ impl<O: Send + 'static, I: Send + 'static> InterceptorBehavior<O, I> {
 
 impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for InterceptorBehavior<O, I> {
   fn start_nested(&self, ctx: &mut dyn ActorContext<O>) -> Result<Option<Behavior<O>>, ActorError> {
+    let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for start");
-    let mut view = ErasedContextView::<I>::new(erased);
+    let mut view = ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap));
     let started = self.nested.clone().start(&mut view)?;
     if started.is_instance(&self.nested) {
       Ok(None)
@@ -109,7 +116,8 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
   }
 
   fn receive(&self, ctx: &mut dyn ActorContext<O>, message: O) -> Result<Behavior<O>, ActorError> {
-    let result = self.interceptor.around_receive(ctx, message, &ReceiveTarget::new(&self.nested))?;
+    let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
+    let result = self.interceptor.around_receive(ctx, message, &ReceiveTarget::new(&self.nested, Some(&rewrap)))?;
     self.deduplicate(result, ctx)
   }
 
@@ -118,6 +126,7 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
     ctx: &mut dyn ActorContext<O>,
     message: Box<dyn Any + Send>,
   ) -> Result<Behavior<O>, ActorError> {
+    let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let accepts_any = TypeId::of::<O>() == TypeId::of::<Box<dyn Any + Send>>();
     let type_matches = (*message).type_id() == TypeId::of::<O>();
     let result = match InterceptorDecision::decide_message_routing(accepts_any, type_matches) {
@@ -128,11 +137,11 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
         } else {
           *message.downcast::<O>().expect("message type matched O")
         };
-        self.interceptor.around_receive(ctx, typed_message, &ReceiveTarget::new(&self.nested))?
+        self.interceptor.around_receive(ctx, typed_message, &ReceiveTarget::new(&self.nested, Some(&rewrap)))?
       },
       | _ => {
         let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for bypass");
-        let mut view = ErasedContextView::<I>::new(erased);
+        let mut view = ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap));
         self.nested.interpret_any_message(&mut view, message)?
       },
     };
@@ -140,7 +149,8 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
   }
 
   fn receive_signal(&self, ctx: &mut dyn ActorContext<O>, signal: &Signal) -> Result<Behavior<O>, ActorError> {
-    let result = self.interceptor.around_signal(ctx, signal, &SignalTarget::new(&self.nested))?;
+    let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
+    let result = self.interceptor.around_signal(ctx, signal, &SignalTarget::new(&self.nested, Some(&rewrap)))?;
     self.deduplicate(result, ctx)
   }
 

@@ -18,18 +18,23 @@
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
-use crate::{behavior::Behavior, context::ActorContext, internal::context::ErasedContextView};
+use crate::{
+  behavior::Behavior,
+  context::ActorContext,
+  internal::context::{ErasedContextView, RewrapBehaviorFn},
+};
 
 /// Starts the intercepted behavior on behalf of an interceptor.
 ///
 /// Mirrors `BehaviorInterceptor.PreStartTarget`.
 pub struct PreStartTarget<'a, T: Send + 'static> {
   nested: &'a Behavior<T>,
+  rewrap: Option<RewrapBehaviorFn<'a, T>>,
 }
 
 impl<'a, T: Send + 'static> PreStartTarget<'a, T> {
-  pub(crate) const fn new(nested: &'a Behavior<T>) -> Self {
-    Self { nested }
+  pub(crate) fn new(nested: &'a Behavior<T>, rewrap: Option<RewrapBehaviorFn<'a, T>>) -> Self {
+    Self { nested, rewrap }
   }
 
   /// Starts the intercepted behavior, and returns the started behavior.
@@ -43,7 +48,7 @@ impl<'a, T: Send + 'static> PreStartTarget<'a, T> {
   /// Panics when `ctx` does not provide an erased context view.
   pub fn start<O: 'static>(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<T>, ActorError> {
     let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for interception");
-    let mut view = ErasedContextView::<T>::new(erased);
+    let mut view = ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap);
     self.nested.clone().start(&mut view)
   }
 }

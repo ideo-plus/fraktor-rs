@@ -327,3 +327,22 @@ fn heterogeneous_inner_self_send_and_inner_timers_bypass_outer_interceptor() {
   probe.expect_message(String::from("num:7"));
   kit.shutdown_test_kit();
 }
+
+#[test]
+fn heterogeneous_inner_context_preserves_current_behavior_and_failure_slot() {
+  let behavior = Behaviors::receive(|ctx: &mut dyn ActorContext<String>, msg: String| {
+    let current = ctx.current_behavior();
+    assert!(current.is_alive());
+    assert!(ctx.keep_behavior_on_failure(&current));
+    assert!(ctx.take_behavior_on_failure().is_some());
+    if msg == "dead" {
+      ctx.send_to_dead_letters(msg);
+    }
+    Behaviors::same()
+  })
+  .transform_messages(|n: i32| Some(if n == 0 { String::from("dead") } else { n.to_string() }));
+
+  let mut kit = BehaviorTestKit::new(behavior);
+  kit.run(1);
+  kit.run(0);
+}

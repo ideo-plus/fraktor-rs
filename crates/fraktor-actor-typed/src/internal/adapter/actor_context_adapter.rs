@@ -237,9 +237,11 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 
   fn forget_behavior_on_failure(&mut self) {
     *self.on_failure = None;
+    self.state.nested_on_failure = None;
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    self.state.nested_on_failure = None;
     self.on_failure.take()
   }
 
@@ -583,12 +585,33 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
     }
   }
 
+  fn keep_nested_behavior_on_failure_erased(&mut self, nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+    let kept_outer = match outer.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    };
+    if kept_outer {
+      self.state.nested_on_failure = Some(nested);
+      true
+    } else {
+      false
+    }
+  }
+
   fn forget_behavior_on_failure(&mut self) {
     ActorContext::forget_behavior_on_failure(self);
   }
 
   fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
     ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
+  }
+
+  fn take_nested_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any + Send>> {
+    let nested = self.state.nested_on_failure.take();
+    if nested.is_some() {
+      *self.on_failure = None;
+    }
+    nested
   }
 
   fn publish_dropped(&mut self, reason: &str) {

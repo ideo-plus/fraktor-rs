@@ -73,6 +73,7 @@ pub struct StubbedActorContext<T: 'static> {
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
   unhandled: Vec<T>,
+  erased_unhandled: Vec<Box<dyn Any + Send>>,
   effects: EffectQueue<T>,
   /// The active timers every `TimerScheduler` of this actor shares.
   active_timers: ActiveTimers,
@@ -83,6 +84,7 @@ pub struct StubbedActorContext<T: 'static> {
   message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
   message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   on_failure: Option<Behavior<T>>,
+  nested_on_failure: Option<Box<dyn Any + Send>>,
   monotonic_now: Duration,
 }
 
@@ -110,6 +112,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       dead_letters,
       current: None,
       unhandled: Vec::new(),
+      erased_unhandled: Vec::new(),
       effects: EffectQueue::new(),
       active_timers: ActiveTimers::default(),
       children: BTreeMap::new(),
@@ -119,6 +122,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       message_adapters: Vec::new(),
       message_adapter_ref: None,
       on_failure: None,
+      nested_on_failure: None,
       monotonic_now: Duration::ZERO,
     }
   }
@@ -387,6 +391,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       .collect();
     StubbedActorContext {
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
+      erased_unhandled: self.erased_unhandled,
       effects,
       active_timers: self.active_timers,
       self_inbox,
@@ -399,6 +404,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       message_adapters,
       message_adapter_ref: self.message_adapter_ref,
       on_failure: None,
+      nested_on_failure: None,
       monotonic_now: self.monotonic_now,
     }
   }
@@ -508,9 +514,11 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn forget_behavior_on_failure(&mut self) {
     self.on_failure = None;
+    self.nested_on_failure = None;
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    self.nested_on_failure = None;
     self.on_failure.take()
   }
 
@@ -615,14 +623,16 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
-    if let Ok(typed) = message.downcast::<T>() {
-      ActorContext::on_unhandled(self, *typed);
+    match message.downcast::<T>() {
+      | Ok(typed) => ActorContext::on_unhandled(self, *typed),
+      | Err(other) => self.erased_unhandled.push(other),
     }
   }
 
   fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
-    if let Ok(typed) = message.downcast::<T>() {
-      ActorContext::send_to_dead_letters(self, *typed);
+    match message.downcast::<T>() {
+      | Ok(typed) => ActorContext::send_to_dead_letters(self, *typed),
+      | Err(other) => self.dead_letters.queue().push(other),
     }
   }
 
@@ -651,8 +661,9 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
   }
 
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
-    if let Ok(typed) = message.downcast::<T>() {
-      self.record_watched_with(other, *typed);
+    match message.downcast::<T>() {
+      | Ok(typed) => self.record_watched_with(other, *typed),
+      | Err(_) => ActorContext::watch_ref(self, other),
     }
   }
 
@@ -765,11 +776,32 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
     }
   }
 
+  fn keep_nested_behavior_on_failure_erased(&mut self, nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+    let kept_outer = match outer.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    };
+    if kept_outer {
+      self.nested_on_failure = Some(nested);
+      true
+    } else {
+      false
+    }
+  }
+
   fn forget_behavior_on_failure(&mut self) {
     ActorContext::forget_behavior_on_failure(self);
   }
 
   fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
     ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
+  }
+
+  fn take_nested_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any + Send>> {
+    let nested = self.nested_on_failure.take();
+    if nested.is_some() {
+      self.on_failure = None;
+    }
+    nested
   }
 }

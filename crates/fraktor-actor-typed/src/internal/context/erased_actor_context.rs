@@ -158,11 +158,23 @@ pub trait ErasedActorContext {
     false
   }
 
+  /// Keeps a nested `Behavior<I>` together with its re-wrapped outer
+  /// `Behavior<O>` when a heterogeneous interceptor is active.
+  fn keep_nested_behavior_on_failure_erased(&mut self, _nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+    self.keep_behavior_on_failure_erased(outer)
+  }
+
   /// Forgets any behavior kept for failure recovery.
   fn forget_behavior_on_failure(&mut self) {}
 
   /// Takes and clears the behavior kept for failure recovery.
   fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
+    None
+  }
+
+  /// Takes and clears a nested `Behavior<I>` kept for failure recovery,
+  /// clearing the outer failure behavior slot at the same time.
+  fn take_nested_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any + Send>> {
     None
   }
 

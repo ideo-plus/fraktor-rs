@@ -46,6 +46,7 @@ pub(crate) struct ActorAdapterState<T: 'static> {
   pub(crate) timers: Option<Arc<ActorTimers<ErasedTimerPayload>>>,
   pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
   pub(crate) pending_supervisor_signals: Arc<Mutex<Vec<SupervisorSignal>>>,
+  pub(crate) nested_on_failure: Option<Box<dyn Any + Send>>,
   _message: PhantomData<fn(T)>,
 }
 
@@ -58,6 +59,7 @@ impl<T: 'static> ActorAdapterState<T> {
       timers: None,
       watched_refs: Arc::new(Mutex::new(Vec::new())),
       pending_supervisor_signals: Arc::new(Mutex::new(Vec::new())),
+      nested_on_failure: None,
       _message: PhantomData,
     }
   }

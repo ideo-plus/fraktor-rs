@@ -35,17 +35,32 @@ use crate::{
   timer::TimerScheduler,
 };
 
+/// Re-wraps a nested `Behavior<U>` into an outer intercepted behavior erased as `Box<dyn Any>`.
+pub(crate) type RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any>;
+
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
 /// [`ActorContext`].
-pub(crate) struct ErasedContextView<'a, U> {
+pub(crate) struct ErasedContextView<'a, U: 'static> {
   erased: &'a mut dyn ErasedActorContext,
+  fallback_current: Option<&'a Behavior<U>>,
+  rewrap_on_failure: Option<RewrapBehaviorFn<'a, U>>,
   _message: PhantomData<fn(U)>,
 }
 
-impl<'a, U> ErasedContextView<'a, U> {
+impl<'a, U: 'static> ErasedContextView<'a, U> {
   /// Shows `erased` as the context of a behavior of `U`.
   pub(crate) fn new(erased: &'a mut dyn ErasedActorContext) -> Self {
-    Self { erased, _message: PhantomData }
+    Self { erased, fallback_current: None, rewrap_on_failure: None, _message: PhantomData }
+  }
+
+  /// Shows `erased` as the context of a nested behavior `current` of `U`
+  /// inside an interceptor that can re-wrap `Behavior<U>` into its outer type.
+  pub(crate) fn with_nested(
+    erased: &'a mut dyn ErasedActorContext,
+    current: &'a Behavior<U>,
+    rewrap_on_failure: Option<RewrapBehaviorFn<'a, U>>,
+  ) -> Self {
+    Self { erased, fallback_current: Some(current), rewrap_on_failure, _message: PhantomData }
   }
 }
 
@@ -58,17 +73,15 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   ///
   /// Always panics: a child that starts runs no behavior yet.
   fn current_behavior(&self) -> Behavior<U> {
-    match self.erased.current_behavior_erased() {
-      | Some(boxed) => match boxed.downcast::<Behavior<U>>() {
-        | Ok(behavior) => *behavior,
-        | Err(_) => panic!(
-          "current_behavior on {} has a different message type than {}",
-          self.erased.self_ref().path(),
-          core::any::type_name::<U>(),
-        ),
-      },
-      | None => panic!("the child {} runs no behavior while it starts", self.erased.self_ref().path()),
+    if let Some(boxed) = self.erased.current_behavior_erased() {
+      if let Ok(behavior) = boxed.downcast::<Behavior<U>>() {
+        return *behavior;
+      }
     }
+    if let Some(fallback) = self.fallback_current {
+      return fallback.clone();
+    }
+    panic!("the child {} runs no behavior while it starts", self.erased.self_ref().path())
   }
 
   fn on_unhandled(&mut self, message: U) {
@@ -183,7 +196,14 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
-    self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
+    if self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone())) {
+      return true;
+    }
+    if let Some(rewrap) = self.rewrap_on_failure {
+      let outer = rewrap(behavior);
+      return self.erased.keep_nested_behavior_on_failure_erased(Box::new(behavior.clone()), outer);
+    }
+    false
   }
 
   fn forget_behavior_on_failure(&mut self) {
@@ -191,6 +211,11 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<U>> {
+    if let Some(boxed) = self.erased.take_nested_behavior_on_failure_erased() {
+      if let Ok(nested) = boxed.downcast::<Behavior<U>>() {
+        return Some(*nested);
+      }
+    }
     self.erased.take_behavior_on_failure_erased().and_then(|boxed| boxed.downcast::<Behavior<U>>().ok()).map(|b| *b)
   }
 

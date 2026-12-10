@@ -14,27 +14,32 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! A type-erased `watch_with` message envelope with value equality.
+//! A type-erased `watch_with` message envelope with panic-safe value equality.
 
 use alloc::boxed::Box;
 use core::any::Any;
 
-use spin::Mutex;
+use crate::internal::adapter::{CarriedMessage, LentMessage};
 
 /// Carries a type-erased `watch_with` message through the kernel while
 /// preserving typed `PartialEq` semantics for `checkWatchingSame`.
+///
+/// Uses [`CarriedMessage`] and [`LentMessage`] so comparing two envelopes
+/// never holds a lock during the comparator and always restores both payloads
+/// even if the comparator panics. Two empty (already-consumed) envelopes never
+/// compare equal.
 pub(crate) struct ErasedWatchMessage {
-  payload: Mutex<Option<Box<dyn Any + Send>>>,
+  payload: CarriedMessage<Box<dyn Any + Send>>,
   eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
 }
 
 impl ErasedWatchMessage {
   pub(crate) fn new(payload: Box<dyn Any + Send>, eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool) -> Self {
-    Self { payload: Mutex::new(Some(payload)), eq_fn }
+    Self { payload: CarriedMessage::new(payload), eq_fn }
   }
 
   pub(crate) fn take(&self) -> Option<Box<dyn Any + Send>> {
-    self.payload.lock().take()
+    self.payload.take()
   }
 }
 
@@ -43,17 +48,11 @@ impl PartialEq for ErasedWatchMessage {
     if core::ptr::eq(self, other) {
       return true;
     }
-    let left = self.payload.lock().take();
-    let right = other.payload.lock().take();
-    let equal = match (&left, &right) {
-      | (Some(l), Some(r)) => (self.eq_fn)(&**l, &**r),
-      | (None, None) => true,
+    let mine = LentMessage::lend(&self.payload);
+    let theirs = LentMessage::lend(&other.payload);
+    match (mine.message(), theirs.message()) {
+      | (Some(left), Some(right)) => (self.eq_fn)(&**left, &**right),
       | _ => false,
-    };
-    let prev_left = core::mem::replace(&mut *self.payload.lock(), left);
-    drop(prev_left);
-    let prev_right = core::mem::replace(&mut *other.payload.lock(), right);
-    drop(prev_right);
-    equal
+    }
   }
 }
