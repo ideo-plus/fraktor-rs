@@ -70,7 +70,8 @@ scenarios:
   SCN-SFB-003:
     quint_runs:
     - fanoutLastSubscriberCancelShutsDownTest
-    - fanoutTimeoutModesAndFailTest
+    - fanoutTimeoutWarnTest
+    - fanoutTimeoutCancelTest
     - fanoutUpstreamFailLateSubscriberTest
     quint_invariants:
     - lateSubscriberReceivesTerminalSignal
@@ -88,7 +89,50 @@ scenarios:
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:92-113
     - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:123-127
+  SCN-SFB-004:
+    quint_runs:
+    - fanoutRequestFromOnSubscribeTest
+    quint_invariants:
+    - callbacksAreSerialized
+    quint_actions:
+    - fanoutSubscribeWithDemand
+    mbt_replays:
+    - mbt-replays/stream-fanout-ring-buffer.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/fanout_ring_buffer_mbt_test.rs::fanout_ring_buffer_runs_replay
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:72-76
+    - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:85-88
+  SCN-SFB-005:
+    quint_runs:
+    - fanoutLateSubscriberReusesFirstCursorTest
+    - fanoutLateSubscriberReusesSecondCursorTest
+    - fanoutUpstreamCompletionReleasesCaughtUpCursorTest
+    quint_invariants:
+    - activeSubscribersHaveCursors
+    quint_actions:
+    - fanoutUpstreamComplete
+    - bufReadCursor1
+    - bufReadCursor2
+    - fanoutSubscribe
+    mbt_replays:
+    - mbt-replays/stream-fanout-ring-buffer.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/fanout_ring_buffer_mbt_test.rs::fanout_ring_buffer_runs_replay
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala:148-155
+    - stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala:205-220
+    - stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala:235-248
 negative_control_runs:
+  bugFanoutDeliveryDuringSubscribeTest:
+    ears_ids:
+    - EARS-SFB-007
+    breaks:
+    - callbacksAreSerialized
+    mbt_replays:
+    - mbt-replays/stream-fanout-ring-buffer-mutants.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/fanout_ring_buffer_mbt_test.rs::fanout_ring_buffer_rejects_broken_modes
   bugBufferSelectionWrongKindTest:
     ears_ids:
     - EARS-SFB-001
