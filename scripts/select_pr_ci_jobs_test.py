@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +17,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gha_expr  # noqa: E402
 import select_pr_ci_jobs as mod  # noqa: E402
+import yaml  # noqa: E402
+
+WORKFLOWS = mod.ROOT / ".github" / "workflows"
+SELECTOR = "pr-ci-jobs"
 
 ALL_TRUE = {job: True for job in mod.HEAVY_JOBS}
 ALL_FALSE = {job: False for job in mod.HEAVY_JOBS}
@@ -271,6 +278,134 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
                 ])
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(buf.getvalue()), _only("kernel-no-std"))
+
+
+STATUS_FUNCTIONS = ("success()", "failure()", "always()", "cancelled()")
+
+
+def evaluate_if(expr: str, context: dict[str, str | None]) -> bool:
+    """Evaluate a job condition as GitHub does, status functions included.
+
+    A missing output is null, which differs from every string. Without a
+    status function GitHub adds success(), which is false when a needed job
+    was skipped or failed.
+    """
+    text = expr
+    for call in STATUS_FUNCTIONS:
+        text = text.replace(call, "true" if context.get(call) == "true" else "false")
+    result = bool(gha_expr.evaluate(text, _nested(context)))
+    if any(call in expr for call in STATUS_FUNCTIONS):
+        return result
+    return result and context.get("success()") == "true"
+
+
+def _nested(context: dict[str, str | None]) -> dict:
+    tree: dict = {}
+    for path, value in context.items():
+        if path.endswith("()"):
+            continue
+        *parents, leaf = path.split(".")
+        node = tree
+        for key in parents:
+            node = node.setdefault(key, {})
+        node[leaf] = value
+    return tree
+
+
+def _load(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def _context(event: str, outputs: dict[str, str] | None, jobs: str | None = None) -> dict[str, str | None]:
+    selector_succeeded = event == "pull_request" and outputs is not None
+    context: dict[str, str | None] = {
+        "github.event_name": event, "inputs.jobs": jobs,
+        "success()": "true" if selector_succeeded else "false", "always()": "true",
+    }
+    for job in mod.HEAVY_JOBS:
+        context[f"needs.{SELECTOR}.outputs.{job}"] = None if outputs is None else outputs[job]
+    return context
+
+
+class CiWorkflowWiringTests(unittest.TestCase):
+    """ci.yml runs a heavy job unless the selector said false for a pull_request (#2281)."""
+
+    def setUp(self) -> None:
+        self.jobs = _load("ci.yml")["jobs"]
+
+    def _runs(self, job: str, context: dict[str, str | None]) -> bool:
+        return evaluate_if(self.jobs[job]["if"], context)
+
+    def test_selector_runs_only_for_pull_request_and_exports_every_heavy_job(self) -> None:
+        selector = self.jobs[SELECTOR]
+        for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
+            context = {**_context(event, None, "all"), "success()": "true"}
+            self.assertEqual(evaluate_if(selector["if"], context), event == "pull_request")
+        self.assertEqual(
+            selector["outputs"],
+            {job: f"${{{{ steps.select.outputs.{job} }}}}" for job in mod.HEAVY_JOBS},
+        )
+        step = next(step for step in selector["steps"] if step.get("id") == "select")
+        self.assertIs(step["continue-on-error"], True)
+        self.assertIn("scripts/select_pr_ci_jobs.py", step["run"])
+        self.assertIn("--base HEAD^1 --head HEAD", step["run"])
+        checkout = selector["steps"][0]
+        self.assertEqual(checkout["with"]["fetch-depth"], 2)
+
+    def test_heavy_jobs_need_the_selector_and_other_jobs_do_not(self) -> None:
+        for name, job in self.jobs.items():
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            self.assertEqual(SELECTOR in needs, name in mod.ALL_JOBS, name)
+            self.assertNotIn("name", job if name in mod.ALL_JOBS else {}, name)
+
+    def test_pull_request_skips_exactly_the_jobs_the_selector_says_false(self) -> None:
+        for job in mod.HEAVY_JOBS:
+            only = {other: "true" if other == job else "false" for other in mod.HEAVY_JOBS}
+            for other in mod.HEAVY_JOBS:
+                self.assertEqual(self._runs(other, _context("pull_request", only)), other == job, (job, other))
+
+    def test_missing_selector_output_runs_every_heavy_job(self) -> None:
+        for event in ("pull_request", "push"):
+            for job in mod.HEAVY_JOBS:
+                self.assertTrue(self._runs(job, _context(event, None)), (event, job))
+
+    def test_merge_group_and_dispatch_keep_their_conditions(self) -> None:
+        all_false = {job: "false" for job in mod.HEAVY_JOBS}
+        for job in mod.HEAVY_JOBS:
+            self.assertFalse(self._runs(job, _context("merge_group", None)), job)
+            self.assertTrue(self._runs(job, _context("workflow_dispatch", None, "all")), job)
+            self.assertTrue(self._runs(job, _context("workflow_dispatch", None, job)), job)
+            self.assertFalse(self._runs(job, _context("workflow_dispatch", None, "check")), job)
+            self.assertFalse(self._runs(job, {**_context("push", None), "cancelled()": "true"}), job)
+            self.assertFalse(self._runs(job, _context("pull_request", all_false)), job)
+
+
+class FraktorCiGateTests(unittest.TestCase):
+    """Fraktor CI Gate reads only the reusable workflow's result and the check job's outputs."""
+
+    def setUp(self) -> None:
+        gate = _load("main-pr-ci.yml")["jobs"]["gate"]
+        self.gate = gate
+        self.script = next(step["run"] for step in gate["steps"] if step.get("name") == "Require CI success")
+
+    def _exit_code(self, ci_result: str, event: str = "pull_request", quint_specs: str = "false") -> int:
+        env = {
+            **os.environ, "CI_RESULT": ci_result, "CHECK_RESULT": "success", "EVENT": event,
+            "FULL_CHECK": "true", "QUINT_SPECS": quint_specs, "GITHUB_STEP_SUMMARY": "",
+        }
+        return subprocess.run(["bash", "-e", "-c", self.script], env=env, capture_output=True).returncode
+
+    def test_gate_does_not_read_the_heavy_jobs(self) -> None:
+        self.assertEqual(self.gate["needs"], "ci")
+        for value in self.gate["steps"][0]["env"].values():
+            self.assertNotRegex(value, "|".join(re.escape(job) for job in mod.HEAVY_JOBS))
+
+    def test_gate_passes_success_and_fails_failure_or_cancelled(self) -> None:
+        self.assertEqual(self._exit_code("success"), 0)
+        self.assertEqual(self._exit_code("success", "merge_group", "true"), 0)
+        for result in ("failure", "cancelled", "skipped", ""):
+            self.assertEqual(self._exit_code(result), 1, result)
 
 
 if __name__ == "__main__":
