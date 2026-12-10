@@ -20,6 +20,7 @@ scenarios:
   SCN-TAF-001:
     quint_runs:
     - askOrderedAndCompleteTest
+    - askResumeSupervisionContinuesTest
     quint_invariants:
     - parallelismPositive
     - inFlightWithinParallelism
@@ -27,9 +28,14 @@ scenarios:
     - contextPairingMaintained
     - noReentrantDoubleComplete
     quint_actions:
-    - dispatchAsk
-    - completeAskSuccess
-    - reentrantReplySerialized
+    - enableResumeSupervision
+    - dispatchAsk1
+    - dispatchAsk2
+    - replyAsk2BeforeAsk1
+    - enterReplyCallbackAsk1
+    - deferReentrantReplyAsk2
+    - exitReplyCallbackEmitAsk1
+    - emitAsk2InOrder
     - upstreamComplete
     mbt_replays:
     - mbt-replays/stream-typed-actor-flow.json
@@ -44,11 +50,12 @@ scenarios:
     - askTargetTerminationAndCancelDropTest
     - askDownstreamCancelDropTest
     quint_invariants:
+    - timeoutMappedToTimeoutException
     - terminalStateHasNoInFlightOrEmission
     - terminatedActorStopsRunningStream
     quint_actions:
-    - completeAskStatusError
-    - askTimeoutFailure
+    - completeAsk1StatusError
+    - ask1TimeoutFailure
     - targetActorTerminates
     - downstreamCancel
     - lateReplyIgnoredAfterTerminal

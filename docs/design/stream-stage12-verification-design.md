@@ -37,6 +37,7 @@
 | `materializer` | `TypedMaterializer`（`ClassicActorSystemProvider`・`ClassicActorContextProvider` 経由の既定/カスタム/アクター束縛生成） | `stream/.../Materializer.scala:204-290` |
 
 - `Arc` はスレッド境界のみに限定し、ロック保持中のコールバック呼び出し・外部値 `drop` を禁止する（`syn-check` `lock-callback` 準拠）。
+- `mbt-replays/stream-typed-*.json` は段 12A 時点の既存クレート整合のため `package`・`target_crate`・`source` をすべて `fraktor-stream-kernel` に統一して登録している（`selection_tracking_issue: 1903`）。段 12B で `crates/fraktor-stream-typed` をワークスペースへ追加した際に、`fraktor-stream-kernel/tests/` に残すか `package`/`target_crate`/`source` を一括で `fraktor-stream-typed` へ移して `selection_tracking_issue` を解除する。
 - `MapAsyncPartitioned` 本体ステージは `fraktor-stream-kernel` 側（段 6 基盤）に置き、`stream-typed-tests/MapAsyncPartitionedSpec` の 22 ケースを `fraktor-stream-typed/tests/` で typed `ActorSystem` 上の結合試験として移植する。
 
 ---
@@ -45,9 +46,9 @@
 
 | `.qnt` 仕様 | ① `pop` 後〜完了前の `in-flight`/`deferred` | ② キュー投入後の未実行 `Drop` | ③ コールバック内の再入 |
 |---|---|---|---|
-| `stream_typed_actor_flow.qnt` | `inFlightAsks` 追跡・`upstreamComplete` は `inFlightAsks == 0` まで待機・終了後遅延応答 `lateReplyIgnoredAfterTerminal` 無視 | `downstreamCancel` / `targetActorTerminates` / `askTimeoutFailure` で未完了 `inFlightAsks` を全件破棄し終了後放出を禁止 | `reentrantReplySerialized` で `callbackDepth <= 1` を維持し `reentrantDoubleComplete` を防止 |
-| `stream_typed_actor_source_sink.qnt` | `sourceAwaitingAck`・`sinkState == "awaiting_init_ack" \| "awaiting_elem_ack"` で ack 到着前の次要素送信を禁止 | `sourceCancelDrop` / `sourceMatchFailure` で未配送バッファ破棄＋実体化アクター停止、`sinkTargetTerminates` でストリームキャンセル | `sinkReentrantAckSerialized` で同期再入 ack を直列化し `reentrantDoubleSend` を防止 |
-| `stream_typed_materializer_pubsub.qnt` | `pubSubSourceState == "subscribing"`（`Topic.Subscribe` 送信後〜確定前の発行は `deadLetters` 扱い） | `boundActorStops` で束縛ストリーム強制終了、`pubSubSourceCancel` で未配送バッファ破棄＋購読解除、`topicActorStops` 後は dead letters | `reentrantStopIdempotent` で再入停止通知を冪等にし `reentrantDoubleAbrupt` を防止 |
+| `stream_typed_actor_flow.qnt` | 2 スロット（`slot1State`/`slot2State`）で逆順応答（`replyAsk2BeforeAsk1`）と投入順放出・文脈対応を直接追跡、`upstreamComplete` は全スロット完了まで待機、終了後遅延応答 `lateReplyIgnoredAfterTerminal` 無視 | `downstreamCancel` / `targetActorTerminates` / `ask1TimeoutFailure`（Stop 時）で未完了スロットを全件破棄し終了後放出を禁止 | `enterReplyCallbackAsk1`（`callbackDepth: 0 -> 1`）→ `deferReentrantReplyAsk2` → `exitReplyCallbackEmitAsk1` で到達可能な再入直列化とスロット別完了回数 `<= 1` を検証 |
+| `stream_typed_actor_source_sink.qnt` | `sourceEnqueueBuffered`（上限 2 到達）・`sourceEnqueueBackpressure`・`sourceSendBeforeAckFails`（ack 前送信失敗）・`sinkState == "awaiting_init_ack" \| "awaiting_elem_ack"` で背圧プロトコルを検証 | `sourceCancelDrop` / `sourceMatchFailure` / `sourceMatchCompleteImmediately` で未配送バッファ破棄＋実体化アクター停止、`sinkTargetTerminates` でストリームキャンセル | `sinkReentrantAckSerialized` で同期再入 ack を直列化し `reentrantDoubleSend` を防止 |
+| `stream_typed_materializer_pubsub.qnt` | `pubSubSourceState == "subscribing"` 中の発行は **この source 自身の購読状態にのみ適用する単一 source モデル（同じ Topic に他の購読者がいない前提）** として `deadLetters` 扱いとする（他購読者への配送規則は本モデル対象外・段 12B で別途定義） | `boundActorStops` で束縛ストリーム強制終了、`pubSubSourceCancel` で未配送バッファ破棄＋購読解除、満杯時発行は `pubSubDroppedOnOverflow` へ計上、`topicActorStops` 後はバッファ状態に関わらず `deadLetters` へ計上 | `reentrantStopIdempotent` で再入停止通知を冪等にし `reentrantDoubleAbrupt` を防止 |
 
 ---
 
@@ -57,9 +58,9 @@
 
 | 対象モジュール（段 12B） | 翻訳元 `.qnt` | 定理数 | 主な定理対象 |
 |---|---|---:|---|
-| `typed_ask_policy` | `stream_typed_actor_flow.qnt` | 3 | `parallelism >= 1` 検証、`AskTimeoutException -> TimeoutException` / `StatusReply` 写像決定性、終了状態での遅延応答破棄 |
-| `typed_ack_protocol` | `stream_typed_actor_source_sink.qnt` | 3 | `OverflowStrategy::Backpressure` 拒否、`ActorSink` の `Init -> Ack -> Elem` 遷移合法性、終了通知高々 1 回性 |
-| `typed_pubsub_accounting` | `stream_typed_materializer_pubsub.qnt` | 2 | `PubSub` の `delivered + buffered + dropped + dead_letters == published` 保存則、束縛 Materializer 停止の冪等性 |
+| `typed_ask_policy` | `stream_typed_actor_flow.qnt`（`timeoutMappedToTimeoutException`・`ask1TimeoutFailure`・`completeAsk1StatusError`・`enableResumeSupervision` 反映済み） | 3 | `parallelism >= 1` 検証、`AskTimeoutException -> TimeoutException` / `StatusReply` 写像および Stop/Resume 監督決定性、終了状態での遅延応答破棄 |
+| `typed_ack_protocol` | `stream_typed_actor_source_sink.qnt`（`sourceRejectBackpressureOverflow`・`sourceBackpressureOverflowRejected`・`sourceSendBeforeAckFails`・`sourceMatchCompleteImmediately` 反映済み） | 3 | `OverflowStrategy::Backpressure` 拒否、`ActorSink` の `Init -> Ack -> Elem` と `ActorSource` 背圧 ack 前受信失敗の遷移合法性、終了通知高々 1 回性 |
+| `typed_pubsub_accounting` | `stream_typed_materializer_pubsub.qnt`（`pubSubConservation`［overflow 破棄含む］反映済み） | 2 | `PubSub` の `delivered + buffered + dropped_cancel + dropped_overflow + dead_letters == published` 保存則、束縛 Materializer 停止の冪等性 |
 
 - **厳格 4 類による `Lean 対象外`（段 12B 実装時）**:
   - ① 並行・非同期配送：`ActorRef.tell`・`ExplicitAsk` の実アクター間配送・`Watch` 監視・`Topic` への並行発行。
@@ -73,6 +74,6 @@
 
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]` (`max_steps=6`) | Apalache ミュータント (`--step=mutantStep`) | 破綻不変条件・反例ステップ |
 |---|---:|---:|---:|---|
-| `stream_typed_actor_flow.qnt` | 10 passing (139ms) | `[ok]` 4.97s (4969ms) | `[violation]` 3.33s (3326ms) | `bugExceedParallelism` → State 1 で `inFlightWithinParallelism` 破綻 |
-| `stream_typed_actor_source_sink.qnt` | 9 passing (129ms) | `[ok]` 3.64s (3638ms) | `[violation]` 3.30s (3300ms) | `bugSinkSendBeforeInitOrAck` → State 1 で `sinkInitPrecedesElements` / `sinkBackpressureAckObeyed` 破綻 |
-| `stream_typed_materializer_pubsub.qnt` | 7 passing (89ms) | `[ok]` 3.59s (3587ms) | `[violation]` 3.39s (3391ms) | `bugKeepBoundStreamsAliveAfterActorStop` → State 2 で `deadBoundActorStopsMaterializerAndStreams` 破綻 |
+| `stream_typed_actor_flow.qnt` | 11 passing | `[ok]` 8.32s (8320ms) | `[violation]` 4.69s (4694ms) | `bugExceedParallelism` → State 1 で `inFlightWithinParallelism` 破綻 |
+| `stream_typed_actor_source_sink.qnt` | 12 passing | `[ok]` 5.17s (5165ms) | `[violation]` 4.08s (4075ms) | `bugSinkSendBeforeInitOrAck` → State 1 で `sinkInitPrecedesElements` / `sinkBackpressureAckObeyed` 破綻 |
+| `stream_typed_materializer_pubsub.qnt` | 8 passing | `[ok]` 5.29s (5290ms) | `[violation]` 4.76s (4760ms) | `bugKeepBoundStreamsAliveAfterActorStop` → State 2 で `deadBoundActorStopsMaterializerAndStreams` 破綻 |

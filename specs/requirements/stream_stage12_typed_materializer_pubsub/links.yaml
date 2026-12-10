@@ -35,6 +35,7 @@ scenarios:
   SCN-TMP-002:
     quint_runs:
     - pubSubSourceAndSinkDeliveryTest
+    - pubSubOverflowAndDeadTopicTest
     - pubSubDeadTopicAndCancelDropTest
     quint_invariants:
     - pubSubBufferWithinBound

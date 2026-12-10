@@ -19,14 +19,22 @@ scenarios:
   SCN-TAS-001:
     quint_runs:
     - actorSourceDrainAndAckTest
+    - actorSourceBackpressureSendBeforeAckFailsTest
+    - actorSourceImmediateCompletionAndRejectOverflowTest
     - actorSourceFailAndCancelDropTest
+    - actorSourceRejectBackpressureOverflowTest
     quint_invariants:
     - sourceBufferWithinBound
+    - sourceBackpressureOverflowRejected
     - sourceTerminalStopsActorAndClearsBuf
     quint_actions:
-    - sourceEnqueue
+    - sourceEnqueueBuffered
+    - sourceEnqueueBackpressure
+    - sourceSendBeforeAckFails
+    - sourceRejectBackpressureOverflow
     - sourceEmitAndAck
-    - sourceMatchComplete
+    - sourceMatchCompleteDraining
+    - sourceMatchCompleteImmediately
     - sourceFinishDrain
     - sourceMatchFailure
     - sourceCancelDrop

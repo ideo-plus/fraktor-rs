@@ -21,9 +21,10 @@ requirements:
   - stream/src/main/scala/org/apache/pekko/stream/Materializer.scala:200-231
 - id: SRS-TMP-002
   parent: SRS-TMP-000
-  title: PubSub.source・PubSub.sink の購読・配送・キャンセル破棄・発行保存則
+  title: PubSub.source・PubSub.sink の購読・配送・キャンセル/overflow 破棄・発行保存則
   description: PubSub.source は実体化時に Topic.Subscribe を送り購読確定後の発行要素をバッファ上限内で配送し、
-    キャンセル時に未配送バッファを破棄して購読解除し、PubSub.sink の全発行メッセージは配送・バッファ・キャンセル破棄・dead letters のいずれかに保存されること。
+    満杯時は OverflowStrategy に従って overflow 破棄を行い、キャンセル時に未配送バッファを破棄して購読解除し、
+    単一 source モデルで PubSub.sink の全発行メッセージは配送・バッファ・キャンセル破棄・overflow 破棄・dead letters のいずれかに保存されること。
   status: reverse-draft
   sources:
   - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/PubSub.scala:45-73

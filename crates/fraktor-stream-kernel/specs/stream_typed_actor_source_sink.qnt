@@ -8,13 +8,14 @@
 //   - stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/ActorSourceSinkSpec.scala:36-177
 //
 // Includes Rust-specific abnormal transition perspectives (2026-12-10):
-//   1) In-flight / deferred ack wait between element send and ack reply
-//   2) Unexecuted Drop after enqueue (downstream cancel / target actor stop)
+//   1) In-flight / deferred ack wait between element send and ack reply (including send-before-ack failure)
+//   2) Unexecuted Drop after enqueue (downstream cancel / immediate completion / target actor stop)
 //   3) Re-entrant synchronous ack callback during message send
 module stream_typed_actor_source_sink {
-  // ActorSource state (bounded bufferSize = 2)
+  // ActorSource state (bounded bufferSize = 2; supports both buffered actorRef and backpressure variants)
   var sourceState: str         // "running" | "draining" | "completed" | "failed" | "cancelled"
-  var sourceBufLen: int        // 0..2
+  var sourceOverflowMode: str  // "dropBuffer" | "fail" | "backpressure_rejected"
+  var sourceBufLen: int        // 0..2 (reachable up to 2 via sourceEnqueueBuffered)
   var sourceAwaitingAck: bool  // backpressure variant: in-flight element awaiting ack
   var sourceActorAlive: bool
   var sourceDroppedOnCancel: int
@@ -32,6 +33,7 @@ module stream_typed_actor_source_sink {
 
   action init: bool = all {
     sourceState' = "running",
+    sourceOverflowMode' = "dropBuffer",
     sourceBufLen' = 0,
     sourceAwaitingAck' = false,
     sourceActorAlive' = true,
@@ -45,15 +47,75 @@ module stream_typed_actor_source_sink {
     reentrantDoubleSend' = false,
   }
 
-  // ActorSource.scala:30-35 — enqueue element into bounded buffer (bufferSize = 2)
-  action sourceEnqueue: bool = all {
+  // ActorSource.scala:30-35 — buffered actorRef enqueues up to bufferSize (2) without awaiting ack
+  action sourceEnqueueBuffered: bool = all {
     sourceState == "running",
     not(sourceAwaitingAck),
     sourceBufLen < 2,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen + 1,
+    sourceAwaitingAck' = false,
+    sourceActorAlive' = sourceActorAlive,
+    sourceDroppedOnCancel' = sourceDroppedOnCancel,
+    sinkState' = sinkState,
+    sinkInitSent' = sinkInitSent,
+    sinkSentElems' = sinkSentElems,
+    sinkTerminalSentCount' = sinkTerminalSentCount,
+    sinkTargetAlive' = sinkTargetAlive,
+    sentBeforeAck' = sentBeforeAck,
+    reentrantDoubleSend' = reentrantDoubleSend,
+  }
+
+  // ActorSource.scala:74-75 — actorRefWithBackpressure accepts element when not awaiting ack
+  action sourceEnqueueBackpressure: bool = all {
+    sourceState == "running",
+    not(sourceAwaitingAck),
+    sourceBufLen == 0,
+    sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
+    sourceBufLen' = 1,
     sourceAwaitingAck' = true,
     sourceActorAlive' = sourceActorAlive,
+    sourceDroppedOnCancel' = sourceDroppedOnCancel,
+    sinkState' = sinkState,
+    sinkInitSent' = sinkInitSent,
+    sinkSentElems' = sinkSentElems,
+    sinkTerminalSentCount' = sinkTerminalSentCount,
+    sinkTargetAlive' = sinkTargetAlive,
+    sentBeforeAck' = sentBeforeAck,
+    reentrantDoubleSend' = reentrantDoubleSend,
+  }
+
+  // ActorSource.scala:76 — sending a second message before ack fails stream, drops buffer, stops actor
+  action sourceSendBeforeAckFails: bool = all {
+    sourceState == "running",
+    sourceAwaitingAck,
+    sourceState' = "failed",
+    sourceOverflowMode' = sourceOverflowMode,
+    sourceBufLen' = 0,
+    sourceAwaitingAck' = false,
+    sourceActorAlive' = false,
+    sourceDroppedOnCancel' = sourceDroppedOnCancel + sourceBufLen,
+    sinkState' = sinkState,
+    sinkInitSent' = sinkInitSent,
+    sinkSentElems' = sinkSentElems,
+    sinkTerminalSentCount' = sinkTerminalSentCount,
+    sinkTargetAlive' = sinkTargetAlive,
+    sentBeforeAck' = sentBeforeAck,
+    reentrantDoubleSend' = reentrantDoubleSend,
+  }
+
+  // ActorSource.scala:36-37 — OverflowStrategy.backpressure is rejected (IllegalArgumentException)
+  action sourceRejectBackpressureOverflow: bool = all {
+    sourceState == "running",
+    sourceBufLen == 0,
+    not(sourceAwaitingAck),
+    sourceState' = "failed",
+    sourceOverflowMode' = "backpressure_rejected",
+    sourceBufLen' = 0,
+    sourceAwaitingAck' = false,
+    sourceActorAlive' = false,
     sourceDroppedOnCancel' = sourceDroppedOnCancel,
     sinkState' = sinkState,
     sinkInitSent' = sinkInitSent,
@@ -69,6 +131,7 @@ module stream_typed_actor_source_sink {
     (sourceState == "running" or sourceState == "draining"),
     sourceBufLen > 0,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen - 1,
     sourceAwaitingAck' = false,
     sourceActorAlive' = sourceActorAlive,
@@ -82,14 +145,33 @@ module stream_typed_actor_source_sink {
     reentrantDoubleSend' = reentrantDoubleSend,
   }
 
-  // ActorSource.scala:42-45 — completionMatcher enters draining (or completes if empty)
-  action sourceMatchComplete: bool = all {
+  // ActorSource.scala:42-45,78-79 — CompletionStrategy.Draining drains buffer before completing
+  action sourceMatchCompleteDraining: bool = all {
     sourceState == "running",
     sourceState' = if (sourceBufLen == 0) "completed" else "draining",
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = if (sourceBufLen == 0) false else sourceAwaitingAck,
     sourceActorAlive' = if (sourceBufLen == 0) false else true,
     sourceDroppedOnCancel' = sourceDroppedOnCancel,
+    sinkState' = sinkState,
+    sinkInitSent' = sinkInitSent,
+    sinkSentElems' = sinkSentElems,
+    sinkTerminalSentCount' = sinkTerminalSentCount,
+    sinkTargetAlive' = sinkTargetAlive,
+    sentBeforeAck' = sentBeforeAck,
+    reentrantDoubleSend' = reentrantDoubleSend,
+  }
+
+  // ActorSource.scala:78-79 — CompletionStrategy.Immediately drops buffered elements & completes immediately
+  action sourceMatchCompleteImmediately: bool = all {
+    sourceState == "running",
+    sourceState' = "completed",
+    sourceOverflowMode' = sourceOverflowMode,
+    sourceBufLen' = 0,
+    sourceAwaitingAck' = false,
+    sourceActorAlive' = false,
+    sourceDroppedOnCancel' = sourceDroppedOnCancel + sourceBufLen,
     sinkState' = sinkState,
     sinkInitSent' = sinkInitSent,
     sinkSentElems' = sinkSentElems,
@@ -104,6 +186,7 @@ module stream_typed_actor_source_sink {
     sourceState == "draining",
     sourceBufLen == 0,
     sourceState' = "completed",
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = 0,
     sourceAwaitingAck' = false,
     sourceActorAlive' = false,
@@ -121,6 +204,7 @@ module stream_typed_actor_source_sink {
   action sourceMatchFailure: bool = all {
     (sourceState == "running" or sourceState == "draining"),
     sourceState' = "failed",
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = 0,
     sourceAwaitingAck' = false,
     sourceActorAlive' = false,
@@ -138,6 +222,7 @@ module stream_typed_actor_source_sink {
   action sourceCancelDrop: bool = all {
     (sourceState == "running" or sourceState == "draining"),
     sourceState' = "cancelled",
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = 0,
     sourceAwaitingAck' = false,
     sourceActorAlive' = false,
@@ -156,6 +241,7 @@ module stream_typed_actor_source_sink {
     sinkState == "uninit",
     sinkTargetAlive,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -174,6 +260,7 @@ module stream_typed_actor_source_sink {
     (sinkState == "awaiting_init_ack" or sinkState == "awaiting_elem_ack"),
     sinkTargetAlive,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -194,6 +281,7 @@ module stream_typed_actor_source_sink {
     sinkTargetAlive,
     sinkSentElems < 3,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -214,6 +302,7 @@ module stream_typed_actor_source_sink {
     sinkTargetAlive,
     sinkSentElems < 3,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -232,6 +321,7 @@ module stream_typed_actor_source_sink {
     (sinkState == "ready" or sinkState == "awaiting_init_ack" or sinkState == "awaiting_elem_ack"),
     sinkTargetAlive,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -250,6 +340,7 @@ module stream_typed_actor_source_sink {
     (sinkState == "ready" or sinkState == "awaiting_init_ack" or sinkState == "awaiting_elem_ack"),
     sinkTargetAlive,
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -268,6 +359,7 @@ module stream_typed_actor_source_sink {
     sinkTargetAlive,
     (sinkState != "completed" and sinkState != "failed" and sinkState != "cancelled"),
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -283,6 +375,7 @@ module stream_typed_actor_source_sink {
 
   action idle: bool = all {
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -297,9 +390,13 @@ module stream_typed_actor_source_sink {
   }
 
   action step: bool = any {
-    sourceEnqueue,
+    sourceEnqueueBuffered,
+    sourceEnqueueBackpressure,
+    sourceSendBeforeAckFails,
+    sourceRejectBackpressureOverflow,
     sourceEmitAndAck,
-    sourceMatchComplete,
+    sourceMatchCompleteDraining,
+    sourceMatchCompleteImmediately,
     sourceFinishDrain,
     sourceMatchFailure,
     sourceCancelDrop,
@@ -315,6 +412,8 @@ module stream_typed_actor_source_sink {
 
   // --- Invariants ---
   val sourceBufferWithinBound = sourceBufLen >= 0 and sourceBufLen <= 2
+  val sourceBackpressureOverflowRejected =
+    (sourceOverflowMode == "backpressure_rejected") implies (sourceState == "failed" and not(sourceActorAlive))
   val sourceTerminalStopsActorAndClearsBuf =
     (sourceState == "completed" or sourceState == "failed" or sourceState == "cancelled")
       implies (not(sourceActorAlive) and sourceBufLen == 0 and not(sourceAwaitingAck))
@@ -327,6 +426,7 @@ module stream_typed_actor_source_sink {
 
   val invariant = and {
     sourceBufferWithinBound,
+    sourceBackpressureOverflowRejected,
     sourceTerminalStopsActorAndClearsBuf,
     sinkInitPrecedesElements,
     sinkBackpressureAckObeyed,
@@ -339,6 +439,7 @@ module stream_typed_actor_source_sink {
   action bugSinkSendBeforeInitOrAck: bool = all {
     sinkState == "uninit",
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -355,6 +456,7 @@ module stream_typed_actor_source_sink {
   action bugSourceLeakActorAfterCancel: bool = all {
     sourceState == "running",
     sourceState' = "cancelled",
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = true,
@@ -371,6 +473,7 @@ module stream_typed_actor_source_sink {
   action bugSinkDoubleTerminalMessage: bool = all {
     sinkState == "completed",
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -388,6 +491,7 @@ module stream_typed_actor_source_sink {
     sinkTargetAlive,
     sinkState == "ready",
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -404,6 +508,7 @@ module stream_typed_actor_source_sink {
   action bugReentrantDoubleSend: bool = all {
     sinkState == "ready",
     sourceState' = sourceState,
+    sourceOverflowMode' = sourceOverflowMode,
     sourceBufLen' = sourceBufLen,
     sourceAwaitingAck' = sourceAwaitingAck,
     sourceActorAlive' = sourceActorAlive,
@@ -420,10 +525,13 @@ module stream_typed_actor_source_sink {
   action mutantStep: bool = any { step, bugSinkSendBeforeInitOrAck }
 
   // --- Positive witness runs ---
+  // Reaches full buffer capacity (2), drains on CompletionStrategy.Draining, then completes
   run actorSourceDrainAndAckTest =
     init
-      .then(sourceEnqueue)
-      .then(sourceMatchComplete)
+      .then(sourceEnqueueBuffered)
+      .then(sourceEnqueueBuffered)
+      .then(sourceMatchCompleteDraining)
+      .then(sourceEmitAndAck)
       .then(sourceEmitAndAck)
       .then(sourceFinishDrain)
       .expect(and {
@@ -433,15 +541,49 @@ module stream_typed_actor_source_sink {
         sourceBufLen == 0,
       })
 
+  run actorSourceBackpressureSendBeforeAckFailsTest =
+    init
+      .then(sourceEnqueueBackpressure)
+      .then(sourceSendBeforeAckFails)
+      .expect(and {
+        invariant,
+        sourceState == "failed",
+        not(sourceActorAlive),
+        sourceBufLen == 0,
+        sourceDroppedOnCancel == 1,
+      })
+
+  run actorSourceImmediateCompletionAndRejectOverflowTest =
+    init
+      .then(sourceEnqueueBuffered)
+      .then(sourceMatchCompleteImmediately)
+      .expect(and {
+        invariant,
+        sourceState == "completed",
+        not(sourceActorAlive),
+        sourceBufLen == 0,
+        sourceDroppedOnCancel == 1,
+      })
+
   run actorSourceFailAndCancelDropTest =
     init
-      .then(sourceEnqueue)
-      .then(sourceMatchComplete)
+      .then(sourceEnqueueBuffered)
+      .then(sourceMatchCompleteDraining)
       .then(sourceMatchFailure)
       .expect(and {
         invariant,
         sourceState == "failed",
         sourceDroppedOnCancel == 1,
+        not(sourceActorAlive),
+      })
+
+  run actorSourceRejectBackpressureOverflowTest =
+    init
+      .then(sourceRejectBackpressureOverflow)
+      .expect(and {
+        invariant,
+        sourceState == "failed",
+        sourceOverflowMode == "backpressure_rejected",
         not(sourceActorAlive),
       })
 
@@ -478,7 +620,7 @@ module stream_typed_actor_source_sink {
 
   run bugSourceLeakActorAfterCancelTest =
     init
-      .then(sourceEnqueue)
+      .then(sourceEnqueueBuffered)
       .then(bugSourceLeakActorAfterCancel)
       .expect(not(sourceTerminalStopsActorAndClearsBuf) and not(invariant))
 
