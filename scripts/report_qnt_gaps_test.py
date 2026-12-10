@@ -3,6 +3,7 @@
 """Check the report against Git snapshots and temporary deletions."""
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,10 +20,9 @@ REPLAYS = mbt_registry.REPLAYS_FILE
 TARGETS = mbt_registry.TARGETS_FILE
 RECEIVE_SPEC = "crates/fraktor-actor/specs/terminate_from_receive.qnt"
 SYSTEM_SPEC = "crates/fraktor-actor/specs/system_termination.qnt"
-PERMIT_SPEC = "crates/fraktor-actor/specs/execution_permit.qnt"
+FATAL_SPEC = "crates/fraktor-actor/specs/fatal_stop_unwind.qnt"
 REPORT_INTRO = "ff5bda26374dea67b5d92ba730678180b1776daf"
 PR_820 = "bcf05a41edf04de4d6a4d07e76f105f3029a6b24"
-PERMIT_SNAPSHOT = "7cd7b2d4ba12de1234ec4db174f1bc31dab84ae6"
 
 
 def git(root, *args):
@@ -122,27 +122,28 @@ class ReportTests(unittest.TestCase):
         self.assertIn("## 期待する run の欠落 (1)\n\n- `bug-634`", self.report())
 
     def test_seeded_replay_needs_reach_evidence_and_bounds(self):
-        replay = "execution-permit-publication-second-lend"
-        row = mbt_registry.load_replays(mbt_registry.GitTree(ROOT, PERMIT_SNAPSHOT))[PERMIT_SPEC][replay]
-        self.edit_json(REPLAYS, lambda rows: rows.update({PERMIT_SPEC: {replay: row}}))
+        replay = "fatal-stop-unwind-runs"
+        row = dict(mbt_registry.load_replays(mbt_registry.GitTree(ROOT, "HEAD"))[FATAL_SPEC][replay])
+        row.pop("fixture", None)
+        self.edit_json(REPLAYS, lambda rows: rows.update({FATAL_SPEC: {replay: row}}))
         target = {
-            "issue": 688, "behavior": "同じスレッドからの再入", "spec": PERMIT_SPEC,
-            "module": "execution_permit", "replay": replay,
+            "issue": 983, "behavior": "致命停止後の巻き戻りでも印が残り次の駆動で終了する", "spec": FATAL_SPEC,
+            "module": "fatal_stop_unwind", "replay": replay,
             "evidence": {
-                "operation": "同じ系の許可を持つスレッドが call を行う",
-                "observation": "REUSED が返る",
+                "operation": "致命の印が付いた状態で巻き戻り、次の駆動を実行する",
+                "observation": "2 回目の駆動で boundary が閉じて終了する",
                 "reach": {
-                    "detail": "Rust の再生が REUSED の回数を数え、0 なら失敗する",
-                    "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410438122/job/145312195323",
+                    "detail": "Rust の再生が到達回数を数え、0 なら失敗する",
+                    "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47559449082/job/145797078244",
                     "seed": "0x2a06", "samples": 100, "steps": 30,
                 },
             },
         }
-        self.edit_json(TARGETS, lambda doc: doc.update(targets={"bug-688-lend": target}))
-        self.copy_replay(PERMIT_SPEC, PERMIT_SNAPSHOT)
+        self.edit_json(TARGETS, lambda doc: doc.update(targets={"bug-983-seeded": target}))
+        self.copy_replay(FATAL_SPEC, "HEAD")
         self.assertIn("到達（記録あり）", self.report())
 
-        self.edit_json(TARGETS, lambda doc: doc["targets"]["bug-688-lend"]["evidence"]["reach"].pop("steps"))
+        self.edit_json(TARGETS, lambda doc: doc["targets"]["bug-983-seeded"]["evidence"]["reach"].pop("steps"))
         self.assertIn("到達（未充足）乱択の seed、試行数、最大ステップ数か固定トレースがない", self.report())
 
 
@@ -151,26 +152,25 @@ class EvidencePolicyTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        snapshot = mbt_registry.GitTree(ROOT, PERMIT_SNAPSHOT)
-        target = mbt_registry.load_targets(snapshot)["targets"]["bug-430"]
-        entries = mbt_registry.load_replays(snapshot)[PERMIT_SPEC]
+        target = read_registry(ROOT, TARGETS)["targets"]["bug-983"]
+        entries = read_registry(ROOT, REPLAYS)[FATAL_SPEC]
         replay_ids = (target["replay"], target["evidence"]["rust"]["replay"])
-        self.replays = {PERMIT_SPEC: {replay_id: entries[replay_id] for replay_id in replay_ids}}
-        self.targets = {"bug-688-c8": {
-            "issue": 688, "tracking_issue": 1088, "behavior": "publication の二段目の try_lend を使い回す",
-            "spec": PERMIT_SPEC, "module": "execution_permit", "run": "publicationReentryWhileHeldTest",
-            "replay": "execution-permit-publication-reentry",
+        self.replays = {FATAL_SPEC: {replay_id: entries[replay_id] for replay_id in replay_ids}}
+        self.targets = {"bug-983-pending": {
+            "issue": 983, "tracking_issue": 1088, "behavior": "未到達の経路を保留として記録する",
+            "spec": FATAL_SPEC, "module": "fatal_stop_unwind", "run": "endsWithoutPanicTest",
+            "replay": "fatal-stop-unwind-runs",
             "evidence": {"pending": {"reach": "#1091 の公開 API の試験は二段目に到達しなかった"}},
         }}
         self.write(REPLAYS, self.replays)
         self.write_targets()
-        self.copy_file(PERMIT_SPEC)
-        for entry in self.replays[PERMIT_SPEC].values():
+        self.copy_file(FATAL_SPEC)
+        for entry in self.replays[FATAL_SPEC].values():
             self.copy_file(entry["source"])
             self.copy_file(entry["fixture"])
         git(self.root, "init", "-q")
         self.base = self.snapshot()
-        self.targets["bug-430"] = target
+        self.targets["bug-983"] = target
 
     def write(self, path, value):
         if path in READERS:
@@ -186,7 +186,7 @@ class EvidencePolicyTests(unittest.TestCase):
     def copy_file(self, path):
         destination = self.root / path
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(git(ROOT, "show", f"{PERMIT_SNAPSHOT}:{path}"), encoding="utf-8")
+        shutil.copyfile(ROOT / path, destination)
 
     def snapshot(self):
         git(self.root, "add", ".")
@@ -202,22 +202,22 @@ class EvidencePolicyTests(unittest.TestCase):
     def test_new_evidence_passes_and_old_gap_is_reported(self):
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("## 基点からある未充足 (1)\n\n- `bug-688-c8`", result.stdout)
+        self.assertIn("## 基点からある未充足 (1)\n\n- `bug-983-pending`", result.stdout)
         self.assertIn("二段目に到達しなかった", result.stdout)
         for label in ("到達", "Quint の変異検出", "Rust の変異拒否", "修正前の失敗"):
             self.assertIn(f"{label}（記録あり）", result.stdout)
 
     def test_reusing_a_control_from_another_target_fails(self):
-        evidence = self.targets["bug-430"]["evidence"]
-        evidence["rust"]["target"] = "bug-688-c8"
-        self.targets["bug-430"]["tracking_issue"] = 1088
+        evidence = self.targets["bug-983"]["evidence"]
+        evidence["rust"]["target"] = "bug-983-pending"
+        self.targets["bug-983"]["tracking_issue"] = 1088
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("Rust の変異拒否（未充足）対象 `bug-688-c8` の証跡", result.stdout)
+        self.assertIn("Rust の変異拒否（未充足）対象 `bug-983-pending` の証跡", result.stdout)
         self.assertEqual(self.report().returncode, 0)
 
     def test_missing_reach_or_seed_fails(self):
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         reach = target["evidence"].pop("reach")
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -225,7 +225,7 @@ class EvidencePolicyTests(unittest.TestCase):
 
         target.pop("run")
         target["evidence"]["reach"] = reach
-        replay = self.replays[PERMIT_SPEC][target["replay"]]
+        replay = self.replays[FATAL_SPEC][target["replay"]]
         replay.pop("fixture")
         self.write(REPLAYS, self.replays)
         result = self.report("--enforce")
@@ -235,15 +235,15 @@ class EvidencePolicyTests(unittest.TestCase):
     def test_loss_of_a_run_is_detected_against_the_base_files(self):
         self.write_targets()
         self.base = self.snapshot()
-        spec = self.root / PERMIT_SPEC
-        spec.write_text(spec.read_text().replace("run bugReadDeadLettersBorrowingTest", "run renamedMutantTest"))
+        spec = self.root / FATAL_SPEC
+        spec.write_text(spec.read_text().replace("run unwindBugLeavesTheEndOpenTest", "run renamedMutantTest"))
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
+        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-983`", result.stdout)
 
     def test_explicit_fixture_key_can_differ_from_the_named_run(self):
-        target = self.targets["bug-430"]
-        replay = self.replays[PERMIT_SPEC][target["replay"]]
+        target = self.targets["bug-983"]
+        replay = self.replays[FATAL_SPEC][target["replay"]]
         fixture = json.loads((self.root / replay["fixture"]).read_text())
         fixture["scenarioTrace"] = fixture.pop(target["run"])
         self.write(replay["fixture"], fixture)
@@ -252,7 +252,7 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_new_trace_key_makes_old_missing_evidence_required(self):
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         target["tracking_issue"] = 923
         evidence = target["evidence"]
         evidence.pop("quint")
@@ -262,26 +262,26 @@ class EvidencePolicyTests(unittest.TestCase):
         evidence["reach"]["fixture_key"] = target["run"]
         self.assertEqual(self.report("--enforce").returncode, 0)
 
-        evidence["reach"]["fixture_key"] = "anotherThreadIsRefusedTest"
+        evidence["reach"]["fixture_key"] = "endsWithoutPanicTest"
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
+        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-983`", result.stdout)
 
     def test_losing_the_spec_is_new_even_when_evidence_was_missing(self):
-        self.targets.pop("bug-688-c8")
-        target = self.targets["bug-430"]
+        self.targets.pop("bug-983-pending")
+        target = self.targets["bug-983"]
         target.pop("evidence")
         target["tracking_issue"] = 923
         self.write_targets()
         self.base = self.snapshot()
         self.assertEqual(self.report("--enforce").returncode, 0)
-        (self.root / PERMIT_SPEC).unlink()
+        (self.root / FATAL_SPEC).unlink()
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
+        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-983`", result.stdout)
 
     def test_before_fix_can_be_pending_with_a_reason_and_tracking_issue(self):
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         target["evidence"].pop("before_fix")
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -291,9 +291,9 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_before_fix_can_be_a_negative_control_that_states_the_old_behavior(self):
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         mutant = target["evidence"]["rust"]
-        before_fix = {"target": "bug-430", "replay": mutant["replay"], "fixture_key": mutant["fixture_key"],
+        before_fix = {"target": "bug-983", "replay": mutant["replay"], "fixture_key": mutant["fixture_key"],
                       "detail": "修正前の読み取りの拒否を表す変異を退けた", "url": mutant["url"]}
         target["evidence"]["before_fix"] = before_fix
         result = self.report("--enforce")
@@ -305,11 +305,11 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("同じ対象の Rust の変異拒否に記録した負の対照でなければならない", result.stdout)
 
-        positive = dict(self.replays[PERMIT_SPEC][target["replay"]])
-        self.replays[PERMIT_SPEC]["execution-permit-another-positive"] = positive
+        positive = dict(self.replays[FATAL_SPEC][target["replay"]])
+        self.replays[FATAL_SPEC]["fatal-stop-unwind-another-positive"] = positive
         self.write(REPLAYS, self.replays)
         before_fix["fixture_key"] = target["run"]
-        for replay in (target["replay"], "execution-permit-another-positive"):
+        for replay in (target["replay"], "fatal-stop-unwind-another-positive"):
             before_fix["replay"] = replay
             result = self.report("--enforce")
             self.assertEqual(result.returncode, 1, result.stderr)
@@ -328,7 +328,7 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertIn("負の対照の再生 ID が必要", result.stdout)
 
     def test_losing_the_pending_red_reason_or_tracking_issue_fails(self):
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         target["evidence"].pop("before_fix")
         target["tracking_issue"] = 923
         pending = {"before_fix": "修正前の実装の実測待ち"}
@@ -344,15 +344,15 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(self.report("--enforce").returncode, 1)
 
     def test_positive_and_negative_replays_must_each_be_selected(self):
-        selected = [row["test"] for row in self.replays[PERMIT_SPEC].values()]
-        binary = {"target": "execution_permit_mbt", "manifest": "tools/no-std-reentry-verify/Cargo.toml", "listed": True,
+        selected = [row["test"] for row in self.replays[FATAL_SPEC].values()]
+        binary = {"target": "kernel_source_tests", "manifest": "tools/kernel-source-tests/Cargo.toml", "listed": True,
                   "mode": "normal", "selected": selected, "compiled": selected, "ignored": []}
-        record = {"job": "no-std-reentry", "step": "no-std reentry verify (#689)", "command": ["cargo", "test"],
-                  "error": None, "binaries": [binary]}
+        record = {"job": "kernel-no-std", "step": "kernel unit tests with the blocking waits (#950)",
+                  "command": ["cargo", "test"], "error": None, "binaries": [binary]}
         lists = str(self.root / "lists")
-        args = ("--enforce", "--selection-job", "no-std-reentry", "--lists", lists)
+        args = ("--enforce", "--selection-job", "kernel-no-std", "--lists", lists)
         gate = [sys.executable, str(ROOT / "scripts/mbt_test_selection.py"), "--root", str(self.root),
-                "--job", "no-std-reentry", "--lists", lists, "check"]
+                "--job", "kernel-no-std", "--lists", lists, "check"]
         self.write("lists/default.json", record)
         record["command"] = ["cargo", "test", "--features", "std"]
         for missing in [None, *selected]:
@@ -368,7 +368,7 @@ class EvidencePolicyTests(unittest.TestCase):
                     self.assertIn(f"`{missing}`。`cargo test --features std`", gate_result.stderr)
 
     def test_pr_time_pending_evidence_passes_and_rejects_regression_or_missing_structure(self):
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         orig = json.loads(json.dumps(target["evidence"]))
         target["evidence"] = {
             "operation": target["evidence"]["operation"],
@@ -412,7 +412,7 @@ class EvidencePolicyTests(unittest.TestCase):
     def test_regressing_recorded_ci_url_to_pending_fails(self):
         self.write_targets()
         self.base = self.snapshot()
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         target["evidence"].pop("reach")
         target["evidence"]["pending"] = {"reach": "URL を消して pending に戻す後退"}
         result = self.report("--enforce")
@@ -421,7 +421,7 @@ class EvidencePolicyTests(unittest.TestCase):
     def test_prefer_merge_parent_uses_first_parent_on_test_merge(self):
         # Simulate a stale event base SHA while main advanced with a tracked gap target
         stale_base = self.base
-        target = self.targets["bug-430"]
+        target = self.targets["bug-983"]
         target["evidence"].pop("reach")
         target["tracking_issue"] = 923
         self.write_targets()

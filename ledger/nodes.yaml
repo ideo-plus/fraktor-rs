@@ -6028,7 +6028,7 @@ nodes:
     test_file: crates/fraktor-actor/tests/supervisor_hierarchy_spec.rs
     tests_not_counted:
     - test: suspend_children_while_failing
-      kind: auxiliary
+      kind: deferred
       reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測が #713 待ちのため #[ignore] で置き、未計上とする（#1224 の実行許可は #2230 で撤廃済み）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala

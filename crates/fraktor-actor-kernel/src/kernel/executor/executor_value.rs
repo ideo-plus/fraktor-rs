@@ -902,6 +902,13 @@ pub(super) struct ExecutorState {
   /// The value the first termination callback that failed in each execution
   /// context's outermost call raised, kept until that context's call returns (C3).
   termination_callback_failures: BTreeMap<usize, Box<dyn core::any::Any + Send>>,
+  /// Nesting depth of active `Executor::lend` frames per execution context, so
+  /// kept termination callback failures are re-raised only by the outermost lend.
+  lend_depth: BTreeMap<usize, usize>,
+  /// Nesting depth of active deferred system termination completion frames per
+  /// execution context, so callbacks calling `terminate_and_run` never spin on
+  /// their own completion.
+  deferred_completion_contexts: BTreeMap<usize, usize>,
   system_termination_callbacks: SystemTerminationCallbacks,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
   dead_letter_listener: Option<ActorRef>,
@@ -1110,7 +1117,10 @@ pub(crate) struct SharedTables {
   /// The weak handle of the system's executor, wired when the system builds its
   /// `Executor`.
   pub(super) self_handle: Weak<Executor>,
-  shared_arrivals: bool,
+  /// Execution context ID currently between `boundary.poll()` and
+  /// `manual.submit()`, serialized so concurrent `run_one`/`await_envelope`
+  /// drivers preserve FIFO boundary delivery order without holding `inner`.
+  boundary_poll_owner: AtomicUsize,
   termination: TerminationFuture,
   pub(super) reservations: Arc<ReservationTracker>,
   pub(super) inner: LockCell<ExecutorState>,
@@ -1244,6 +1254,8 @@ impl Executor {
       termination_callback_queue: VecDeque::new(),
       driving_termination_callbacks: false,
       termination_callback_failures: BTreeMap::new(),
+      lend_depth: BTreeMap::new(),
+      deferred_completion_contexts: BTreeMap::new(),
       system_termination_callbacks: SystemTerminationCallbacks::new(),
       drained_system_callbacks: Vec::new(),
       dead_letter_listener: None,
@@ -1314,7 +1326,6 @@ impl Executor {
     manual
       .install_calling_thread(CallingThreadRunner::new(move |run| SharedTables::run_on_calling_thread(&runner, run)));
     let prerequisites = setup.get::<crate::kernel::dispatch::DispatcherPrerequisites>();
-    let waits = prerequisites.is_some();
     if let Some(prerequisites) = prerequisites {
       internal_task_executor.set_signals(Arc::clone(prerequisites.signals()));
     }
@@ -1335,7 +1346,7 @@ impl Executor {
         manual,
         tree,
         arrivals,
-        shared_arrivals: waits,
+        boundary_poll_owner: AtomicUsize::new(0),
         root,
         event_sink,
         control_messages: Arc::new(LockCell::new(
@@ -2695,6 +2706,14 @@ impl SharedTables {
 
   fn enter_deferred_completion(&self) -> DeferredCompletionGuard {
     self.internal_task_executor.enter_deferred_completion()
+  }
+
+  /// Returns whether the current execution context is running deferred system
+  /// termination callbacks/completion, so a callback that calls
+  /// `terminate_and_run` does not spin waiting on itself.
+  pub(crate) fn is_in_deferred_completion(&self) -> bool {
+    let context = self.effective_context_key();
+    self.inner.with(|s| s.deferred_completion_contexts.get(&context).copied().unwrap_or(0) > 0)
   }
 
   /// Installs the `pekko.actor.debug` settings of the system.
@@ -6188,9 +6207,14 @@ impl SharedTables {
             continue;
           }
           self.advance_termination();
-          if !self.manual.is_empty()
-            || self.inner.with(|s| s.has_other_active_runs(context) || s.lifecycle.is_terminating())
-          {
+          if let Some(task) = self.manual.pop_any() {
+            self.run_task(task, None);
+            if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
+              return;
+            }
+            continue;
+          }
+          if self.inner.with(|s| s.has_other_active_runs(context) || s.lifecycle.is_terminating()) {
             continue;
           }
         }
@@ -6390,6 +6414,15 @@ impl SharedTables {
   }
 
   fn take_one_from_boundary(&self) -> bool {
+    let owner = self.effective_context_key().max(1);
+    let acquired = loop {
+      match self.boundary_poll_owner.compare_exchange_weak(0, owner, Ordering::Acquire, Ordering::Relaxed) {
+        | Ok(_) => break true,
+        | Err(current) if current == owner => break false,
+        | Err(_) => core::hint::spin_loop(),
+      }
+    };
+    let _guard = acquired.then_some(BoundaryPollGuard { owner: &self.boundary_poll_owner });
     if let Some(envelope) = self.boundary.poll() {
       self.manual.submit(ManualTask::Envelope(envelope));
       true
@@ -6488,11 +6521,7 @@ impl SharedTables {
   /// signal from the others; each sleep is kept short so that the others look
   /// again for work (#256, #1224).
   fn arrival_sleep(&self, wait: Duration) -> Duration {
-    if self.shared_arrivals {
-      wait.min(SHARED_ARRIVAL_SLICE)
-    } else {
-      wait
-    }
+    wait.min(SHARED_ARRIVAL_SLICE)
   }
 
   /// Does what a run left, now that the actor is back in its mailbox.
@@ -7131,7 +7160,23 @@ impl SharedTables {
       }
     });
     if ready {
-      self.finish_termination();
+      self.finish_termination(false);
+    }
+  }
+
+  /// Finishes a fatal shutdown once no actor run is active (`active_runs == 0`),
+  /// ensuring only one driver enters `finish_termination`.
+  fn finish_fatal_if_idle(&self) {
+    let claim = self.inner.with(|s| {
+      if s.active_runs == 0 && self.fatal.swap(false, Ordering::AcqRel) {
+        self.routes_closed.store(true, Ordering::SeqCst);
+        true
+      } else {
+        false
+      }
+    });
+    if claim {
+      self.finish_termination(true);
     }
   }
 
@@ -7236,15 +7281,15 @@ impl SharedTables {
   /// again and ends the system (#983). The mark is set after the unwind is
   /// caught, so the drop of the callbacks it discards does not run while the
   /// thread unwinds.
-  fn finish_termination(&self) {
-    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all()) {
+  fn finish_termination(&self, was_fatal: bool) {
+    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all(was_fatal)) {
       self.mark_fatal();
       crate::kernel::execution_host::resume_panic(payload);
     }
   }
 
-  fn stop_all(&self) {
-    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
+  fn stop_all(&self, was_fatal: bool) {
+    let was_fatal = was_fatal || self.fatal.swap(false, Ordering::AcqRel);
     self.inner.with(|_| {
       self.routes_closed.store(true, Ordering::SeqCst);
     });
@@ -7252,28 +7297,23 @@ impl SharedTables {
     self.close_user_guardian_watch();
     let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
     drop(unsubscriber_deaths);
-    let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
-      s.lifecycle.end_terminating();
-      let pending = s.system_termination_callbacks.close_and_take();
-      let dropped_pending = if was_fatal {
-        pending
-      } else {
-        if let Some(callbacks) = pending {
-          s.drained_system_callbacks.extend(callbacks);
-        }
-        None
-      };
-      let lanes = core::mem::take(&mut s.debug_lanes);
-      s.lifecycle.clear_reservation();
-      s.lifecycle.reset_fatal_delivery();
-      let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
-      let fn_refs = core::mem::take(&mut s.function_refs);
-      let fn_parents = core::mem::take(&mut s.function_parents);
-      let fn_watching = core::mem::take(&mut s.function_watching);
-      let nc_watching = core::mem::take(&mut s.non_cell_watching);
-      let entries = core::mem::take(&mut s.actors);
-      (dropped_pending, lanes, waiting_fn, fn_refs, fn_parents, (nc_watching, fn_watching), entries)
-    });
+    let (pending, taken_callbacks, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) =
+      self.inner.with(|s| {
+        s.lifecycle.end_terminating();
+        let pending = s.system_termination_callbacks.close_and_take();
+        let (dropped_pending, taken_callbacks) =
+          if was_fatal { (pending, Vec::new()) } else { (None, pending.unwrap_or_default()) };
+        let lanes = core::mem::take(&mut s.debug_lanes);
+        s.lifecycle.clear_reservation();
+        s.lifecycle.reset_fatal_delivery();
+        let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
+        let fn_refs = core::mem::take(&mut s.function_refs);
+        let fn_parents = core::mem::take(&mut s.function_parents);
+        let fn_watching = core::mem::take(&mut s.function_watching);
+        let nc_watching = core::mem::take(&mut s.non_cell_watching);
+        let entries = core::mem::take(&mut s.actors);
+        (dropped_pending, taken_callbacks, lanes, waiting_fn, fn_refs, fn_parents, (nc_watching, fn_watching), entries)
+      });
     let mut unsent = Vec::with_capacity(lanes.len());
     for lane in &mut lanes {
       unsent
@@ -7308,7 +7348,7 @@ impl SharedTables {
     self.tree.clear();
     self.queued_notices.store(0, Ordering::Relaxed);
     self.manual.clear_pending_dwms();
-    let (dropped_rest, complete_now) = self.inner.with(|s| {
+    let dropped_rest = self.inner.with(|s| {
       let ref_parents = core::mem::take(&mut s.ref_parents);
       s.active_runs = 0;
       let nc_watched_by = core::mem::take(&mut s.non_cell_watched_by);
@@ -7322,13 +7362,7 @@ impl SharedTables {
       s.running.clear();
       let callbacks =
         (core::mem::take(&mut s.termination_callbacks), core::mem::take(&mut s.termination_callback_queue));
-      let complete_now = if s.drained_system_callbacks.is_empty() {
-        true
-      } else {
-        s.lifecycle.defer_completion();
-        false
-      };
-      ((ref_parents, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
+      (ref_parents, nc_watched_by, receive_timeouts, fsm_timers, callbacks)
     });
     drop(dropped_rest);
     // The boundary's own code (`close`, `poll`, and the `Drop` of what
@@ -7337,10 +7371,23 @@ impl SharedTables {
     // leaves nothing half done. On such an unwind the end still completes,
     // but the boundary is not polled again: a `poll` or an envelope's `Drop`
     // that panicked during the unwind would abort the process.
-    let finish = CompleteOnUnwind { shared: self, armed: complete_now };
+    let finish = CompleteOnUnwind { shared: self, callbacks: taken_callbacks, armed: true };
     self.close_boundary_once();
     while self.boundary.poll().is_some() {}
-    finish.disarm();
+    let taken_callbacks = finish.disarm();
+    self.publish_or_complete_termination(taken_callbacks);
+  }
+
+  fn publish_or_complete_termination(&self, taken_callbacks: Vec<SystemTerminationCallback>) {
+    let complete_now = self.inner.with(|s| {
+      if taken_callbacks.is_empty() && s.drained_system_callbacks.is_empty() {
+        true
+      } else {
+        s.drained_system_callbacks.extend(taken_callbacks);
+        s.lifecycle.defer_completion();
+        false
+      }
+    });
     if complete_now {
       self.complete_termination();
     }
@@ -7465,7 +7512,7 @@ impl SharedTables {
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::kernel::execution_host::ignore_unwind(|| self.finish_termination());
+      crate::kernel::execution_host::ignore_unwind(|| self.finish_termination(false));
     }
     self.inner.with(|s| s.lifecycle.reset_fatal_delivery());
   }
@@ -9002,10 +9049,13 @@ impl Executor {
   /// and system termination callbacks outside locks (#1224).
   pub(crate) fn lend<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
     let context = executor.effective_context_id().unwrap_or(0);
-    let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context };
+    executor.inner.with(|s| {
+      *s.lend_depth.entry(context).or_insert(0) += 1;
+    });
+    let mut failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context, armed: true };
     let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
-        executor.finish_termination();
+        executor.finish_fatal_if_idle();
       }
       executor.settle_after_run();
       work(executor)
@@ -9016,20 +9066,36 @@ impl Executor {
     executor.finish_fatal_termination();
     executor.finish_if_ready();
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
-      let callback_failure = s.termination_callback_failures.remove(&context);
+      let outermost = match s.lend_depth.get_mut(&context) {
+        | Some(depth) if *depth > 1 => {
+          *depth -= 1;
+          false
+        },
+        | _ => {
+          s.lend_depth.remove(&context);
+          true
+        },
+      };
+      let callback_failure = if outermost { s.termination_callback_failures.remove(&context) } else { None };
       let callbacks = core::mem::take(&mut s.drained_system_callbacks);
       let catcher = s.catcher.clone();
       let pending_completion = s.lifecycle.take_deferred_completion();
       (callbacks, catcher, pending_completion, callback_failure)
     });
-    drop(failure_on_unwind);
+    failure_on_unwind.disarm();
     let pending_completion = if pending_completion {
       Some((Arc::clone(&executor.reservations), executor.termination.clone(), executor.termination_outcome()))
     } else {
       None
     };
-    let deferred_completion =
-      (pending_completion.is_some() || !callbacks.is_empty()).then(|| executor.enter_deferred_completion());
+    let has_deferred = pending_completion.is_some() || !callbacks.is_empty();
+    let deferred_completion = has_deferred.then(|| {
+      let ctx_key = executor.effective_context_key();
+      executor.inner.with(|s| {
+        *s.deferred_completion_contexts.entry(ctx_key).or_insert(0) += 1;
+      });
+      (executor.enter_deferred_completion(), DeferredCompletionContextGuard { shared: executor, context: ctx_key })
+    });
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
     let run_callbacks = || Self::run_system_termination_callbacks(callbacks, catcher);
     let result = match result {
@@ -9137,13 +9203,66 @@ impl Drop for ForgetFailureOnUnwind {
 struct TerminationCallbackFailureOnUnwind<'a> {
   shared: &'a SharedTables,
   context: usize,
+  armed: bool,
+}
+
+impl TerminationCallbackFailureOnUnwind<'_> {
+  fn disarm(&mut self) {
+    self.armed = false;
+  }
 }
 
 impl Drop for TerminationCallbackFailureOnUnwind<'_> {
   fn drop(&mut self) {
-    if let Some(payload) = self.shared.inner.with(|s| s.termination_callback_failures.remove(&self.context)) {
+    if !self.armed {
+      return;
+    }
+    let payload = self.shared.inner.with(|s| {
+      let outermost = match s.lend_depth.get_mut(&self.context) {
+        | Some(depth) if *depth > 1 => {
+          *depth -= 1;
+          false
+        },
+        | _ => {
+          s.lend_depth.remove(&self.context);
+          true
+        },
+      };
+      if outermost {
+        s.termination_callback_failures.remove(&self.context)
+      } else {
+        None
+      }
+    });
+    if let Some(payload) = payload {
       core::mem::forget(payload);
     }
+  }
+}
+
+struct DeferredCompletionContextGuard<'a> {
+  shared: &'a SharedTables,
+  context: usize,
+}
+
+impl Drop for DeferredCompletionContextGuard<'_> {
+  fn drop(&mut self) {
+    self.shared.inner.with(|s| match s.deferred_completion_contexts.get_mut(&self.context) {
+      | Some(depth) if *depth > 1 => *depth -= 1,
+      | _ => {
+        s.deferred_completion_contexts.remove(&self.context);
+      },
+    });
+  }
+}
+
+struct BoundaryPollGuard<'a> {
+  owner: &'a AtomicUsize,
+}
+
+impl Drop for BoundaryPollGuard<'_> {
+  fn drop(&mut self) {
+    self.owner.store(0, Ordering::Release);
   }
 }
 
@@ -9284,19 +9403,22 @@ impl Drop for SyncFrameGuard<'_> {
 // the end of `stop_all`, without polling the boundary during the unwind.
 struct CompleteOnUnwind<'a> {
   shared: &'a SharedTables,
+  callbacks: Vec<SystemTerminationCallback>,
   armed: bool,
 }
 
 impl CompleteOnUnwind<'_> {
-  fn disarm(mut self) {
+  fn disarm(mut self) -> Vec<SystemTerminationCallback> {
     self.armed = false;
+    core::mem::take(&mut self.callbacks)
   }
 }
 
 impl Drop for CompleteOnUnwind<'_> {
   fn drop(&mut self) {
     if self.armed {
-      self.shared.complete_termination();
+      let callbacks = core::mem::take(&mut self.callbacks);
+      self.shared.publish_or_complete_termination(callbacks);
     }
   }
 }

@@ -817,10 +817,9 @@ impl ActorSystem {
     super::WeakActorSystem::drive_one(&self.executor)
   }
 
-  /// Like [`Self::run_one`], except it returns `None` without waiting when
-  /// another thread currently holds the system's execution permit, and does
-  /// not fire due scheduler tasks on the caller's thread (a task could block
-  /// waiting for the permit held by a pool worker).
+  /// Like [`Self::run_one`], except it does not fire due scheduler tasks on
+  /// the caller's thread. Executes `drive_one` synchronously and always
+  /// returns `Some(delivered)`.
   #[cfg(feature = "test-support")]
   pub fn try_run_one(&mut self) -> Option<bool> {
     Some(super::WeakActorSystem::drive_one(&self.executor))
