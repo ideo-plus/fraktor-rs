@@ -35,6 +35,7 @@ use crate::{
   context::{AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{supervision::SupervisorSignal, timer::TimerSchedulerImpl},
   logging::ActorLogger,
+  props::Props,
 };
 
 /// The context of an actor whose message type the context does not know.
@@ -73,7 +74,8 @@ pub trait ErasedActorContext {
   /// Spawns a child, as
   /// [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
   /// does.
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>, props: Props)
+    -> ActorRef<Box<dyn Any + Send>>;
 
   /// Starts a classic child, as
   /// [`ActorContext::classic_actor_of`](crate::context::ActorContext::classic_actor_of)

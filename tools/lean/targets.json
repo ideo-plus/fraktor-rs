@@ -654,6 +654,21 @@
           {"generated": "Funs.lean", "committed": "tools/lean/StreamStage5/Funs.lean"}
         ]
       }
+    },
+    {
+      "name": "TypedProps",
+      "lake_target": "TypedProps",
+      "rust_paths": [
+        "crates/fraktor-actor-typed/src/props/dispatcher_selector.rs",
+        "crates/fraktor-actor-typed/src/props/props_lookup.rs",
+        "crates/fraktor-actor-typed/src/props/props_value.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TypedProps.lean",
+        "tools/lean/TypedProps/*"
+      ],
+      "axioms_file": "TypedProps/Axioms.lean",
+      "extract": null
     }
   ]
 }

@@ -41,6 +41,7 @@ use fraktor_actor_typed::{
   context::ActorContext,
   internal::supervision::SupervisorSignal,
   logging::{ActorLogger, LogLevel},
+  props::Props,
 };
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit, behavior_test_kit::StubbedActorContext, logging_test_kit::LoggingTestKit,
@@ -224,8 +225,13 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.child(name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    let child = self.inner.spawn_child(behavior, name);
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let child = self.inner.spawn_child(behavior, name, props);
     self.active_children.push(child.to_nothing());
     child
   }
@@ -366,8 +372,9 @@ impl internal_context::ErasedActorContext for ReplayContext {
     &mut self,
     behavior: context::ChildBehavior,
     name: Option<&str>,
+    props: Props,
   ) -> ActorRef<Box<dyn any::Any + Send>> {
-    ActorContext::spawn_child(self, behavior, name)
+    ActorContext::spawn_child(self, behavior, name, props)
   }
 
   fn stop_child(&mut self, child: &ActorRef<convert::Infallible>) {

@@ -50,6 +50,7 @@ use crate::{
     timer::{ActorTimers, ActorTimersHandle, ErasedTimerAdapter, ErasedTimerPayload, TimerSchedulerImpl},
   },
   logging::ActorLogger,
+  props::Props,
   timer::TimerScheduler,
 };
 
@@ -206,11 +207,16 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   /// Mirrors `ActorRefFactoryAdapter.spawn` and `spawnAnonymous`, which call
   /// the classic `actorOf(props, name)` and `actorOf(props)`. Both named and
   /// anonymous children inherit this actor's `Actor::supervisor_strategy`.
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    let props = behavior.classic_props();
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let classic_props = behavior.classic_props(&props);
     let child = match name {
-      | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
-      | None => self.classic.actor_of_anonymous(props),
+      | Some(name) => self.classic.actor_of(classic_props, name).unwrap_or_else(|error| panic!("{error}")),
+      | None => self.classic.actor_of_anonymous(classic_props),
     };
     self.state.remember_typed_child(child.clone());
     ActorRef::new(Arc::new(ErasedClassicRef::spawned(child, self.classic.dead_letters(), behavior.tell_classic())))
@@ -460,8 +466,13 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
     ActorContext::child(self, name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    ActorContext::spawn_child(self, behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    ActorContext::spawn_child(self, behavior, name, props)
   }
 
   fn classic_actor_of(

@@ -24,7 +24,7 @@ use fraktor_actor_kernel::kernel::{
   event::EventClass,
   message::Message,
 };
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behaviors};
+use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behaviors, props::Props};
 use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,5 +154,39 @@ fn system_exposes_name_address_and_guardian_path_in_real_system() {
   assert_eq!(address, Address::new("pekko", "ActorContextSystemRealSystem"));
   assert_eq!(guardian_path, "/user");
   assert!(!terminated);
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn spawn_with_props_and_spawn_anonymous_with_props_start_children_in_real_system() {
+  let mut kit = ActorTestKit::new("ActorContextSpawnWithPropsRealSystem");
+  let probe = kit.create_test_probe::<String>();
+
+  let parent = kit.spawn(Behaviors::receive(|ctx, reply_to: ActorRef<String>| {
+    let props = Props::empty().with_dispatcher_from_config("cat");
+    let named = ctx.spawn_with_props(
+      Behaviors::receive_message(|(label, out): (String, ActorRef<String>)| {
+        out.tell(label);
+        Behaviors::same()
+      }),
+      "named-with-props",
+      props.clone(),
+    );
+    let anon = ctx.spawn_anonymous_with_props(
+      Behaviors::receive_message(|(label, out): (String, ActorRef<String>)| {
+        out.tell(label);
+        Behaviors::same()
+      }),
+      props,
+    );
+    named.tell(("named".to_owned(), reply_to.clone()));
+    anon.tell(("anon".to_owned(), reply_to));
+    Behaviors::same()
+  }));
+
+  parent.tell(probe.actor_ref().clone());
+  let mut got = vec![probe.receive_message(), probe.receive_message()];
+  got.sort();
+  assert_eq!(got, vec!["anon".to_owned(), "named".to_owned()]);
   kit.shutdown_test_kit();
 }

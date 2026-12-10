@@ -25,10 +25,10 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{
-  actor::actor_path::{ActorPath, RootActorPath},
-  actor::address::Address,
-  actor::scheduler::Cancellable,
+use fraktor_actor_kernel::kernel::actor::{
+  actor_path::{ActorPath, RootActorPath},
+  address::Address,
+  scheduler::Cancellable,
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
@@ -37,6 +37,7 @@ use fraktor_actor_typed::{
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
   logging::ActorLogger,
+  props::Props,
   timer::TimerScheduler,
 };
 
@@ -484,7 +485,12 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     self.children.get(name).map(|child| child.actor_ref().to_nothing())
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
     let child_name = match name {
       | Some(name) if self.children.contains_key(name) => panic!("actor name {name} is already taken"),
       | Some(name) => name.to_owned(),
@@ -495,8 +501,8 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     let actor_ref = child.actor_ref().clone();
     self.children.insert(child_name.clone(), child);
     let effect = match name {
-      | Some(_) => Effect::Spawned(Spawned::of(behavior, &child_name, actor_ref.to_nothing())),
-      | None => Effect::SpawnedAnonymous(SpawnedAnonymous::of(behavior, actor_ref.to_nothing())),
+      | Some(_) => Effect::Spawned(Spawned::of(behavior, &child_name, props, actor_ref.to_nothing())),
+      | None => Effect::SpawnedAnonymous(SpawnedAnonymous::of(behavior, props, actor_ref.to_nothing())),
     };
     self.push_effect(effect);
     actor_ref
@@ -662,8 +668,13 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
     ActorContext::child(self, name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    ActorContext::spawn_child(self, behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    ActorContext::spawn_child(self, behavior, name, props)
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {

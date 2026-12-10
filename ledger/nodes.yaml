@@ -169,7 +169,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち30件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し、timer・scheduleOnce の4件を追加、#1363 で ActorContext.system と ActorSystemStub により return default address の1件を追加）。残る5件は typed の口（Props は #1337、receptionist は #1338）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
+    reason: '原典35件のうち33件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し timer・scheduleOnce の4件を追加、#1363 で ActorContext.system と ActorSystemStub により return default address の1件を追加、#1337 で Props を使う3件を追加）。残る2件は typed の口（receptionist は #1338）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,8 +178,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 30
-    passing: 30
+    ported: 33
+    passing: 33
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -9031,10 +9031,10 @@ nodes:
     module: actor-typed-tests
     class: PropsSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: ported
+    reason: '#1337 で typed の Props・DispatcherSelector を実装し、原典の2件（first_dispatcher・all_dispatchers）を props_spec.rs に移植して全件通過。'
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9042,14 +9042,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/props_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ReceiveBuilderTest.java
   name: actor-typed-tests:ReceiveBuilderTest
   kind: test
