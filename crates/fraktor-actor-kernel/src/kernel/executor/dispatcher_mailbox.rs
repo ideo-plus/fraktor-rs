@@ -331,8 +331,27 @@ impl SharedTables {
       executors.push(Arc::from(registration.factory.create(&alloc::format!("{system}-{}", registration.id))));
     }
     // The work of no mailbox, such as the user guardian's turns, runs where
-    // an actor that names no dispatcher runs (#1630).
+    // an actor that names no dispatcher runs (#1630). When that resolved
+    // default is a built-in dispatcher (`internal-dispatcher` or
+    // `default-blocking-io-dispatcher`) without an explicit registration,
+    // materialize its boundary executor so guardian `Supervise` tasks dispatch
+    // to it instead of waiting on the manual queue.
     let default_id = self.default_dispatcher_under(dispatchers);
+    if !slots.contains_key(default_id.as_str())
+      && Self::inherits_default_executor(dispatchers.kind_of(default_id.as_str()))
+    {
+      let builtin_factory = match classify_dispatcher_ref(Some(default_id.as_str())) {
+        | DispatcherRef::Internal => self.boundary.internal_dispatcher_executor_factory(),
+        | DispatcherRef::BlockingIo => self.boundary.blocking_io_dispatcher_executor_factory(),
+        | _ => None,
+      };
+      if let Some(factory) = builtin_factory {
+        let throughput =
+          Self::builtin_default_throughput(default_id.as_str()).unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
+        slots.insert(default_id.clone(), (executors.len(), throughput));
+        executors.push(Arc::from(factory.create(&alloc::format!("{system}-{default_id}"))));
+      }
+    }
     let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
     let default_fallback = registrations
       .iter()

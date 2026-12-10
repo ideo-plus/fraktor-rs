@@ -275,6 +275,10 @@ module dispatcher_inheritance {
     state' = {
       ...state,
       lastAction: "spawnParent",
+      lastParentAtSpawn: state.guardianDisp,
+      lastHasDeploy: false,
+      lastDeployInput: "none",
+      lastPropsInput: propsDisp,
       lastConfigured: false,
       lastResolved: propsDisp,
       lastThroughput: 0
@@ -289,6 +293,10 @@ module dispatcher_inheritance {
       ...state,
       parentDisp: "blocking",
       lastAction: "spawnParent",
+      lastParentAtSpawn: state.guardianDisp,
+      lastHasDeploy: false,
+      lastDeployInput: "none",
+      lastPropsInput: "blocking",
       lastConfigured: true,
       lastResolved: "blocking",
       lastThroughput: 5
@@ -302,6 +310,10 @@ module dispatcher_inheritance {
     state' = {
       ...state,
       lastAction: "spawnChild",
+      lastParentAtSpawn: state.parentDisp,
+      lastHasDeploy: false,
+      lastDeployInput: "none",
+      lastPropsInput: "..",
       lastConfigured: false,
       lastResolved: "..",
       lastThroughput: 0
