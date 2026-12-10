@@ -6029,7 +6029,7 @@ nodes:
     tests_not_counted:
     - test: suspend_children_while_failing
       kind: deferred
-      reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測と、判断の中で待つことが #713 待ちのため #[ignore] で置き、未計上とする。判断の中で待つ間、系の実行許可が1つなので子の mailbox も回らず、許可をなくす #1224（差の一覧の「別のスレッドから系を呼ぶときの実行許可の待ち」の行）まで原典の観測にならない。"
+      reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測が #713 待ちのため #[ignore] で置き、未計上とする（#1224 の実行許可は #2230 で撤廃済み）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala
   name: actor-tests:SupervisorMiscSpec

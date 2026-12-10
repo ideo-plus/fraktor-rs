@@ -139,6 +139,12 @@ structure receive_timeout.receive_timeout_state.ReceiveTimeoutState where
   task : receive_timeout.receive_timeout_task.ReceiveTimeoutTask
   version : Std.U32
 
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 30:0-32:1
+    Visibility: public -/
+structure routing.consistent_hash_ring.ConsistentHashRing where
+  default_virtual_nodes_factor : Std.U32
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds]
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 25:0-29:1
     Visibility: public -/
@@ -146,6 +152,23 @@ structure routing.resizer_bounds.ResizerBounds where
   lower_bound : Std.U32
   upper_bound : Std.U32
   messages_per_resize : Std.U32
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 24:0-28:1
+    Visibility: public -/
+structure routing.tail_chopping_schedule.TailChoppingSchedule where
+  routee_count : Std.Usize
+  next_index : Std.Usize
+  completed : Bool
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 22:0-30:1
+    Visibility: public -/
+@[discriminant isize]
+inductive routing.tail_chopping_step.TailChoppingStep where
+| SendTo : Std.Usize → routing.tail_chopping_step.TailChoppingStep
+| Exhausted : routing.tail_chopping_step.TailChoppingStep
+| AlreadyCompleted : routing.tail_chopping_step.TailChoppingStep
 
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 33:0-42:1

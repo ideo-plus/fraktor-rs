@@ -450,7 +450,7 @@ impl State<EventStreamUnsubscriberDriver> for EventStreamUnsubscriberState {
   fn from_driver(driver: &EventStreamUnsubscriberDriver) -> Result<Self> {
     let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no stream before init"))?;
     let unsubscriber = world.unsubscriber();
-    let executor = world.system.executor_for_test().executor();
+    let executor = world.system.executor_for_test();
     let mut alive = BTreeSet::new();
     let mut subscribed = BTreeSet::new();
     let mut watched = BTreeSet::new();

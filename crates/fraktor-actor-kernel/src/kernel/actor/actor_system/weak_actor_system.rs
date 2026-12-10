@@ -36,7 +36,6 @@ use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::Executor;
-use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
@@ -77,7 +76,7 @@ use crate::kernel::sync;
 use crate::kernel::sync::LockCell;
 pub struct WeakActorSystem {
   name: String,
-  executor: Weak<GatedExecutor>,
+  executor: Weak<Executor>,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
   scheduler: Weak<LightArrayRevolverScheduler>,
@@ -87,7 +86,7 @@ pub struct WeakActorSystem {
 impl WeakActorSystem {
   pub(crate) fn new(
     name: String,
-    executor: Weak<GatedExecutor>,
+    executor: Weak<Executor>,
     boundary: Weak<dyn ShardBoundary>,
     dead_letters: Weak<ActorRef>,
     scheduler: Weak<LightArrayRevolverScheduler>,
@@ -106,10 +105,10 @@ impl WeakActorSystem {
   ///
   /// Panics when the system is gone.
   pub fn uid(&self) -> i64 {
-    self.upgrade().executor().system_uid()
+    self.upgrade().system_uid()
   }
 
-  fn upgrade(&self) -> Arc<GatedExecutor> {
+  fn upgrade(&self) -> Arc<Executor> {
     self.executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }
 
@@ -422,7 +421,7 @@ impl WeakActorSystem {
   /// without taking its permit, so a stream made while the executor is lent
   /// elsewhere cannot panic on the borrow.
   pub(crate) fn boundary_gate(&self) -> Option<BoundaryGate> {
-    self.executor.upgrade().map(|gated| gated.executor().boundary_gate())
+    self.executor.upgrade().map(|executor| executor.boundary_gate())
   }
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
@@ -493,7 +492,7 @@ impl WeakActorSystem {
   /// any other target directly, which needs the permit here; use
   /// [`stop`](Self::stop) for it.
   pub fn stop_through_guardian(&self, target: &ActorRef) -> bool {
-    self.upgrade().executor().tell_guardian_to_stop(target)
+    self.upgrade().tell_guardian_to_stop(target)
   }
 
   /// Returns whether `target` no longer has a running actor behind it.
@@ -527,16 +526,16 @@ impl WeakActorSystem {
       executor.take_unsubscriber_debug()
     };
     loop {
-      executor.executor().drain_internal_tasks();
+      executor.drain_internal_tasks();
       let mut pending = Executor::lend(&executor, drain);
       while let Some(publication) = pending {
         if !publication.publish(Some(&executor)) {
-          executor.executor().drain_internal_tasks();
+          executor.drain_internal_tasks();
           return;
         }
-        pending = Executor::try_lend(&executor, drain).flatten();
+        pending = Executor::lend(&executor, drain);
       }
-      if !executor.executor().has_internal_tasks() {
+      if !executor.has_internal_tasks() {
         return;
       }
     }
@@ -587,61 +586,43 @@ impl WeakActorSystem {
     // `run_until_idle`: the publication of a held debug event can
     // outlive the strong system handle.
     let executor = self.upgrade();
-    executor.executor().drain_internal_tasks();
-    Self::drive_one(&executor, true).unwrap_or(false)
+    executor.drain_internal_tasks();
+    Self::drive_one(&executor)
   }
 
-  /// Like [`Self::run_one`], except it returns `None` without waiting when
-  /// another thread currently holds the system's execution permit, and does
-  /// not fire due scheduler tasks on the caller's thread (a task could block
-  /// waiting for the permit held by a pool worker).
+  /// Like [`Self::run_one`], without firing due scheduler tasks on the
+  /// caller's thread.
   #[cfg(feature = "test-support")]
   pub fn try_run_one(&self) -> Option<bool> {
     let executor = self.upgrade();
-    Self::drive_one(&executor, false)
+    Some(Self::drive_one(&executor))
   }
 
-  pub(super) fn drive_one(executor: &Arc<GatedExecutor>, wait_for_permit: bool) -> Option<bool> {
-    // A publication this call leaves is sent before the call goes
-    // on. A publication that only resumes an earlier notice does not
-    // count as this call's delivery, so the call then tries the work
-    // that is already ready, without polling the boundary again. The
-    // continuation borrows without waiting: when another driver
-    // holds the executor - the publication has left its completion
-    // to that driver - the call returns what it delivered and stops.
+  pub(super) fn drive_one(executor: &Arc<Executor>) -> bool {
     let mut delivered = false;
     let mut first = true;
     loop {
-      let step = if first {
-        let run = |executor: &Executor| {
+      let (step_delivered, publication) = if first {
+        Executor::lend(executor, |executor| {
           let step_delivered = executor.run_one();
           (step_delivered, executor.take_unsubscriber_debug())
-        };
-        if wait_for_permit {
-          Some(Executor::lend(executor, run))
-        } else {
-          Executor::try_lend(executor, run)
-        }
+        })
       } else {
-        Executor::try_lend(executor, |executor| {
+        Executor::lend(executor, |executor| {
           let step_delivered = executor.run_one_without_poll();
           (step_delivered, executor.take_unsubscriber_debug())
         })
       };
-      let was_first = first;
       first = false;
-      let Some((step_delivered, publication)) = step else {
-        return (!was_first).then_some(delivered);
-      };
       delivered = delivered || step_delivered;
       match publication {
         | Some(publication) => {
           publication.publish(Some(executor));
           if delivered {
-            return Some(true);
+            return true;
           }
         },
-        | None => return Some(delivered),
+        | None => return delivered,
       }
     }
   }

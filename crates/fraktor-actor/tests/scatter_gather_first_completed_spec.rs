@@ -86,11 +86,10 @@ impl World {
   }
 
   fn group(&mut self, workers: &[ActorRef], within: Duration) -> ActorRef {
-    let group = self.system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::ScatterGatherFirstCompleted { within },
-      paths: workers.iter().map(|actor| actor.path().to_string()).collect(),
-      router_dispatcher: None,
-    }));
+    let group = self.system.actor_of(Props::empty().with_group_router(GroupRouterConfig::new(
+      GroupKind::ScatterGatherFirstCompleted { within },
+      workers.iter().map(|actor| actor.path().to_string()).collect(),
+    )));
     self.system.run_until_idle();
     group
   }

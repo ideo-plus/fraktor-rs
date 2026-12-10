@@ -268,11 +268,7 @@ fn round_robin_group_delivers_messages_in_a_round_robin_fashion() {
     .collect();
   let actor = system
     .actor_of_named(
-      Props::empty().with_group_router(GroupRouterConfig {
-        kind: GroupKind::RoundRobin,
-        paths,
-        router_dispatcher: None,
-      }),
+      Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, paths)),
       "round-robin-group1",
     )
     .unwrap();

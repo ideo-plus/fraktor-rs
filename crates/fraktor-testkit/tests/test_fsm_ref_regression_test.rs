@@ -934,11 +934,8 @@ fn omitted_set_state_fails_the_immediate_state_check() {
 }
 
 #[test]
-fn set_state_while_another_thread_runs_receive_is_refused_until_stage_five() {
-  assert_eq!(
-    write_during_receive(StateWrite::OnAnotherThread, (1, 0), [(2, 1)]),
-    [Err("already borrowed: re-entrant or concurrent use".to_owned())]
-  );
+fn set_state_while_another_thread_runs_receive_succeeds() {
+  assert_eq!(write_during_receive(StateWrite::OnAnotherThread, (1, 0), [(2, 1)]), [Ok((2, 1))]);
 }
 
 // The default ShardBoundary clock returns None. Pekko has no clockless system.

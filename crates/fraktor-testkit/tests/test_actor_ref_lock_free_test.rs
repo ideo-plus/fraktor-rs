@@ -41,7 +41,6 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use std::panic;
 use std::thread;
 const SPEC_SYSTEM_NAME: &str = "TestActorRefLockFreeTest";
-const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const UNDERLYING_TERMINATED: &str = "underlying actor is terminated";
 
 type TerminatedLog = Arc<Mutex<Vec<Result<bool, String>>>>;
@@ -295,18 +294,17 @@ fn r6_pre_start_failure_panics_via_wait_for_start() {
   spec.terminate();
 }
 
-// R7 (#688): live underlying_snapshot() and receive_timeout() called from
-// another actor's receive drive the system on the same thread and return, as
-// Pekko's lock-free reads do. Another thread is still refused early while
-// the receive drives the system, until stage 5 (#256).
+// R7 (#688, #1224): live underlying_snapshot() and receive_timeout() called
+// from another actor's receive or from another thread return without
+// `already borrowed`.
 #[test]
-fn r7_live_probe_accessors_during_receive_return_and_refuse_another_thread() {
+fn r7_live_probe_accessors_during_receive_return_on_same_and_another_thread() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = Arc::new(TestActorRef::new(spec.system_mut(), SnapshotActor::default));
 
   for accessor in [ProbeAccessor::UnderlyingSnapshot, ProbeAccessor::ReceiveTimeout] {
     assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, false), None);
-    assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, true), Some(ALREADY_BORROWED.to_string()));
+    assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, true), None);
   }
 
   spec.terminate();

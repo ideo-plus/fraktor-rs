@@ -41,9 +41,10 @@ use crate::kernel::{
   dispatch::{DispatcherKind, DEFAULT_DISPATCHER_ID},
   message::Message,
   routing::{
-    AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee, Resize,
-    RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
-    ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
+    AddRoutee, AdjustPoolSize, BalancingRoutingLogic, BroadcastRoutingLogic, ConsistentHashMapping,
+    ConsistentHashingRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee, Resize, RoundRobinRoutingLogic,
+    RoutedEndpoint, Routee, Routees, Router, RoutingLogic, ScatterGatherFirstCompletedRoutingLogic,
+    SmallestMailboxRoutingLogic, TailChoppingRoutingLogic,
   },
   sync::Arc,
 };
@@ -298,30 +299,39 @@ impl Actor for RouterHeadActor {
   }
 }
 
-/// Builds the [`RoutingLogic`] for pool kinds implemented so far.
-fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
+/// Builds the [`RoutingLogic`] for a pool router.
+fn routing_logic_for_pool(pool: &PoolKind, hash_mapping: Option<&ConsistentHashMapping>) -> Arc<dyn RoutingLogic> {
   match pool {
-    | PoolKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
-    | PoolKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
-    | PoolKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
-    | PoolKind::SmallestMailbox => Some(Arc::new(SmallestMailboxRoutingLogic::new())),
+    | PoolKind::Broadcast => Arc::new(BroadcastRoutingLogic::new()),
+    | PoolKind::RoundRobin => Arc::new(RoundRobinRoutingLogic::new()),
+    | PoolKind::Random => Arc::new(RandomRoutingLogic::new()),
+    | PoolKind::SmallestMailbox => Arc::new(SmallestMailboxRoutingLogic::new()),
     | PoolKind::ScatterGatherFirstCompleted { within } => {
-      Some(Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(*within)))
+      Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(*within))
     },
-    | PoolKind::Balancing | PoolKind::ConsistentHashing { .. } | PoolKind::TailChopping { .. } => None,
+    | PoolKind::Balancing => Arc::new(BalancingRoutingLogic::new()),
+    | PoolKind::ConsistentHashing { virtual_nodes_factor } => {
+      let mapping = hash_mapping.cloned().unwrap_or_else(ConsistentHashMapping::empty);
+      Arc::new(ConsistentHashingRoutingLogic::new(*virtual_nodes_factor, mapping))
+    },
+    | PoolKind::TailChopping { within, interval } => Arc::new(TailChoppingRoutingLogic::new(*within, *interval)),
   }
 }
 
-/// Builds the [`RoutingLogic`] for group kinds implemented so far.
-fn routing_logic_for_group(kind: &GroupKind) -> Option<Arc<dyn RoutingLogic>> {
+/// Builds the [`RoutingLogic`] for a group router.
+fn routing_logic_for_group(kind: &GroupKind, hash_mapping: Option<&ConsistentHashMapping>) -> Arc<dyn RoutingLogic> {
   match kind {
-    | GroupKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
-    | GroupKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
-    | GroupKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
+    | GroupKind::Broadcast => Arc::new(BroadcastRoutingLogic::new()),
+    | GroupKind::RoundRobin => Arc::new(RoundRobinRoutingLogic::new()),
+    | GroupKind::Random => Arc::new(RandomRoutingLogic::new()),
     | GroupKind::ScatterGatherFirstCompleted { within } => {
-      Some(Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(*within)))
+      Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(*within))
     },
-    | GroupKind::TailChopping { .. } | GroupKind::ConsistentHashing { .. } => None,
+    | GroupKind::TailChopping { within, interval } => Arc::new(TailChoppingRoutingLogic::new(*within, *interval)),
+    | GroupKind::ConsistentHashing { virtual_nodes_factor } => {
+      let mapping = hash_mapping.cloned().unwrap_or_else(ConsistentHashMapping::empty);
+      Arc::new(ConsistentHashingRoutingLogic::new(*virtual_nodes_factor, mapping))
+    },
   }
 }
 
@@ -426,7 +436,7 @@ impl SharedTables {
     let head = if let Some(group_config) = props.group_router() {
       let head_dispatcher =
         group_config.router_dispatcher.clone().unwrap_or_else(|| String::from(DEFAULT_DISPATCHER_ID));
-      let router = routing_logic_for_group(&group_config.kind).map(|logic| Router::new(logic, Vec::new()));
+      let router = Router::new(routing_logic_for_group(&group_config.kind, group_config.hash_mapping()), Vec::new());
       Some((head_dispatcher, router, group_config.paths.clone()))
     } else if let Some(custom) = props.custom_router() {
       // The original creates the router in `RoutedActorCell.start`, inside the
@@ -435,27 +445,12 @@ impl SharedTables {
         | Ok(router) => router,
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
       };
-      Some((String::from(DEFAULT_DISPATCHER_ID), Some(router), Vec::new()))
+      Some((String::from(DEFAULT_DISPATCHER_ID), router, Vec::new()))
     } else {
       None
     };
     if let Some((head_dispatcher, router, paths)) = head {
       let head_dispatcher = head_dispatcher.as_str();
-      let Some(router) = router else {
-        let problem = Self::router_queue_problem(&path, &props);
-        let head_props =
-          props.for_router_head(head_dispatcher, || RouterHeadActor { routed: None, mode: RouterHeadMode::Group });
-        return self.try_spawn_at_reporting(
-          head_props,
-          path,
-          parent,
-          strategy,
-          origin,
-          ActorRefKind::RouterHead,
-          require_unique_name,
-          Some(problem),
-        );
-      };
       let (capacities, mailbox) = match self.build_spawn_mailbox(Some(head_dispatcher), props.mailbox(), None, origin) {
         | Ok(built) => built,
         | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),
@@ -495,23 +490,7 @@ impl SharedTables {
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
     let routee_props = router_config.enrich_with_pool_dispatcher(props.without_router(), &path);
     let routee_strategy = router_config.routee_supervisor_strategy();
-    let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
-      let problem = Self::router_queue_problem(&path, &props);
-      let head_props = props.for_router_head(head_dispatcher, move || RouterHeadActor {
-        routed: None,
-        mode: RouterHeadMode::Pool { routee_props: Box::new(routee_props.clone()), strategy: routee_strategy.clone() },
-      });
-      return self.try_spawn_at_reporting(
-        head_props,
-        path,
-        parent,
-        strategy,
-        origin,
-        ActorRefKind::RouterHead,
-        require_unique_name,
-        Some(problem),
-      );
-    };
+    let logic = routing_logic_for_pool(&router_config.pool, router_config.hash_mapping());
     let (capacities, mailbox) = match self.build_spawn_mailbox(Some(head_dispatcher), props.mailbox(), None, origin) {
       | Ok(built) => built,
       | Err(payload) => return Err(Self::refuse_queue(Self::router_queue_problem(&path, &props), payload).into()),

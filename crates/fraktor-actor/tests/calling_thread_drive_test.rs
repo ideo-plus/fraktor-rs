@@ -52,7 +52,7 @@ impl Actor for Holds {
 }
 
 #[test]
-fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_waits_for_it() {
+fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_does_not_block() {
   let mut spec = FraktorSpec::new("CallingThreadDriveTest");
   let (entered_sender, entered) = channel();
   let (release, release_receiver) = channel();
@@ -80,13 +80,9 @@ fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_waits_for
     finished.send(outcome.is_ok()).unwrap();
   });
   driving.recv_timeout(WAIT).expect("the driving thread starts");
-  assert!(
-    driven.recv_timeout(Duration::from_millis(200)).is_err(),
-    "the drive returned while the sending thread still ran the actor"
-  );
+  let outcome = driven.recv_timeout(WAIT).expect("the drive must not block on an unrelated calling-thread actor");
 
   release.send(()).unwrap();
-  let outcome = driven.recv_timeout(WAIT).expect("the drive returns once the actor's run ends");
   driver.join().unwrap();
   sender.join().expect("the sending thread ends");
   assert!(outcome, "the driving thread failed while the sending thread ran the actor");

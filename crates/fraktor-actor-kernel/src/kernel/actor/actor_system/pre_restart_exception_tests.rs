@@ -167,7 +167,6 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
   system.run_until_idle();
   let child = system
     .executor
-    .executor()
     .spawn_named_child(&parent, Props::new(|| Failing), "c")
     .expect("the parent takes a child that inherits its strategy");
   system.run_until_idle();
@@ -278,7 +277,7 @@ fn child_terminated_hook_refusal_reports_illegal_state_exception_as_cause_type()
   system.run_until_idle();
 
   let (parent, sibling) = {
-    let executor = system.executor.executor();
+    let executor = &system.executor;
     let parent = executor
       .spawn_named_child(&grandfather, Props::new(|| RefusingHookParent), "p")
       .expect("grandfather accepts parent");
@@ -290,7 +289,7 @@ fn child_terminated_hook_refusal_reports_illegal_state_exception_as_cause_type()
   system.run_until_idle();
 
   let _grandchild =
-    system.executor.executor().spawn_named_child(&parent, Props::new(|| Leaf), "c").expect("parent accepts grandchild");
+    system.executor.spawn_named_child(&parent, Props::new(|| Leaf), "c").expect("parent accepts grandchild");
   system.run_until_idle();
 
   system.stop(&parent);

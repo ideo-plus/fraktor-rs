@@ -106,7 +106,13 @@ impl Deploy {
           section = section.with_resizer(resizer.clone());
         }
         let routed = if let Some(pool) = props.router() {
-          section.override_unset_config(pool)
+          let mut merged = section.override_unset_config(pool);
+          if matches!(kind, PoolKind::ConsistentHashing { .. }) {
+            if let Some(mapping) = pool.hash_mapping() {
+              merged = merged.with_hash_mapping(mapping.clone());
+            }
+          }
+          merged
         } else if let Some(from_config) = props.router_from_config() {
           section.override_unset(from_config.supervisor_strategy(), from_config.shared_resizer())
         } else {
@@ -115,7 +121,13 @@ impl Deploy {
         props.with_router(routed)
       },
       | DeployedRouter::Group { kind, paths } => {
-        props.with_group_router(GroupRouterConfig { kind: *kind, paths: paths.clone(), router_dispatcher: None })
+        let mut group = GroupRouterConfig::new(*kind, paths.clone());
+        if matches!(kind, GroupKind::ConsistentHashing { .. }) {
+          if let Some(mapping) = props.group_router().and_then(GroupRouterConfig::hash_mapping) {
+            group = group.with_hash_mapping(mapping.clone());
+          }
+        }
+        props.with_group_router(group)
       },
       | DeployedRouter::Custom(config) => props.with_custom_router(Arc::clone(config)),
     }

@@ -326,11 +326,7 @@ fn a_consistent_hashing_section_refuses_another_kind_of_router() {
   let pool = creation_panic(&mut system, Props::empty().with_router(pool(2)), "pool");
   let group = creation_panic(
     &mut system,
-    Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::RoundRobin,
-      paths: vec!["/user/a".into()],
-      router_dispatcher: None,
-    }),
+    Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/a".into()])),
     "group",
   );
 

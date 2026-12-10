@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::routing::Broadcast;
+use crate::kernel::routing::ConsistentHashableEnvelope;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::RoutingLogic;
 use crate::kernel::sync::Arc;
@@ -88,8 +89,7 @@ impl Router {
   /// performing any send, so callers holding a lock can release it first.
   pub(crate) fn select_delivery(&self, message: Message) -> (Routee, Message, bool) {
     if let Some(broadcast) = message.downcast_ref::<Broadcast>() {
-      let unwrapped = Self::unwrap(broadcast.message().clone());
-      return (Routee::Several(self.routees.clone()), unwrapped, false);
+      return (Routee::Several(self.routees.clone()), broadcast.message().clone(), false);
     }
     let target = self.logic.select(&message, &self.routees);
     let unwrapped = Self::unwrap(message);
@@ -111,10 +111,12 @@ impl Router {
   }
 
   fn unwrap(message: Message) -> Message {
-    let mut current = message;
-    while let Some(broadcast) = current.downcast_ref::<Broadcast>() {
-      current = broadcast.message().clone();
+    if let Some(broadcast) = message.downcast_ref::<Broadcast>() {
+      return broadcast.message().clone();
     }
-    current
+    if let Some(envelope) = message.downcast_ref::<ConsistentHashableEnvelope>() {
+      return envelope.message().clone();
+    }
+    message
   }
 }

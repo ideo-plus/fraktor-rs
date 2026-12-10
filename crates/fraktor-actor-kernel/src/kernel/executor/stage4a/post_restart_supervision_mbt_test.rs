@@ -339,7 +339,7 @@ fn spawn_child(system: &ActorSystem, parent: &ActorRef, shared: &Shared, creatio
     parent,
     Props::new({
       let (shared, creations) = (shared.clone(), creations.clone());
-      let tables = system.executor_for_test().executor().self_shared();
+      let tables = system.executor_for_test().self_shared();
       let parent = parent.clone();
       move || Child {
         instance: i64::try_from(creations.fetch_add(1, Ordering::SeqCst) + 1).expect("a small instance number"),
@@ -361,7 +361,7 @@ fn observe(
   creations: &AtomicUsize,
 ) -> Observed {
   let terminated = system.is_actor_terminated(child);
-  let requests = restart_requests(system.executor_for_test().executor(), parent, child);
+  let requests = restart_requests(system.executor_for_test(), parent, child);
   let script = shared.lock().unwrap();
   Observed {
     instance: if terminated {

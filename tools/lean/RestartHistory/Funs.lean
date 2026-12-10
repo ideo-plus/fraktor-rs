@@ -1382,6 +1382,170 @@ def
   receive_timeout.receive_timeout_task.ReceiveTimeoutTask := {
 }
 
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:9-29:14
+    Visibility: public -/
+def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone.clone
+  (self : routing.consistent_hash_ring.ConsistentHashRing) :
+  Result routing.consistent_hash_ring.ConsistentHashRing
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:9-29:14 -/
+@[reducible]
+def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone :
+  core.clone.Clone routing.consistent_hash_ring.ConsistentHashRing := {
+  clone :=
+    routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:16-29:20 -/
+@[reducible]
+def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreMarkerCopy :
+  core.marker.Copy routing.consistent_hash_ring.ConsistentHashRing := {
+  cloneInst :=
+    routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing> for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:22-29:31
+    Visibility: public -/
+def
+  routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing.eq
+  (self : routing.consistent_hash_ring.ConsistentHashRing)
+  (other : routing.consistent_hash_ring.ConsistentHashRing) :
+  Result Bool
+  := do
+  ok (self.default_virtual_nodes_factor = other.default_virtual_nodes_factor)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing> for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:22-29:31 -/
+@[reducible]
+impl_def
+  routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing
+  : core.cmp.PartialEq routing.consistent_hash_ring.ConsistentHashRing
+  routing.consistent_hash_ring.ConsistentHashRing := {
+  eq :=
+    routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:22-29:31 -/
+@[reducible]
+def
+  routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  routing.consistent_hash_ring.ConsistentHashRing := {
+}
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:33-29:35
+    Visibility: public -/
+def
+  routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : routing.consistent_hash_ring.ConsistentHashRing) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:33-29:35 -/
+@[reducible]
+def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpEq :
+  core.cmp.Eq routing.consistent_hash_ring.ConsistentHashRing := {
+  partialEqInst :=
+    routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpPartialEqConsistentHashRing
+  assert_fields_are_eq :=
+    routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:37-29:42
+    Visibility: public -/
+def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug.fmt
+  (self : routing.consistent_hash_ring.ConsistentHashRing)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn :=
+    Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32)
+      self.default_virtual_nodes_factor
+  core.fmt.Formatter.debug_struct_field1_finish f (toStr
+    "ConsistentHashRing default_virtual_nodes_factor") dyn
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 29:37-29:42 -/
+@[reducible]
+def routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug :
+  core.fmt.Debug routing.consistent_hash_ring.ConsistentHashRing := {
+  fmt := routing.consistent_hash_ring.ConsistentHashRing.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::DEFAULT_VIRTUAL_NODES_FACTOR]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 36:2-36:51
+    Visibility: public -/
+@[global_simps, irreducible]
+def
+  routing.consistent_hash_ring.ConsistentHashRing.DEFAULT_VIRTUAL_NODES_FACTOR
+  : Std.U32 :=
+  10#u32
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 40:2-42:3
+    Visibility: public -/
+def routing.consistent_hash_ring.ConsistentHashRing.new
+  (default_virtual_nodes_factor : Std.U32) :
+  Result routing.consistent_hash_ring.ConsistentHashRing
+  := do
+  ok { default_virtual_nodes_factor }
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::default_virtual_nodes_factor]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 46:2-48:3
+    Visibility: public -/
+def
+  routing.consistent_hash_ring.ConsistentHashRing.impl.default_virtual_nodes_factor
+  (self : routing.consistent_hash_ring.ConsistentHashRing) :
+  Result Std.U32
+  := do
+  ok self.default_virtual_nodes_factor
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::effective_virtual_nodes_factor]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 53:2-59:3
+    Visibility: public -/
+def
+  routing.consistent_hash_ring.ConsistentHashRing.effective_virtual_nodes_factor
+  (self : routing.consistent_hash_ring.ConsistentHashRing)
+  (configured : Std.U32) :
+  Result Std.U32
+  := do
+  if configured = 0#u32
+  then ok self.default_virtual_nodes_factor
+  else ok configured
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::is_valid_virtual_nodes_factor]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 64:2-66:3
+    Visibility: public -/
+def
+  routing.consistent_hash_ring.ConsistentHashRing.is_valid_virtual_nodes_factor
+  (virtual_nodes_factor : Std.U32) : Result Bool := do
+  ok (virtual_nodes_factor >= 1#u32)
+
+/-- [fraktor_actor_kernel_domain::routing::consistent_hash_ring::{fraktor_actor_kernel_domain::routing::consistent_hash_ring::ConsistentHashRing}::clockwise_index]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs', lines 74:2-82:3
+    Visibility: public -/
+def routing.consistent_hash_ring.ConsistentHashRing.clockwise_index
+  (ring_len : Std.Usize) (search_pos : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  if ring_len = 0#usize
+  then ok none
+  else
+    if search_pos < ring_len
+    then ok (some search_pos)
+    else ok (some 0#usize)
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 24:9-24:14
     Visibility: public -/
@@ -1571,6 +1735,317 @@ def routing.resizer_bounds.ResizerBounds.clamp_delta
       let i ← lift (core.num.I32.wrapping_sub proposed upper)
       ok (core.num.I32.wrapping_sub delta i)
     else ok delta
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone.clone
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result routing.tail_chopping_schedule.TailChoppingSchedule
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:9-23:14 -/
+@[reducible]
+def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone :
+  core.clone.Clone routing.tail_chopping_schedule.TailChoppingSchedule := {
+  clone :=
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:16-23:20 -/
+@[reducible]
+def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreMarkerCopy :
+  core.marker.Copy routing.tail_chopping_schedule.TailChoppingSchedule := {
+  cloneInst :=
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule> for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:22-23:31
+    Visibility: public -/
+def
+  routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule.eq
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule)
+  (other : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result Bool
+  := do
+  if self.completed = other.completed
+  then
+    if self.routee_count = other.routee_count
+    then ok (self.next_index = other.next_index)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule> for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:22-23:31 -/
+@[reducible]
+impl_def
+  routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule
+  : core.cmp.PartialEq routing.tail_chopping_schedule.TailChoppingSchedule
+  routing.tail_chopping_schedule.TailChoppingSchedule := {
+  eq :=
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:22-23:31 -/
+@[reducible]
+def
+  routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  routing.tail_chopping_schedule.TailChoppingSchedule := {
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:33-23:35
+    Visibility: public -/
+def
+  routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:33-23:35 -/
+@[reducible]
+def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpEq :
+  core.cmp.Eq routing.tail_chopping_schedule.TailChoppingSchedule := {
+  partialEqInst :=
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpPartialEqTailChoppingSchedule
+  assert_fields_are_eq :=
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:37-23:42
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug.fmt
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugUsize self.routee_count
+  let dyn1 := Dyn.mk _ core.fmt.DebugUsize self.next_index
+  let dyn2 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) self.completed
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr
+    "TailChoppingSchedule routee_count next_index completed") dyn dyn1 dyn2
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 23:37-23:42 -/
+@[reducible]
+def routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug :
+  core.fmt.Debug routing.tail_chopping_schedule.TailChoppingSchedule := {
+  fmt :=
+    routing.tail_chopping_schedule.TailChoppingSchedule.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 33:2-35:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.new
+  (routee_count : Std.Usize) :
+  Result routing.tail_chopping_schedule.TailChoppingSchedule
+  := do
+  ok { routee_count, next_index := 0#usize, completed := false }
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::routee_count]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 39:2-41:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.impl.routee_count
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result Std.Usize
+  := do
+  ok self.routee_count
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::next_index]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 45:2-47:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.impl.next_index
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result Std.Usize
+  := do
+  ok self.next_index
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::is_completed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 51:2-53:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.is_completed
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result Bool
+  := do
+  ok self.completed
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::next_candidate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 57:2-67:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.next_candidate
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result (routing.tail_chopping_step.TailChoppingStep ×
+    routing.tail_chopping_schedule.TailChoppingSchedule)
+  := do
+  if self.completed
+  then ok (routing.tail_chopping_step.TailChoppingStep.AlreadyCompleted, self)
+  else
+    if self.next_index < self.routee_count
+    then
+      let i ← self.next_index + 1#usize
+      ok (routing.tail_chopping_step.TailChoppingStep.SendTo self.next_index,
+        { self with next_index := i })
+    else ok (routing.tail_chopping_step.TailChoppingStep.Exhausted, self)
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::should_arm_next_interval]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 71:2-73:3
+    Visibility: public -/
+def
+  routing.tail_chopping_schedule.TailChoppingSchedule.should_arm_next_interval
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result Bool
+  := do
+  if self.completed
+  then ok false
+  else ok (self.next_index < self.routee_count)
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::complete]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 78:2-85:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.complete
+  (self : routing.tail_chopping_schedule.TailChoppingSchedule) :
+  Result (Bool × routing.tail_chopping_schedule.TailChoppingSchedule)
+  := do
+  if self.completed
+  then ok (false, self)
+  else ok (true, { self with completed := true })
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::is_positive_duration]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 89:2-91:3
+    Visibility: public -/
+def routing.tail_chopping_schedule.TailChoppingSchedule.is_positive_duration
+  (nanos : Std.U64) : Result Bool := do
+  ok (nanos > 0#u64)
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:9-21:14
+    Visibility: public -/
+def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone.clone
+  (self : routing.tail_chopping_step.TailChoppingStep) :
+  Result routing.tail_chopping_step.TailChoppingStep
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:9-21:14 -/
+@[reducible]
+def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone :
+  core.clone.Clone routing.tail_chopping_step.TailChoppingStep := {
+  clone :=
+    routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:16-21:20 -/
+@[reducible]
+def routing.tail_chopping_step.TailChoppingStep.Insts.CoreMarkerCopy :
+  core.marker.Copy routing.tail_chopping_step.TailChoppingStep := {
+  cloneInst := routing.tail_chopping_step.TailChoppingStep.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep> for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:22-21:31
+    Visibility: public -/
+def
+  routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep.eq
+  (self : routing.tail_chopping_step.TailChoppingStep)
+  (other : routing.tail_chopping_step.TailChoppingStep) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | routing.tail_chopping_step.TailChoppingStep.SendTo __self_0 =>
+      match other with
+      | routing.tail_chopping_step.TailChoppingStep.SendTo __arg1_0 =>
+        lift (core.cmp.impls.PartialEqUsize.eq __self_0 __arg1_0)
+      | routing.tail_chopping_step.TailChoppingStep.Exhausted => ok true
+      | routing.tail_chopping_step.TailChoppingStep.AlreadyCompleted => ok true
+    | routing.tail_chopping_step.TailChoppingStep.Exhausted => ok true
+    | routing.tail_chopping_step.TailChoppingStep.AlreadyCompleted => ok true
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep> for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:22-21:31 -/
+@[reducible]
+impl_def
+  routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep
+  : core.cmp.PartialEq routing.tail_chopping_step.TailChoppingStep
+  routing.tail_chopping_step.TailChoppingStep := {
+  eq :=
+    routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:22-21:31 -/
+@[reducible]
+def
+  routing.tail_chopping_step.TailChoppingStep.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq routing.tail_chopping_step.TailChoppingStep
+  := {
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:33-21:35
+    Visibility: public -/
+def
+  routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : routing.tail_chopping_step.TailChoppingStep) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:33-21:35 -/
+@[reducible]
+def routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpEq : core.cmp.Eq
+  routing.tail_chopping_step.TailChoppingStep := {
+  partialEqInst :=
+    routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpPartialEqTailChoppingStep
+  assert_fields_are_eq :=
+    routing.tail_chopping_step.TailChoppingStep.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:37-21:42
+    Visibility: public -/
+def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug.fmt
+  (self : routing.tail_chopping_step.TailChoppingStep) (f : core.fmt.Formatter)
+  :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | routing.tail_chopping_step.TailChoppingStep.SendTo __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugUsize) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "SendTo") __self_01
+  | routing.tail_chopping_step.TailChoppingStep.Exhausted =>
+    core.fmt.Formatter.write_str f (toStr "Exhausted")
+  | routing.tail_chopping_step.TailChoppingStep.AlreadyCompleted =>
+    core.fmt.Formatter.write_str f (toStr "AlreadyCompleted")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::tail_chopping_step::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::tail_chopping_step::TailChoppingStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs', lines 21:37-21:42 -/
+@[reducible]
+def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug :
+  core.fmt.Debug routing.tail_chopping_step.TailChoppingStep := {
+  fmt := routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug.fmt
+}
 
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14

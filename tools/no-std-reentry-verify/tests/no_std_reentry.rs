@@ -40,7 +40,6 @@ use no_std_reentry_verify::{
 };
 use support::host::context;
 
-const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);
 
 fn panic_text(payload: Box<dyn Any + Send>) -> String {
@@ -79,11 +78,10 @@ fn resolve_actor_ref_from_receive_returns_the_actor_itself() {
   assert_eq!(log.entries(), ["resolved itself true"]);
 }
 
-/// Another thread that drives the system while a `receive` runs is refused
-/// at once, as decision D5 keeps until stage 5 (#256). A fix that lets any
-/// call through while the permit is held breaks this.
+/// #1224: Without a system-wide execution permit, another thread driving the
+/// system while a `receive` runs completes without `already borrowed`.
 #[test]
-fn another_thread_driving_while_a_receive_runs_is_refused_early() {
+fn another_thread_driving_while_a_receive_runs_succeeds() {
   let (verdict_sender, verdict) = mpsc::channel();
   thread::spawn(move || {
     let entered = Arc::new(Barrier::new(2));
@@ -99,15 +97,12 @@ fn another_thread_driving_while_a_receive_runs_is_refused_early() {
     outer.tell("go", system.dead_letters());
     let driver = thread::spawn(move || system.run_until_idle());
     entered.wait();
-    let refused = catch_unwind(AssertUnwindSafe(|| weak.run_one())).map_err(panic_text);
+    let result = catch_unwind(AssertUnwindSafe(|| weak.run_one())).map_err(panic_text);
     release.wait();
     let driver_result = driver.join().map_err(panic_text);
-    verdict_sender.send((refused, driver_result)).unwrap();
+    verdict_sender.send((result, driver_result)).unwrap();
   });
-  let (refused, driver_result) = verdict.recv_timeout(HANG_LIMIT).expect("the other thread's call hung");
-  match refused {
-    | Err(text) => assert!(text.contains(ALREADY_BORROWED), "refused with an unexpected panic: {text}"),
-    | Ok(delivered) => panic!("the other thread drove the system (run_one returned {delivered})"),
-  }
+  let (result, driver_result) = verdict.recv_timeout(HANG_LIMIT).expect("the other thread's call hung");
+  assert!(result.is_ok(), "the other thread panicked: {result:?}");
   assert!(driver_result.is_ok(), "the driving thread panicked: {driver_result:?}");
 }
