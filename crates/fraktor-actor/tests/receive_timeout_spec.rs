@@ -314,15 +314,26 @@ fn does_not_receive_timeout_when_not_specified() {
 #[test]
 fn gets_timeout_while_receiving_not_influence_messages() {
   let mut spec = new_spec();
+  let first_tick_latch = new_latch(&spec, 1);
   let timeout_latch = new_latch(&spec, 1);
+  let first_tick = first_tick_latch.clone();
   let latch = timeout_latch.clone();
+  let received_ticks = Arc::new(AtomicUsize::new(0));
+  let ticks_before_timeout = Arc::new(AtomicUsize::new(0));
+  let received_counter = Arc::clone(&received_ticks);
+  let before_timeout = Arc::clone(&ticks_before_timeout);
 
   // `Identify` is auto-handled before user `receive` and does not influence
-  // `ReceiveTimeout`; this test only waits for `ReceiveTimeout` to fire.
+  // `ReceiveTimeout`; this test verifies that `TransparentTick` arrives before
+  // `ReceiveTimeout` fires without resetting the timeout.
   let timeout = dilated_millis(&spec, 150);
   let tick_interval = dilated_millis(&spec, 15);
   let timeout_actor = spec.system_mut().actor_of(anonymous(set_in_start(finite(timeout)), move |_context, message| {
-    if is_receive_timeout(message) {
+    if message.is::<TransparentTick>() {
+      received_counter.fetch_add(1, Ordering::SeqCst);
+      first_tick.open();
+    } else if is_receive_timeout(message) {
+      before_timeout.store(received_counter.load(Ordering::SeqCst), Ordering::SeqCst);
       latch.open();
     }
   }));
@@ -334,24 +345,27 @@ fn gets_timeout_while_receiving_not_influence_messages() {
     let no_sender = spec.system().dead_letters();
     move || {
       while !cancelled.load(Ordering::SeqCst) {
-        thread::sleep(tick_interval);
-        if cancelled.load(Ordering::SeqCst) {
-          break;
-        }
         target.tell(TransparentTick, no_sender.clone());
         target.tell(Identify::new(Option::<()>::None), no_sender.clone());
+        thread::sleep(tick_interval);
       }
     }
   });
 
-  let outcome =
-    panic::catch_unwind(AssertUnwindSafe(|| timeout_latch.ready(spec.system(), TestLatch::DEFAULT_TIMEOUT)));
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    first_tick_latch.ready(spec.system(), TestLatch::DEFAULT_TIMEOUT);
+    timeout_latch.ready(spec.system(), TestLatch::DEFAULT_TIMEOUT);
+  }));
   // `ticks.cancel()`
   cancelled.store(true, Ordering::SeqCst);
   ticks.join().expect("the tick thread does not panic");
   if let Err(payload) = outcome {
     panic::resume_unwind(payload);
   }
+  assert!(
+    ticks_before_timeout.load(Ordering::SeqCst) > 0,
+    "at least one TransparentTick must arrive before ReceiveTimeout fires"
+  );
   spec.system_mut().stop(&timeout_actor);
   spec.terminate();
 }

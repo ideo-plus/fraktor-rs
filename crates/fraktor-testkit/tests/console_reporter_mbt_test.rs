@@ -486,10 +486,10 @@ impl Replay {
   }
 
   /// Waits until the kit shows the model's state, and shows it again after
-  /// `STEADY`.
-  fn settle(&self, step: &str, model: &Observed, limit: Duration) -> Result<(), Failure> {
+  /// `STEADY` (or `steady_in_call` while a call is still running).
+  fn settle(&self, step: &str, model: &Observed, limit: Duration, steady_in_call: Duration) -> Result<(), Failure> {
     let deadline = Instant::now() + dilated(limit);
-    let steady = dilated(if model.calls.values().any(|call| call == "InCall") { STEADY_IN_CALL } else { STEADY });
+    let steady = dilated(if model.calls.values().any(|call| call == "InCall") { steady_in_call } else { STEADY });
     loop {
       if self.observe() == *model {
         thread::sleep(steady);
@@ -646,14 +646,19 @@ impl Drop for Replay {
   }
 }
 
-fn replay(rows: &[Row], shared: &Arc<Shared>, end_settle_limit: Duration) -> Result<(), Failure> {
+fn replay(
+  rows: &[Row],
+  shared: &Arc<Shared>,
+  end_settle_limit: Duration,
+  end_steady_in_call: Duration,
+) -> Result<(), Failure> {
   let mut replay = Replay::new(Arc::clone(shared));
   let mut previous: Option<&Row> = None;
   for row in rows {
     if let Some(before) = previous {
       if replay.compares_before(row) {
         shared.mark(format!("before {}", row.action));
-        replay.settle(&row.action, &before.expected(), SETTLE_LIMIT)?;
+        replay.settle(&row.action, &before.expected(), SETTLE_LIMIT, STEADY_IN_CALL)?;
       }
     }
     shared.mark(format!("step {}", row.action));
@@ -662,20 +667,24 @@ fn replay(rows: &[Row], shared: &Arc<Shared>, end_settle_limit: Duration) -> Res
   }
   shared.mark("the end".to_owned());
   match previous {
-    | Some(last) => replay.settle("the end", &last.expected(), end_settle_limit),
+    | Some(last) => replay.settle("the end", &last.expected(), end_settle_limit, end_steady_in_call),
     | None => Err(Failure::Stuck("an empty run".to_owned())),
   }
 }
 
 /// Replays `rows` on a thread of its own, and reports where the replay is if
 /// it has not ended, teardown included, within `REPLAY_LIMIT`.
-fn replay_within_limit(rows: Vec<Row>, end_settle_limit: Duration) -> Result<(), Failure> {
+fn replay_within_limit(
+  rows: Vec<Row>,
+  end_settle_limit: Duration,
+  end_steady_in_call: Duration,
+) -> Result<(), Failure> {
   let shared = Arc::new(Shared::default());
   let (done, outcome) = mpsc::channel();
   let replaying = Arc::clone(&shared);
   thread::Builder::new()
     .name("console-reporter-replay".to_owned())
-    .spawn(move || drop(done.send(replay(&rows, &replaying, end_settle_limit))))
+    .spawn(move || drop(done.send(replay(&rows, &replaying, end_settle_limit, end_steady_in_call))))
     .expect("spawn the replay");
   let limit = dilated(REPLAY_LIMIT);
   match outcome.recv_timeout(limit) {
@@ -690,7 +699,7 @@ fn replay_within_limit(rows: Vec<Row>, end_settle_limit: Duration) -> Result<(),
 #[test]
 fn console_reporter_replays_the_selected_runs() {
   for (run, rows) in runs(include_str!("console_reporter_traces.json")) {
-    if let Err(failure) = replay_within_limit(rows, SETTLE_LIMIT) {
+    if let Err(failure) = replay_within_limit(rows, SETTLE_LIMIT, STEADY_IN_CALL) {
       panic!("{run}: {failure}");
     }
   }
@@ -706,7 +715,7 @@ fn console_reporter_rejects_each_mutant() {
   ];
   for (mutant, json) in mutants {
     for (run, rows) in runs(json) {
-      match replay_within_limit(rows, MUTANT_END_SETTLE_LIMIT) {
+      match replay_within_limit(rows, MUTANT_END_SETTLE_LIMIT, MUTANT_END_SETTLE_LIMIT) {
         // Each mutant changes where its run ends, not a state before.
         | Err(Failure::Diverged { step, model, kit }) if step == "the end" && model.calls != kit.calls => {},
         | Ok(()) => panic!("{mutant} {run}: the kit follows the mutant"),
