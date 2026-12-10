@@ -8,6 +8,9 @@
   "negative_controls": [
     "tokio-tick-driver-controls"
   ],
+  "target_files": [
+    "crates/fraktor-actor-adaptor-tokio/src/scheduler.rs"
+  ],
   "package": "fraktor-actor-adaptor-tokio",
   "target": "tokio_tick_driver_mbt_test",
   "test": "tokio_tick_driver_replays_selected_runs",

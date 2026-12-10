@@ -13,11 +13,22 @@
 //      so repeated `shutdown()` calls observe the cached outcome.
 //   3. Concurrent and cancelled `shutdown()` retries preserving the `JoinHandle`.
 //   4. Panic propagation from `spawn_blocking` via `resume_unwind` into `JoinError`.
+//
+// Rust-specific transitions (#2176):
+//   (1) in-flight : `shutdown()` begun, cancelled or raced while a step runs
+//       (`concurrentAndCancelledShutdownRetryTest`, `LoseJoinOnCancel`).
+//   (2) dropped before completion : the driver dropped while its task sleeps;
+//       the drop closes the scheduler and wakes the task (`DropKeepsOpen`).
+//   (3) re-entry : a step closes the driver from inside `next_tick` (on the
+//       blocking pool); the driver takes no further step and exits
+//       (`StepAfterReentrantClose`). The port's `close` promises that a step
+//       already started may finish after it returns, so a close from inside
+//       the step must neither block nor be lost.
 module tokio_tick_driver {
   type DriverPhase = Idle | InStep | Sleeping | Exited
   type TaskOutcome = Pending | CompletedOk | CompletedPanic
   type TaskSlot = Running | FinishedOk | FinishedPanic
-  type FaultMode = Clean | LoseJoinOnCancel | SwallowPanic | MutateCachedOutcome
+  type FaultMode = Clean | LoseJoinOnCancel | SwallowPanic | MutateCachedOutcome | DropKeepsOpen | StepAfterReentrantClose
 
   type State = {
     mode: FaultMode,
@@ -34,6 +45,7 @@ module tokio_tick_driver {
     activeShutdowns: int,
     shutdownOkCount: int,
     shutdownPanicCount: int,
+    stepBegunAfterClose: bool,
   }
 
   var s: State
@@ -53,12 +65,15 @@ module tokio_tick_driver {
     activeShutdowns: 0,
     shutdownOkCount: 0,
     shutdownPanicCount: 0,
+    stepBegunAfterClose: false,
   }
 
   action init = initWith(Clean)
   action initLoseJoinOnCancel = initWith(LoseJoinOnCancel)
   action initSwallowPanic = initWith(SwallowPanic)
   action initMutateCachedOutcome = initWith(MutateCachedOutcome)
+  action initDropKeepsOpen = initWith(DropKeepsOpen)
+  action initStepAfterReentrantClose = initWith(StepAfterReentrantClose)
 
   action beginStep = all {
     s.driverPhase == Idle,
@@ -70,6 +85,22 @@ module tokio_tick_driver {
   action stepAdvanced = all {
     s.driverPhase == InStep,
     s' = { ...s, driverPhase: Idle, stepsCompleted: s.stepsCompleted + 1 },
+  }
+
+  // (3) The step closes the driver from inside `next_tick` and reports that
+  // it advanced. The driver checks the close before another step and exits;
+  // the broken mode starts the next step regardless.
+  action stepClosesDriver = all {
+    s.driverPhase == InStep,
+    not(s.dropped),
+    s' = {
+      ...s,
+      driverPhase: if (s.mode == StepAfterReentrantClose) InStep else Idle,
+      schedulerClosed: true,
+      stopNotified: true,
+      stepsCompleted: s.stepsCompleted + 1,
+      stepBegunAfterClose: s.mode == StepAfterReentrantClose,
+    },
   }
 
   action stepSleeps = all {
@@ -112,7 +143,8 @@ module tokio_tick_driver {
   action dropDriver = all {
     not(s.dropped),
     s.activeShutdowns == 0,
-    s' = { ...s, dropped: true, schedulerClosed: true, stopNotified: true },
+    val closes = s.mode != DropKeepsOpen
+    s' = { ...s, dropped: true, schedulerClosed: s.schedulerClosed or closes, stopNotified: s.stopNotified or closes },
   }
 
   action exitOnClosedIdle = all {
@@ -201,6 +233,7 @@ module tokio_tick_driver {
   action step = any {
     beginStep,
     stepAdvanced,
+    stepClosesDriver,
     stepSleeps,
     stepStopped,
     stepPanics,
@@ -224,6 +257,7 @@ module tokio_tick_driver {
       and (s.taskSlot == FinishedPanic implies (s.taskOutcome == CompletedPanic and s.shutdownOkCount == 0))
   val cancelPreservesJoin = not(s.joinHandleLost) and not(s.shutdownWaitFailed)
   val dropClosesScheduler = s.dropped implies s.schedulerClosed
+  val noStepAfterClose = not(s.stepBegunAfterClose)
   val invariant =
     joinedImpliesExited
       and closeWakesSleep
@@ -231,6 +265,7 @@ module tokio_tick_driver {
       and finishedOutcomeIdempotent
       and cancelPreservesJoin
       and dropClosesScheduler
+      and noStepAfterClose
 
   run advanceSleepAndShutdownIdempotentTest =
     init
@@ -287,6 +322,15 @@ module tokio_tick_driver {
       .then(wakeSleeper)
       .expect(invariant and s.dropped and s.driverPhase == Exited)
 
+  run reentrantCloseEndsTheDriverTest =
+    init
+      .then(beginStep)
+      .then(stepClosesDriver)
+      .then(exitOnClosedIdle)
+      .then(beginShutdown)
+      .then(completeShutdown)
+      .expect(invariant and s.driverPhase == Exited and s.taskSlot == FinishedOk and s.stepsCompleted == 1)
+
   run loseJoinOnCancelControlTest =
     initLoseJoinOnCancel
       .then(beginStep)
@@ -314,4 +358,17 @@ module tokio_tick_driver {
       .then(beginShutdown)
       .then(completeShutdown)
       .expect(not(finishedOutcomeIdempotent) and not(invariant))
+
+  run dropKeepsOpenControlTest =
+    initDropKeepsOpen
+      .then(beginStep)
+      .then(stepSleeps)
+      .then(dropDriver)
+      .expect(not(dropClosesScheduler) and not(invariant))
+
+  run stepAfterReentrantCloseControlTest =
+    initStepAfterReentrantClose
+      .then(beginStep)
+      .then(stepClosesDriver)
+      .expect(not(noStepAfterClose) and not(invariant))
 }

@@ -8,6 +8,9 @@
   "negative_controls": [
     "tokio-spawner-controls"
   ],
+  "target_files": [
+    "crates/fraktor-actor-adaptor-tokio/src/task_spawner.rs"
+  ],
   "package": "fraktor-actor-adaptor-tokio",
   "target": "tokio_spawner_mbt_test",
   "test": "tokio_spawner_replays_selected_runs",

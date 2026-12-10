@@ -5,6 +5,9 @@
   "target_crate": "fraktor-actor-adaptor-tokio",
   "role": "negative",
   "mode": "fixture",
+  "target_files": [
+    "crates/fraktor-actor-adaptor-tokio/src/scheduler.rs"
+  ],
   "package": "fraktor-actor-adaptor-tokio",
   "target": "tokio_tick_driver_mbt_test",
   "test": "tokio_tick_driver_rejects_control_mutants",
