@@ -45,6 +45,7 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «RouterDelivery» {}
 
+@[default_target] lean_lib «OptimalSizeExploringResizer» {}
 @[default_target] lean_lib «LoggerInit» {}
 
 @[default_target] lean_lib «DispatcherResolution» {}

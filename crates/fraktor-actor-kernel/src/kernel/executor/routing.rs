@@ -29,15 +29,19 @@ use alloc::{
   vec::Vec,
 };
 
-use super::child_names::ChildNames;
-use super::dispatcher_mailbox::{BuiltMailbox, DispatcherLookup};
-use super::executor_value::{ExecutorState, SharedTables, SpawnOrigin, CONFIGURATION_CAUSE};
+use super::{
+  child_names::ChildNames,
+  dispatcher_mailbox::{BuiltMailbox, DispatcherLookup},
+  executor_value::{ExecutorState, SharedTables, SpawnOrigin, CONFIGURATION_CAUSE},
+};
 use crate::kernel::{
-  actor::actor_path::ActorPath,
-  actor::actor_ref::{ActorRef, ActorRefKind},
-  actor::deploy::GroupKind,
-  actor::supervision::{ErrorCause, SupervisorStrategy},
-  actor::{ActorContext, ActorCreationError, ConfigurationException, PoisonPill, PoolKind, Props, Terminated},
+  actor::{
+    actor_path::ActorPath,
+    actor_ref::{ActorRef, ActorRefKind},
+    deploy::GroupKind,
+    supervision::{ErrorCause, SupervisorStrategy},
+    ActorContext, ActorCreationError, ConfigurationException, PoisonPill, PoolKind, Props, Terminated,
+  },
   dispatch::{DispatcherKind, DEFAULT_DISPATCHER_ID},
   message::Message,
   routing::{
@@ -224,7 +228,9 @@ impl Actor for RouterHeadActor {
       if let (Some(pool), RouterHeadMode::Pool { routee_props, .. }) = (routed.resizable(), &self.mode) {
         if message.is::<Resize>() {
           pool.resize_in_progress(|resizer| {
-            let requested = resizer.resize(&routed.routees());
+            let current = routed.routees();
+            pool.try_report_message_count(&current);
+            let requested = resizer.resize(&current);
             change_pool_size(context, routed, routee_props, requested);
           });
           return Ok(());
@@ -723,7 +729,10 @@ impl SharedTables {
       return Ok(());
     }
     let current = endpoint.routees();
-    let requested = match catch_unwind(|| pool.resizer().resize(&current)) {
+    let requested = match catch_unwind(|| {
+      pool.try_report_message_count(&current);
+      pool.resizer().resize(&current)
+    }) {
       | Ok(requested) => requested,
       | Err(payload) => {
         self.abandon_initial_routees(head, endpoint);

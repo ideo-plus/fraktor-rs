@@ -18,8 +18,10 @@
 
 use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::kernel::routing::Resizer;
-use crate::kernel::sync::Arc;
+use crate::kernel::{
+  routing::{Resizer, Routee},
+  sync::Arc,
+};
 
 /// The resizer of a pool together with its message counter and whether a
 /// resize is in progress.
@@ -75,6 +77,18 @@ impl ResizablePool {
   pub(crate) fn starts_resize(&self) -> bool {
     self.resizer.is_time_for_resize(self.resize_counter.fetch_add(1, Ordering::AcqRel))
       && self.resize_in_progress.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+  }
+
+  /// Reports the current routees and message counter to an
+  /// [`OptimalSizeExploringResizer`](crate::kernel::routing::OptimalSizeExploringResizer)
+  /// before a resize runs.
+  ///
+  /// Mirrors `ResizablePoolCell.tryReportMessageCount`
+  /// (`routing/Resizer.scala:330-335`).
+  pub(crate) fn try_report_message_count(&self, current_routees: &[Routee]) {
+    if let Some(exploring) = self.resizer.as_optimal_size_exploring() {
+      exploring.report_message_count(current_routees, self.resize_counter.load(Ordering::Acquire));
+    }
   }
 
   /// Runs `resize` when a resize is in progress, and ends it afterwards,
