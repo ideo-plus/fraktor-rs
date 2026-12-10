@@ -18,6 +18,7 @@
 //! (`pekko.actor.internal-dispatcher`, `pekko.actor.default-blocking-io-dispatcher`)
 //! and parent dispatcher inheritance (`..`, `Deploy.DispatcherSameAsParent`) (#1511).
 
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -37,7 +38,10 @@ use fraktor_actor_kernel::kernel::dispatch::{
   DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_BLOCKING_IO_DISPATCHER_ID, DEFAULT_DISPATCHER_ID,
   INTERNAL_DISPATCHER_ID,
 };
-use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, ThreadFactory, WakeSignal};
 
 const SYSTEM_NAME: &str = "BuiltinDispatcherSpec";
 const CUSTOM_DISPATCHER: &str = "myapp.custom-dispatcher";
@@ -194,18 +198,184 @@ fn user_guardian_with_same_as_parent_falls_back_to_default_dispatcher() {
 }
 
 #[test]
-fn pool_routee_with_same_as_parent_inherits_router_head_dispatcher() {
-  let mut system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), pooled_setup(Vec::new()));
+fn pool_routee_props_same_as_parent_is_rejected_and_deploy_same_as_parent_inherits_router_head() {
+  let sections = vec![(
+    "/deployed-pool/*".to_string(),
+    DeploymentSection { dispatcher: DISPATCHER_SAME_AS_PARENT.to_string(), ..DeploymentSection::default() },
+  )];
+  let mut system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), pooled_setup(sections));
   let router = RouterConfig::new(PoolKind::RoundRobin, 1).with_router_dispatcher(INTERNAL_DISPATCHER_ID);
-  let pool = system
+
+  // Pekko v2.0.0 `ActorRefProvider.scala:734`: router branch checks
+  // `hasDispatcher(p.dispatcher)` directly, so `Props` with `..` is rejected.
+  let refused = system
     .try_actor_of(
-      Props::new(|| TestNode).with_dispatcher(DISPATCHER_SAME_AS_PARENT).with_router(router),
-      Some("routed-pool"),
+      Props::new(|| TestNode).with_dispatcher(DISPATCHER_SAME_AS_PARENT).with_router(router.clone()),
+      Some("rejected-pool"),
     )
-    .expect("pool with '..' routee inherits router dispatcher");
+    .expect_err("pool routee Props '..' must be rejected per Pekko v2.0.0");
+  assert!(refused.is::<ConfigurationException>(), "expected ConfigurationException, got {refused:?}");
+
+  // When a routee deployment section specifies `..`, the routee inherits the
+  // router head's dispatcher (`INTERNAL_DISPATCHER_ID`).
+  let pool = system
+    .try_actor_of(Props::new(|| TestNode).with_router(router), Some("deployed-pool"))
+    .expect("pool with deployment '..' routee inherits router head dispatcher");
   let routee_thread = thread_name_of(&system, &pool);
   assert!(
     routee_thread.starts_with(&format!("{SYSTEM_NAME}-{INTERNAL_DISPATCHER_ID}-")),
     "expected routee to run on router head dispatcher {INTERNAL_DISPATCHER_ID}, got {routee_thread:?}"
   );
+}
+
+#[test]
+fn builtin_dispatchers_use_boundary_executors_without_explicit_executor_registration() {
+  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)));
+  let mut system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
+
+  let internal_actor = system.actor_of(Props::new(|| TestNode).with_dispatcher(INTERNAL_DISPATCHER_ID));
+  let blocking_actor = system.actor_of(Props::new(|| TestNode).with_dispatcher(DEFAULT_BLOCKING_IO_DISPATCHER_ID));
+  // Point the attached children on the manual user guardian; once pointed,
+  // each child's own messages run on its built-in boundary thread pool.
+  system.run_until_idle();
+
+  let internal_thread = thread_name_of(&system, &internal_actor);
+  assert!(
+    internal_thread.starts_with(&format!("{SYSTEM_NAME}-{INTERNAL_DISPATCHER_ID}-")),
+    "expected built-in internal pool thread, got {internal_thread:?}"
+  );
+
+  let blocking_thread = thread_name_of(&system, &blocking_actor);
+  assert!(
+    blocking_thread.starts_with(&format!("{SYSTEM_NAME}-{DEFAULT_BLOCKING_IO_DISPATCHER_ID}-")),
+    "expected built-in blocking-io pool thread, got {blocking_thread:?}"
+  );
+}
+
+#[test]
+fn blocking_io_mailbox_processes_one_message_per_run_while_internal_processes_five() {
+  type TaskQueue = Arc<Mutex<VecDeque<Box<dyn FnOnce() + Send>>>>;
+
+  struct StepExecutor(TaskQueue);
+  impl DispatcherExecutor for StepExecutor {
+    fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+      self.0.lock().unwrap().push_back(task);
+      Ok(())
+    }
+    fn shutdown(&self) {}
+  }
+
+  struct StepFactory(TaskQueue);
+  impl DispatcherExecutorFactory for StepFactory {
+    fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+      Box::new(StepExecutor(Arc::clone(&self.0)))
+    }
+    fn create_pinned(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+      Box::new(StepExecutor(Arc::clone(&self.0)))
+    }
+  }
+
+  struct StepBoundary {
+    inner: ChannelBoundary,
+    internal_queue: TaskQueue,
+    blocking_queue: TaskQueue,
+  }
+  impl ShardBoundary for StepBoundary {
+    fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+      self.inner.failure_catcher()
+    }
+    fn thread_factory(&self, system_name: &str) -> Option<Arc<dyn ThreadFactory>> {
+      self.inner.thread_factory(system_name)
+    }
+    fn default_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+      self.inner.default_dispatcher_executor_factory()
+    }
+    fn internal_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+      Some(Arc::new(StepFactory(Arc::clone(&self.internal_queue))))
+    }
+    fn blocking_io_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+      Some(Arc::new(StepFactory(Arc::clone(&self.blocking_queue))))
+    }
+    fn monotonic_time(&self) -> Option<Duration> {
+      self.inner.monotonic_time()
+    }
+    fn post(&self, envelope: Envelope) {
+      self.inner.post(envelope);
+    }
+    fn poll(&self) -> Option<Envelope> {
+      self.inner.poll()
+    }
+    fn poll_within(&self, max: Duration) -> Option<Envelope> {
+      self.inner.poll_within(max)
+    }
+    fn has_pending(&self) -> bool {
+      self.inner.has_pending()
+    }
+    fn wake_signal(&self) -> Option<Arc<dyn WakeSignal>> {
+      self.inner.wake_signal()
+    }
+    fn close(&self) {
+      self.inner.close();
+    }
+  }
+
+  struct Counter(Arc<Mutex<usize>>);
+  impl Actor for Counter {
+    fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+      if message.is::<u32>() {
+        *self.0.lock().unwrap() += 1;
+      }
+      Ok(())
+    }
+  }
+
+  let internal_queue: TaskQueue = Arc::new(Mutex::new(VecDeque::new()));
+  let blocking_queue: TaskQueue = Arc::new(Mutex::new(VecDeque::new()));
+  let boundary = Arc::new(StepBoundary {
+    inner: ChannelBoundary::new(),
+    internal_queue: Arc::clone(&internal_queue),
+    blocking_queue: Arc::clone(&blocking_queue),
+  });
+  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)));
+  let mut system = ActorSystem::with_setup("ThroughputCheck", boundary, setup);
+
+  let blocking_count = Arc::new(Mutex::new(0_usize));
+  let blocking_actor = system.actor_of(
+    Props::new({
+      let count = Arc::clone(&blocking_count);
+      move || Counter(Arc::clone(&count))
+    })
+    .with_dispatcher(DEFAULT_BLOCKING_IO_DISPATCHER_ID),
+  );
+  let internal_count = Arc::new(Mutex::new(0_usize));
+  let internal_actor = system.actor_of(
+    Props::new({
+      let count = Arc::clone(&internal_count);
+      move || Counter(Arc::clone(&count))
+    })
+    .with_dispatcher(INTERNAL_DISPATCHER_ID),
+  );
+  // Point both actors and drain their `Create` tasks.
+  system.run_until_idle();
+  while let Some(task) = blocking_queue.lock().unwrap().pop_front() {
+    task();
+  }
+  while let Some(task) = internal_queue.lock().unwrap().pop_front() {
+    task();
+  }
+
+  // Enqueue 6 messages to each actor, then run exactly ONE executor ticket
+  // for each mailbox to observe the actual `RunLimits` throughput applied.
+  for i in 0_u32..6 {
+    blocking_actor.tell(i, system.dead_letters());
+    internal_actor.tell(i, system.dead_letters());
+  }
+
+  let blocking_ticket = blocking_queue.lock().unwrap().pop_front().expect("blocking ticket scheduled");
+  blocking_ticket();
+  assert_eq!(*blocking_count.lock().unwrap(), 1, "default-blocking-io-dispatcher must process 1 message per run");
+
+  let internal_ticket = internal_queue.lock().unwrap().pop_front().expect("internal ticket scheduled");
+  internal_ticket();
+  assert_eq!(*internal_count.lock().unwrap(), 5, "internal-dispatcher must process 5 messages per run");
 }

@@ -49,6 +49,10 @@ struct SpecState {
   child_disp: String,
   grandchild_disp: String,
   last_action: String,
+  last_parent_at_spawn: String,
+  last_has_deploy: bool,
+  last_deploy_input: String,
+  last_props_input: String,
   last_configured: bool,
   last_resolved: String,
   last_throughput: u32,
@@ -67,6 +71,10 @@ struct ObservedState {
   child_disp: String,
   grandchild_disp: String,
   last_action: String,
+  last_parent_at_spawn: String,
+  last_has_deploy: bool,
+  last_deploy_input: String,
+  last_props_input: String,
   last_configured: bool,
   last_resolved: String,
   last_throughput: u32,
@@ -80,6 +88,10 @@ impl ObservedState {
       child_disp: spec.child_disp.clone(),
       grandchild_disp: spec.grandchild_disp.clone(),
       last_action: spec.last_action.clone(),
+      last_parent_at_spawn: spec.last_parent_at_spawn.clone(),
+      last_has_deploy: spec.last_has_deploy,
+      last_deploy_input: spec.last_deploy_input.clone(),
+      last_props_input: spec.last_props_input.clone(),
       last_configured: spec.last_configured,
       last_resolved: spec.last_resolved.clone(),
       last_throughput: spec.last_throughput,
@@ -142,6 +154,17 @@ fn dispatcher_id_to_tag(id: &str) -> &'static str {
     | DISPATCHER_SAME_AS_PARENT => "..",
     | other => panic!("unexpected dispatcher id in thread name: {other}"),
   }
+}
+
+/// Extracts the actually rejected dispatcher id from a `ConfigurationException`
+/// message (`Dispatcher [<id>] not configured ...`) instead of copying inputs.
+fn extract_rejected_dispatcher_tag(error: &ActorCreationError) -> String {
+  assert!(error.is::<ConfigurationException>(), "expected ConfigurationException, got {error:?}");
+  let text = error.to_string();
+  let after =
+    text.strip_prefix("Dispatcher [").unwrap_or_else(|| panic!("expected 'Dispatcher [<id>] ...', got {text:?}"));
+  let id = after.split(']').next().unwrap_or_else(|| panic!("missing closing bracket in {text:?}"));
+  dispatcher_id_to_tag(id).to_string()
 }
 
 fn observe_actor_dispatcher(system: &ActorSystem, actor: &ActorRef) -> (&'static str, u32) {
@@ -228,6 +251,10 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
     child_disp: "none".to_string(),
     grandchild_disp: "none".to_string(),
     last_action: "init".to_string(),
+    last_parent_at_spawn: "default".to_string(),
+    last_has_deploy: false,
+    last_deploy_input: "none".to_string(),
+    last_props_input: "default".to_string(),
     last_configured: true,
     last_resolved: "default".to_string(),
     last_throughput: 5,
@@ -246,19 +273,24 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       custom_guardian = Some(guardian);
       observed.guardian_disp = tag.to_string();
       observed.last_action = "setUserGuardian".to_string();
+      observed.last_parent_at_spawn = "default".to_string();
+      observed.last_has_deploy = false;
+      observed.last_deploy_input = "none".to_string();
+      observed.last_props_input = props_tag;
       observed.last_configured = true;
       observed.last_resolved = tag.to_string();
       observed.last_throughput = throughput;
     } else if step.action.starts_with("spawnParent(") || step.action.starts_with("bug") {
-      let props_tag = if step.action.starts_with("spawnParent(") {
-        parse_spawn_args(&step.action).2
+      let (has_deploy, deploy_tag, props_tag) = if step.action.starts_with("spawnParent(") {
+        parse_spawn_args(&step.action)
       } else if step.action.contains("MissingBuiltins") {
-        "internal".to_string()
+        (false, "none".to_string(), "internal".to_string())
       } else if step.action.contains("WrongBlockingThroughput") {
-        "blocking".to_string()
+        (false, "none".to_string(), "blocking".to_string())
       } else if step.action.contains("IgnoresParentInheritance") || step.action.contains("DeploySameAsParentIgnored") {
         let target = parent_ref.as_ref().expect("parent must exist for child mutant");
-        let props_tag = if step.action.contains("DeploySameAsParentIgnored") { "custom" } else { ".." };
+        let is_deploy_mutant = step.action.contains("DeploySameAsParentIgnored");
+        let props_tag = if is_deploy_mutant { "custom" } else { ".." };
         let (tx, rx) = mpsc::channel();
         target.tell(
           SpawnChildCmd { name: "child", props_tag: props_tag.to_string(), reply: Arc::new(Mutex::new(tx)) },
@@ -266,6 +298,10 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
         );
         let result = rx.recv_timeout(TIMEOUT).expect("parent answered spawn");
         observed.last_action = "spawnChild".to_string();
+        observed.last_parent_at_spawn = observed.parent_disp.clone();
+        observed.last_has_deploy = is_deploy_mutant;
+        observed.last_deploy_input = if is_deploy_mutant { "..".to_string() } else { "none".to_string() };
+        observed.last_props_input = props_tag.to_string();
         match result {
           | Ok(child) => {
             let (tag, throughput) = observe_actor_dispatcher(&system, &child);
@@ -276,9 +312,8 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
             child_ref = Some(child);
           },
           | Err(error) => {
-            assert!(error.is::<ConfigurationException>(), "expected ConfigurationException, got {error:?}");
             observed.last_configured = false;
-            observed.last_resolved = props_tag.to_string();
+            observed.last_resolved = extract_rejected_dispatcher_tag(&error);
             observed.last_throughput = 0;
           },
         }
@@ -294,6 +329,10 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
         panic!("unsupported mutant action: {}", step.action);
       };
       observed.last_action = "spawnParent".to_string();
+      observed.last_parent_at_spawn = observed.guardian_disp.clone();
+      observed.last_has_deploy = has_deploy;
+      observed.last_deploy_input = deploy_tag;
+      observed.last_props_input = props_tag.clone();
       let spawn_result = if let Some(guardian) = custom_guardian.as_ref() {
         let (tx, rx) = mpsc::channel();
         guardian.tell(
@@ -314,14 +353,13 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
           parent_ref = Some(actor);
         },
         | Err(error) => {
-          assert!(error.is::<ConfigurationException>(), "expected ConfigurationException, got {error:?}");
           observed.last_configured = false;
-          observed.last_resolved = props_tag;
+          observed.last_resolved = extract_rejected_dispatcher_tag(&error);
           observed.last_throughput = 0;
         },
       }
     } else if step.action.starts_with("spawnChild(") {
-      let (_, _, props_tag) = parse_spawn_args(&step.action);
+      let (has_deploy, deploy_tag, props_tag) = parse_spawn_args(&step.action);
       let parent = parent_ref.as_ref().expect("parent actor exists");
       let (tx, rx) = mpsc::channel();
       parent.tell(
@@ -330,6 +368,10 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       );
       let result = rx.recv_timeout(TIMEOUT).expect("parent answered spawn");
       observed.last_action = "spawnChild".to_string();
+      observed.last_parent_at_spawn = observed.parent_disp.clone();
+      observed.last_has_deploy = has_deploy;
+      observed.last_deploy_input = deploy_tag;
+      observed.last_props_input = props_tag;
       match result {
         | Ok(child) => {
           let (tag, throughput) = observe_actor_dispatcher(&system, &child);
@@ -340,14 +382,13 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
           child_ref = Some(child);
         },
         | Err(error) => {
-          assert!(error.is::<ConfigurationException>(), "expected ConfigurationException, got {error:?}");
           observed.last_configured = false;
-          observed.last_resolved = props_tag;
+          observed.last_resolved = extract_rejected_dispatcher_tag(&error);
           observed.last_throughput = 0;
         },
       }
     } else if step.action.starts_with("spawnGrandchild(") {
-      let (_, _, props_tag) = parse_spawn_args(&step.action);
+      let (has_deploy, deploy_tag, props_tag) = parse_spawn_args(&step.action);
       let child = child_ref.as_ref().expect("child actor exists");
       let (tx, rx) = mpsc::channel();
       child.tell(
@@ -356,6 +397,10 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       );
       let result = rx.recv_timeout(TIMEOUT).expect("child answered spawn");
       observed.last_action = "spawnGrandchild".to_string();
+      observed.last_parent_at_spawn = observed.child_disp.clone();
+      observed.last_has_deploy = has_deploy;
+      observed.last_deploy_input = deploy_tag;
+      observed.last_props_input = props_tag;
       match result {
         | Ok(grandchild) => {
           let (tag, throughput) = observe_actor_dispatcher(&system, &grandchild);
@@ -365,9 +410,8 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
           observed.last_throughput = throughput;
         },
         | Err(error) => {
-          assert!(error.is::<ConfigurationException>(), "expected ConfigurationException, got {error:?}");
           observed.last_configured = false;
-          observed.last_resolved = props_tag;
+          observed.last_resolved = extract_rejected_dispatcher_tag(&error);
           observed.last_throughput = 0;
         },
       }

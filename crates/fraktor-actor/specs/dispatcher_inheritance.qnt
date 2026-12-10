@@ -28,6 +28,10 @@ module dispatcher_inheritance {
     childDisp: str,
     grandchildDisp: str,
     lastAction: str,
+    lastParentAtSpawn: str,
+    lastHasDeploy: bool,
+    lastDeployInput: str,
+    lastPropsInput: str,
     lastConfigured: bool,
     lastResolved: str,
     lastThroughput: int
@@ -80,6 +84,10 @@ module dispatcher_inheritance {
       childDisp: "none",
       grandchildDisp: "none",
       lastAction: "init",
+      lastParentAtSpawn: "default",
+      lastHasDeploy: false,
+      lastDeployInput: "none",
+      lastPropsInput: "default",
       lastConfigured: true,
       lastResolved: "default",
       lastThroughput: 5
@@ -93,6 +101,10 @@ module dispatcher_inheritance {
       ...state,
       guardianDisp: if (v.configured) v.resolved else state.guardianDisp,
       lastAction: "setUserGuardian",
+      lastParentAtSpawn: "default",
+      lastHasDeploy: false,
+      lastDeployInput: "none",
+      lastPropsInput: propsDisp,
       lastConfigured: v.configured,
       lastResolved: v.resolved,
       lastThroughput: v.throughput
@@ -100,12 +112,17 @@ module dispatcher_inheritance {
   }
 
   action spawnParent(hasDeploy: bool, deployDisp: str, propsDisp: str): bool = {
-    val resolved = resolveForActor(hasDeploy, deployDisp, propsDisp, state.guardianDisp)
+    val parentAtSpawn = state.guardianDisp
+    val resolved = resolveForActor(hasDeploy, deployDisp, propsDisp, parentAtSpawn)
     val v = verifyDispatcher(resolved, true)
     state' = {
       ...state,
       parentDisp: if (v.configured) v.resolved else state.parentDisp,
       lastAction: "spawnParent",
+      lastParentAtSpawn: parentAtSpawn,
+      lastHasDeploy: hasDeploy,
+      lastDeployInput: deployDisp,
+      lastPropsInput: propsDisp,
       lastConfigured: v.configured,
       lastResolved: v.resolved,
       lastThroughput: v.throughput
@@ -113,12 +130,17 @@ module dispatcher_inheritance {
   }
 
   action spawnChild(hasDeploy: bool, deployDisp: str, propsDisp: str): bool = {
-    val resolved = resolveForActor(hasDeploy, deployDisp, propsDisp, state.parentDisp)
+    val parentAtSpawn = state.parentDisp
+    val resolved = resolveForActor(hasDeploy, deployDisp, propsDisp, parentAtSpawn)
     val v = verifyDispatcher(resolved, true)
     state' = {
       ...state,
       childDisp: if (v.configured) v.resolved else state.childDisp,
       lastAction: "spawnChild",
+      lastParentAtSpawn: parentAtSpawn,
+      lastHasDeploy: hasDeploy,
+      lastDeployInput: deployDisp,
+      lastPropsInput: propsDisp,
       lastConfigured: v.configured,
       lastResolved: v.resolved,
       lastThroughput: v.throughput
@@ -126,12 +148,17 @@ module dispatcher_inheritance {
   }
 
   action spawnGrandchild(hasDeploy: bool, deployDisp: str, propsDisp: str): bool = {
-    val resolved = resolveForActor(hasDeploy, deployDisp, propsDisp, state.childDisp)
+    val parentAtSpawn = state.childDisp
+    val resolved = resolveForActor(hasDeploy, deployDisp, propsDisp, parentAtSpawn)
     val v = verifyDispatcher(resolved, true)
     state' = {
       ...state,
       grandchildDisp: if (v.configured) v.resolved else state.grandchildDisp,
       lastAction: "spawnGrandchild",
+      lastParentAtSpawn: parentAtSpawn,
+      lastHasDeploy: hasDeploy,
+      lastDeployInput: deployDisp,
+      lastPropsInput: propsDisp,
       lastConfigured: v.configured,
       lastResolved: v.resolved,
       lastThroughput: v.throughput
@@ -177,7 +204,23 @@ module dispatcher_inheritance {
   val inheritedNeverUnexpanded: bool =
     state.parentDisp != ".." and
     state.childDisp != ".." and
-    state.grandchildDisp != ".."
+    state.grandchildDisp != ".." and
+    if (state.lastAction == "spawnParent" or state.lastAction == "spawnChild" or state.lastAction == "spawnGrandchild") {
+      val expectedParent =
+        if (state.lastParentAtSpawn == "none" or state.lastParentAtSpawn == "..") "default"
+        else state.lastParentAtSpawn
+      if (state.lastHasDeploy and state.lastDeployInput == "..") {
+        state.lastResolved == expectedParent
+      } else if (state.lastHasDeploy and state.lastDeployInput != "none") {
+        state.lastResolved == state.lastDeployInput
+      } else if (not(state.lastHasDeploy) and state.lastPropsInput == "..") {
+        state.lastResolved == expectedParent
+      } else {
+        true
+      }
+    } else {
+      true
+    }
 
   val lastThroughputConsistent: bool =
     if (not(state.lastConfigured)) state.lastThroughput == 0
@@ -275,6 +318,10 @@ module dispatcher_inheritance {
       ...state,
       childDisp: "custom",
       lastAction: "spawnChild",
+      lastParentAtSpawn: state.parentDisp,
+      lastHasDeploy: true,
+      lastDeployInput: "..",
+      lastPropsInput: "custom",
       lastConfigured: true,
       lastResolved: "custom",
       lastThroughput: 5

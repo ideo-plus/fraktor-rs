@@ -310,7 +310,10 @@ impl SharedTables {
     waits: bool,
   ) -> Option<MadePool> {
     let registrations = dispatchers.executor_registrations();
-    if registrations.is_empty() {
+    let has_builtin_boundary_factory = waits
+      && (self.boundary.internal_dispatcher_executor_factory().is_some()
+        || self.boundary.blocking_io_dispatcher_executor_factory().is_some());
+    if registrations.is_empty() && !has_builtin_boundary_factory {
       return None;
     }
     let gate = self.self_handle.clone();
@@ -529,20 +532,16 @@ impl SharedTables {
   /// taken from a deployment that names none.
   pub(super) fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     self.inner.with(|s| {
+      let routee = props.dispatcher();
+      let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
+      let mailbox = props.mailbox();
+      let mailbox_name = Self::effective_mailbox(mailbox);
       let head = props
         .router()
         .map(|router| router.router_dispatcher.as_deref())
         .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
         .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()))
         .or_else(|| props.custom_router().map(|_| None));
-      let routee = if head.is_some() && classify_dispatcher_ref(props.dispatcher()) == DispatcherRef::SameAsParent {
-        head.flatten().or(Some(DEFAULT_DISPATCHER_ID))
-      } else {
-        props.dispatcher()
-      };
-      let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
-      let mailbox = props.mailbox();
-      let mailbox_name = Self::effective_mailbox(mailbox);
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
