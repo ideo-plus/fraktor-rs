@@ -46,7 +46,13 @@ const RUNS: usize = 7;
 struct Noop;
 
 impl Actor for Noop {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Sends itself the next message until it has handled `MESSAGES` in all.
@@ -55,12 +61,17 @@ struct SelfSender {
 }
 
 impl Actor for SelfSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.handled += 1;
     if self.handled < MESSAGES {
       let me = context.self_ref();
       me.tell(1_u32, me.clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -71,11 +82,16 @@ struct PingPong {
 }
 
 impl Actor for PingPong {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.handled.fetch_add(1, Ordering::Relaxed) + 1 < MESSAGES {
       let me = context.self_ref();
       context.sender().tell(1_u32, me);
-    }
+    };
+    Ok(())
   }
 }
 

@@ -17,10 +17,11 @@
 //! The actor that applies `DiagnosticActorLogging` around another one.
 
 use alloc::string::ToString;
+#[cfg(feature = "test-support")]
 use core::any::Any;
 
 use crate::kernel::actor::logging::ActorLogClass;
-use crate::kernel::actor::supervision::{FailureCause, SupervisorStrategy};
+use crate::kernel::actor::supervision::{ActorError, FailureCause, SupervisorStrategy};
 use crate::kernel::actor::{
   dispatch_settings::MailboxRequirement, Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging,
 };
@@ -56,45 +57,60 @@ impl<A: DiagnosticActorLogging + 'static> Actor for DiagnosticActorAdapter<A> {
     A::mailbox_requirement()
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.actor.receive(context, message);
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    self.actor.receive(context, message)
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.bind_log(context);
-    self.actor.pre_start(context);
+    self.actor.pre_start(context)
   }
 
-  fn post_stop(&mut self) {
-    self.actor.post_stop();
+  fn post_stop(&mut self) -> Result<(), ActorError> {
+    self.actor.post_stop()
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
-    self.actor.post_stop_with_context(context);
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+    self.actor.post_stop_with_context(context)
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, reason: &(dyn Any + Send), message: Option<&Message>) {
-    self.actor.pre_restart(context, reason, message);
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    reason: &FailureCause,
+    message: Option<&Message>,
+  ) -> Result<(), ActorError> {
+    self.actor.pre_restart(context, reason, message)
   }
 
-  fn post_restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) {
-    self.actor.post_restart(context, reason);
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, reason: &FailureCause) -> Result<(), ActorError> {
+    self.actor.post_restart(context, reason)
   }
 
   #[allow(private_interfaces)]
-  fn initialize_before_install(&mut self, context: &mut ActorContext<'_>, token: BeforeInstallToken) {
+  fn initialize_before_install(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    token: BeforeInstallToken,
+  ) -> Result<(), ActorError> {
     self.bind_log(context);
-    self.actor.initialize_before_install(context, token);
+    self.actor.initialize_before_install(context, token)
   }
 
   #[allow(private_interfaces)]
-  fn enter_delivery(&mut self, context: &mut ActorContext<'_>, message: &Message, token: DeliveryToken) {
-    self.actor.enter_delivery(context, message, token);
+  fn enter_delivery(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: &Message,
+    token: DeliveryToken,
+  ) -> Result<(), ActorError> {
+    self.actor.enter_delivery(context, message, token)?;
     let mdc = self.actor.mdc(message);
     self.actor.log().set_mdc(Some(&mdc));
     if let Some(shared) = self.actor.log().actor_mdc() {
       context.set_delivery_mdc(shared);
     }
+    Ok(())
   }
 
   #[allow(private_interfaces)]

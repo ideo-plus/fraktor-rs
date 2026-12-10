@@ -194,7 +194,7 @@ impl CapturedLogEvent {
 
 ## 4. 解ける 7 ケースの一覧と Rust テスト本文（`#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1336"]` 付き）
 
-配置先: `crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs`
+配置先: `crates/fraktor-testkit-typed/tests/behavior_test_kit_spec.rs`
 
 | # | 原典行 | 原典ケース名 | 依存束 |
 |--:|--:|---|---|

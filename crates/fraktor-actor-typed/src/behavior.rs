@@ -16,26 +16,34 @@
 
 //! Behaviors, the signals they receive, and their interception.
 
+mod backoff_supervisor_strategy;
 mod behavior_interceptor;
 mod behavior_value;
 mod behaviors;
 mod child_failed;
+mod death_pact_exception;
 mod extensible_behavior;
-mod failure_cause;
 mod pre_start_target;
 mod receive_target;
+mod restart_supervisor_strategy;
 mod signal;
 mod signal_target;
+mod supervise;
+mod supervisor_strategy;
 mod terminated;
 
+pub use backoff_supervisor_strategy::BackoffSupervisorStrategy;
 pub use behavior_interceptor::BehaviorInterceptor;
 pub use behavior_value::Behavior;
 pub use behaviors::Behaviors;
 pub use child_failed::ChildFailed;
+pub use death_pact_exception::DeathPactException;
 pub use extensible_behavior::ExtensibleBehavior;
-pub use failure_cause::FailureCause;
 pub use pre_start_target::PreStartTarget;
 pub use receive_target::ReceiveTarget;
+pub use restart_supervisor_strategy::RestartSupervisorStrategy;
 pub use signal::Signal;
 pub use signal_target::SignalTarget;
+pub use supervise::Supervise;
+pub use supervisor_strategy::SupervisorStrategy;
 pub use terminated::Terminated;

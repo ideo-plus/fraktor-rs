@@ -116,8 +116,13 @@ type Requests = Arc<Mutex<Vec<(ActorRef, ActorRef, Message)>>>;
 struct RecordRequest(Requests);
 
 impl Actor for RecordRequest {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.0.lock().unwrap().push((context.self_ref(), context.sender(), message));
+    Ok(())
   }
 }
 
@@ -132,12 +137,17 @@ struct BroadcastCounter {
 }
 
 impl Actor for BroadcastCounter {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(value) = message.downcast_ref::<i32>() {
       self.total += value;
     } else if message.downcast_ref::<&str>() == Some(&"end") {
       self.done.lock().unwrap().push((self.total, context.sender()));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -165,18 +175,24 @@ struct NumberedActor {
 }
 
 impl Actor for NumberedActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(stop) = message.downcast_ref::<Stop>() {
       if stop.0.is_none_or(|id| id == self.id) {
         context.stop(&context.self_ref());
       }
     } else if message.downcast_ref::<i32>() != Some(&self.id) {
       context.tell(&context.sender(), self.id);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.stopped.lock().unwrap().push(self.id);
+    Ok(())
   }
 }
 
@@ -348,7 +364,11 @@ struct WatchingRoutee {
 }
 
 impl Actor for WatchingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(command) = message.downcast_ref::<ReplyWatch>() {
@@ -360,7 +380,8 @@ impl Actor for WatchingRoutee {
       let replier = context.sender();
       context.watch(&replier);
       self.requests.lock().unwrap().push((context.self_ref(), replier, message));
-    }
+    };
+    Ok(())
   }
 }
 

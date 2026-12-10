@@ -22,54 +22,39 @@
 
 //! An actor system and its lifecycle.
 
-use alloc::collections::BTreeMap;
-use alloc::string::String;
-use alloc::string::ToString;
-use core::any::TypeId;
-use core::fmt;
-use core::time::Duration;
-
-use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::actor::actor_path::RootActorPath;
-use crate::kernel::actor::actor_ref::ActorRef;
-use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
-use crate::kernel::actor::actor_system::coordinated_shutdown::{
-  ActorSystemTerminateReason, CoordinatedShutdownId, CoordinatedShutdownSettings,
+use alloc::{
+  collections::BTreeMap,
+  string::{String, ToString},
 };
-use crate::kernel::actor::actor_system::termination_future::TerminationFuture;
-use crate::kernel::actor::actor_system::weak_actor_system::WeakActorSystem;
-use crate::kernel::actor::actor_system::FatalErrorSettings;
-use crate::kernel::actor::actor_system::InvalidActorSystemNameException;
-use crate::kernel::actor::actor_system::RejectedExecutionException;
-use crate::kernel::actor::actor_system::SystemPlatform;
-use crate::kernel::actor::address::Address;
-use crate::kernel::actor::dispatch_settings::DispatchSettings;
-use crate::kernel::actor::extension::{ExtensionEntry, LibraryExtension};
-use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
-use crate::kernel::actor::setup::ActorSystemSetup;
-use crate::kernel::actor::supervision::{DescribingCatcher, FailureDescriptions};
-use crate::kernel::actor::AllDeadLetters;
-use crate::kernel::actor::DeadLetter;
-use crate::kernel::actor::DeadLetterLogLimit;
-use crate::kernel::actor::DeadLetterSettings;
-use crate::kernel::actor::DeadLetterSuppression;
-use crate::kernel::actor::Dropped;
-use crate::kernel::actor::FunctionRef;
-use crate::kernel::actor::NotInfluenceReceiveTimeout;
-use crate::kernel::actor::Props;
-use crate::kernel::actor::SuppressedDeadLetter;
-use crate::kernel::actor::UnhandledMessage;
-use crate::kernel::event::EventClass;
-use crate::kernel::event::EventStream;
-use crate::kernel::executor::Executor;
-use crate::kernel::executor::GatedExecutor;
-use crate::kernel::executor::ShardBoundary;
-use crate::kernel::sync::Arc;
-use crate::kernel::sync::Weak;
+use core::{any::TypeId, fmt, time::Duration};
 #[cfg(feature = "test-support")]
 use fraktor_actor_port::scheduler::TickOutcome;
-use fraktor_actor_port::supervision::FailureCatcher;
-use fraktor_actor_port::DeadLetterTrampoline;
+use fraktor_actor_port::{supervision::FailureCatcher, DeadLetterTrampoline};
+
+use crate::kernel::{
+  actor::{
+    actor_path::{ActorPath, RootActorPath},
+    actor_ref::ActorRef,
+    actor_system::{
+      actor_name_arg::ActorNameArg,
+      coordinated_shutdown::{ActorSystemTerminateReason, CoordinatedShutdownId, CoordinatedShutdownSettings},
+      termination_future::TerminationFuture,
+      weak_actor_system::WeakActorSystem,
+      FatalErrorSettings, InvalidActorSystemNameException, RejectedExecutionException, SystemPlatform,
+    },
+    address::Address,
+    extension::{ExtensionEntry, LibraryExtension},
+    logging::LoggersSetup,
+    scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+    setup::ActorSystemSetup,
+    supervision::{DescribingCatcher, FailureDescriptions},
+    AllDeadLetters, ConfigurationException, DeadLetter, DeadLetterLogLimit, DeadLetterSettings, DeadLetterSuppression,
+    Dropped, FunctionRef, NotInfluenceReceiveTimeout, Props, SuppressedDeadLetter, UnhandledMessage,
+  },
+  event::{EventClass, EventStream},
+  executor::{Executor, GatedExecutor, ShardBoundary},
+  sync::{Arc, Weak},
+};
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
@@ -167,7 +152,7 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem(name, setup)`. Most setups only keep their
   /// values for later reads, but a setup can affect how the system
-  /// runs: a [`DispatchSettings`] in the setup is installed on the
+  /// runs: a [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings) in the setup is installed on the
   /// executor, whose spawn-time resolution then bounds the stash and
   /// mailbox capacities of the actors it names.
   ///
@@ -175,9 +160,37 @@ impl ActorSystem {
   ///
   /// Panics when `name` is not made of word characters, as
   /// [`new`](Self::new) does, before anything of the system is created.
-  /// Panics as [`new`](Self::new) does when a library extension fails.
+  /// Panics, after terminating the half-started system, when a configured
+  /// logger fails to start (`ActorSystem.scala:1106-1110`) or when a library
+  /// extension fails. Use [`try_with_setup`](Self::try_with_setup) to receive
+  /// a logger startup failure as a value instead.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     Self::start(name, boundary, setup, None).with_library_extensions()
+  }
+
+  /// Creates a running actor system with `setup`, returning a
+  /// [`ConfigurationException`] when a configured logger fails to start.
+  ///
+  /// Mirrors `ActorSystemImpl._start` (`ActorSystem.scala:1090-1111`): if
+  /// `eventStream.startDefaultLoggers` fails during `provider.init`, the
+  /// half-started system is terminated before the error is returned.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ConfigurationException`] when any configured logger fails to
+  /// spawn or does not answer `InitializeLogger` with `LoggerInitialized`
+  /// within `pekko.logger-startup-timeout`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not made of word characters or when a library
+  /// extension fails to load.
+  pub fn try_with_setup(
+    name: &str,
+    boundary: Arc<dyn ShardBoundary>,
+    setup: ActorSystemSetup,
+  ) -> Result<Self, ConfigurationException> {
+    Self::try_start(name, boundary, setup, None, None).map(Self::with_library_extensions)
   }
 
   /// Starts the system without creating any extension. Every public
@@ -186,13 +199,26 @@ impl ActorSystem {
   /// # Panics
   ///
   /// Panics when `name` is not made of word characters, before anything of
-  /// the system is created, so every constructor refuses it in the same way.
+  /// the system is created, or when a configured logger fails to start.
   pub(super) fn start(
     name: &str,
     boundary: Arc<dyn ShardBoundary>,
     setup: ActorSystemSetup,
     guardian: Option<Props>,
   ) -> Self {
+    Self::try_start(name, boundary, setup, guardian, None).unwrap_or_else(|error| panic!("{error}"))
+  }
+
+  /// Starts the system without creating any extension, returning a
+  /// [`ConfigurationException`] after terminating the system if a configured
+  /// logger fails to start.
+  pub(super) fn try_start(
+    name: &str,
+    boundary: Arc<dyn ShardBoundary>,
+    setup: ActorSystemSetup,
+    guardian: Option<Props>,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  ) -> Result<Self, ConfigurationException> {
     if let Err(error) = InvalidActorSystemNameException::check(name) {
       panic!("{error}");
     }
@@ -205,21 +231,26 @@ impl ActorSystem {
     #[cfg(feature = "blocking-api")]
     let _deadline_timer = fraktor_actor_port::deadline_timer();
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
-    let boundary_catcher = boundary.failure_catcher().map(|catcher| Self::described(catcher, &setup));
+    let failure_catcher =
+      failure_catcher.or_else(|| boundary.failure_catcher()).map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Executor::new_with_scheduler(
-      Self::root_path(name),
-      boundary,
-      scheduler_settings,
-      boundary_catcher,
-      fatal_error_settings,
-      guardian.is_some(),
-    );
-    let executor = Arc::new(GatedExecutor::for_setup(&setup, executor));
+    let executor = Arc::new_cyclic(|self_handle| {
+      let executor = Executor::new_for_system(
+        Self::root_path(name),
+        boundary,
+        scheduler_settings,
+        failure_catcher,
+        fatal_error_settings,
+        &setup,
+        guardian,
+        self_handle.clone(),
+      );
+      GatedExecutor::for_setup(&setup, executor)
+    });
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
     let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
@@ -233,8 +264,6 @@ impl ActorSystem {
       Arc::downgrade(&scheduler),
       Arc::downgrade(&default_task_executor),
     );
-    let self_handle = Arc::downgrade(&executor);
-    Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let debug = setup
       .get::<crate::kernel::actor::DebugSettings>()
       .copied()
@@ -249,24 +278,7 @@ impl ActorSystem {
     event_stream.start_stdout_logger(logging.stdout_log_level());
     event_stream.set_logger_startup_timeout(logging.logger_startup_timeout());
     Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
-    // Pekko `LoggingBus.startDefaultLoggers` sets `pekko.loglevel` and takes
-    // the standard out logger off (`event/Logging.scala:120-178`).
-    event_stream.end_startup_logging(logging.log_level());
     event_stream.apply_logging_filter_setup(&setup);
-    if let Some(settings) = setup.get::<DispatchSettings>() {
-      Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
-    }
-    if let Some(guardian_strategy) = setup.get::<crate::kernel::actor::supervision::GuardianSupervisorStrategy>() {
-      let created = guardian_strategy.create();
-      Executor::lend(&executor, |executor| executor.set_guardian_strategy(created));
-    }
-    Executor::lend(&executor, |executor| executor.apply_dispatch_setup(&setup));
-    if let Some(deployer) = setup.get::<crate::kernel::actor::deploy::Deployer>() {
-      Executor::lend(&executor, |executor| executor.set_deployer(deployer.clone()));
-    }
-    if let Some(guardian) = guardian {
-      Executor::lend(&executor, |executor| executor.install_user_guardian(guardian));
-    }
     Executor::lend(&executor, |executor| executor.set_debug_settings(debug));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
@@ -289,6 +301,15 @@ impl ActorSystem {
       setup,
       extensions: BTreeMap::new(),
     };
+    // Pekko ActorSystemImpl._start (ActorSystem.scala:1093-1110) calls
+    // provider.init(this), which invokes eventStream.startDefaultLoggers(this)
+    // (ActorRefProvider.scala:626). On failure, _start terminates the system
+    // and rethrows the ConfigurationException.
+    let loggers_setup = system.setup.get::<LoggersSetup>().cloned().unwrap_or_default();
+    if let Err(error) = system.event_stream.start_configured_loggers(&loggers_setup, logging.log_level()) {
+      system.terminate();
+      return Err(error);
+    }
     // Pekko ActorSystemImpl._start (ActorSystem.scala:1099-1101): the
     // listener when log-dead-letters > 0, then the unsubscriber.
     let settings = system.setup.get::<DeadLetterSettings>().copied().unwrap_or_else(DeadLetterSettings::defaults);
@@ -319,7 +340,7 @@ impl ActorSystem {
     // A logging filter factory that started the unsubscriber leaves the
     // listener's watch behind a debug publication, which this drain sends.
     system.drain_executor(|executor| executor.run_until_idle());
-    system
+    Ok(system)
   }
 
   /// Creates the extensions libraries registered at link time, or
@@ -342,10 +363,9 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
-    let catcher = Self::described(catcher, &setup);
-    let system = Self::start(name, boundary, setup, None);
-    Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
-    system.with_library_extensions()
+    Self::try_start(name, boundary, setup, None, Some(catcher))
+      .unwrap_or_else(|error| panic!("{error}"))
+      .with_library_extensions()
   }
 
   /// Wraps `catcher` so the failures it reports carry the text and the type

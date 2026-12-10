@@ -62,7 +62,11 @@ struct Forwarded(Message, ActorRef);
 struct Super;
 
 impl Actor for Super {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(get) = message.downcast_ref::<GetForwarder>() {
       let reply_to = get.0.clone();
       let target = reply_to.clone();
@@ -73,7 +77,8 @@ impl Actor for Super {
       context.tell(&reply_to, fref);
     } else if let Some(drop) = message.downcast_ref::<DropForwarder>() {
       context.remove_function_ref(&drop.0);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -83,14 +88,23 @@ struct SupSuper {
 }
 
 impl Actor for SupSuper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = context.actor_of(Props::new(|| Super), "super").expect("the child name is free");
     self.child = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = self.child.clone().expect("the child was started in pre_start");
     child.forward(message, _context);
+    Ok(())
   }
 }
 
@@ -249,9 +263,18 @@ struct PostStopCreator {
 }
 
 impl Actor for PostStopCreator {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let probe = self.probe.clone();
     let target = probe.clone();
     let fref = context.add_function_ref(move |sender: Option<&ActorRef>, msg| {
@@ -260,6 +283,7 @@ impl Actor for PostStopCreator {
     });
     *self.created.lock().expect("created slot") = Some(fref.clone());
     context.tell(&probe, fref);
+    Ok(())
   }
 }
 

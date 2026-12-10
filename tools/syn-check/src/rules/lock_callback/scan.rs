@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Local, Pat, Stmt, spanned::Spanned};
 
 use syn_check_judge::replaced_drop::{BindingKind, LOCK_CALLBACK};
@@ -5,6 +7,7 @@ use syn_check_judge::replaced_drop::{BindingKind, LOCK_CALLBACK};
 use super::{
   fn_context::FnContext,
   lowering::{self, ScopeBinding},
+  section_drop,
   user_call::{self, FieldUse},
 };
 use crate::{position::Position, sink::Sink};
@@ -57,23 +60,29 @@ pub(super) struct Scan<'c, 's> {
   bindings: Vec<Binding>,
   /// How many `with` sections the scan is inside. An assignment there runs
   /// under the lock the section holds, as under a guard.
-  sections: usize,
+  sections:         usize,
+  /// Parameter closure names already reported by call/method checks inside the
+  /// innermost `with` section, so `section_drop` does not duplicate them.
+  section_reported: BTreeSet<String>,
 }
 
 /// What a `let` bound, so that `drop(name)` and a call of `name` refer to the
 /// binding in scope rather than to every binding of that name.
 #[derive(Clone)]
 struct Binding {
-  name: Option<String>,
-  kind: BindingKind,
+  name:         Option<String>,
+  kind:         BindingKind,
   /// For a guard, the fields read on the way to the lock it took
   /// (`event_sink` in `let slot = self.event_sink.lock();`).
-  fields: Vec<FieldUse>,
+  fields:       Vec<FieldUse>,
+  /// Function parameter whose owned closure value this binding carries
+  /// (`let boxed = Box::new(callback);` maps `boxed` to `callback`).
+  origin_param: Option<String>,
 }
 
 impl<'c, 's> Scan<'c, 's> {
   pub(super) fn new(cx: &'c FnContext<'c>, sink: &'s mut Sink) -> Self {
-    Self { cx, sink, bindings: Vec::new(), sections: 0 }
+    Self { cx, sink, bindings: Vec::new(), sections: 0, section_reported: BTreeSet::new() }
   }
 
   pub(super) fn block(&mut self, block: &Block, locked: bool) {
@@ -121,20 +130,27 @@ impl<'c, 's> Scan<'c, 's> {
       if name.is_none() {
         self.shadow(&local.pat);
       }
-      self.bindings.push(Binding { name, kind: BindingKind::SectionPlace, fields });
+      self.bindings.push(Binding { name, kind: BindingKind::SectionPlace, fields, origin_param: None });
       return;
     } else {
       BindingKind::Value
+    };
+    let origin_param = if kind == BindingKind::Value {
+      section_drop::expr_carries_param(&init.expr, &|ident| self.resolve_origin(ident))
+    } else {
+      None
     };
     let name = bound_name(&local.pat);
     if name.is_none() {
       self.shadow(&local.pat);
     }
-    self.bind(name, kind);
-    if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard)
-      && let Some(binding) = self.bindings.last_mut()
-    {
-      binding.fields = guard_source_fields(&init.expr);
+    let fields = if matches!(kind, BindingKind::Guard | BindingKind::BorrowedGuard) {
+      guard_source_fields(&init.expr)
+    } else {
+      Vec::new()
+    };
+    if name.is_some() || kind != BindingKind::Value {
+      self.bindings.push(Binding { name, kind, fields, origin_param });
     }
   }
 
@@ -192,14 +208,40 @@ impl<'c, 's> Scan<'c, 's> {
   /// guard or a closure literal of the same name until its scope ends.
   fn shadow(&mut self, pat: &Pat) {
     for name in pattern_names(pat) {
-      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value, fields: Vec::new() });
+      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value, fields: Vec::new(), origin_param: None });
     }
   }
 
-  fn bind(&mut self, name: Option<String>, kind: BindingKind) {
-    if name.is_some() || kind != BindingKind::Value {
-      self.bindings.push(Binding { name, kind, fields: Vec::new() });
+  /// Resolves the originating function parameter for `name` in the current
+  /// lexical scope without rebuilding a map on every `let`.
+  fn resolve_origin(&self, name: &str) -> Option<String> {
+    if let Some(binding) = self.bindings.iter().rev().find(|binding| binding.name.as_deref() == Some(name)) {
+      return binding.origin_param.clone();
     }
+    self.cx.fn_params().iter().any(|(param, _)| param == name).then(|| name.to_string())
+  }
+
+  /// Maps every in-scope variable (parameters and local bindings carrying one)
+  /// to the function parameter it originated from. Called only when entering a
+  /// `with` section.
+  fn param_origins(&self) -> BTreeMap<String, String> {
+    let mut origins = BTreeMap::new();
+    for (param, _) in self.cx.fn_params() {
+      origins.insert(param.clone(), param.clone());
+    }
+    for binding in &self.bindings {
+      if let Some(name) = &binding.name {
+        match &binding.origin_param {
+          | Some(origin) => {
+            origins.insert(name.clone(), origin.clone());
+          },
+          | None => {
+            origins.remove(name);
+          },
+        }
+      }
+    }
+    origins
   }
 
   /// `drop(name)` in the block that starts at `outer`: releases the guard
@@ -234,10 +276,16 @@ impl<'c, 's> Scan<'c, 's> {
     // A borrow into a temporary guard lives only to the end of an assignment;
     // only a `let` extends it.
     let holds_guard = !matches!(assign.right.as_ref(), Expr::Reference(_)) && self.yields_guard(&assign.right);
+    let new_origin = section_drop::expr_carries_param(&assign.right, &|ident| self.resolve_origin(ident));
     let Some(index) = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str())) else {
       return;
     };
     let binding = &mut self.bindings[index];
+    if new_origin.is_some() {
+      binding.origin_param = new_origin;
+    } else if holds_no_guard(&assign.right) {
+      binding.origin_param = None;
+    }
     if binding.kind == BindingKind::ClosureLiteral && !matches!(assign.right.as_ref(), Expr::Closure(_)) {
       binding.kind = BindingKind::Value;
     }
@@ -281,6 +329,7 @@ impl<'c, 's> Scan<'c, 's> {
       return;
     }
     if let Some(name) = user_call::called_param(call, self.cx).filter(|name| !self.shadows(name)) {
+      self.section_reported.insert(name.clone());
       let what = format!("引数のクロージャ `{name}`（`with` の区間の中。呼ぶのは区間の外で）");
       self.report_with(call.func.span(), Some(what));
     }
@@ -293,7 +342,8 @@ impl<'c, 's> Scan<'c, 's> {
       return;
     }
     for argument in &call.args {
-      if user_call::passed_param(argument, self.cx).is_some_and(|name| !self.shadows(&name)) {
+      if let Some(name) = user_call::passed_param(argument, self.cx).filter(|name| !self.shadows(name)) {
+        self.section_reported.insert(name);
         self.report_with(argument.span(), user_call::closure_argument(argument, self.cx));
       }
     }
@@ -463,16 +513,35 @@ impl<'c, 's> Scan<'c, 's> {
         continue;
       };
       let outside = self.bindings.clone();
+      let visible_origins = self.param_origins();
       for input in &closure.inputs {
         self.shadow(input);
       }
       if let Some(place) = closure.inputs.first().and_then(bound_name) {
-        self.bindings.push(Binding { name: Some(place), kind: BindingKind::SectionPlace, fields: fields.clone() });
+        self.bindings.push(Binding {
+          name:         Some(place),
+          kind:         BindingKind::SectionPlace,
+          fields:       fields.clone(),
+          origin_param: None,
+        });
       }
+      let outer_reported = core::mem::take(&mut self.section_reported);
       self.sections += 1;
       self.expr(&closure.body, locked || made);
       self.sections -= 1;
+      let reported_here = core::mem::replace(&mut self.section_reported, outer_reported);
       self.bindings = outside;
+      for name in section_drop::check_section(
+        &call.receiver,
+        closure,
+        &fields,
+        &visible_origins,
+        &reported_here,
+        self.cx,
+      ) {
+        let what = format!("`with` の区間へ値で持ち込んだクロージャ `{name}` の `Drop`（持たせない道では区間の外へ返して落とす）");
+        self.report_with(call.method.span(), Some(what));
+      }
     }
     made
   }
@@ -481,6 +550,11 @@ impl<'c, 's> Scan<'c, 's> {
     let made = self.expr(&call.func, locked);
     let made = made | self.sequence(call.args.iter(), locked || made);
     if (locked || made) && !callee_name(call).is_some_and(|name| self.is_closure_literal(&name)) {
+      if self.sections > 0
+        && let Some(name) = user_call::called_param(call, self.cx).filter(|name| !self.shadows(name))
+      {
+        self.section_reported.insert(name);
+      }
       self.report_with(call.func.span(), user_call::call(call, self.cx));
     } else if !(locked || made) {
       self.report_call_in_section(call);
@@ -490,6 +564,11 @@ impl<'c, 's> Scan<'c, 's> {
 
   fn report_closure_arguments<'e>(&mut self, arguments: impl Iterator<Item = &'e Expr>) {
     for argument in arguments {
+      if self.sections > 0
+        && let Some(name) = user_call::passed_param(argument, self.cx).filter(|name| !self.shadows(name))
+      {
+        self.section_reported.insert(name);
+      }
       self.report_with(argument.span(), user_call::closure_argument(argument, self.cx));
     }
   }

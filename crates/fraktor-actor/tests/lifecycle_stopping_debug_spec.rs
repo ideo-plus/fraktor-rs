@@ -48,7 +48,11 @@ struct DebugCollectorActor {
 }
 
 impl Actor for DebugCollectorActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(debug) = message.downcast_ref::<Debug>() {
       assert_eq!(debug.level(), LogLevel::Debug);
       self.events.lock().unwrap().push(CapturedDebug {
@@ -56,7 +60,8 @@ impl Actor for DebugCollectorActor {
         class: debug.log_class(),
         message: debug.message().to_string(),
       });
-    }
+    };
+    Ok(())
   }
 }
 
@@ -83,7 +88,13 @@ impl EventSink for RecordingDebugSink {
 struct LeafActor;
 
 impl Actor for LeafActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct ParentActor {
@@ -99,7 +110,10 @@ struct ChildStopObservation {
 }
 
 impl Actor for ParentActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let parent_ref = context.self_ref();
     let stop_parent = self.stop_parent_on_child_post_stop;
     let observation = self.child_stop_observation.clone();
@@ -114,10 +128,16 @@ impl Actor for ParentActor {
       )
       .unwrap();
     *self.child_slot.lock().unwrap() = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&str>() != Some(&"boom"), "boom");
+    Ok(())
   }
 }
 
@@ -128,15 +148,25 @@ struct StopParentOnPostStopChild {
 }
 
 impl Actor for StopParentOnPostStopChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(observation) = &self.observation {
       *observation.at_child_stop.lock().unwrap() = observation.sink_events.lock().unwrap().clone();
     }
     if self.stop_parent {
       context.stop(&self.parent);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -150,7 +180,10 @@ impl Actor for RestartingGrandparent {
     SupervisorStrategy::default_strategy()
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child_slot = Arc::clone(&self.child_slot);
     let parent = context
       .actor_of(
@@ -163,9 +196,16 @@ impl Actor for RestartingGrandparent {
       )
       .unwrap();
     *self.parent_slot.lock().unwrap() = Some(parent);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Owns a function reference, and optionally a child whose `post_stop` sends
@@ -177,7 +217,10 @@ struct FunctionRefOwner {
 }
 
 impl Actor for FunctionRefOwner {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let handler_calls = Arc::clone(&self.handler_calls);
     let function_ref = context.add_function_ref(move |_: Option<&ActorRef>, _: Message| {
       *handler_calls.lock().unwrap() += 1;
@@ -195,10 +238,17 @@ impl Actor for FunctionRefOwner {
           "child",
         )
         .unwrap();
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Watches `target` from `pre_start` and records every `Terminated` it gets.
@@ -208,14 +258,23 @@ struct TerminatedRecorder {
 }
 
 impl Actor for TerminatedRecorder {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.seen.lock().unwrap().push(terminated.target().clone());
-    }
+    };
+    Ok(())
   }
 }
 

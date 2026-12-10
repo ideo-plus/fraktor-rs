@@ -224,12 +224,17 @@ struct SpawnTargetCmd {
 struct RestartSupervisor;
 
 impl Actor for RestartSupervisor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<SpawnTargetCmd>() {
       let props = cmd.props.lock().take().expect("props present once");
       let child = context.actor_of(props, "target").expect("spawn target actor");
       *cmd.slot.lock() = Some(child);
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -244,7 +249,11 @@ struct TargetActor {
 }
 
 impl Actor for TargetActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<SetTimeoutCmd>() {
       context.set_receive_timeout(cmd.0.into_rust());
     } else if message.is::<InfluencingMsg>() || message.is::<NotInfluencingMsg>() {
@@ -258,11 +267,17 @@ impl Actor for TargetActor {
         "I6: delivered ReceiveTimeout sender must be no_sender (dead_letters)"
       );
       self.delivered.fetch_add(1, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -278,13 +293,22 @@ impl Actor for TargetActor {
 struct ZeroTimeoutTarget(Arc<AtomicI64>);
 
 impl Actor for ZeroTimeoutTarget {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.0.fetch_add(1, Ordering::SeqCst);
     context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+    Ok(())
   }
 }
 
@@ -340,13 +364,21 @@ impl ZeroTimeoutsFsm {
 }
 
 impl Actor for ZeroTimeoutsFsm {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.0.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.0.pre_start(context)?;
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.0.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    self.0.receive(context, message)
   }
 }
 

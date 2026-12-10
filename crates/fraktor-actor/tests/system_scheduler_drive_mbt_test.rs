@@ -74,12 +74,17 @@ struct Payload(u32);
 struct Recorder(Arc<Mutex<Vec<u32>>>);
 
 impl Actor for Recorder {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(Start(m)) = message.downcast_ref::<Start>().copied() {
       context.timers().start_single_timer(&format!("t{m}"), Message::new(Payload(m)), DELAY);
     } else if let Some(Payload(m)) = message.downcast_ref::<Payload>().copied() {
       self.0.lock().unwrap().push(m);
-    }
+    };
+    Ok(())
   }
 }
 

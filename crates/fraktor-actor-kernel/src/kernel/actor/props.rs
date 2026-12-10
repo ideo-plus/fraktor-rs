@@ -67,8 +67,13 @@ pub struct Props {
 struct EmptyActor;
 
 impl Actor for EmptyActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> Result<(), crate::kernel::actor::supervision::ActorError> {
     context.unhandled(message);
+    Ok(())
   }
 }
 
@@ -123,12 +128,15 @@ impl Props {
   /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
   /// use fraktor_actor_kernel::kernel::message::Message;
   ///
   /// struct Child(usize);
   /// impl Actor for Child {
-  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
+  ///     Ok(())
+  ///   }
   /// }
   ///
   /// struct Parent {
@@ -165,12 +173,15 @@ impl Props {
   /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
   /// use fraktor_actor_kernel::kernel::message::Message;
   ///
   /// struct Child(usize);
   /// impl Actor for Child {
-  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
+  ///     Ok(())
+  ///   }
   /// }
   ///
   /// struct Parent {
@@ -206,12 +217,15 @@ impl Props {
   /// #   }
   /// # }
   /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
   /// use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
   /// use fraktor_actor_kernel::kernel::message::Message;
   ///
   /// struct Child;
   /// impl Actor for Child {
-  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  ///   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
+  ///     Ok(())
+  ///   }
   /// }
   ///
   /// Props::new(|| -> Box<dyn Actor> { Box::new(Child) });

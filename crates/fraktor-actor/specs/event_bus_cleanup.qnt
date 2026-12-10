@@ -4,6 +4,7 @@
 module event_bus_cleanup {
   type Action = Init | RegisterSubscriber | DropActorBus
     | StartForwarder | PublishUnhandled | DropStreamSystem
+    | BugDropActorBusLeaksRegistration | BugStartForwarderHoldsStrongRef
   type ActorBus = { owned: bool, registered: bool }
   type Stream = { owned: bool, forwarderStarted: bool, strongRefs: int }
   type Observation = { actorRegistrationAlive: bool, streamSubscriberAlive: bool, debugDeliveries: int }
@@ -41,11 +42,25 @@ module event_bus_cleanup {
     update({ owned: false, registered: false }, stream, 0, DropActorBus),
   }
 
+  // Negative control (GAP-ES-012): dropping the actor bus without releasing its registration.
+  action bugDropActorBusLeaksRegistration = all {
+    actorBus.owned,
+    update({ ...actorBus, owned: false }, stream, 0, BugDropActorBusLeaksRegistration),
+  }
+
   action startForwarder = all {
     stream.owned,
     not(stream.forwarderStarted),
     update(actorBus, { ...stream, forwarderStarted: true, strongRefs: stream.strongRefs + forwarderStrongRefs },
       0, StartForwarder),
+  }
+
+  // Negative control (GAP-ES-012): forwarder holds a strong reference instead of a weak one.
+  action bugStartForwarderHoldsStrongRef = all {
+    stream.owned,
+    not(stream.forwarderStarted),
+    update(actorBus, { ...stream, forwarderStarted: true, strongRefs: stream.strongRefs + 1 },
+      0, BugStartForwarderHoldsStrongRef),
   }
 
   action publishUnhandled = all {
@@ -91,4 +106,19 @@ module event_bus_cleanup {
     .expect(observed.debugDeliveries == 1 and observed.streamSubscriberAlive)
     .then(dropStreamSystem)
     .expect(not(observed.streamSubscriberAlive))
+
+  // Negative control (GAP-ES-012): leaking actor registration on bus drop breaks the invariant.
+  run bugDropActorBusLeaksRegistrationTest = init
+    .then(registerSubscriber)
+    .expect(observed.actorRegistrationAlive and invariant)
+    .then(bugDropActorBusLeaksRegistration)
+    .expect(observed.actorRegistrationAlive and not(droppedBusReleasesRegistration) and not(invariant))
+
+  // Negative control (GAP-ES-012): forwarder holding a strong reference breaks stream table release on drop.
+  run bugForwarderStrongRefLeaksStreamTest = init
+    .then(bugStartForwarderHoldsStrongRef)
+    .then(publishUnhandled)
+    .expect(observed.debugDeliveries == 1 and observed.streamSubscriberAlive and invariant)
+    .then(dropStreamSystem)
+    .expect(observed.streamSubscriberAlive and not(droppedStreamReleasesTable) and not(invariant))
 }

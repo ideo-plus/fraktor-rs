@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Mutant, actor_fixture
+from quint_fixtures import Fixture, Mutant
 
 RUNS = (
     "aWatchingParentLearnsOfItsChildFirstTest",
@@ -57,7 +57,9 @@ def project_world(world: dict) -> dict:
 # The runs from `init` that the replay drives on an actor tree: by running
 # the system until idle between inputs, or, for the runs that leave system
 # messages pending before an input, by stepping its actors.
-FIXTURE = actor_fixture("actor_termination",
+FIXTURE = Fixture(
+    spec="crates/fraktor-actor/specs/actor_termination_tests.qnt",
+    out="crates/fraktor-actor/tests/actor_termination_traces.json",
     runs=RUNS,
     fields=("w",),
     project=lambda field, value: project_world(value),

@@ -146,10 +146,15 @@ fn the_stop_message_reaches_the_target_from_dead_letters() {
   struct StopsOnRecord(Arc<Mutex<Vec<ActorRef>>>);
 
   impl Actor for StopsOnRecord {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
       self.0.lock().unwrap().push(context.sender());
       let me = context.self_ref();
       context.stop(&me);
+      Ok(())
     }
   }
 

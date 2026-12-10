@@ -344,4 +344,60 @@ module coordinated_shutdown_tasks {
       .then(complete(3, true))
       .expect(state.tasks.get(3).outcome == Incomplete and state.result == Open and invariant)
       .then(drive).expect(state.result == Done and invariant)
+
+  // Negative-control bug actions.
+  action completeBugFailsWithRecover(id: int): bool = {
+    val task = state.tasks.get(id)
+    val recorded = { ...state, tasks: state.tasks.set(id, { ...task, outcome: Failed }) }
+    all { task.status == Running and task.outcome == Incomplete, transition({ ...closePhase(recorded), result: TaskFailed }) }
+  }
+  action startBugOverwritesReason(reason: int, from: int): bool =
+    transition(openPhases({ ...state, reason: reason, from: from, next: from }))
+  action startBugResetsResult(reason: int, from: int): bool =
+    transition({ ...state, reason: reason, from: from, next: from, result: Open })
+  action registerBugJoinsActivePhase(id: int): bool = all {
+    state.tasks.get(id).status == Unregistered,
+    transition({ ...state, batch: state.batch.union(Set(id)), tasks: state.tasks.set(id, { status: Running, outcome: Incomplete }) }),
+  }
+  action startBugRunsCancelledTask(id: int): bool = all {
+    state.tasks.get(id).status == Cancelled,
+    transition({ ...state, tasks: state.tasks.set(id, { ...state.tasks.get(id), status: Running }) }),
+  }
+  action openBugSkipsEarlierPhase: bool = all {
+    state.active == 1,
+    transition({ ...state, opened: state.opened.union(Set(2)) }),
+  }
+  action completeBugAdvancesBeforeSettled(id: int): bool = {
+    val task = state.tasks.get(id)
+    val recorded = { ...state, tasks: state.tasks.set(id, { ...task, outcome: Succeeded }) }
+    all { task.status == Running and task.outcome == Incomplete, transition(openPhases(closePhase(recorded))) }
+  }
+
+  run bugFailsOnlyWithoutRecoverTest =
+    initWith(true, true).then(register(3)).then(start(1, 1)).then(drive)
+      .then(completeBugFailsWithRecover(3)).expect(not(failsOnlyWithoutRecover) and not(invariant))
+
+  run bugReasonIsKeptTest =
+    initWith(true, true).then(register(3)).then(start(2, 2)).then(drive)
+      .then(startBugOverwritesReason(1, 1)).expect(not(reasonIsKept) and not(invariant))
+
+  run bugResultIsFinalTest =
+    initWith(true, true).then(register(1)).then(start(1, 1)).then(drive).then(complete(1, true)).then(drive)
+      .then(startBugResetsResult(1, 1)).expect(not(resultIsFinal) and not(invariant))
+
+  run bugRunsOnlyWhenItsPhaseOpensTest =
+    initWith(true, true).then(register(1)).then(start(1, 1)).then(drive)
+      .then(registerBugJoinsActivePhase(2)).expect(not(runsOnlyWhenItsPhaseOpens) and not(invariant))
+
+  run bugCancelIsFinalTest =
+    initWith(true, true).then(register(1)).then(cancel(1))
+      .then(startBugRunsCancelledTask(1)).expect(not(cancelIsFinal) and not(invariant))
+
+  run bugPhasesOpenInOrderTest =
+    initWith(true, true).then(register(1)).then(register(3)).then(start(1, 1)).then(drive)
+      .then(openBugSkipsEarlierPhase).expect(not(phasesOpenInOrder) and not(invariant))
+
+  run bugPhaseEndsWhenSettledTest =
+    initWith(true, true).then(register(3)).then(register(4)).then(register(5)).then(start(1, 1)).then(drive)
+      .then(completeBugAdvancesBeforeSettled(3)).expect(not(phaseEndsWhenSettled) and not(invariant))
 }

@@ -19,7 +19,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parent.parent / "crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs"
+SOURCE = Path(__file__).resolve().parent.parent / "crates/fraktor-actor-kernel/src/kernel/executor/fsm_timers.rs"
 TEST_MODULE = "kernel_crate::kernel::executor::executor_value::tests::"
 TESTS = {
     "cancelling_an_absent_state_timer_needs_no_scan": 0,
@@ -61,7 +61,7 @@ def source_position(body: str, first: int, offset: int) -> Position:
 
 def source_method(source: str, name: str) -> Method:
     lines = source.splitlines()
-    signature = re.compile(rf"^  (?:pub\(crate\) )?fn {name}\(")
+    signature = re.compile(rf"^  (?:pub\((?:crate|super)\) )?fn {name}\(")
     first, = (line for line, text in enumerate(lines) if signature.match(text))
     last = lines.index("  }", first + 1)
     body = "\n".join(lines[first + 1:last])

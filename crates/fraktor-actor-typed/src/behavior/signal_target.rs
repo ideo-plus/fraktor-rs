@@ -16,6 +16,8 @@
 
 //! The intercepted behavior, seen from `around_signal`.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
   behavior::{Behavior, Signal},
   context::ActorContext,
@@ -35,7 +37,15 @@ impl<'a, T: 'static> SignalTarget<'a, T> {
 
   /// Lets the intercepted behavior handle `signal`, and returns its next
   /// behavior.
-  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when handling `signal` fails.
+  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
     self.nested.interpret_signal(ctx, signal)
+  }
+
+  pub(crate) const fn behavior(&self) -> &'a Behavior<T> {
+    self.nested
   }
 }

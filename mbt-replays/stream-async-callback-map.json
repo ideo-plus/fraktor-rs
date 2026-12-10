@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/async_callback_map.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "async_callback_map_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "async_callback_map_runs_replay_on_interpreter",
+  "selection_tracking_issue": 1893
+}

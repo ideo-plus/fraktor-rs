@@ -7,7 +7,7 @@
 module constructor_children {
   type Start = { duplicate: bool, retry: bool }
   type Phase = Empty | Pending(Start) | Running(int) | Stopped
-  type Mode = Fixed | RejectFirstChild | SkipStopCleanup | RetryBeforeCleanup
+  type Mode = Fixed | RejectFirstChild | SkipStopCleanup | RetryBeforeCleanup | RunHooksOnFailedConstructor
   type Event = Factory(int) | ChildRegistered(int) | DuplicateRejected(int)
     | ChildStopped(int) | PreStarted(int) | PostRestarted(int)
   type Observation = {
@@ -69,7 +69,12 @@ module constructor_children {
           else running(closeChild(partial, 1), 2, false),
       } else all {
         phase' = Stopped,
-        val stopped = if (mode == SkipStopCleanup) failed(obs) else closeChild(failed(obs), 1)
+        val stopped = if (mode == SkipStopCleanup) failed(obs)
+          else if (mode == RunHooksOnFailedConstructor) {
+            val cleaned = closeChild(failed(obs), 1)
+            { ...cleaned, lifecycle: cleaned.lifecycle.append(PreStarted(1)), parentStops: cleaned.parentStops.append(1) }
+          }
+          else closeChild(failed(obs), 1)
         obs' = { ...stopped, parentAlive: false },
       }
     | _ => all { false, phase' = phase, obs' = obs }
@@ -133,6 +138,7 @@ module constructor_children {
   action rejectFirstChildStep = any { reserve, completeUsing(RejectFirstChild) }
   action skipStopCleanupStep = any { reserve, completeUsing(SkipStopCleanup) }
   action retryBeforeCleanupStep = any { reserve, completeUsing(RetryBeforeCleanup) }
+  action runHooksOnFailedConstructorStep = any { reserve, completeUsing(RunHooksOnFailedConstructor) }
 
   run childAvailableBeforePreStartTest = init.then(reserveWith(false, false)).then(complete).then(ping)
     .expect(invariant and obs.lifecycle == [Factory(1), ChildRegistered(1), PreStarted(1)] and obs.replies == [1])
@@ -156,4 +162,8 @@ module constructor_children {
   run retryBeforeCleanupBreaksInvariantTest = init.then(reserveWith(true, true))
     .then(retryBeforeCleanupStep)
     .expect(not(stopsBeforeReusingName) and not(invariant))
+
+  run runHooksOnFailedConstructorBreaksInvariantTest = init.then(reserveWith(true, false))
+    .then(runHooksOnFailedConstructorStep)
+    .expect(not(failedConstructorSkipsHooks) and not(invariant))
 }

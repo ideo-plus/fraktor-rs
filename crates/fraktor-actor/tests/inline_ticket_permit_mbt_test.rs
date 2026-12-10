@@ -82,8 +82,13 @@ struct DeliveryProbe {
 }
 
 impl Actor for DeliveryProbe {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.delivered.lock().unwrap().send(()).unwrap();
+    Ok(())
   }
 }
 
@@ -99,7 +104,11 @@ struct WorkerActor {
 }
 
 impl Actor for WorkerActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(cmd) = message.downcast_ref::<WorkerCommand>() {
       match cmd {
         | WorkerCommand::Hold => {
@@ -116,7 +125,8 @@ impl Actor for WorkerActor {
           self.done.lock().unwrap().send(result).unwrap();
         },
       }
-    }
+    };
+    Ok(())
   }
 }
 

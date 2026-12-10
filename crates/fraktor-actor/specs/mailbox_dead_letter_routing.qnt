@@ -1,20 +1,22 @@
 // Pekko v2.0.0: BoundedQueueBasedMessageQueue.enqueue and
 // Mailboxes.onDeadLetterMailboxEnqueue send rejected envelopes to dead letters
-// inline. DeadLetterActorRef publishes them to the event stream.
-// One mailbox of capacity two, five plain user messages, manual draining and
-// a quiescent stop. Each tell is observed when it returns, with no other sender
-// or dispatcher running concurrently.
+// inline. DeadLetterActorRef publishes plain rejected messages as DeadLetter
+// and DeadLetterSuppression payloads as SuppressedDeadLetter (ActorRef.scala:688-696, 705-715).
+// One mailbox of capacity two, five user messages (plain or DeadLetterSuppression),
+// manual draining and a quiescent stop. Each tell is observed when it returns,
+// with no other sender or dispatcher running concurrently.
 module mailbox_dead_letter_routing {
   type Mode = Normal | DropOverflow | DeferStopped
-  type Publication = { id: int, onSender: bool }
+  type Rejected = { id: int, suppressed: bool }
+  type Publication = { id: int, onSender: bool, suppressed: bool }
   type Observation = { handled: List[int], deadLetters: List[Publication], stopped: bool }
   type State = {
     mode: Mode,
     nextId: int,
     queued: List[int],
-    overflowed: List[int],
-    refused: List[int],
-    deferred: List[int],
+    overflowed: List[Rejected],
+    refused: List[Rejected],
+    deferred: List[Rejected],
     observed: Observation,
   }
   var s: State
@@ -41,33 +43,50 @@ module mailbox_dead_letter_routing {
     s' = accept(s),
   }
 
-  pure def publish(st: State, id: int): State = {
-    ...st, observed: { ...st.observed, deadLetters: st.observed.deadLetters.append({ id: id, onSender: true }) },
+  pure def publish(st: State, id: int, suppressed: bool): State = {
+    ...st,
+    observed: {
+      ...st.observed,
+      deadLetters: st.observed.deadLetters.append({ id: id, onSender: true, suppressed: suppressed }),
+    },
   }
 
-  pure def overflow(st: State): State = {
-    val rejected = { ...st, nextId: st.nextId + 1, overflowed: st.overflowed.append(st.nextId) }
-    if (st.mode == DropOverflow) rejected else publish(rejected, st.nextId)
+  pure def overflow(st: State, suppressed: bool): State = {
+    val entry = { id: st.nextId, suppressed: suppressed }
+    val rejected = { ...st, nextId: st.nextId + 1, overflowed: st.overflowed.append(entry) }
+    if (st.mode == DropOverflow) rejected else publish(rejected, st.nextId, suppressed)
   }
 
   action tellOverflow = all {
     canTell(s), not(s.observed.stopped), s.queued.length() == Capacity,
-    s' = overflow(s),
+    s' = overflow(s, false),
   }
 
-  pure def refuse(st: State): State = {
-    val rejected = { ...st, nextId: st.nextId + 1, refused: st.refused.append(st.nextId) }
-    if (st.mode == DeferStopped) { ...rejected, deferred: st.deferred.append(st.nextId) }
-    else publish(rejected, st.nextId)
+  action tellOverflowSuppressed = all {
+    canTell(s), not(s.observed.stopped), s.queued.length() == Capacity,
+    s' = overflow(s, true),
+  }
+
+  pure def refuse(st: State, suppressed: bool): State = {
+    val entry = { id: st.nextId, suppressed: suppressed }
+    val rejected = { ...st, nextId: st.nextId + 1, refused: st.refused.append(entry) }
+    if (st.mode == DeferStopped) { ...rejected, deferred: st.deferred.append(entry) }
+    else publish(rejected, st.nextId, suppressed)
   }
 
   action tellStopped = all {
     canTell(s), s.observed.stopped,
-    s' = refuse(s),
+    s' = refuse(s, false),
   }
 
-  pure def publications(ids: List[int], onSender: bool): List[Publication] =
-    ids.foldl(List(), (letters, id) => letters.append({ id: id, onSender: onSender }))
+  action tellStoppedSuppressed = all {
+    canTell(s), s.observed.stopped,
+    s' = refuse(s, true),
+  }
+
+  pure def publications(items: List[Rejected], onSender: bool): List[Publication] =
+    items.foldl(List(), (letters, entry) =>
+      letters.append({ id: entry.id, onSender: onSender, suppressed: entry.suppressed }))
 
   pure def dispatch(st: State): State = {
     ...st, queued: List(), deferred: List(), observed: {
@@ -87,10 +106,64 @@ module mailbox_dead_letter_routing {
     s' = { ...s, observed: { ...s.observed, stopped: true } },
   }
 
-  action step = any { tellAccepted, tellOverflow, tellStopped, drain, stop }
+  action step = any {
+    tellAccepted,
+    tellOverflow,
+    tellOverflowSuppressed,
+    tellStopped,
+    tellStoppedSuppressed,
+    drain,
+    stop,
+  }
+
+  // Broken transitions not connected to `step`, kept as negative controls.
+  action tellOverflowSuppressedBugAsDeadLetter = all {
+    canTell(s), not(s.observed.stopped), s.queued.length() == Capacity,
+    val rejected = {
+      ...s,
+      nextId: s.nextId + 1,
+      overflowed: s.overflowed.append({ id: s.nextId, suppressed: true }),
+    }
+    s' = publish(rejected, s.nextId, false),
+  }
+
+  action tellStoppedSuppressedBugAsDeadLetter = all {
+    canTell(s), s.observed.stopped,
+    val rejected = {
+      ...s,
+      nextId: s.nextId + 1,
+      refused: s.refused.append({ id: s.nextId, suppressed: true }),
+    }
+    s' = publish(rejected, s.nextId, false),
+  }
+
+  action tellOverflowPlainBugAsSuppressed = all {
+    canTell(s), not(s.observed.stopped), s.queued.length() == Capacity,
+    val rejected = {
+      ...s,
+      nextId: s.nextId + 1,
+      overflowed: s.overflowed.append({ id: s.nextId, suppressed: false }),
+    }
+    s' = publish(rejected, s.nextId, true),
+  }
+
+  action tellOverflowSuppressedBugDropped = all {
+    canTell(s), not(s.observed.stopped), s.queued.length() == Capacity,
+    s' = {
+      ...s,
+      nextId: s.nextId + 1,
+      overflowed: s.overflowed.append({ id: s.nextId, suppressed: true }),
+    },
+  }
 
   val rejectedOnSender =
     s.observed.deadLetters == publications(s.overflowed.concat(s.refused), true)
+
+  val suppressedRoutedAsSuppressedDeadLetter =
+    s.observed.deadLetters.indices().forall(i => {
+      val expected = s.overflowed.concat(s.refused)
+      i < expected.length() and s.observed.deadLetters[i].suppressed == expected[i].suppressed
+    })
 
   val accountedFor = s.queued.concat(s.observed.handled)
     .concat(s.observed.deadLetters.foldl(List(), (ids, letter) => ids.append(letter.id)))
@@ -98,11 +171,17 @@ module mailbox_dead_letter_routing {
     accountedFor.length() == s.nextId and
       accountedFor.foldl(Set(), (ids, id) => ids.union(Set(id))) == 0.to(MaxTells - 1).filter(id => id < s.nextId)
 
-  val invariant = s.queued.length() <= Capacity and eachTellAccountedFor and rejectedOnSender
+  val invariant =
+    s.queued.length() <= Capacity and
+      eachTellAccountedFor and
+      rejectedOnSender and
+      suppressedRoutedAsSuppressedDeadLetter
 
   val acceptedTellTaken = s.queued.length() > 0
   val overflowTellTaken = s.overflowed.length() > 0
+  val overflowSuppressedTellTaken = s.overflowed.select(entry => entry.suppressed).length() > 0
   val stoppedTellTaken = s.refused.length() > 0
+  val stoppedSuppressedTellTaken = s.refused.select(entry => entry.suppressed).length() > 0
   val drainTaken = s.observed.handled.length() > 0
   val stopTaken = s.observed.stopped
 
@@ -111,16 +190,78 @@ module mailbox_dead_letter_routing {
       .then(drain).then(tellAccepted).then(drain)
       .expect(invariant and s.observed.handled == List(0, 1, 4))
 
+  run suppressedOverflowAndRecoveryTest =
+    init.then(tellAccepted).then(tellAccepted).then(tellOverflowSuppressed).then(tellOverflow)
+      .then(drain).then(tellAccepted).then(drain)
+      .expect(
+        invariant and
+          s.observed.handled == List(0, 1, 4) and
+          s.observed.deadLetters == List(
+            { id: 2, onSender: true, suppressed: true },
+            { id: 3, onSender: true, suppressed: false }
+          )
+      )
+
   run tellAfterStopTest =
     init.then(stop).then(tellStopped).then(tellStopped).expect(invariant)
 
+  run suppressedTellAfterStopTest =
+    init.then(stop).then(tellStoppedSuppressed).then(tellStopped)
+      .expect(
+        invariant and
+          s.observed.deadLetters == List(
+            { id: 0, onSender: true, suppressed: true },
+            { id: 1, onSender: true, suppressed: false }
+          )
+      )
+
   run droppedOverflowTest =
     initDropOverflow.then(tellAccepted).then(tellAccepted).then(tellOverflow)
-      .expect(not(rejectedOnSender) and s.observed.deadLetters == List())
+      .expect(not(rejectedOnSender) and not(invariant) and s.observed.deadLetters == List())
 
   run deferredStoppedTellTest =
     initDeferStopped.then(stop).then(tellStopped)
-      .expect(not(rejectedOnSender) and s.observed.deadLetters == List())
+      .expect(not(rejectedOnSender) and not(invariant) and s.observed.deadLetters == List())
       .then(drain)
-      .expect(not(rejectedOnSender) and s.observed.deadLetters == publications(List(0), false))
+      .expect(
+        not(rejectedOnSender) and
+          not(invariant) and
+          s.observed.deadLetters == publications(List({ id: 0, suppressed: false }), false)
+      )
+
+  run suppressedOverflowAsDeadLetterFailsTest =
+    init.then(tellAccepted).then(tellAccepted).then(tellOverflowSuppressedBugAsDeadLetter)
+      .expect(
+        not(suppressedRoutedAsSuppressedDeadLetter) and
+          not(rejectedOnSender) and
+          not(invariant) and
+          s.observed.deadLetters == List({ id: 2, onSender: true, suppressed: false })
+      )
+
+  run suppressedStoppedAsDeadLetterFailsTest =
+    init.then(stop).then(tellStoppedSuppressedBugAsDeadLetter)
+      .expect(
+        not(suppressedRoutedAsSuppressedDeadLetter) and
+          not(rejectedOnSender) and
+          not(invariant) and
+          s.observed.deadLetters == List({ id: 0, onSender: true, suppressed: false })
+      )
+
+  run plainOverflowAsSuppressedFailsTest =
+    init.then(tellAccepted).then(tellAccepted).then(tellOverflowPlainBugAsSuppressed)
+      .expect(
+        not(suppressedRoutedAsSuppressedDeadLetter) and
+          not(rejectedOnSender) and
+          not(invariant) and
+          s.observed.deadLetters == List({ id: 2, onSender: true, suppressed: true })
+      )
+
+  run suppressedOverflowDroppedFailsTest =
+    init.then(tellAccepted).then(tellAccepted).then(tellOverflowSuppressedBugDropped)
+      .expect(
+        not(eachTellAccountedFor) and
+          not(rejectedOnSender) and
+          not(invariant) and
+          s.observed.deadLetters == List()
+      )
 }

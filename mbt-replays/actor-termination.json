@@ -1,6 +1,11 @@
 {
-  "spec": "crates/fraktor-actor/specs/actor_termination.qnt",
+  "spec": "crates/fraktor-actor/specs/actor_termination_tests.qnt",
   "source": "crates/fraktor-actor-kernel/src/kernel/executor/stage4a/actor_termination_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor-kernel",
+  "role": "positive",
+  "mode": "fixture",
+  "negative_controls": ["actor-termination-mutants"],
   "manifest": "tools/kernel-source-tests/Cargo.toml",
   "target": "kernel_source_tests",
   "test": "kernel_crate::kernel::executor::executor_value::tests::stage4a::actor_termination_mbt_test::actor_termination_runs_replay_on_the_system",

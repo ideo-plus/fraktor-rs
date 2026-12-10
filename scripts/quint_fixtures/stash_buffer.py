@@ -15,7 +15,7 @@ def project(_field: str, value: object) -> object:
 
 FIXTURE = Fixture(
     spec="crates/fraktor-actor-typed/specs/stash_buffer.qnt",
-    out="crates/fraktor-testkit-typed/tests/typed/stash_buffer_traces.json",
+    out="crates/fraktor-testkit-typed/tests/stash_buffer_traces.json",
     runs=(
         "stashWhileUnstashingTest",
         "unstashAtMostTest",
@@ -35,6 +35,10 @@ FIXTURE = Fixture(
                 (
                     "val start = { store: current, delivered: delivered, remaining: count, taken: 0 }",
                     "val start = { store: current, delivered: delivered, remaining: MaxSteps, taken: 0 }",
+                ),
+                (
+                    "val done = range(0, 2).foldl(start, (c, i) => takeOne(c, [r0, r1], i))",
+                    "val done = range(0, MaxSteps).foldl({ ...start, remaining: MaxSteps }, (c, i) => takeOne(c, [r0, r1], i))",
                 ),
             ),
             runs=("stashWhileUnstashingTest",),

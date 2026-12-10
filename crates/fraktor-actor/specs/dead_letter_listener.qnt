@@ -403,6 +403,148 @@ module dead_letter_listener {
     loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
   }
 
+  // Negative control (GAP-ES-013 / L1): suppressed event increments count without incrementing received.
+  action receiveSuppressedBugCounts = all {
+    keepLifecycle,
+    keepShutdown,
+    lastKind' = SuppressedKind,
+    mode' = mode, count' = count + 1, now' = now, deadline' = deadline,
+    limit' = limit, duration' = duration,
+    received' = received, logged' = logged, lastLogCount' = lastLogCount,
+    loggedAtSuspend' = loggedAtSuspend,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+    base' = base,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+  }
+
+  // Negative control (GAP-ES-013 / L2): emits a log line while suspended before the deadline.
+  action receiveDeadLetterBugLogsWhileSuspended = all {
+    mode == Suspended,
+    now <= deadline,
+    keepLifecycle,
+    keepShutdown,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Suspended,
+    count' = count + 1,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    base' = base,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow,
+    resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+  }
+
+  // Negative control (GAP-ES-013 / L3): enters Suspended before reaching the configured limit.
+  action receiveDeadLetterBugSuspendsBeforeLimit = all {
+    mode == Logging,
+    limit >= 2,
+    count + 1 < limit,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Suspended,
+    count' = count + 1,
+    deadline' = now + duration,
+    loggedAtSuspend' = logged + 1,
+    base' = base,
+    lastNotLogged' = lastNotLogged,
+    resumeNow' = resumeNow,
+    resumeDeadline' = resumeDeadline,
+    justResumed' = false,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
+  // Negative control (GAP-ES-013 / L4): resumes after the deadline without resetting count to 0.
+  action receiveDeadLetterBugResumeNoReset = all {
+    mode == Suspended,
+    now > deadline,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Logging,
+    count' = count + 1,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    resumeNow' = now,
+    resumeDeadline' = deadline,
+    justResumed' = true,
+    lastNotLogged' = count - limit,
+    base' = received + 1,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
+  // Negative control (GAP-ES-013 / L5): resumes at now == deadline instead of strictly after.
+  action receiveDeadLetterBugResumeAtDeadline = all {
+    mode == Suspended,
+    now == deadline,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Logging,
+    count' = 0,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    resumeNow' = now,
+    resumeDeadline' = deadline,
+    justResumed' = true,
+    lastNotLogged' = count - limit,
+    base' = received + 1,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
+  // Negative control (GAP-ES-013 / L6): reports off-by-one not-logged count on resume.
+  action receiveDeadLetterBugResumeOffByOneNotLogged = all {
+    mode == Suspended,
+    now > deadline,
+    keepLifecycle,
+    lastKind' = DeadLetterKind,
+    limit' = limit,
+    duration' = duration,
+    now' = now,
+    loggedAtTerminatingShutdown' = loggedAtTerminatingShutdown,
+    received' = received + 1,
+    logged' = logged + 1,
+    lastLogCount' = count + 1,
+    mode' = Logging,
+    count' = 0,
+    deadline' = deadline,
+    loggedAtSuspend' = loggedAtSuspend,
+    resumeNow' = now,
+    resumeDeadline' = deadline,
+    justResumed' = true,
+    lastNotLogged' = count - limit + 1,
+    base' = received + 1,
+    shutdown' = { ...shutdown, lastOutcome: Logged },
+  }
+
   action tick = all {
     keepLifecycle,
     keepShutdown,
@@ -621,4 +763,384 @@ module dead_letter_listener {
       .then(shutdownBeginReasonOverrideNonTerminating)
       .then(receiveDeadLetterBugSuppressesNonTerminating)
       .expect(not(activeShutdownLogsDeadLetters) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L1): counting a suppressed event breaks countIsUnsuppressedSeen.
+  run bugSuppressedCountsBreaksCountTest =
+    initWith(2, 1)
+      .then(receiveSuppressedBugCounts)
+      .expect(not(countIsUnsuppressedSeen) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L2): logging while suspended breaks noLogWhileSuspended.
+  run bugLogsWhileSuspendedBreaksNoLogTest =
+    initWith(2, 2)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetterBugLogsWhileSuspended)
+      .expect(mode == Suspended and not(noLogWhileSuspended) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L3): suspending before limit breaks suspendAtLimit.
+  run bugSuspendsBeforeLimitBreaksSuspendAtLimitTest =
+    initWith(2, 2)
+      .then(receiveDeadLetterBugSuspendsBeforeLimit)
+      .expect(mode == Suspended and not(suspendAtLimit) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L4): resuming without resetting count breaks resumeResetsCount.
+  run bugResumeNoResetBreaksResumeResetsCountTest =
+    initWith(2, 1)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(tick)
+      .then(tick)
+      .then(receiveDeadLetterBugResumeNoReset)
+      .expect(justResumed and count > 0 and not(resumeResetsCount) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L5): resuming at now == deadline breaks deadlineIsStrict.
+  run bugResumeAtDeadlineBreaksDeadlineIsStrictTest =
+    initWith(2, 2)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(tick)
+      .then(tick)
+      .then(receiveDeadLetterBugResumeAtDeadline)
+      .expect(justResumed and resumeNow == resumeDeadline and not(deadlineIsStrict) and not(invariant))
+
+  // Negative control (GAP-ES-013 / L6): off-by-one not-logged count breaks resumeNotLoggedIsExact.
+  run bugResumeOffByOneBreaksNotLoggedIsExactTest =
+    initWith(2, 1)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(receiveDeadLetter)
+      .then(tick)
+      .then(tick)
+      .then(receiveDeadLetterBugResumeOffByOneNotLogged)
+      .expect(justResumed and not(resumeNotLoggedIsExact) and not(invariant))
+}
+
+// Negative controls and replay scenarios for dead_letter_listener.qnt.
+//
+// Each `bug*` module exercises one defect. The same input paths drive
+// `dead_letter_listener` for replay in Rust.
+// `quint test --seed=0x12345 --out-itf='trace_{test}_{seq}.itf.json'`
+// exports each transition's input as `replayInput`.
+//
+//   quint test --main=bugNoReset --match=noResetBreaksResumeTest crates/fraktor-actor/specs/dead_letter_listener.qnt
+//   quint test --main=bugCountsSuppressed --match=countsSuppressedBreaksCountTest crates/fraktor-actor/specs/dead_letter_listener.qnt
+//   quint test --main=bugLogsWhileSuspended --match=logsWhileSuspendedBreaksNoLogTest crates/fraktor-actor/specs/dead_letter_listener.qnt
+//   quint test --main=bugResumeAtDeadline --match=resumeAtDeadlineBreaksStrictTest crates/fraktor-actor/specs/dead_letter_listener.qnt
+//   quint test --main=bugOffByOneNotLogged --match=offByOneBreaksNotLoggedTest crates/fraktor-actor/specs/dead_letter_listener.qnt
+
+module deadLetterListenerPaths {
+  type Input = Start({ l: int, d: int }) | Counted | SuppressedEvent | AdvanceClock
+  pure val logLimit = 2
+  pure val shortSuspension = 1
+  pure val longSuspension = 2
+  var replayInput: Input
+
+  action take(apply: (Input) => bool, input: Input): bool = all {
+    replayInput' = input,
+    apply(input),
+  }
+
+  action fillToLimit(apply: (Input) => bool, duration: int): bool =
+    take(apply, Start({ l: logLimit, d: duration }))
+      .then(take(apply, Counted))
+      .then(take(apply, Counted))
+
+  action noResetPath(apply: (Input) => bool): bool =
+    fillToLimit(apply, shortSuspension)
+      .then(take(apply, AdvanceClock))
+      .then(take(apply, AdvanceClock))
+      .then(take(apply, Counted))
+
+  action suppressedPath(apply: (Input) => bool): bool =
+    take(apply, Start({ l: logLimit, d: shortSuspension }))
+      .then(take(apply, SuppressedEvent))
+
+  action whileSuspendedPath(apply: (Input) => bool): bool =
+    fillToLimit(apply, longSuspension).then(take(apply, Counted))
+
+  action atDeadlinePath(apply: (Input) => bool): bool =
+    fillToLimit(apply, longSuspension)
+      .then(take(apply, AdvanceClock))
+      .then(take(apply, AdvanceClock))
+      .then(take(apply, Counted))
+
+  action notLoggedPath(apply: (Input) => bool): bool =
+    fillToLimit(apply, shortSuspension)
+      .then(take(apply, Counted))
+      .then(take(apply, AdvanceClock))
+      .then(take(apply, AdvanceClock))
+      .then(take(apply, Counted))
+}
+
+// Defect: a resume forgets to reset the counter.
+module bugNoReset {
+  import deadLetterListenerPaths.*
+
+  type Mode = Logging | Suspended
+
+  var mode: Mode
+  var count: int
+  var now: int
+  var deadline: int
+  var received: int
+  var base: int
+  var justResumed: bool
+
+  action init = all {
+    mode' = Logging, count' = 0, now' = 0, deadline' = 0,
+    received' = 0, base' = 0, justResumed' = false,
+  }
+
+  action receive = all {
+    now' = now,
+    received' = received + 1,
+    if (mode == Logging) all {
+      justResumed' = false,
+      base' = base,
+      if (count + 1 == logLimit) all {
+        mode' = Suspended, count' = count + 1, deadline' = now + shortSuspension,
+      } else all {
+        mode' = Logging, count' = count + 1, deadline' = deadline,
+      },
+    } else if (now > deadline) all {
+      // BUG: count keeps its value instead of resetting to 0.
+      mode' = Logging, count' = count + 1, deadline' = deadline,
+      base' = received + 1, justResumed' = true,
+    } else all {
+      mode' = Suspended, count' = count + 1, deadline' = deadline,
+      base' = base, justResumed' = false,
+    },
+  }
+
+  action tick = all {
+    now' = now + 1,
+    mode' = mode, count' = count, deadline' = deadline,
+    received' = received, base' = base, justResumed' = false,
+  }
+
+  val countIsUnsuppressedSeen = count == received - base
+  val resumeResetsCount = justResumed implies (count == 0 and mode == Logging)
+  val invariant = countIsUnsuppressedSeen and resumeResetsCount
+
+  run noResetBreaksResumeTest =
+    noResetPath(input => match input {
+      | Start(_) => init
+      | Counted => receive
+      | AdvanceClock => tick
+      | SuppressedEvent => all { false, init }
+    }).expect(not(resumeResetsCount))
+}
+
+// Defect: suppressed events are counted like the others.
+module bugCountsSuppressed {
+  import deadLetterListenerPaths.*
+
+  type Mode = Logging | Suspended
+
+  var mode: Mode
+  var count: int
+  var received: int
+  var base: int
+
+  action init = all {
+    mode' = Logging, count' = 0, received' = 0, base' = 0,
+  }
+
+  action receiveCounted = all {
+    mode' = mode, count' = count + 1, received' = received + 1, base' = base,
+  }
+
+  // BUG: a suppressed arrival goes through the counting action.
+  action receiveSuppressed = all {
+    mode' = mode, count' = count + 1, received' = received, base' = base,
+  }
+
+  val countIsUnsuppressedSeen = count == received - base
+  val invariant = countIsUnsuppressedSeen
+
+  run countsSuppressedBreaksCountTest =
+    suppressedPath(input => match input {
+      | Start(_) => init
+      | SuppressedEvent => receiveSuppressed
+      | _ => all { false, init }
+    }).expect(not(countIsUnsuppressedSeen))
+}
+
+// Defect: events are logged while suspended, before the deadline.
+module bugLogsWhileSuspended {
+  import deadLetterListenerPaths.*
+
+  type Mode = Logging | Suspended
+
+  var mode: Mode
+  var count: int
+  var now: int
+  var deadline: int
+  var logged: int
+  var loggedAtSuspend: int
+
+  action init = all {
+    mode' = Logging, count' = 0, now' = 0, deadline' = 0, logged' = 0, loggedAtSuspend' = -1,
+  }
+
+  action receive = all {
+    now' = now,
+    if (mode == Logging) all {
+      logged' = logged + 1,
+      if (count + 1 == logLimit) all {
+        mode' = Suspended, count' = count + 1, deadline' = now + longSuspension, loggedAtSuspend' = logged + 1,
+      } else all {
+        mode' = Logging, count' = count + 1, deadline' = deadline, loggedAtSuspend' = loggedAtSuspend,
+      },
+    } else all {
+      // BUG: the suspended branch logs the event.
+      mode' = Suspended, count' = count + 1, deadline' = deadline,
+      logged' = logged + 1, loggedAtSuspend' = loggedAtSuspend,
+    },
+  }
+
+  val noLogWhileSuspended = mode == Suspended implies logged == loggedAtSuspend
+  val invariant = noLogWhileSuspended
+
+  run logsWhileSuspendedBreaksNoLogTest =
+    whileSuspendedPath(input => match input {
+      | Start(_) => init
+      | Counted => receive
+      | _ => all { false, init }
+    }).expect(not(noLogWhileSuspended))
+}
+
+// Defect: a resume happens at the deadline itself, not strictly after it.
+module bugResumeAtDeadline {
+  import deadLetterListenerPaths.*
+
+  type Mode = Logging | Suspended
+
+  var mode: Mode
+  var count: int
+  var now: int
+  var deadline: int
+  var resumeNow: int
+  var resumeDeadline: int
+
+  action init = all {
+    mode' = Logging, count' = 0, now' = 0, deadline' = 0, resumeNow' = -2, resumeDeadline' = -2,
+  }
+
+  action receive = all {
+    now' = now,
+    if (mode == Logging) all {
+      resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
+      if (count + 1 == logLimit) all {
+        mode' = Suspended, count' = count + 1, deadline' = now + longSuspension,
+      } else all {
+        mode' = Logging, count' = count + 1, deadline' = deadline,
+      },
+      // BUG: >= instead of >.
+    } else if (now >= deadline) all {
+      mode' = Logging, count' = 0, deadline' = deadline,
+      resumeNow' = now, resumeDeadline' = deadline,
+    } else all {
+      mode' = Suspended, count' = count + 1, deadline' = deadline,
+      resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
+    },
+  }
+
+  action tick = all {
+    now' = now + 1,
+    mode' = mode, count' = count, deadline' = deadline,
+    resumeNow' = resumeNow, resumeDeadline' = resumeDeadline,
+  }
+
+  val deadlineIsStrict = resumeNow == -2 or resumeNow > resumeDeadline
+  val invariant = deadlineIsStrict
+
+  run resumeAtDeadlineBreaksStrictTest =
+    atDeadlinePath(input => match input {
+      | Start(_) => init
+      | Counted => receive
+      | AdvanceClock => tick
+      | SuppressedEvent => all { false, init }
+    }).expect(resumeNow == longSuspension and not(deadlineIsStrict))
+}
+
+// Defect: the "not logged" figure of the resume line is one too large.
+module bugOffByOneNotLogged {
+  import deadLetterListenerPaths.*
+
+  type Mode = Logging | Suspended
+
+  var mode: Mode
+  var count: int
+  var now: int
+  var deadline: int
+  var lastNotLogged: int
+
+  action init = all {
+    mode' = Logging, count' = 0, now' = 0, deadline' = 0, lastNotLogged' = -1,
+  }
+
+  action receive = all {
+    now' = now,
+    if (mode == Logging) all {
+      lastNotLogged' = lastNotLogged,
+      if (count + 1 == logLimit) all {
+        mode' = Suspended, count' = count + 1, deadline' = now + shortSuspension,
+      } else all {
+        mode' = Logging, count' = count + 1, deadline' = deadline,
+      },
+    } else if (now > deadline) all {
+      // BUG: count - limit instead of count - limit - 1.
+      mode' = Logging, lastNotLogged' = (count + 1) - logLimit, count' = 0, deadline' = deadline,
+    } else all {
+      mode' = Suspended, count' = count + 1, deadline' = deadline, lastNotLogged' = lastNotLogged,
+    },
+  }
+
+  action tick = all {
+    now' = now + 1,
+    mode' = mode, count' = count, deadline' = deadline, lastNotLogged' = lastNotLogged,
+  }
+
+  // The resume line must report count - limit - 1 = 4 - 2 - 1 = 1 for the
+  // trace of the run: two logged, one counted while suspended, and the
+  // fourth event resumes logging.
+  val notLoggedIsExact = lastNotLogged == -1 or lastNotLogged == 1
+  val invariant = notLoggedIsExact
+
+  run offByOneBreaksNotLoggedTest =
+    notLoggedPath(input => match input {
+      | Start(_) => init
+      | Counted => receive
+      | AdvanceClock => tick
+      | SuppressedEvent => all { false, init }
+    }).expect(not(notLoggedIsExact))
+}
+
+module dead_letter_listener_test {
+  import deadLetterListenerPaths.*
+  import dead_letter_listener.*
+
+  action applyInput(input: Input): bool = match input {
+    | Start(settings) => initWith(settings.l, settings.d)
+    | Counted => receiveDeadLetter
+    | SuppressedEvent => receiveSuppressed
+    | AdvanceClock => tick
+  }
+
+  run resetAfterDeadlineTest =
+    noResetPath(applyInput).expect(justResumed and now > deadline and count == 0)
+
+  run suppressedEventTest =
+    suppressedPath(applyInput).expect(count == 0 and logged == 0)
+
+  run noLogWhileSuspendedTest =
+    whileSuspendedPath(applyInput).expect(mode == Suspended and now < deadline and count == 3 and logged == 2)
+
+  run staysSuspendedAtDeadlineTest =
+    atDeadlinePath(applyInput).expect(mode == Suspended and now == deadline and count == 3 and logged == 2)
+
+  run resumeNotLoggedCountTest =
+    notLoggedPath(applyInput).expect(justResumed and lastLogCount == 4 and lastNotLogged == 1)
 }

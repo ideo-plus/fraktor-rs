@@ -53,6 +53,19 @@
 //   `terminate` cancels the state timer's future without resetting its slot
 //   (`FSM.scala:939`, #361).
 //
+// - `startWith(initialState, ov)` followed by `initialize()` runs
+//   `makeTransition(currentState)` at `stateGen = 0` (`FSM.scala:487-488,
+//   700-702, 886-914`), arming the initial state's timeout per I1 or
+//   recording `MissingState` when the initial state has no state function.
+// - `.replying(...)` prepends replies onto the state and delivers them in
+//   registration order (`replies.reverse`) to `sender()` on valid transitions
+//   and `stop()`, and drops them on `goto` into a missing state
+//   (`FSM.scala:308-309, 874-892`).
+// - `whenUnhandled(f)` overwrites the previous custom handler with
+//   `f.orElse(handleEventDefault)` rather than stacking; unhandled events
+//   not matched by the current handler fall back to `handleEventDefault`
+//   (`stay()`, `FSM.scala:688-689, 768-773, 863-872`).
+//
 // Differences from Pekko (design section 6 has the table):
 // - Named timer marks keep `instance_id` (`owner eq this`, `FSM.scala:822-823`).
 //   State timeout marks are matched by `stateGen` alone (`FSM.scala:818-821`,
@@ -82,9 +95,8 @@
 //   zero-period rejections, and the tick-based delay limit
 //   (`LightArrayRevolverScheduler.scala:243-253`). Elapsed time is explicit
 //   in those traces. Random steps abstract away elapsed time and the choice
-//   between fixed delay and fixed rate. Other omissions are replies (`replying`), transition
-//   notifications, `whenUnhandled` swaps, the initial state's timeout armed by
-//   `initialize()`, and subscriptions. The deadline model for short-period
+//   between fixed delay and fixed rate. Other omissions are transition
+//   notifications and subscriptions. The deadline model for short-period
 //   FixedRate is in executor_timer_deadline.qnt. See design section 6 for tests.
 //
 // Single-file spec checked by `scripts/quint-check-specs.sh`.
@@ -98,6 +110,8 @@ module fsm_timing {
   type StateMark = { inst: int, gen: int, sid: int }
   type CancelSite = ReceiveHandler | TestTransition
   type RepeatMode = FixedDelay | FixedRate
+  type UnhandledHandler = DefaultUnhandled | CustomUnhandledA | CustomUnhandledB
+  type UnhandledEvent = NoUnhandledEvent | UnhandledEventA | UnhandledEventB
   type Timing = {
     tickMs: int,
     nowMs: int,
@@ -150,6 +164,9 @@ module fsm_timing {
 
   pure def countOf(counts: int -> int, key: int): int =
     if (counts.keys().contains(key)) counts.get(key) else 0
+
+  pure def reverseList(xs: List[a]): List[a] =
+    xs.foldl([], (acc, x) => List(x).concat(acc))
 
   pure def transitionArms(curState: int, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = {
     val effTarget = if (kind == Goto) target else curState
@@ -255,6 +272,15 @@ module fsm_timing {
   // Fixed runs distinguish the named timer table from the executor's deadlines.
   // A failed replacement can leave a table entry whose reservation was cancelled.
   var timing: Timing
+  // Replies requested by the transition on the last step (registration order)
+  // and replies actually delivered to `sender()` (`FSM.scala:308-309, 878-892`).
+  var lastReplies: List[int]
+  var deliveredReplies: List[int]
+  // Installed `whenUnhandled` handler (`FSM.scala:688-689, 773`) and the
+  // unhandled event / handler dispatch observed on the last step.
+  var unhandledHandler: UnhandledHandler
+  var lastUnhandledEvent: UnhandledEvent
+  var unhandledDispatch: str
 
   action initWithTick(tickMs: int): bool = all {
     alive' = true,
@@ -291,7 +317,64 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = "init",
     timing' = { tickMs: tickMs, nowMs: 0, reservations: Map(), name: NoName, delayMs: 0, failure: "" },
+    lastReplies' = [],
+    deliveredReplies' = [],
+    unhandledHandler' = DefaultUnhandled,
+    lastUnhandledEvent' = NoUnhandledEvent,
+    unhandledDispatch' = "none",
   }
+
+  // Models `startWith(initialState, ov)` followed by `initialize()`
+  // (`FSM.scala:487-488, 700-702, 886-914`). `initialize()` runs
+  // `makeTransition(currentState)` at `stateGen = 0`.
+  action initWithStateWith(initialState: int, ov: TimeoutOverride, actualArm: bool): bool = {
+    val valid = ValidStates.contains(initialState)
+    val arms = valid and actualArm
+    all {
+      alive' = true,
+      curInst' = 0,
+      nextInst' = 1,
+      state' = initialState,
+      stopReason' = if (valid) NoStopReason else MissingState,
+      stateGen' = 0,
+      namedGen' = 0,
+      stActive' = arms,
+      stGen' = 0,
+      stSid' = if (arms) 0 else -1,
+      stIssued' = false,
+      timers' = Map(),
+      namedMarks' = List(),
+      stateMarks' = List(),
+      nextEid' = 0,
+      nextSid' = if (arms) 1 else 0,
+      liveSids' = if (arms) Set(0) else Set(),
+      deadEids' = Set(),
+      liveSid' = if (arms) 0 else -1,
+      lastOverride' = ov,
+      lastTarget' = initialState,
+      keptAfterMark' = false,
+      staleStateAccepted' = false,
+      staleNamedAccepted' = false,
+      matchingStateMarkDropped' = false,
+      acceptedSingle' = NoName,
+      acceptedSingles' = Map(),
+      acceptedRepeat' = NoName,
+      stateFires' = Map(),
+      firedAfterStop' = false,
+      namedDispatch' = [],
+      lastAcceptedStateInst' = -1,
+      lastAction' = "initialize",
+      timing' = { tickMs: DefaultTickMs, nowMs: 0, reservations: Map(), name: NoName, delayMs: 0, failure: "" },
+      lastReplies' = [],
+      deliveredReplies' = [],
+      unhandledHandler' = DefaultUnhandled,
+      lastUnhandledEvent' = NoUnhandledEvent,
+      unhandledDispatch' = "none",
+    }
+  }
+
+  action initWithState(initialState: int, ov: TimeoutOverride): bool =
+    initWithStateWith(initialState, ov, selectionShouldArm(initialState, ov))
 
   action init = initWithTick(DefaultTickMs)
 
@@ -338,6 +421,14 @@ module fsm_timing {
   action keepFireLog = all {
     stateFires' = stateFires,
     firedAfterStop' = firedAfterStop,
+  }
+
+  action clearStepExtras = all {
+    lastReplies' = [],
+    deliveredReplies' = [],
+    unhandledHandler' = unhandledHandler,
+    lastUnhandledEvent' = NoUnhandledEvent,
+    unhandledDispatch' = "none",
   }
 
   // Applies `makeTransition` for a state function result (or default unhandled
@@ -435,10 +526,124 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = label,
     timing' = timing,
+    clearStepExtras,
   }
 
   action receiveOrdinary(kind: TransitionKind, target: int, ov: TimeoutOverride): bool =
     receiveOrdinaryWith(stateGen + 1, kind, target, ov, "ordinary")
+
+  action receiveOrdinaryReplyingWith(
+    kind: TransitionKind,
+    target: int,
+    ov: TimeoutOverride,
+    replies: List[int],
+    delivered: List[int],
+    label: str
+  ): bool = all {
+    alive,
+    applyTransition(stateGen + 1, kind, target, ov, false),
+    liveSids' = if (transitionArms(state, kind, target, ov)) Set(nextSid) else Set(),
+    keepLifecycle,
+    timers' = if (clearsOnMissingState(kind, target)) Map() else timers,
+    deadEids' = if (clearsOnMissingState(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
+    namedGen' = namedGen,
+    nextEid' = nextEid,
+    keepMarks,
+    keepStaleFlags,
+    keepFireLog,
+    acceptedSingle' = NoName,
+    acceptedSingles' = acceptedSingles,
+    acceptedRepeat' = NoName,
+    namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
+    lastAction' = label,
+    timing' = timing,
+    lastReplies' = replies,
+    deliveredReplies' = delivered,
+    unhandledHandler' = unhandledHandler,
+    lastUnhandledEvent' = NoUnhandledEvent,
+    unhandledDispatch' = "none",
+  }
+
+  // Ordinary message whose state function attaches `.replying(...)`
+  // (`FSM.scala:308-309, 886-892`). Replies are delivered in registration
+  // order on valid transitions and dropped on `goto` into a nonexistent state.
+  action receiveOrdinaryReplying(
+    kind: TransitionKind, target: int, ov: TimeoutOverride, replies: List[int]
+  ): bool = {
+    val effTarget = if (kind == Goto) target else state
+    val reqReplies = if (kind == Unhandled) [] else replies
+    val delivered = if (ValidStates.contains(effTarget)) reqReplies else []
+    receiveOrdinaryReplyingWith(kind, target, ov, reqReplies, delivered, "ordinaryReplying")
+  }
+
+  // Replaces `whenUnhandled` from a state function returning `stay()`
+  // (`FSM.scala:688-689`: `handleEvent = stateFunction.orElse(handleEventDefault)`).
+  // Overwrites any previous custom handler instead of stacking.
+  action replaceWhenUnhandled(handler: UnhandledHandler): bool = all {
+    alive,
+    applyTransition(stateGen + 1, Stay, state, NoOverride, false),
+    liveSids' = if (transitionArms(state, Stay, state, NoOverride)) Set(nextSid) else Set(),
+    keepLifecycle,
+    keepTimers,
+    keepMarks,
+    keepStaleFlags,
+    keepFireLog,
+    acceptedSingle' = NoName,
+    acceptedSingles' = acceptedSingles,
+    acceptedRepeat' = NoName,
+    namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
+    lastAction' = "replaceWhenUnhandled",
+    timing' = timing,
+    lastReplies' = [],
+    deliveredReplies' = [],
+    unhandledHandler' = handler,
+    lastUnhandledEvent' = NoUnhandledEvent,
+    unhandledDispatch' = "none",
+  }
+
+  // Dispatches an unhandled event through the installed `whenUnhandled`
+  // handler (`FSM.scala:865-872`).
+  action receiveUnhandledWith(
+    ev: UnhandledEvent,
+    dispatch: str,
+    kind: TransitionKind,
+    target: int
+  ): bool = all {
+    alive,
+    ev != NoUnhandledEvent,
+    applyTransition(stateGen + 1, kind, target, NoOverride, false),
+    liveSids' = if (transitionArms(state, kind, target, NoOverride)) Set(nextSid) else Set(),
+    keepLifecycle,
+    timers' = if (clearsOnMissingState(kind, target)) Map() else timers,
+    deadEids' = if (clearsOnMissingState(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
+    namedGen' = namedGen,
+    nextEid' = nextEid,
+    keepMarks,
+    keepStaleFlags,
+    keepFireLog,
+    acceptedSingle' = NoName,
+    acceptedSingles' = acceptedSingles,
+    acceptedRepeat' = NoName,
+    namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
+    lastAction' = "receiveUnhandled",
+    timing' = timing,
+    lastReplies' = [],
+    deliveredReplies' = [],
+    unhandledHandler' = unhandledHandler,
+    lastUnhandledEvent' = ev,
+    unhandledDispatch' = dispatch,
+  }
+
+  action receiveUnhandled(ev: UnhandledEvent): bool =
+    if (ev == UnhandledEventA and unhandledHandler == CustomUnhandledA)
+      receiveUnhandledWith(ev, "customA", Goto, SWithTimeoutA)
+    else if (ev == UnhandledEventB and unhandledHandler == CustomUnhandledB)
+      receiveUnhandledWith(ev, "customB", Goto, SWithTimeoutB)
+    else
+      receiveUnhandledWith(ev, "default", Unhandled, state)
 
   // Starts or replaces a named timer (from a state function or `onTransition`).
   // Uses `namedGen` independently of `stateGen`, leaving any armed state timer
@@ -461,6 +666,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = label,
     timing' = nextTiming,
+    clearStepExtras,
   }
 
   action startNamedTimer(name: str, repeat: bool): bool =
@@ -485,6 +691,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = label,
     timing' = nextTiming,
+    clearStepExtras,
   }
 
   action cancelNamedTimer(name: str): bool =
@@ -518,6 +725,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = "namedDue",
     timing' = timing,
+    clearStepExtras,
   }
 
   // Executor deadline fires for the currently armed state timer and enqueues
@@ -554,6 +762,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = "stateDue",
     timing' = timing,
+    clearStepExtras,
   }
 
   action stateTimerDue = stateTimerDueWith(true)
@@ -598,6 +807,7 @@ module fsm_timing {
       lastAcceptedStateInst' = -1,
       lastAction' = "acceptNamed",
       timing' = timing,
+      clearStepExtras,
     }
   }
 
@@ -619,6 +829,7 @@ module fsm_timing {
       else if (not(timers.keys().contains(m.name))) "dropNamed:absent"
       else "dropNamed:gen",
     timing' = timing,
+    clearStepExtras,
   }
 
   pure def namedMarkMatches(m: NamedMark, inst: int, table: str -> TimerRow): bool =
@@ -657,6 +868,7 @@ module fsm_timing {
     lastAcceptedStateInst' = m.inst,
     lastAction' = "acceptState",
     timing' = timing,
+    clearStepExtras,
   }
 
   action dropState(m: StateMark): bool = all {
@@ -676,6 +888,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = "dropState:gen",
     timing' = timing,
+    clearStepExtras,
   }
 
   // State timeout mark reception (Pekko FSM.scala:818-821, #424): generation
@@ -727,6 +940,11 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = "restart",
     timing' = timing,
+    lastReplies' = [],
+    deliveredReplies' = [],
+    unhandledHandler' = DefaultUnhandled,
+    lastUnhandledEvent' = NoUnhandledEvent,
+    unhandledDispatch' = "none",
   }
 
   action restartActor = restartWith(nextInst, nextInst + 1)
@@ -765,6 +983,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = label,
     timing' = nextTiming,
+    clearStepExtras,
   }
 
   action stopWith(reason: StopReason, fromOrdinary: bool): bool =
@@ -780,6 +999,53 @@ module fsm_timing {
       stopWith(reason, true)
 
   action receiveStop = receiveStopWith(Normal)
+
+  // `stop().replying(...)` (`FSM.scala:874-883`): delivers replies in
+  // registration order before `terminate` and `context.stop(self)`.
+  action receiveStopReplyingWith(
+    reason: StopReason, replies: List[int], delivered: List[int]
+  ): bool = all {
+    alive,
+    reason != NoStopReason,
+    alive' = false,
+    curInst' = curInst,
+    nextInst' = nextInst,
+    state' = state,
+    stopReason' = if (canTerminate) reason else stopReason,
+    stateGen' = stateGen + 1,
+    namedGen' = namedGen,
+    stActive' = false,
+    stGen' = stGen,
+    stSid' = stSid,
+    stIssued' = stIssued,
+    timers' = if (canTerminate) Map() else timers,
+    nextEid' = nextEid,
+    deadEids' = if (canTerminate) deadEids.union(eidsOf(timers)) else deadEids,
+    nextSid' = nextSid,
+    liveSid' = -1,
+    liveSids' = Set(),
+    lastOverride' = NoOverride,
+    lastTarget' = 0,
+    keptAfterMark' = false,
+    keepMarks,
+    keepStaleFlags,
+    keepFireLog,
+    acceptedSingle' = acceptedSingle,
+    acceptedSingles' = acceptedSingles,
+    acceptedRepeat' = NoName,
+    namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
+    lastAction' = "stopFromStateReplying",
+    timing' = timing,
+    lastReplies' = replies,
+    deliveredReplies' = delivered,
+    unhandledHandler' = unhandledHandler,
+    lastUnhandledEvent' = NoUnhandledEvent,
+    unhandledDispatch' = "none",
+  }
+
+  action receiveStopReplying(reason: StopReason, replies: List[int]): bool =
+    receiveStopReplyingWith(reason, replies, replies)
 
   // ---- Timed operations for fixed runs ----
 
@@ -807,6 +1073,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = label,
     timing' = nextTiming,
+    clearStepExtras,
   }
 
   // PoisonPill is sent directly, without a generation mark (FSM.scala:142-145).
@@ -894,6 +1161,7 @@ module fsm_timing {
       lastAcceptedStateInst' = -1,
       lastAction' = "setStateTimed",
       timing' = nextTiming,
+      clearStepExtras,
     }
   }
 
@@ -920,6 +1188,7 @@ module fsm_timing {
     lastAcceptedStateInst' = -1,
     lastAction' = "bug",
     timing' = timing,
+    clearStepExtras,
   }
 
   // Defect 1: ignores `forMax(Infinite)` and arms the target state's default.
@@ -996,16 +1265,57 @@ module fsm_timing {
   // Defect 10 (#342, the M21 mutation): the executor fires one arming twice.
   action bugStateTimerFiresTwice = stateTimerDueWith(false)
 
+  // Defect 11 (#1890): `initialize()` drops the initial state's default timeout.
+  action bugInitDropsDefaultTimeout(initialState: int): bool =
+    initWithStateWith(initialState, NoOverride, false)
+
+  // Defect 12 (#1890): `initialize()` ignores `forMax(Infinite)` and arms the default.
+  action bugInitInfiniteArms(initialState: int): bool =
+    initWithStateWith(initialState, OverrideInfinite, true)
+
+  // Defect 13 (#1890): `replying` delivers replies in prepended (reversed) order
+  // instead of registration order (`FSM.scala:308-309, 890`).
+  action bugRepliesNotReversed(
+    kind: TransitionKind, target: int, ov: TimeoutOverride, replies: List[int]
+  ): bool =
+    receiveOrdinaryReplyingWith(kind, target, ov, replies, reverseList(replies), "ordinaryReplying")
+
+  // Defect 14 (#1890): `goto(SNonExistent).replying(...)` sends replies even
+  // though `makeTransition` terminates before the replies loop (`FSM.scala:887-892`).
+  action bugMissingStateSendsReplies(replies: List[int]): bool =
+    receiveOrdinaryReplyingWith(Goto, SNonExistent, NoOverride, replies, replies, "ordinaryReplying")
+
+  // Defect 15 (#1890): `stop().replying(...)` drops replies before terminating
+  // (`FSM.scala:878-881`).
+  action bugStopDropsReplies(reason: StopReason, replies: List[int]): bool =
+    receiveStopReplyingWith(reason, replies, [])
+
+  // Defect 16 (#1890): `whenUnhandled` stacks the old handler behind the new
+  // one instead of overwriting with `stateFunction.orElse(handleEventDefault)`
+  // (`FSM.scala:688-689`).
+  action bugWhenUnhandledStacksOldHandler =
+    receiveUnhandledWith(UnhandledEventA, "customA", Goto, SWithTimeoutA)
+
+  // Defect 17 (#1890): installed `whenUnhandled` handler is ignored and falls
+  // straight through to `handleEventDefault`.
+  action bugWhenUnhandledIgnored =
+    receiveUnhandledWith(UnhandledEventA, "default", Unhandled, state)
+
   action step = {
     nondet target = Targets.oneOf()
     nondet kind = Set(Goto, Stay, Unhandled).oneOf()
     nondet ov = Set(NoOverride, OverrideAfter, OverrideInfinite).oneOf()
     nondet name = Names.oneOf()
     nondet repeat = Set(true, false).oneOf()
+    nondet handler = Set(DefaultUnhandled, CustomUnhandledA, CustomUnhandledB).oneOf()
+    nondet unhandledEv = Set(UnhandledEventA, UnhandledEventB).oneOf()
     // Draw lifecycle actions less often so the trace can exercise more timer steps.
     nondet lifecycleDraw = 0.to(3).oneOf()
     any {
       receiveOrdinary(kind, target, ov),
+      receiveOrdinaryReplying(kind, target, ov, [1, 2]),
+      replaceWhenUnhandled(handler),
+      receiveUnhandled(unhandledEv),
       startNamedTimer(name, repeat),
       cancelNamedTimer(name),
       namedTimerDue(name),
@@ -1104,6 +1414,27 @@ module fsm_timing {
   val namedDispatchMatches =
     namedDispatch == (if (lastAction == "acceptNamed") [(Machine, DeadLetters)] else [])
 
+  // #1890 (`FSM.scala:308-309, 878-880, 887-892`): replies are delivered in
+  // registration order on valid transitions and `stop()`, and dropped when
+  // `goto` targets a state without a state function.
+  val repliesMatchTransition =
+    if (lastAction == "stopFromState" or lastAction == "stopFromStateReplying")
+      deliveredReplies == lastReplies
+    else if (ValidStates.contains(lastTarget))
+      deliveredReplies == lastReplies
+    else
+      deliveredReplies == []
+
+  // #1890 (`FSM.scala:688-689, 768-773, 865-872`): `whenUnhandled` overwrites
+  // any previous handler and falls back to `handleEventDefault` (`stay()`).
+  val unhandledMatchesInstalledHandler =
+    if (lastUnhandledEvent == NoUnhandledEvent)
+      unhandledDispatch == "none"
+    else if (lastUnhandledEvent == UnhandledEventA)
+      unhandledDispatch == (if (unhandledHandler == CustomUnhandledA) "customA" else "default")
+    else
+      unhandledDispatch == (if (unhandledHandler == CustomUnhandledB) "customB" else "default")
+
   val invariant = namedDispatchMatches and armedMatchesSelection
     and infiniteNeverArms
     and staleStateNeverFires
@@ -1116,6 +1447,8 @@ module fsm_timing {
     and singleLeavesTable
     and singleFiresOnce
     and repeatStaysInTable
+    and repliesMatchTransition
+    and unhandledMatchesInstalledHandler
 
   // ---- Positive tests ----
 
@@ -1565,6 +1898,63 @@ module fsm_timing {
       .then(receiveNamedMark({ inst: 0, name: "a", gen: 2, eid: 1, sender: DeadLetters }, Stay, SNoTimeout, NoOverride))
       .expect(acceptedSingles.get(0) == 1 and acceptedSingles.get(1) == 1 and invariant)
 
+  // #1890: `initialize()` arms the initial state's default timeout at `stateGen = 0`.
+  run initializeArmsDefaultTimeoutTest =
+    initWithState(SWithTimeoutA, NoOverride)
+      .expect(state == SWithTimeoutA and stateGen == 0 and stActive and liveSid == 0 and invariant)
+      .then(stateTimerDue)
+      .then(receiveStateMark({ inst: 0, gen: 0, sid: 0 }, Goto, SNoTimeout, NoOverride))
+      .expect(state == SNoTimeout and liveSid == -1 and invariant)
+
+  run initializeOverrideInfiniteDisablesDefaultTest =
+    initWithState(SWithTimeoutA, OverrideInfinite)
+      .expect(state == SWithTimeoutA and stateGen == 0 and not(stActive) and liveSid == -1 and invariant)
+
+  run initializeOverrideAfterArmsOnNoDefaultTest =
+    initWithState(SNoTimeout, OverrideAfter)
+      .expect(state == SNoTimeout and stateGen == 0 and stActive and liveSid == 0 and invariant)
+
+  run initializeNonExistentRecordsMissingStateTest =
+    initWithState(SNonExistent, NoOverride)
+      .expect(alive and stopReason == MissingState and not(stActive) and liveSid == -1 and invariant)
+
+  // #1890: `replying` delivers replies in registration order on valid transitions
+  // and `stop()`, and drops them on `goto` into a nonexistent state.
+  run replyingDeliversInRegistrationOrderTest =
+    init
+      .then(receiveOrdinaryReplying(Goto, SWithTimeoutA, NoOverride, [1, 2]))
+      .expect(state == SWithTimeoutA and deliveredReplies == [1, 2] and invariant)
+
+  run replyingOnStopDeliversBeforeTerminateTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(receiveStopReplying(Normal, [1, 2]))
+      .expect(not(alive) and stopReason == Normal and deliveredReplies == [1, 2] and invariant)
+
+  run replyingOnMissingStateDeliversNothingTest =
+    init
+      .then(receiveOrdinaryReplying(Goto, SNonExistent, NoOverride, [1, 2]))
+      .expect(alive and stopReason == MissingState and deliveredReplies == [] and invariant)
+
+  // #1890: `whenUnhandled` overwrites any previous custom handler instead of
+  // stacking, falls back to `handleEventDefault`, and resets on restart.
+  run whenUnhandledReplacementOverwritesPreviousTest =
+    init
+      .then(replaceWhenUnhandled(CustomUnhandledA))
+      .expect(unhandledHandler == CustomUnhandledA and invariant)
+      .then(receiveUnhandled(UnhandledEventA))
+      .expect(state == SWithTimeoutA and unhandledDispatch == "customA" and stActive and invariant)
+      .then(replaceWhenUnhandled(CustomUnhandledB))
+      .expect(unhandledHandler == CustomUnhandledB and invariant)
+      .then(receiveUnhandled(UnhandledEventA))
+      .expect(state == SWithTimeoutA and unhandledDispatch == "default" and stActive and invariant)
+      .then(receiveUnhandled(UnhandledEventB))
+      .expect(state == SWithTimeoutB and unhandledDispatch == "customB" and stActive and invariant)
+      .then(restartActor)
+      .expect(unhandledHandler == DefaultUnhandled and invariant)
+      .then(receiveUnhandled(UnhandledEventB))
+      .expect(state == SNoTimeout and unhandledDispatch == "default" and invariant)
+
   // ---- Negative controls (each must violate its targeted invariant) ----
 
   run bugForMaxIgnoredTest =
@@ -1648,4 +2038,41 @@ module fsm_timing {
       .expect(stateMarks.length() == 1 and not(currentGenStateMarkIsLive))
       .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
       .expect(stateMarks == List() and not(staleStateNeverFires))
+
+  // #1890 negative controls: each must violate `invariant`.
+  run bugInitDropsDefaultTimeoutTest =
+    bugInitDropsDefaultTimeout(SWithTimeoutA)
+      .expect(not(armedMatchesSelection) and not(invariant))
+
+  run bugInitInfiniteArmsTest =
+    bugInitInfiniteArms(SWithTimeoutA)
+      .expect(not(infiniteNeverArms) and not(armedMatchesSelection) and not(invariant))
+
+  run bugRepliesNotReversedTest =
+    init
+      .then(bugRepliesNotReversed(Goto, SWithTimeoutA, NoOverride, [1, 2]))
+      .expect(deliveredReplies == [2, 1] and not(repliesMatchTransition) and not(invariant))
+
+  run bugMissingStateSendsRepliesTest =
+    init
+      .then(bugMissingStateSendsReplies([1, 2]))
+      .expect(stopReason == MissingState and deliveredReplies == [1, 2] and not(repliesMatchTransition) and not(invariant))
+
+  run bugStopDropsRepliesTest =
+    init
+      .then(bugStopDropsReplies(Normal, [1, 2]))
+      .expect(not(alive) and deliveredReplies == [] and not(repliesMatchTransition) and not(invariant))
+
+  run bugWhenUnhandledStacksOldHandlerTest =
+    init
+      .then(replaceWhenUnhandled(CustomUnhandledA))
+      .then(replaceWhenUnhandled(CustomUnhandledB))
+      .then(bugWhenUnhandledStacksOldHandler)
+      .expect(unhandledDispatch == "customA" and not(unhandledMatchesInstalledHandler) and not(invariant))
+
+  run bugWhenUnhandledIgnoredTest =
+    init
+      .then(replaceWhenUnhandled(CustomUnhandledA))
+      .then(bugWhenUnhandledIgnored)
+      .expect(unhandledDispatch == "default" and not(unhandledMatchesInstalledHandler) and not(invariant))
 }

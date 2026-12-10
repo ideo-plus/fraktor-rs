@@ -63,12 +63,17 @@ struct ChildMaker {
 }
 
 impl Actor for ChildMaker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"make") {
       let child = context.actor_of(Props::empty(), &self.child_name).expect("the child is created");
       let reply_to = self.reply_to.clone();
       reply_to.tell(child, context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -147,7 +152,13 @@ fn does_not_retain_the_original_props_when_terminated() {
       _held: Arc<AtomicBool>,
     }
     impl Actor for HoldingActor {
-      fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+      fn receive(
+        &mut self,
+        _context: &mut ActorContext<'_>,
+        _message: Message,
+      ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+        Ok(())
+      }
     }
     HoldingActor { _held }
   }));
@@ -176,7 +187,11 @@ struct DuplicateMaker {
 }
 
 impl Actor for DuplicateMaker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"go") {
       let first = context.actor_of(Props::empty(), "duplicate");
       let second = context.actor_of(Props::empty(), "duplicate");
@@ -187,7 +202,8 @@ impl Actor for DuplicateMaker {
         | (Err(error), _) => format!("first-failed:{error}"),
       };
       reply_to.tell(report, context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

@@ -953,4 +953,400 @@ def replaced_drop.judge
       else ok none
     | some _ => ok o
 
+/-- [syn_check_judge::section_drop::PathFate]
+    Source: 'judge/src/section_drop.rs', lines 12:0-22:1
+    Visibility: public -/
+@[discriminant isize]
+inductive section_drop.PathFate where
+| Stored : section_drop.PathFate
+| Returned : section_drop.PathFate
+| Dropped : section_drop.PathFate
+
+/-- [syn_check_judge::section_drop::{impl core::clone::Clone for syn_check_judge::section_drop::PathFate}::clone]:
+    Source: 'judge/src/section_drop.rs', lines 11:9-11:14
+    Visibility: public -/
+def section_drop.PathFate.Insts.CoreCloneClone.clone
+  (self : section_drop.PathFate) : Result section_drop.PathFate := do
+  ok self
+
+/-- Trait implementation: [syn_check_judge::section_drop::{impl core::clone::Clone for syn_check_judge::section_drop::PathFate}]
+    Source: 'judge/src/section_drop.rs', lines 11:9-11:14 -/
+@[reducible]
+def section_drop.PathFate.Insts.CoreCloneClone : core.clone.Clone
+  section_drop.PathFate := {
+  clone := section_drop.PathFate.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [syn_check_judge::section_drop::{impl core::marker::Copy for syn_check_judge::section_drop::PathFate}]
+    Source: 'judge/src/section_drop.rs', lines 11:16-11:20 -/
+@[reducible]
+def section_drop.PathFate.Insts.CoreMarkerCopy : core.marker.Copy
+  section_drop.PathFate := {
+  cloneInst := section_drop.PathFate.Insts.CoreCloneClone
+}
+
+/-- [syn_check_judge::section_drop::{impl core::cmp::PartialEq<syn_check_judge::section_drop::PathFate> for syn_check_judge::section_drop::PathFate}::eq]:
+    Source: 'judge/src/section_drop.rs', lines 11:22-11:31
+    Visibility: public -/
+def section_drop.PathFate.Insts.CoreCmpPartialEqPathFate.eq
+  (self : section_drop.PathFate) (other : section_drop.PathFate) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [syn_check_judge::section_drop::{impl core::cmp::PartialEq<syn_check_judge::section_drop::PathFate> for syn_check_judge::section_drop::PathFate}]
+    Source: 'judge/src/section_drop.rs', lines 11:22-11:31 -/
+@[reducible]
+def section_drop.PathFate.Insts.CoreCmpPartialEqPathFate : core.cmp.PartialEq
+  section_drop.PathFate section_drop.PathFate := {
+  eq := section_drop.PathFate.Insts.CoreCmpPartialEqPathFate.eq
+}
+
+/-- Trait implementation: [syn_check_judge::section_drop::{impl core::marker::StructuralPartialEq for syn_check_judge::section_drop::PathFate}]
+    Source: 'judge/src/section_drop.rs', lines 11:22-11:31 -/
+@[reducible]
+def section_drop.PathFate.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq section_drop.PathFate := {
+}
+
+/-- Trait implementation: [syn_check_judge::section_drop::{impl core::cmp::Eq for syn_check_judge::section_drop::PathFate}]
+    Source: 'judge/src/section_drop.rs', lines 11:33-11:35 -/
+@[reducible]
+def section_drop.PathFate.Insts.CoreCmpEq : core.cmp.Eq section_drop.PathFate
+  := {
+  partialEqInst := section_drop.PathFate.Insts.CoreCmpPartialEqPathFate
+}
+
+/-- [syn_check_judge::section_drop::Rule]
+    Source: 'judge/src/section_drop.rs', lines 25:0-34:1
+    Visibility: public -/
+structure section_drop.Rule where
+  owned_only : Bool
+  closure_traits : Array replaced_drop.Trait 3#usize
+  allow_stored : Bool
+  allow_returned : Bool
+
+/-- [syn_check_judge::section_drop::SECTION_DROP]
+    Source: 'judge/src/section_drop.rs', lines 36:0-41:2
+    Visibility: public -/
+@[global_simps, irreducible]
+def section_drop.SECTION_DROP : section_drop.Rule :=
+  {
+    owned_only := true,
+    closure_traits :=
+      (Array.make 3#usize [
+        replaced_drop.Trait.Fn, replaced_drop.Trait.FnMut,
+        replaced_drop.Trait.FnOnce
+        ]),
+    allow_stored := true,
+    allow_returned := true
+  }
+
+/-- [syn_check_judge::section_drop::SectionCheck]
+    Source: 'judge/src/section_drop.rs', lines 44:0-52:1
+    Visibility: public -/
+structure section_drop.SectionCheck where
+  param_name : Std.U32
+  is_reference : Bool
+  ty : alloc.vec.Vec replaced_drop.TyNode
+  generics : alloc.vec.Vec replaced_drop.Generic
+  shadowed : Bool
+  captured_by_value : Bool
+  paths : alloc.vec.Vec section_drop.PathFate
+
+/-- [syn_check_judge::section_drop::join_fate]:
+    Source: 'judge/src/section_drop.rs', lines 56:0-62:1
+    Visibility: public -/
+def section_drop.join_fate
+  (a : section_drop.PathFate) (b : section_drop.PathFate) :
+  Result section_drop.PathFate
+  := do
+  match a with
+  | section_drop.PathFate.Stored =>
+    match b with
+    | section_drop.PathFate.Stored => ok section_drop.PathFate.Stored
+    | section_drop.PathFate.Returned => ok section_drop.PathFate.Returned
+    | section_drop.PathFate.Dropped => ok section_drop.PathFate.Dropped
+  | section_drop.PathFate.Returned =>
+    match b with
+    | section_drop.PathFate.Stored => ok section_drop.PathFate.Returned
+    | section_drop.PathFate.Returned => ok section_drop.PathFate.Returned
+    | section_drop.PathFate.Dropped => ok section_drop.PathFate.Dropped
+  | section_drop.PathFate.Dropped => ok section_drop.PathFate.Dropped
+
+/-- [syn_check_judge::section_drop::discard_fate]:
+    Source: 'judge/src/section_drop.rs', lines 67:0-72:1
+    Visibility: public -/
+def section_drop.discard_fate
+  (fate : section_drop.PathFate) : Result section_drop.PathFate := do
+  match fate with
+  | section_drop.PathFate.Stored => ok section_drop.PathFate.Stored
+  | section_drop.PathFate.Returned => ok section_drop.PathFate.Dropped
+  | section_drop.PathFate.Dropped => ok section_drop.PathFate.Dropped
+
+/-- [syn_check_judge::section_drop::path_is_safe]:
+    Source: 'judge/src/section_drop.rs', lines 105:0-111:1
+    Visibility: public -/
+def section_drop.path_is_safe
+  (rule : section_drop.Rule) (fate : section_drop.PathFate) : Result Bool := do
+  match fate with
+  | section_drop.PathFate.Stored => ok rule.allow_stored
+  | section_drop.PathFate.Returned => ok rule.allow_returned
+  | section_drop.PathFate.Dropped => ok false
+
+/-- [syn_check_judge::section_drop::has_unsafe_path]: loop 0:
+    Source: 'judge/src/section_drop.rs', lines 96:2-103:1
+    Visibility: public -/
+@[rust_loop]
+def section_drop.has_unsafe_path_loop
+  (rule : section_drop.Rule) (paths : Slice section_drop.PathFate)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len paths
+  if i < i1
+  then
+    let pf ← Slice.index_usize paths i
+    let b ← section_drop.path_is_safe rule pf
+    if b
+    then let i2 ← i + 1#usize
+         section_drop.has_unsafe_path_loop rule paths i2
+    else ok true
+  else ok false
+partial_fixpoint
+
+/-- [syn_check_judge::section_drop::has_unsafe_path]:
+    Source: 'judge/src/section_drop.rs', lines 94:0-103:1
+    Visibility: public -/
+@[reducible]
+def section_drop.has_unsafe_path
+  (rule : section_drop.Rule) (paths : Slice section_drop.PathFate) :
+  Result Bool
+  := do
+  section_drop.has_unsafe_path_loop rule paths 0#usize
+
+/-- [syn_check_judge::section_drop::same_trait]:
+    Source: 'judge/src/section_drop.rs', lines 169:0-171:1 -/
+def section_drop.same_trait
+  (a : replaced_drop.Trait) (b : replaced_drop.Trait) : Result Bool := do
+  match a with
+  | replaced_drop.Trait.Fn =>
+    match b with
+    | replaced_drop.Trait.Fn => ok true
+    | replaced_drop.Trait.FnMut => ok false
+    | replaced_drop.Trait.FnOnce => ok false
+    | replaced_drop.Trait.Other => ok false
+  | replaced_drop.Trait.FnMut =>
+    match b with
+    | replaced_drop.Trait.Fn => ok false
+    | replaced_drop.Trait.FnMut => ok true
+    | replaced_drop.Trait.FnOnce => ok false
+    | replaced_drop.Trait.Other => ok false
+  | replaced_drop.Trait.FnOnce =>
+    match b with
+    | replaced_drop.Trait.Fn => ok false
+    | replaced_drop.Trait.FnMut => ok false
+    | replaced_drop.Trait.FnOnce => ok true
+    | replaced_drop.Trait.Other => ok false
+  | replaced_drop.Trait.Other => ok false
+
+/-- [syn_check_judge::section_drop::is_closure_trait]: loop 0:
+    Source: 'judge/src/section_drop.rs', lines 160:2-167:1
+    Visibility: public -/
+@[rust_loop]
+def section_drop.is_closure_trait_loop
+  (rule : section_drop.Rule) (t : replaced_drop.Trait) (i : Std.Usize) :
+  Result Bool
+  := do
+  if i < 3#usize
+  then
+    let t1 ← Array.index_usize rule.closure_traits i
+    let b ← section_drop.same_trait t1 t
+    if b
+    then ok true
+    else let i1 ← i + 1#usize
+         section_drop.is_closure_trait_loop rule t i1
+  else ok false
+partial_fixpoint
+
+/-- [syn_check_judge::section_drop::is_closure_trait]:
+    Source: 'judge/src/section_drop.rs', lines 158:0-167:1
+    Visibility: public -/
+@[reducible]
+def section_drop.is_closure_trait
+  (rule : section_drop.Rule) (t : replaced_drop.Trait) : Result Bool := do
+  section_drop.is_closure_trait_loop rule t 0#usize
+
+/-- [syn_check_judge::section_drop::bounds_have_closure]: loop 0:
+    Source: 'judge/src/section_drop.rs', lines 149:2-156:1
+    Visibility: public -/
+@[rust_loop]
+def section_drop.bounds_have_closure_loop
+  (rule : section_drop.Rule) (bounds : Slice replaced_drop.Trait)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len bounds
+  if i < i1
+  then
+    let t ← Slice.index_usize bounds i
+    let b ← section_drop.is_closure_trait rule t
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      section_drop.bounds_have_closure_loop rule bounds i2
+  else ok false
+partial_fixpoint
+
+/-- [syn_check_judge::section_drop::bounds_have_closure]:
+    Source: 'judge/src/section_drop.rs', lines 147:0-156:1
+    Visibility: public -/
+@[reducible]
+def section_drop.bounds_have_closure
+  (rule : section_drop.Rule) (bounds : Slice replaced_drop.Trait) :
+  Result Bool
+  := do
+  section_drop.bounds_have_closure_loop rule bounds 0#usize
+
+/-- [syn_check_judge::section_drop::generic_matches]:
+    Source: 'judge/src/section_drop.rs', lines 143:0-145:1
+    Visibility: public -/
+def section_drop.generic_matches
+  (rule : section_drop.Rule) (generic : replaced_drop.Generic)
+  («name» : Std.U32) :
+  Result Bool
+  := do
+  if generic.name = «name»
+  then
+    let s := alloc.vec.Vec.deref generic.bounds
+    section_drop.bounds_have_closure rule s
+  else ok false
+
+/-- [syn_check_judge::section_drop::generic_is_closure]: loop 0:
+    Source: 'judge/src/section_drop.rs', lines 134:2-141:1
+    Visibility: public -/
+@[rust_loop]
+def section_drop.generic_is_closure_loop
+  (rule : section_drop.Rule) (generics : Slice replaced_drop.Generic)
+  («name» : Std.U32) (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len generics
+  if i < i1
+  then
+    let g ← Slice.index_usize generics i
+    let b ← section_drop.generic_matches rule g «name»
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      section_drop.generic_is_closure_loop rule generics «name» i2
+  else ok false
+partial_fixpoint
+
+/-- [syn_check_judge::section_drop::generic_is_closure]:
+    Source: 'judge/src/section_drop.rs', lines 132:0-141:1
+    Visibility: public -/
+@[reducible]
+def section_drop.generic_is_closure
+  (rule : section_drop.Rule) (generics : Slice replaced_drop.Generic)
+  («name» : Std.U32) :
+  Result Bool
+  := do
+  section_drop.generic_is_closure_loop rule generics «name» 0#usize
+
+/-- [syn_check_judge::section_drop::node_is_closure]:
+    Source: 'judge/src/section_drop.rs', lines 124:0-130:1
+    Visibility: public -/
+def section_drop.node_is_closure
+  (rule : section_drop.Rule) (generics : Slice replaced_drop.Generic)
+  (node : replaced_drop.TyNode) :
+  Result Bool
+  := do
+  match node with
+  | replaced_drop.TyNode.TraitObject => ok false
+  | replaced_drop.TyNode.Ident «name» =>
+    section_drop.generic_is_closure rule generics «name»
+  | replaced_drop.TyNode.Bound t => section_drop.is_closure_trait rule t
+  | replaced_drop.TyNode.Other => ok false
+
+/-- [syn_check_judge::section_drop::ty_is_closure]: loop 0:
+    Source: 'judge/src/section_drop.rs', lines 115:2-122:1
+    Visibility: public -/
+@[rust_loop]
+def section_drop.ty_is_closure_loop
+  (rule : section_drop.Rule) (generics : Slice replaced_drop.Generic)
+  (ty : Slice replaced_drop.TyNode) (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len ty
+  if i < i1
+  then
+    let tn ← Slice.index_usize ty i
+    let b ← section_drop.node_is_closure rule generics tn
+    if b
+    then ok true
+    else
+      let i2 ← i + 1#usize
+      section_drop.ty_is_closure_loop rule generics ty i2
+  else ok false
+partial_fixpoint
+
+/-- [syn_check_judge::section_drop::ty_is_closure]:
+    Source: 'judge/src/section_drop.rs', lines 113:0-122:1
+    Visibility: public -/
+@[reducible]
+def section_drop.ty_is_closure
+  (rule : section_drop.Rule) (generics : Slice replaced_drop.Generic)
+  (ty : Slice replaced_drop.TyNode) :
+  Result Bool
+  := do
+  section_drop.ty_is_closure_loop rule generics ty 0#usize
+
+/-- [syn_check_judge::section_drop::param_is_owned_closure]:
+    Source: 'judge/src/section_drop.rs', lines 87:0-92:1
+    Visibility: public -/
+def section_drop.param_is_owned_closure
+  (rule : section_drop.Rule) (check : section_drop.SectionCheck) :
+  Result Bool
+  := do
+  if rule.owned_only
+  then
+    if check.is_reference
+    then ok false
+    else
+      let s := alloc.vec.Vec.deref check.generics
+      let s1 := alloc.vec.Vec.deref check.ty
+      section_drop.ty_is_closure rule s s1
+  else
+    let s := alloc.vec.Vec.deref check.generics
+    let s1 := alloc.vec.Vec.deref check.ty
+    section_drop.ty_is_closure rule s s1
+
+/-- [syn_check_judge::section_drop::judge]:
+    Source: 'judge/src/section_drop.rs', lines 77:0-85:1
+    Visibility: public -/
+def section_drop.judge
+  (rule : section_drop.Rule) (check : section_drop.SectionCheck) :
+  Result (Option Std.U32)
+  := do
+  if check.shadowed
+  then ok none
+  else
+    if check.captured_by_value
+    then
+      let b ← section_drop.param_is_owned_closure rule check
+      if b
+      then
+        let s := alloc.vec.Vec.deref check.paths
+        let b1 ← section_drop.has_unsafe_path rule s
+        if b1
+        then ok (some check.param_name)
+        else ok none
+      else ok none
+    else ok none
+
 end syn_check_judge

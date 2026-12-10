@@ -27,9 +27,14 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 struct JavaApiTestActor;
 
 impl Actor for JavaApiTestActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     context.tell(&sender, "got it!");
+    Ok(())
   }
 }
 

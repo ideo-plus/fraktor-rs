@@ -370,7 +370,7 @@ impl<T: Send + 'static> ActorSystem<T> {
 
 各ケースは実装完了まで `#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/NNNN"]` を付して配置し、該当 Issue を閉じる PR で `#[ignore]` を外す（`AGENTS.md` の `check_ignored_tests.py` 規約準拠）。
 
-### 4.1 `crates/fraktor-testkit-typed/tests/typed/typed_actor_system_spec.rs`（#1664、1 ケース）
+### 4.1 `crates/fraktor-testkit-typed/tests/typed_actor_system_spec.rs`（#1664、1 ケース）
 
 原典: `actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/ActorSystemSpec.scala:32-48`
 
@@ -460,7 +460,7 @@ fn actor_system_should_not_include_username_in_to_string() {
 
 ---
 
-### 4.2 `crates/fraktor-testkit-typed/tests/typed/actor_system_spec.rs`（#1662 4 ケース + #1663 1 ケース）
+### 4.2 `crates/fraktor-testkit-typed/tests/actor_system_spec.rs`（#1662 4 ケース + #1663 1 ケース）
 
 原典: `actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/ActorSystemSpec.scala:147-208`
 

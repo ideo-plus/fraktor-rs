@@ -30,6 +30,19 @@ uv run python3 scripts/check_examples_output.py
 | 番号 | サンプル名 | 題材 | 難易度 | 区分 | Pekko v2.0.0 原典パス |
 |---|---|---|---|---|---|
 | 00 | `smoke_hello` | 最小疎通（`ActorSystem` 起動・送受信・終了） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
+| 01 | `classic_01_hello` | アクター生成・`Props`・`actor_of`・`tell` | 入門 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#my-actor`, `#creating-props`, `#props-factory`, `#system-actorOf`, `#context-actorOf`, `#tell`） |
+| 02 | `classic_02_request_response_ask` | `sender` 返信・`forward`・`ask_with_timeout`・`pipe_to`・`Status::failure`・`StatusReply` | 初級 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#reply-with-sender`, `#ask-pipeTo`, `#forward`, `#using-explicit-timeout`, `#reply-exception`）、`docs/src/test/scala/docs/future/FutureDocSpec.scala`（`#pipe-to-usage`） |
+| 03 | `classic_03_selection_identify` | `ActorSelection`・ワイルドカード・`Identify` / `ActorIdentity` | 初級 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#selection-local`, `#selection-wildcard`, `#identify`） |
+| 04 | `classic_lifecycle_stop_watch` | 生存期間フック（`pre_start` / `post_stop` / `pre_restart` / `post_restart`）・初期化・停止（`stop` / `PoisonPill` / `Kill`）・`watch` / `Terminated` | 基礎 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`, `docs/src/test/scala/docs/actor/InitializationDocSpec.scala` |
+| 05 | `classic_supervision_strategies` | 監督戦略（`OneForOneStrategy` / `AllForOneStrategy`・4 決定・エスカレーション・既定 decider フォールバック） | 中級 | classic | `docs/src/test/scala/docs/actor/FaultHandlingDocSpec.scala` |
+| 06 | `classic_fault_handling_sample` | 監督完成アプリ（`Listener`・`Worker`・`CounterService`・`Counter`・`Storage`・再起動上限と再接続） | 実践 | classic | `docs/src/test/scala/docs/actor/FaultHandlingDocSample.scala` |
+| 07 | `classic_coordinated_shutdown` | `CoordinatedShutdown`（フェーズ実行・`add_task`・`add_cancellable_task`・`add_actor_termination_task`・カスタム `Reason`） | 中級 | classic | `docs/src/test/scala/docs/actor/typed/CoordinatedActorShutdownSpec.scala`, `docs/src/test/scala/docs/actor/ActorDocSpec.scala` |
+| 08 | `classic_event_bus` | `EventBus` 4 分類器（`LookupEventBus`・`SubchannelClassification`・`ScanningEventBus`・`ActorEventBus`） | 中級 | classic | `docs/src/test/scala/docs/event/EventBusDocSpec.scala` |
+| 09 | `classic_event_stream_dead_letter` | `EventStream` 親クラス購読・`DeadLetter` 購読と `DeadLetterSuppression` 抑制 | 中級 | classic | `docs/src/test/scala/docs/event/LoggingDocSpec.scala` |
+| 10 | `classic_testkit_guide`（結合試験） | classic TestKit（`FraktorSpec`・`TestProbe`・`within`・`TestActorRef`・`TestFsmRef`・`EventFilter`・親子試験） | 中級 | classic | `docs/src/test/scala/docs/testkit/TestkitDocSpec.scala`, `docs/src/test/scala/docs/testkit/ParentChildSpec.scala` |
+| 11 | `classic_timers` | アクター `Timers`（単発・キー置換・固定遅延周期・キャンセル） | 中級 | classic | `docs/src/test/scala/docs/actor/TimerDocSpec.scala`（`#timers`） |
+| 12 | `classic_scheduler` | `ActorSystem::scheduler()`（単発メッセージ・クロージャ・固定遅延/固定レート周期・キャンセル） | 中級 | classic | `docs/src/test/scala/docs/actor/SchedulerDocSpec.scala`（`#schedule-one-off-message`・`#schedule-one-off-thunk`・`#schedule-recurring`） |
 
+結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。
 原典が存在しないサンプルには「Pekko 原典なし（fraktor の拡張）」と記載します。

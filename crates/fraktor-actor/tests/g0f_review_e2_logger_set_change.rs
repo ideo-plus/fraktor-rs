@@ -51,14 +51,19 @@ impl ForwardingLogger {
 }
 
 impl Actor for ForwardingLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<InitializeLogger>() {
       context.tell(&context.sender(), fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized);
-      return;
+      return Ok(());
     }
     if message.is::<Debug>() {
       context.tell(&self.destination, message);
-    }
+    };
+    Ok(())
   }
 }
 

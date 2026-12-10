@@ -19,7 +19,6 @@
 // inherited `Suspend` as in Pekko v2.0.0 (`Children.scala:279-352`,
 // `RepointableActorRef.scala:95-136`, `ActorCell.scala:712-733`).
 
-use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -67,30 +66,51 @@ impl RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:pre_start", self.name));
+    Ok(())
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:pre_restart", self.name));
     if let Some(child) = context.child("child") {
       context.stop(&child);
-    }
+    };
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:post_restart", self.name));
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("{}:post_stop", self.name));
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       assert!(!self.fail_on_boom || *text != "boom", "boom");
       self.log.push(format!("{}:msg:{text}", self.name));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -302,9 +322,14 @@ fn external_pool_delivers_buffered_messages_before_later_sends() {
   struct SendToPool;
 
   impl Actor for SendToPool {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let pool = message.downcast_ref::<ActorRef>().unwrap();
       context.tell(pool, "second");
+      Ok(())
     }
   }
 

@@ -41,7 +41,13 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 struct Target;
 
 impl Actor for Target {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct Watcher {
@@ -50,14 +56,23 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch_with(&self.target, "gone");
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&str>() == Some(&"gone") {
       context.tell(&self.report, "gone");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -111,15 +126,24 @@ struct Resender {
 }
 
 impl Actor for Resender {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Terminated>() && !self.resent {
       self.resent = true;
       context.timers().start_single_timer("again", message, Duration::from_millis(10));
-    }
+    };
+    Ok(())
   }
 }
 

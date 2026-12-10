@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Model-based tests that replay `docs/design/specs/frequency_sketch_test.qnt`
+//! Model-based tests that replay `crates/fraktor-actor/specs/frequency_sketch_test.qnt`
 //! (`main = "narrow"` and `main = "wide"`) traces against
 //! [`CounterMatrix`](super::super::counter_matrix::CounterMatrix) via `quint-connect`.
 
@@ -33,21 +33,21 @@ use crate::kernel::tests::{
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
-  #[serde(rename = "narrow::frequency_sketch::counters")]
+  #[serde(rename = "narrow::frequency_sketch_model::counters")]
   counters: Vec<Vec<i64>>,
-  #[serde(rename = "narrow::frequency_sketch::rowSizes")]
+  #[serde(rename = "narrow::frequency_sketch_model::rowSizes")]
   row_sizes: Vec<i64>,
-  #[serde(rename = "narrow::frequency_sketch::updatedSize")]
+  #[serde(rename = "narrow::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct WideState {
-  #[serde(rename = "wide::frequency_sketch::counters")]
+  #[serde(rename = "wide::frequency_sketch_model::counters")]
   counters: Vec<Vec<i64>>,
-  #[serde(rename = "wide::frequency_sketch::rowSizes")]
+  #[serde(rename = "wide::frequency_sketch_model::rowSizes")]
   row_sizes: Vec<i64>,
-  #[serde(rename = "wide::frequency_sketch::updatedSize")]
+  #[serde(rename = "wide::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
 
@@ -214,7 +214,7 @@ fn frequency_sketch_narrow_mbt() {
   assert_frequency_sketch_returns_smallest_counter();
   run_mbt(
     "frequency_sketch_narrow_mbt",
-    "../../docs/design/specs/frequency_sketch_test.qnt",
+    "../../crates/fraktor-actor/specs/frequency_sketch_test.qnt",
     Some("narrow"),
     "0x2a01",
     40,
@@ -228,7 +228,7 @@ fn frequency_sketch_narrow_mbt() {
 fn frequency_sketch_wide_mbt() {
   run_mbt(
     "frequency_sketch_wide_mbt",
-    "../../docs/design/specs/frequency_sketch_test.qnt",
+    "../../crates/fraktor-actor/specs/frequency_sketch_test.qnt",
     Some("wide"),
     "0x2a02",
     40,
@@ -246,7 +246,7 @@ fn narrow_params(bug: &str) -> String {
   format!("Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = \"{bug}\"")
 }
 
-// The model `docs/design/specs/frequency_sketch.qnt` on its own (#739, item
+// The model `crates/fraktor-actor/specs/frequency_sketch.qnt` on its own (#739, item
 // 31), with the `narrow` parameters, from a seed of its own.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2017-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! `BehaviorInterceptor` implementing `SupervisorStrategy::resume`.
+
+use core::{any::TypeId, marker::PhantomData};
+
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
+use crate::{
+  behavior::{Behavior, BehaviorInterceptor, Behaviors, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
+  context::ActorContext,
+  internal::supervision::{FailureMatcher, SupervisorSignal},
+  logging::LogLevel,
+};
+
+/// Resumes message processing with the current behavior (or the stashed
+/// behavior captured on unstash failure) when a matching failure occurs.
+///
+/// Mirrors `org.apache.pekko.actor.typed.internal.ResumeSupervisor`.
+pub(crate) struct ResumeSupervisor<T: 'static> {
+  matcher: FailureMatcher,
+  logging_enabled: bool,
+  log_level: LogLevel,
+  _marker: PhantomData<fn() -> T>,
+}
+
+impl<T: 'static> ResumeSupervisor<T> {
+  pub(crate) const fn new(matcher: FailureMatcher, logging_enabled: bool, log_level: LogLevel) -> Self {
+    Self { matcher, logging_enabled, log_level, _marker: PhantomData }
+  }
+
+  fn handle_error(&self, ctx: &mut dyn ActorContext<T>, error: ActorError) -> Result<Behavior<T>, ActorError> {
+    if self.matcher.matches(&error) {
+      FailureMatcher::log_failure(ctx, self.logging_enabled, self.log_level, "saw failure, resuming", &error);
+      if let Some(unstash_behavior) = ctx.take_behavior_on_failure() {
+        Ok(unstash_behavior)
+      } else {
+        Ok(Behaviors::same())
+      }
+    } else {
+      Err(error)
+    }
+  }
+}
+
+impl<T: 'static> BehaviorInterceptor<T> for ResumeSupervisor<T> {
+  fn around_start(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    target: &PreStartTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError> {
+    match FailureMatcher::run_intercepted(|| target.start(ctx)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_error(ctx, error),
+    }
+  }
+
+  fn around_receive(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    message: T,
+    target: &ReceiveTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError> {
+    match FailureMatcher::run_intercepted(|| target.apply(ctx, message)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_error(ctx, error),
+    }
+  }
+
+  fn around_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: &Signal,
+    target: &SignalTarget<'_, T>,
+  ) -> Result<Behavior<T>, ActorError> {
+    match FailureMatcher::run_intercepted(|| target.apply(ctx, signal)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_error(ctx, error),
+    }
+  }
+
+  fn around_supervisor_signal(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    signal: SupervisorSignal,
+    target: &Behavior<T>,
+  ) -> Result<Behavior<T>, ActorError> {
+    match FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_error(ctx, error),
+    }
+  }
+
+  fn is_same(&self, other: &dyn BehaviorInterceptor<T>) -> bool {
+    other.supervisor_matcher() == Some(self.matcher.target())
+  }
+
+  fn supervisor_matcher(&self) -> Option<Option<TypeId>> {
+    Some(self.matcher.target())
+  }
+}

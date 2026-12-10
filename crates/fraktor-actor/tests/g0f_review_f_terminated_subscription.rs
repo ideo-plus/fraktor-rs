@@ -40,7 +40,13 @@ use fraktor_testkit::implicit_sender::ImplicitSender;
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[derive(Clone, Debug)]

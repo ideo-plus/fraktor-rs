@@ -27,13 +27,14 @@ use std::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_system::ActorSystem,
-  actor::{Fsm, FsmState, Props},
+  actor::{Fsm, FsmState, Props, StateTimeout},
   message::Message,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum State {
   Idle,
+  Active,
 }
 
 #[test]
@@ -110,6 +111,172 @@ fn fsm_must_allow_starting_named_timer_in_constructor_without_calling_initialize
   }
 
   assert_eq!(*received.lock().unwrap(), vec!["no-init"]);
+  let terminated = system.terminate();
+  drop(terminated);
+}
+
+#[test]
+fn fsm_transition_handler_registered_after_initialize_must_not_hear_initial_transition() {
+  let transitions = Arc::new(Mutex::new(Vec::<(&'static str, State, State, i32, i32)>::new()));
+  let transitions_in_actor = Arc::clone(&transitions);
+
+  let mut system = ActorSystem::new("FsmLateTransitionHandler", Arc::new(ChannelBoundary::new()));
+  let props = Props::new(move || {
+    let before = Arc::clone(&transitions_in_actor);
+    let after = Arc::clone(&transitions_in_actor);
+    let after_view = Arc::clone(&transitions_in_actor);
+    let mut fsm = Fsm::new();
+    fsm.start_with(State::Idle, 10_i32);
+    fsm.when(State::Idle, |_ctx, _view, message, _data| {
+      if message.downcast_ref::<&'static str>() == Some(&"go") {
+        return Some(FsmState::goto(State::Active).using(20));
+      }
+      None
+    });
+    fsm.when(State::Active, |_ctx, _view, _message, _data| Some(FsmState::stay()));
+    fsm.on_transition_with_data(move |_ctx, from, to, prev, next| {
+      before.lock().unwrap().push(("before", *from, *to, *prev, *next));
+    });
+    fsm.initialize();
+    fsm.on_transition_with_data(move |_ctx, from, to, prev, next| {
+      after.lock().unwrap().push(("after", *from, *to, *prev, *next));
+    });
+    fsm.on_transition_with_view(move |_ctx, _view, from, to| {
+      after_view.lock().unwrap().push(("after_view", *from, *to, -1, -1));
+    });
+    fsm
+  });
+
+  let actor = system.actor_of(props);
+  system.run_until_idle();
+  assert_eq!(
+    *transitions.lock().unwrap(),
+    vec![("before", State::Idle, State::Idle, 10, 10)],
+    "handlers registered after initialize() must not hear the initial transition"
+  );
+
+  actor.tell("go", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(
+    *transitions.lock().unwrap(),
+    vec![
+      ("before", State::Idle, State::Idle, 10, 10),
+      ("before", State::Idle, State::Active, 10, 20),
+      ("after", State::Idle, State::Active, 10, 20),
+      ("after_view", State::Idle, State::Active, -1, -1),
+    ],
+    "handlers registered after initialize() must still hear later transitions"
+  );
+  let terminated = system.terminate();
+  drop(terminated);
+}
+
+#[test]
+fn fsm_state_timeout_registered_after_initialize_must_not_arm_on_initial_transition() {
+  let timeouts = Arc::new(Mutex::new(0_usize));
+  let timeouts_in_actor = Arc::clone(&timeouts);
+
+  let mut system = ActorSystem::new("FsmLateStateTimeout", Arc::new(ChannelBoundary::new()));
+  let props = Props::new(move || {
+    let timeouts = Arc::clone(&timeouts_in_actor);
+    let mut fsm = Fsm::new();
+    fsm.start_with(State::Idle, ());
+    fsm.when(State::Idle, move |_ctx, _view, message, ()| {
+      if message.downcast_ref::<StateTimeout>().is_some() {
+        *timeouts.lock().unwrap() += 1;
+        return Some(FsmState::stay());
+      }
+      if message.downcast_ref::<&'static str>() == Some(&"stay") {
+        return Some(FsmState::stay());
+      }
+      None
+    });
+    fsm.initialize();
+    fsm.when_with_state_timeout(State::Idle, Some(Duration::from_millis(20)), |_ctx, _view, _message, ()| None);
+    fsm
+  });
+
+  let actor = system.actor_of(props);
+  let wait_until = std::time::Instant::now() + Duration::from_millis(80);
+  while std::time::Instant::now() < wait_until {
+    system.run_until_idle();
+    system.await_envelope(Duration::from_millis(10));
+  }
+  system.run_until_idle();
+  assert_eq!(
+    *timeouts.lock().unwrap(),
+    0,
+    "state timeout registered after initialize() must not arm during the initial transition"
+  );
+
+  actor.tell("stay", system.dead_letters());
+  let deadline = std::time::Instant::now() + Duration::from_secs(2);
+  while std::time::Instant::now() < deadline {
+    system.run_until_idle();
+    if *timeouts.lock().unwrap() > 0 {
+      break;
+    }
+    system.await_envelope(Duration::from_millis(10));
+  }
+  assert!(
+    *timeouts.lock().unwrap() >= 1,
+    "subsequent transition must arm the state timeout registered after initialize()"
+  );
+  let terminated = system.terminate();
+  drop(terminated);
+}
+
+#[test]
+fn fsm_start_with_after_initialize_must_not_change_initial_transition_state_and_data() {
+  let transitions = Arc::new(Mutex::new(Vec::<(State, State, i32, i32)>::new()));
+  let observed_state = Arc::new(Mutex::new(Vec::<(State, i32)>::new()));
+  let transitions_in_actor = Arc::clone(&transitions);
+  let observed_in_actor = Arc::clone(&observed_state);
+
+  let mut system = ActorSystem::new("FsmLateStartWith", Arc::new(ChannelBoundary::new()));
+  let props = Props::new(move || {
+    let transitions = Arc::clone(&transitions_in_actor);
+    let observed_idle = Arc::clone(&observed_in_actor);
+    let observed_active = Arc::clone(&observed_in_actor);
+    let mut fsm = Fsm::new();
+    fsm.start_with(State::Idle, 10_i32);
+    fsm.when(State::Idle, move |_ctx, _view, message, data| {
+      if message.downcast_ref::<&'static str>() == Some(&"probe") {
+        observed_idle.lock().unwrap().push((State::Idle, *data));
+        return Some(FsmState::stay());
+      }
+      None
+    });
+    fsm.when(State::Active, move |_ctx, _view, message, data| {
+      if message.downcast_ref::<&'static str>() == Some(&"probe") {
+        observed_active.lock().unwrap().push((State::Active, *data));
+        return Some(FsmState::stay());
+      }
+      None
+    });
+    fsm.on_transition_with_data(move |_ctx, from, to, prev, next| {
+      transitions.lock().unwrap().push((*from, *to, *prev, *next));
+    });
+    fsm.initialize();
+    fsm.start_with(State::Active, 99_i32);
+    fsm
+  });
+
+  let actor = system.actor_of(props);
+  system.run_until_idle();
+  assert_eq!(
+    *transitions.lock().unwrap(),
+    vec![(State::Idle, State::Idle, 10, 10)],
+    "start_with() after initialize() must not change the initial transition state or data"
+  );
+
+  actor.tell("probe", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(
+    *observed_state.lock().unwrap(),
+    vec![(State::Active, 99)],
+    "start_with() after initialize() must still set the current state and data for subsequent events"
+  );
   let terminated = system.terminate();
   drop(terminated);
 }

@@ -80,8 +80,7 @@ struct Dequeued {
 struct Row {
   action: String,
   bounded: bool,
-  control_queue: Vec<i64>,
-  normal_queue: Vec<i64>,
+  queues: usize,
   last_dequeued: Dequeued,
   last_overflowed: bool,
 }
@@ -99,7 +98,7 @@ impl Row {
       id: self.last_dequeued.id.expect("a dequeued message has a number"),
       control: self.last_dequeued.kind.as_ref().is_some_and(|kind| kind.tag == "Control"),
     });
-    Observed { dequeued, overflowed: self.last_overflowed, queued: self.control_queue.len() + self.normal_queue.len() }
+    Observed { dequeued, overflowed: self.last_overflowed, queued: self.queues }
   }
 }
 

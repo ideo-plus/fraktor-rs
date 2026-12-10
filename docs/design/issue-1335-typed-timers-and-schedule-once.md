@@ -108,7 +108,7 @@ impl From<String> for TimerKey { ... }
 
 ## 4. 解ける 8 ケースの一覧と Rust テスト本文（`#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/1335"]` 付き）
 
-配置先: `crates/fraktor-testkit-typed/tests/testkit/behavior_test_kit_spec.rs`
+配置先: `crates/fraktor-testkit-typed/tests/behavior_test_kit_spec.rs`
 
 ### 4.1 昇格する既存 4 ケース（`Parent.init` を `Behaviors::with_timers` で包み直し、`ledger/nodes.yaml` の `tests_not_counted` 4 件を外して計上）
 

@@ -180,4 +180,20 @@ impl ErasedActorContext for StartingChild {
   fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
     self.context.ask_erased(request);
   }
+
+  fn cancel_all_timers(&mut self) {
+    self.context.cancel_all_timers();
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    self.context.now_monotonic()
+  }
+
+  fn schedule_supervisor_signal(
+    &mut self,
+    delay: Duration,
+    signal: fraktor_actor_typed::internal::supervision::SupervisorSignal,
+  ) -> Arc<dyn Cancellable> {
+    self.context.schedule_supervisor_signal(delay, signal)
+  }
 }

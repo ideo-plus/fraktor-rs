@@ -18,8 +18,10 @@
 
 use alloc::{boxed::Box, sync::Arc};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
 use crate::{
-  behavior::{Behavior, BehaviorInterceptor, Signal},
+  behavior::{Behavior, BehaviorInterceptor, Signal, Supervise},
   context::ActorContext,
   internal::behavior::{InterceptorBehavior, ReceiveBehavior},
   stash::StashBuffer,
@@ -41,6 +43,16 @@ impl Behaviors {
     T: 'static,
     F: Fn(&mut dyn ActorContext<T>) -> Behavior<T> + Send + Sync + 'static,
   {
+    Self::try_setup(move |ctx: &mut dyn ActorContext<T>| Ok(factory(ctx)))
+  }
+
+  /// Returns a behavior that `factory` builds when the actor starts it,
+  /// allowing initialization to fail with [`ActorError`].
+  pub fn try_setup<T, F>(factory: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
     Behavior::deferred(Arc::new(factory))
   }
 
@@ -56,6 +68,17 @@ impl Behaviors {
     Self::setup(move |_: &mut dyn ActorContext<T>| factory(StashBuffer::new(capacity)))
   }
 
+  /// Returns a behavior that `factory` builds, when the actor starts it,
+  /// with a new stash buffer of `capacity` messages, allowing initialization
+  /// to fail with [`ActorError`].
+  pub fn try_with_stash<T, F>(capacity: usize, factory: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(StashBuffer<T>) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
+    Self::try_setup(move |_: &mut dyn ActorContext<T>| factory(StashBuffer::new(capacity)))
+  }
+
   /// Returns a behavior that `factory` builds, when the actor starts it, with
   /// a [`TimerScheduler`] bound to the actor's context.
   ///
@@ -66,6 +89,17 @@ impl Behaviors {
     F: Fn(TimerScheduler<T>) -> Behavior<T> + Send + Sync + 'static,
   {
     Self::setup(move |context: &mut dyn ActorContext<T>| factory(context.timer_scheduler()))
+  }
+
+  /// Returns a behavior that `factory` builds, when the actor starts it, with
+  /// a [`TimerScheduler`] bound to the actor's context, allowing
+  /// initialization to fail with [`ActorError`].
+  pub fn try_with_timers<T, F>(factory: F) -> Behavior<T>
+  where
+    T: Clone + Send + Sync + 'static,
+    F: Fn(TimerScheduler<T>) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
+    Self::try_setup(move |context: &mut dyn ActorContext<T>| factory(context.timer_scheduler()))
   }
 
   /// Returns the behavior that keeps the current behavior.
@@ -114,6 +148,16 @@ impl Behaviors {
     T: 'static,
     F: Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync + 'static,
   {
+    Self::try_receive(move |ctx: &mut dyn ActorContext<T>, message: T| Ok(on_message(ctx, message)))
+  }
+
+  /// Returns a behavior that hands each message, with the context, to
+  /// `on_message`, allowing message handling to fail with [`ActorError`].
+  pub fn try_receive<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>, T) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
     Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message), None)))
   }
 
@@ -131,6 +175,21 @@ impl Behaviors {
     F: Fn(&mut dyn ActorContext<T>, T) -> Behavior<T> + Send + Sync + 'static,
     G: Fn(&mut dyn ActorContext<T>, &Signal) -> Behavior<T> + Send + Sync + 'static,
   {
+    Self::try_receive_with_signal(
+      move |ctx: &mut dyn ActorContext<T>, message: T| Ok(on_message(ctx, message)),
+      move |ctx: &mut dyn ActorContext<T>, signal: &Signal| Ok(on_signal(ctx, signal)),
+    )
+  }
+
+  /// Returns a behavior that hands each message to `on_message` and each
+  /// signal to `on_signal`, allowing either handler to fail with
+  /// [`ActorError`].
+  pub fn try_receive_with_signal<T, F, G>(on_message: F, on_signal: G) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>, T) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+    G: Fn(&mut dyn ActorContext<T>, &Signal) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
     Behavior::from_extensible(Arc::new(ReceiveBehavior::new(Box::new(on_message), Some(Box::new(on_signal)))))
   }
 
@@ -147,6 +206,16 @@ impl Behaviors {
     Self::receive_with_signal(|_: &mut dyn ActorContext<T>, _: T| Behavior::same(), on_signal)
   }
 
+  /// Returns a behavior that reacts to signals only, allowing `on_signal` to
+  /// fail with [`ActorError`].
+  pub fn try_receive_signal<T, G>(on_signal: G) -> Behavior<T>
+  where
+    T: 'static,
+    G: Fn(&mut dyn ActorContext<T>, &Signal) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
+    Self::try_receive_with_signal(|_: &mut dyn ActorContext<T>, _: T| Ok(Behavior::same()), on_signal)
+  }
+
   /// Returns a behavior that hands each message to `on_message`.
   ///
   /// Mirrors `Behaviors.receiveMessage`.
@@ -156,6 +225,16 @@ impl Behaviors {
     F: Fn(T) -> Behavior<T> + Send + Sync + 'static,
   {
     Self::receive(move |_: &mut dyn ActorContext<T>, message: T| on_message(message))
+  }
+
+  /// Returns a behavior that hands each message to `on_message`, allowing
+  /// message handling to fail with [`ActorError`].
+  pub fn try_receive_message<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(T) -> Result<Behavior<T>, ActorError> + Send + Sync + 'static,
+  {
+    Self::try_receive(move |_: &mut dyn ActorContext<T>, message: T| on_message(message))
   }
 
   /// Returns a behavior that hands each message to `on_message`, and keeps
@@ -170,6 +249,19 @@ impl Behaviors {
     Self::receive_message(move |message: T| {
       on_message(message);
       Behavior::same()
+    })
+  }
+
+  /// Returns a behavior that hands each message to `on_message`, keeps itself
+  /// on `Ok(())`, and propagates [`ActorError`] on failure.
+  pub fn try_receive_message_with_same<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(T) -> Result<(), ActorError> + Send + Sync + 'static,
+  {
+    Self::try_receive_message(move |message: T| {
+      on_message(message)?;
+      Ok(Behavior::same())
     })
   }
 
@@ -189,6 +281,19 @@ impl Behaviors {
     })
   }
 
+  /// Returns a behavior that hands the context and each message to
+  /// `on_message`, leaves it unhandled on `Ok(None)`, and propagates
+  /// [`ActorError`] on failure.
+  pub fn try_receive_partial<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(&mut dyn ActorContext<T>, T) -> Result<Option<Behavior<T>>, ActorError> + Send + Sync + 'static,
+  {
+    Self::try_receive(move |ctx: &mut dyn ActorContext<T>, message: T| {
+      Ok(on_message(ctx, message)?.unwrap_or_else(Behavior::unhandled))
+    })
+  }
+
   /// Returns a behavior that hands each message to `on_message`, and leaves
   /// it unhandled when `on_message` returns `None`.
   ///
@@ -204,6 +309,18 @@ impl Behaviors {
     })
   }
 
+  /// Returns a behavior that hands each message to `on_message`, leaves it
+  /// unhandled on `Ok(None)`, and propagates [`ActorError`] on failure.
+  pub fn try_receive_message_partial<T, F>(on_message: F) -> Behavior<T>
+  where
+    T: 'static,
+    F: Fn(T) -> Result<Option<Behavior<T>>, ActorError> + Send + Sync + 'static,
+  {
+    Self::try_receive(move |_: &mut dyn ActorContext<T>, message: T| {
+      Ok(on_message(message)?.unwrap_or_else(Behavior::unhandled))
+    })
+  }
+
   /// Returns `behavior` wrapped in an interceptor that `interceptor` makes
   /// when the actor starts the behavior.
   ///
@@ -214,8 +331,17 @@ impl Behaviors {
     I: BehaviorInterceptor<T> + 'static,
     F: Fn() -> I + Send + Sync + 'static,
   {
-    Self::setup(move |ctx: &mut dyn ActorContext<T>| {
+    Self::try_setup(move |ctx: &mut dyn ActorContext<T>| {
       InterceptorBehavior::new(Arc::new(interceptor()), behavior.clone()).pre_start(ctx)
     })
+  }
+
+  /// Wraps `wrapped` in a [`Supervise`] builder to attach a
+  /// [`SupervisorStrategy`](crate::behavior::SupervisorStrategy).
+  ///
+  /// Mirrors `Behaviors.supervise`.
+  #[must_use]
+  pub const fn supervise<T: Send + 'static>(wrapped: Behavior<T>) -> Supervise<T> {
+    Supervise::new(wrapped)
   }
 }

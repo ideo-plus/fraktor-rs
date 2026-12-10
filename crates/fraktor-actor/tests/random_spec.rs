@@ -45,7 +45,13 @@ fn random_pool(nr_of_instances: usize) -> RouterConfig {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Counts what the original's `helloLatch` and `stopLatch` count.
@@ -62,20 +68,26 @@ struct HelloRoutee {
 }
 
 impl Actor for HelloRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() != Some(&"hello") {
-      return;
+      return Ok(());
     }
     if self.reply {
       let sender = context.sender();
       context.tell(&sender, "world");
     } else {
       self.latches.hello.fetch_add(1, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.latches.stop.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -88,10 +100,15 @@ fn hello_routee(latches: &Latches, reply: bool) -> Props {
 struct Worlds(Arc<AtomicUsize>);
 
 impl Actor for Worlds {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"world") {
       self.0.fetch_add(1, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -103,7 +120,11 @@ struct IdRoutee {
 }
 
 impl Actor for IdRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"hit") => {
         let id = *self.id.get_or_insert_with(|| self.counter.fetch_add(1, Ordering::SeqCst));
@@ -114,7 +135,8 @@ impl Actor for IdRoutee {
         self.done.fetch_add(1, Ordering::SeqCst);
       },
       | _ => {},
-    }
+    };
+    Ok(())
   }
 }
 
@@ -123,12 +145,17 @@ struct DeadLetterCollector {
 }
 
 impl Actor for DeadLetterCollector {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
       if let Some(&text) = dead_letter.message().downcast_ref::<&'static str>() {
         self.payloads.lock().unwrap().push(text.to_owned());
       }
-    }
+    };
+    Ok(())
   }
 }
 

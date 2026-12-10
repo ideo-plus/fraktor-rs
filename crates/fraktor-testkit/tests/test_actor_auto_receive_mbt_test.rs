@@ -140,9 +140,13 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
-      return;
+      return Ok(());
     };
     let (target, sender, identify) = (request.target.clone(), request.sender.clone(), request.identify);
     let sent = thread::spawn(move || match identify {
@@ -152,7 +156,8 @@ impl Actor for Relay {
     .join();
     if sent.is_err() {
       self.sender_failed.store(true, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -191,12 +196,22 @@ struct FailingChild {
 }
 
 impl Actor for FailingChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message != "fail", "simulated child failure");
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 

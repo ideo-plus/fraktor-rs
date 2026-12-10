@@ -13,6 +13,7 @@ together with the recorded counts and the approval record shapes.
 """
 from pathlib import Path
 
+from conditional_exclusion import conditional_exclusion_problems
 from ledger_case_fields import (NOT_COUNTED, OUTSIDE, _approved_names, _check_not_counted, _is_int,
                                 green_count_problems)
 from ledger_case_paths import _resolve_repo_path
@@ -109,6 +110,9 @@ def check_node(node, repo_root, pekko_root, source_verified, completion=False):
     repo_root = Path(repo_root)
     prefix = f"{node.get('id')}: "
     errors = []
+    errors.extend(conditional_exclusion_problems(
+        node, repo_root, prefix=prefix, completion=completion,
+    ))
     rust = node.get("rust")
     if rust is not None and not isinstance(rust, dict):
         return [prefix + "rust must be a mapping"]

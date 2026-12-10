@@ -89,7 +89,8 @@
       "lake_target": "RoundUpModel",
       "rust_paths": [],
       "lean_paths": [
-        "tools/lean/RoundUpModel.lean"
+        "tools/lean/RoundUpModel.lean",
+        "tools/lean/correspondence/*"
       ],
       "axioms_file": null,
       "extract": null
@@ -178,6 +179,175 @@
       }
     },
     {
+      "name": "TerminationSettle",
+      "lake_target": "TerminationSettle",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/termination_settle_decision.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/termination_settle_input.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TerminationSettle.lean",
+        "tools/lean/TerminationSettle/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": "TerminationSettle/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::executor::termination_settle_decision::TerminationSettleDecision::decide",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "TerminationSettle.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/TerminationSettle/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/TerminationSettle/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "FatalDelivery",
+      "lake_target": "FatalDelivery",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/fatal_delivery_state.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FatalDelivery.lean",
+        "tools/lean/FatalDelivery/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": "FatalDelivery/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::executor::fatal_delivery_state::FatalDeliveryState::record_escape,crate::executor::fatal_delivery_state::FatalDeliveryState::begin_handling,crate::executor::fatal_delivery_state::FatalDeliveryState::request_shutdown,crate::executor::fatal_delivery_state::FatalDeliveryState::begin_shutdown,crate::executor::fatal_delivery_state::FatalDeliveryState::finish,crate::executor::fatal_delivery_state::FatalDeliveryState::is_shutdown_requested",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "FatalDelivery.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/FatalDelivery/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/FatalDelivery/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "CallingThreadLock",
+      "lake_target": "CallingThreadLock",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor.rs",
+        "crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/CallingThreadLock.lean",
+        "tools/lean/CallingThreadLock/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": "CallingThreadLock/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::executor::calling_thread_lock_decision::CallingThreadLockDecision::decide",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "CallingThreadLock.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/CallingThreadLock/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/CallingThreadLock/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "HookOutcomeResolution",
+      "lake_target": "HookOutcomeResolution",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/HookOutcomeResolution.lean",
+        "tools/lean/HookOutcomeResolution/*",
+        "tools/lean/RestartHistory/Types.lean",
+        "tools/lean/RestartHistory/Funs.lean"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::supervision::hook_outcome_resolution::HookOutcomeResolution::resolve,crate::supervision::hook_outcome_resolution::HookOutcomeResolution::is_failed",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "HookOutcomeResolution.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {"generated": "HookOutcomeResolution.lean", "committed": "tools/lean/HookOutcomeResolution/Generated.lean"}
+        ]
+      }
+    },
+    {
+      "name": "PermitAcquire",
+      "lake_target": "PermitAcquire",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/PermitAcquire.lean",
+        "tools/lean/PermitAcquire/*"
+      ],
+      "axioms_file": "PermitAcquire/Axioms.lean",
+      "extract": null
+    },
+    {
+      "name": "StartWait",
+      "lake_target": "StartWait",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/StartWait.lean",
+        "tools/lean/StartWait/*"
+      ],
+      "axioms_file": null,
+      "extract": null
+    },
+    {
+      "name": "TimerIntercept",
+      "lake_target": "TimerIntercept",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/TimerIntercept.lean",
+        "tools/lean/TimerIntercept/*"
+      ],
+      "axioms_file": null,
+      "extract": null
+    },
+    {
+      "name": "ResizerBounds",
+      "lake_target": "ResizerBounds",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/ResizerBounds.lean",
+        "tools/lean/ResizerBounds/*"
+      ],
+      "axioms_file": "ResizerBounds/Axioms.lean",
+      "extract": null
+    },
+    {
+      "name": "LoggerInit",
+      "lake_target": "LoggerInit",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/LoggerInit.lean",
+        "tools/lean/LoggerInit/*"
+      ],
+      "axioms_file": "LoggerInit/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "SynCheck",
       "lake_target": "SynCheck",
       "rust_paths": [
@@ -219,6 +389,53 @@
         "generated_files": [
           {"generated": "Types.lean", "committed": "tools/lean/ledger-domain/LedgerDomain/Types.lean"},
           {"generated": "Funs.lean", "committed": "tools/lean/ledger-domain/LedgerDomain/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "StreamDomain",
+      "lake_target": "StreamDomain",
+      "rust_paths": [
+        "crates/fraktor-stream-kernel-domain/*"
+      ],
+      "lean_paths": [
+        "tools/lean/StreamDomain.lean",
+        "tools/lean/StreamDomain/*"
+      ],
+      "axioms_file": "StreamDomain/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-stream-kernel-domain",
+        "start_from": "crate::port::port_state::PortState::new,crate::port::port_state::PortState::pull_in,crate::port::port_state::PortState::push_out,crate::port::port_state::PortState::complete_out,crate::port::port_state::PortState::fail_out,crate::port::port_state::PortState::cancel_in,crate::port::port_state::PortState::decode_event,crate::port::port_state::PortState::deliver_pull,crate::port::port_state::PortState::deliver_push,crate::port::port_state::PortState::deliver_cancel,crate::port::port_state::PortState::deliver_complete_or_fail,crate::port::port_chase_state::PortChaseState::new,crate::port::port_chase_state::PortChaseState::pull_in_chased,crate::port::port_chase_state::PortChaseState::push_out_chased,crate::port::port_chase_state::PortChaseState::complete_out_with_chase,crate::port::port_chase_state::PortChaseState::fail_out_with_chase,crate::port::port_chase_state::PortChaseState::cancel_in_with_chase,crate::interpreter::event_budget::EventBudget::new,crate::interpreter::event_budget::EventBudget::remaining,crate::interpreter::event_budget::EventBudget::consume_one,crate::interpreter::chase_budget::ChaseBudget::new,crate::interpreter::chase_budget::ChaseBudget::try_consume,crate::interpreter::chase_budget::ChaseBudget::abort,crate::boundary::boundary_demand::BoundaryDemand::zero,crate::boundary::boundary_demand::BoundaryDemand::add_saturating,crate::boundary::boundary_demand::BoundaryDemand::consume_one,crate::boundary::input_buffer_config::InputBufferConfig::validate,crate::boundary::input_buffer_config::InputBufferConfig::request_batch_size,crate::boundary::input_buffer_budget::InputBufferBudget::new,crate::boundary::input_buffer_budget::InputBufferBudget::on_subscribe,crate::boundary::input_buffer_budget::InputBufferBudget::on_next,crate::boundary::input_buffer_budget::InputBufferBudget::on_dequeue,crate::boundary::input_buffer_budget::InputBufferBudget::on_complete,crate::boundary::input_buffer_budget::InputBufferBudget::on_cancel,crate::lifecycle::cancellation_strategy_kind::CancellationStrategyKind::resolve,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::new,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::start_emitting,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_complete_stage,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_flush_emit,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_fail_stage,crate::lifecycle::shutdown_counter::ShutdownCounter::new,crate::lifecycle::shutdown_counter::ShutdownCounter::is_completed,crate::lifecycle::shutdown_counter::ShutdownCounter::complete_connection,crate::lifecycle::shutdown_counter::ShutdownCounter::set_keep_going,crate::supervision::supervision_outcome::SupervisionOutcome::resolve",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "StreamDomain.llbc",
+        "aeneas_flags": ["-split-files"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/StreamDomain/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/StreamDomain/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "TypedSupervise",
+      "lake_target": "TypedSupervise",
+      "rust_paths": [
+        "crates/fraktor-actor-typed/src/internal/supervision/supervisor_decision.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TypedSupervise.lean",
+        "tools/lean/TypedSupervise/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-typed",
+        "start_from": "crate::internal::supervision::supervisor_decision::SupervisorDecision::decide_restart_on_start,crate::internal::supervision::supervisor_decision::SupervisorDecision::decide_restart_on_failure,crate::internal::supervision::supervisor_decision::SupervisorDecision::update_restart_count,crate::internal::supervision::supervisor_decision::SupervisorDecision::capped_exponential_backoff_nanos,crate::internal::supervision::supervisor_decision::SupervisorDecision::select_backoff_log_level",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "TypedSupervise.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {"generated": "TypedSupervise.lean", "committed": "tools/lean/TypedSupervise/Generated.lean"}
         ]
       }
     }

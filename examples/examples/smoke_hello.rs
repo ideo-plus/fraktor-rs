@@ -19,7 +19,9 @@ use std::{
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::actor_system::ActorSystem,
-  actor::{Actor, ActorContext, Props},
+  actor::logging::LogLevel,
+  actor::setup::ActorSystemSetup,
+  actor::{Actor, ActorContext, LoggingSettings, Props},
   message::Message,
 };
 
@@ -28,13 +30,18 @@ struct GreeterActor {
 }
 
 impl Actor for GreeterActor {
-  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _ctx: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(name) = message.downcast_ref::<String>() {
       let greeting = format!("hello, {name}");
       if let Ok(tx) = self.replies.lock() {
         let _sent = tx.send(greeting);
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -42,7 +49,8 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
   let (tx, rx) = mpsc::channel();
   let replies = Arc::new(Mutex::new(tx));
 
-  let mut system = ActorSystem::new("smoke-hello", Arc::new(ChannelBoundary::new()));
+  let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Off));
+  let mut system = ActorSystem::with_setup("smoke-hello", Arc::new(ChannelBoundary::new()), setup);
   let props = Props::new(move || GreeterActor { replies: Arc::clone(&replies) });
   let greeter = system.actor_of(props);
 

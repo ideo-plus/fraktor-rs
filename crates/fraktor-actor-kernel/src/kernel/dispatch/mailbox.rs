@@ -132,6 +132,7 @@ pub(crate) struct Mailbox<C> {
   status: MailboxStatus,
   processing: AtomicBool,
   started: AtomicBool,
+  pub(crate) ctd_lock: super::CallingThreadLock,
   gate: LockCell<MailboxGate<C>>,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
@@ -202,6 +203,7 @@ impl<C: MailboxCell> Mailbox<C> {
       status: MailboxStatus::new(),
       processing: AtomicBool::new(false),
       started: AtomicBool::new(true),
+      ctd_lock: super::CallingThreadLock::new(),
       gate: LockCell::new(
         locks.new_lock(),
         "Mailbox::gate",
@@ -886,7 +888,7 @@ impl<C: MailboxCell> Mailbox<C> {
   /// unwinds out of the drain leaves its tail with the batch guard,
   /// which restores it ahead of newer arrivals while the mailbox is
   /// open and drops it once the mailbox has closed.
-  pub(crate) fn process_all_system_messages(&self, cell: &mut C, env: &mut C::Env) {
+  pub(crate) fn process_all_system_messages(&self, cell: &mut C, env: &mut C::Env<'_>) {
     loop {
       // Return without locking the system queue.
       if self.status.is_closed() || !self.status.has_system_messages() {
@@ -917,7 +919,7 @@ impl<C: MailboxCell> Mailbox<C> {
   /// that arrive after each one (Pekko's `processMailbox`). It looks at the
   /// flag, not at the system queue, after each message. A message after which
   /// the actor yields ends the run there. Returns how many messages it took.
-  pub(crate) fn process_mailbox(&self, cell: &mut C, env: &mut C::Env, budget: Option<Throughput>) -> usize {
+  pub(crate) fn process_mailbox(&self, cell: &mut C, env: &mut C::Env<'_>, budget: Option<Throughput>) -> usize {
     let mut left = budget.unwrap_or(self.limits.throughput()).messages();
     let deadline = self.limits.deadline_from_now();
     let mut delivered = 0;

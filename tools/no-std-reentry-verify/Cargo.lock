@@ -250,6 +250,15 @@ name = "fraktor-actor-port"
 version = "0.2.0"
 
 [[package]]
+name = "fraktor-actor-typed"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor-kernel",
+ "fraktor-actor-port",
+ "spin",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -551,6 +560,7 @@ dependencies = [
  "fraktor-actor-adaptor-std",
  "fraktor-actor-kernel",
  "fraktor-actor-port",
+ "fraktor-actor-typed",
  "itf",
  "serde",
  "spin",

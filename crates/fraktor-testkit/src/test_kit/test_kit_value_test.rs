@@ -78,11 +78,16 @@ struct GreetThenBurst {
 }
 
 impl Actor for GreetThenBurst {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>().is_some() {
       self.test_actor.tell("hello", context.self_ref());
       self.burst_target.forward(Message::new(1usize), context);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -91,16 +96,21 @@ struct BurstOnly {
 }
 
 impl Actor for BurstOnly {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(next) = message.downcast_ref::<usize>().copied() else {
-      return;
+      return Ok(());
     };
     let mut remaining = self.remaining.lock().unwrap();
     if *remaining == 0 {
-      return;
+      return Ok(());
     }
     *remaining -= 1;
     context.self_ref().tell(next, context.self_ref());
+    Ok(())
   }
 }
 
@@ -189,10 +199,15 @@ fn expect_msg_times_out_while_an_actor_keeps_sending() {
 struct EndlessSender;
 
 impl Actor for EndlessSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<usize>().is_some() {
       context.self_ref().tell(1usize, context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -477,8 +492,13 @@ struct SetFlag {
 }
 
 impl Actor for SetFlag {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     *self.seen.lock().unwrap() = true;
+    Ok(())
   }
 }
 

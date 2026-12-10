@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Fail-First negative control tests for scripts/check_mbt_gate.py (#2174)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check_mbt_gate as gate  # noqa: E402
+
+
+def write_text(root: Path, rel: str, content: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def write_json(root: Path, rel: str, payload: dict) -> None:
+    write_text(root, rel, json.dumps(payload, indent=2) + "\n")
+
+
+VALID_SAMPLE_MBT_RS = """\
+use fraktor_actor::ActorSystem;
+
+enum Signal { PostStop, PreRestart }
+
+fn handle_signal(signal: Signal) {
+  match signal {
+    Signal::PostStop => {},
+    _ => {},
+  }
+}
+
+fn step_action(action: &str) -> Result<(), String> {
+  match action {
+    "init" => Ok(()),
+    other => Err(format!("unknown action: {other}")),
+  }
+}
+
+#[test]
+fn sample_replays_positive() {
+  let _ = ActorSystem::new();
+  handle_signal(Signal::PostStop);
+  for action in ["init"] {
+    assert!(step_action(action).is_ok());
+  }
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  for action in ["init"] {
+    assert!(step_action(action).is_ok());
+  }
+}
+"""
+
+VALID_IO_MBT_RS = """\
+use fraktor_actor_adaptor_tokio::TokioChannel;
+
+#[test]
+fn channel_replays_positive() {
+  let _ = TokioChannel::new();
+  for step in 0..2 {
+    assert_eq!(step, step);
+  }
+}
+
+#[test]
+fn channel_rejects_mutant() {
+  for step in 0..2 {
+    assert_eq!(step, step);
+  }
+}
+"""
+
+
+def build_valid_repo(root: Path) -> None:
+    """Create a minimal synthetic repository that passes all 13 MBT gate rules."""
+    members = [
+        "crates/fraktor-actor",
+        "crates/fraktor-actor-kernel",
+        "crates/fraktor-actor-kernel-domain",
+        "crates/fraktor-actor-adaptor-std",
+        "crates/fraktor-actor-adaptor-tokio",
+    ]
+    write_text(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\n" + "".join(f'  "{m}",\n' for m in members) + "]\n",
+    )
+    for member in members:
+        name = Path(member).name
+        write_text(root, f"{member}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+
+    # Library .qnt (imported by sample.qnt, defines no action/run)
+    write_text(root, "crates/fraktor-actor/specs/sample_lib.qnt", "module sample_lib {\n  pure val zero = 0\n}\n")
+    write_text(
+        root,
+        "crates/fraktor-actor/specs/sample.qnt",
+        'module sample {\n  import sample_lib.* from "./sample_lib"\n  var x: int\n'
+        "  action init = { x' = zero }\n  action step = { x' = x + 1 }\n"
+        "  run sampleRunTest = init.then(step)\n}\n",
+    )
+    # Verified tool-input .qnt
+    write_text(root, "crates/fraktor-actor/specs/condition_one_clones.qnt", "module c1 {\n  action init = true\n}\n")
+    write_text(
+        root,
+        "scripts/condition_one_coverage.py",
+        'SPEC = "crates/fraktor-actor/specs/condition_one_clones.qnt"\n',
+    )
+
+    # Runtime MBT source, fixture, generator, helper with 0 tests
+    write_text(root, "crates/fraktor-actor/tests/sample_mbt_test.rs", VALID_SAMPLE_MBT_RS)
+    write_text(root, "crates/fraktor-actor/tests/sample_traces.json", "[]\n")
+    write_text(root, "scripts/quint_run_fixtures.py", "# generator\n")
+    write_text(root, "crates/fraktor-actor-kernel/src/kernel/tests/mbt_support_test.rs", "pub fn helper() {}\n")
+
+    # io-adaptor: stateless file (exempt by structure) + covered stateful file
+    write_text(root, "crates/fraktor-actor-adaptor-std/src/io_error.rs", "pub struct IoError;\n")
+    write_text(
+        root,
+        "crates/fraktor-actor-adaptor-tokio/src/channel.rs",
+        "use std::sync::Mutex;\npub struct TokioChannel(Mutex<usize>);\n",
+    )
+    write_text(
+        root,
+        "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt",
+        "module tokio_channel {\n  var n: int\n  action init = { n' = 0 }\n  run channelTest = init\n}\n",
+    )
+    write_text(root, "crates/fraktor-actor-adaptor-tokio/tests/channel_mbt_test.rs", VALID_IO_MBT_RS)
+    write_text(root, "crates/fraktor-actor-adaptor-tokio/tests/channel_traces.json", "[]\n")
+
+    # Registries
+    base = {
+        "spec": "crates/fraktor-actor/specs/sample.qnt",
+        "source": "crates/fraktor-actor/tests/sample_mbt_test.rs",
+        "layer": "runtime", "target_crate": "fraktor-actor", "mode": "fixture",
+        "package": "fraktor-actor", "target": "sample_mbt_test",
+        "job": "check", "step": "cargo test",
+        "fixture": "crates/fraktor-actor/tests/sample_traces.json",
+        "generator": "scripts/quint_run_fixtures.py",
+    }
+    write_json(root, "mbt-replays/sample.json", {**base, "role": "positive", "negative_controls": ["sample-mutants"], "test": "sample_replays_positive"})
+    write_json(root, "mbt-replays/sample-mutants.json", {**base, "role": "negative", "test": "sample_rejects_mutant"})
+    io_base = {
+        "spec": "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt",
+        "source": "crates/fraktor-actor-adaptor-tokio/tests/channel_mbt_test.rs",
+        "layer": "io-adaptor", "target_crate": "fraktor-actor-adaptor-tokio", "mode": "fixture",
+        "package": "fraktor-actor-adaptor-tokio", "target": "channel_mbt_test",
+        "job": "check", "step": "cargo test",
+        "fixture": "crates/fraktor-actor-adaptor-tokio/tests/channel_traces.json",
+        "generator": "scripts/quint_run_fixtures.py",
+    }
+    write_json(root, "mbt-replays/tokio-channel.json", {**io_base, "role": "positive", "negative_controls": ["tokio-channel-mutants"], "test": "channel_replays_positive"})
+    write_json(root, "mbt-replays/tokio-channel-mutants.json", {**io_base, "role": "negative", "test": "channel_rejects_mutant"})
+    write_json(root, "quint-verify/sample.json", {"spec": "crates/fraktor-actor/specs/sample.qnt"})
+    write_json(root, "quint-verify/tokio_channel.json", {"spec": "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt"})
+    write_json(root, "ledger/mbt-targets/sample-target.json", {"spec": "crates/fraktor-actor/specs/sample.qnt", "run": "sampleRunTest", "replay": "sample"})
+
+
+def run_cli(root: Path) -> tuple[int, str]:
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        rc = gate.main(["--root", str(root)])
+    return rc, stderr.getvalue()
+
+
+class MbtGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        build_valid_repo(self.root)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def assert_fails_with(self, code: str, expected_path: str = "") -> None:
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 1, f"expected exit 1 for {code}, got {rc}; stderr={err}")
+        self.assertIn(f"[{code}]", err)
+        if expected_path:
+            self.assertIn(expected_path, err)
+
+    def test_valid_synthetic_repo_passes(self) -> None:
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, f"expected clean pass, got stderr:\n{err}")
+
+    def test_01_invalid_layer(self) -> None:
+        p = self.root / "mbt-replays/sample.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["layer"] = "unknown"
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("INVALID_LAYER", "mbt-replays/sample.json")
+
+    def test_02_layer_crate_mismatch(self) -> None:
+        p = self.root / "mbt-replays/sample.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["layer"] = "io-adaptor"
+        data["target_crate"] = "fraktor-actor-kernel"
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("LAYER_CRATE_MISMATCH", "mbt-replays/sample.json")
+
+    def test_03_missing_negative_control(self) -> None:
+        p = self.root / "mbt-replays/sample.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["negative_controls"] = []
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("MISSING_NEGATIVE_CONTROL", "mbt-replays/sample.json")
+
+    def test_04_invalid_negative_control_ref_missing_and_positive(self) -> None:
+        p = self.root / "mbt-replays/sample.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["negative_controls"] = ["does-not-exist"]
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("INVALID_NEGATIVE_CONTROL_REF", "mbt-replays/sample.json")
+
+        data["negative_controls"] = ["sample"]
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("INVALID_NEGATIVE_CONTROL_REF", "mbt-replays/sample.json")
+
+    def test_05_dead_registration_in_target_run_and_replay_test(self) -> None:
+        write_json(
+            self.root,
+            "ledger/mbt-targets/sample-target.json",
+            {
+                "spec": "crates/fraktor-actor/specs/sample.qnt",
+                "run": "nonExistentRunTest",
+                "replay": "sample",
+            },
+        )
+        self.assert_fails_with("DEAD_REGISTRATION", "ledger/mbt-targets/sample-target.json")
+
+        write_json(
+            self.root,
+            "ledger/mbt-targets/sample-target.json",
+            {
+                "spec": "crates/fraktor-actor/specs/sample.qnt",
+                "run": "sampleRunTest",
+                "replay": "sample",
+            },
+        )
+        p = self.root / "mbt-replays/sample.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["test"] = "missing_test_fn"
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("DEAD_REGISTRATION", "mbt-replays/sample.json")
+
+    def test_06_duplicate_replay_test(self) -> None:
+        dup = json.loads((self.root / "mbt-replays/sample-mutants.json").read_text(encoding="utf-8"))
+        write_json(self.root, "mbt-replays/sample-mutants-dup.json", dup)
+        self.assert_fails_with("DUPLICATE_REPLAY_TEST", "mbt-replays/sample-mutants-dup.json")
+
+    def test_07_unregistered_mbt_file(self) -> None:
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/orphan_mbt_test.rs",
+            "#[test]\nfn orphan() {}\n",
+        )
+        self.assert_fails_with("UNREGISTERED_MBT_FILE", "crates/fraktor-actor/tests/orphan_mbt_test.rs")
+
+    def test_08_unregistered_qnt_including_imported_executable_spec(self) -> None:
+        # Even if imported by another .qnt, a spec with action/run is NOT a pure library .qnt.
+        write_text(
+            self.root,
+            "crates/fraktor-actor/specs/sample_lib.qnt",
+            "module sample_lib {\n  pure val zero = 0\n  action init = true\n}\n",
+        )
+        self.assert_fails_with("UNREGISTERED_QNT", "crates/fraktor-actor/specs/sample_lib.qnt")
+
+    def test_09_stray_qnt_location(self) -> None:
+        write_text(self.root, "docs/design/specs/stray.qnt", "module stray {\n  action init = true\n}\n")
+        self.assert_fails_with("STRAY_QNT_LOCATION", "docs/design/specs/stray.qnt")
+
+    def test_10_no_production_crate_import_and_target_crate_mismatch(self) -> None:
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/sample_mbt_test.rs",
+            "#[test]\nfn sample_replays_positive() { for x in 0..2 { assert_eq!(x, x); } }\n"
+            "#[test]\nfn sample_rejects_mutant() { for x in 0..2 { assert_eq!(x, x); } }\n",
+        )
+        self.assert_fails_with("NO_PRODUCTION_CRATE_IMPORT", "crates/fraktor-actor/tests/sample_mbt_test.rs")
+
+        write_text(self.root, "crates/fraktor-actor/tests/sample_mbt_test.rs", VALID_SAMPLE_MBT_RS)
+        data = json.loads((self.root / "mbt-replays/sample.json").read_text(encoding="utf-8"))
+        data["target_crate"] = "fraktor-actor-kernel"
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("NO_PRODUCTION_CRATE_IMPORT", "crates/fraktor-actor/tests/sample_mbt_test.rs")
+
+    def test_11_swallowed_action_wildcard_including_renamed_scrutinee(self) -> None:
+        for expr, arm in (("action", "_ => {}"), ("command", "_ => Ok(())"), ("step.step.as_str()", "_ => continue")):
+            body = (
+                "use fraktor_actor::ActorSystem;\n"
+                "#[test]\nfn sample_replays_positive() {\n"
+                "  let _ = ActorSystem::new();\n"
+                f"  for command in [\"init\"] {{ let _ = match {expr} {{ \"init\" => Ok(()), {arm} }}; assert!(true); }}\n"
+                "}\n#[test]\nfn sample_rejects_mutant() {}\n"
+            )
+            write_text(self.root, "crates/fraktor-actor/tests/sample_mbt_test.rs", body)
+            self.assert_fails_with("SWALLOWED_ACTION_WILDCARD", "crates/fraktor-actor/tests/sample_mbt_test.rs")
+
+    def test_12_missing_step_verification_including_final_state_only(self) -> None:
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/sample_mbt_test.rs",
+            "use fraktor_actor::ActorSystem;\n"
+            "#[test]\nfn sample_replays_positive() {\n"
+            "  let mut n = 0; let _ = ActorSystem::new();\n"
+            "  for _ in 0..2 { n += 1; }\n"
+            "  assert_eq!(n, 2);\n"
+            "}\n#[test]\nfn sample_rejects_mutant() { assert!(true); }\n",
+        )
+        self.assert_fails_with("MISSING_STEP_VERIFICATION", "crates/fraktor-actor/tests/sample_mbt_test.rs")
+
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/sample_mbt_test.rs",
+            'use fraktor_actor::ActorSystem;\n'
+            '#[test]\nfn sample_replays_positive() {\n'
+            '  let mut n = 0; let _ = ActorSystem::new();\n'
+            '  for _ in 0..2 { let _ = r"\\"; n += 1; }\n'
+            '  assert_eq!(n, 2);\n'
+            '}\n#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
+        )
+        self.assert_fails_with("MISSING_STEP_VERIFICATION", "crates/fraktor-actor/tests/sample_mbt_test.rs")
+
+        write_text(
+            self.root,
+            "crates/fraktor-actor/tests/sample_mbt_test.rs",
+            'use fraktor_actor::ActorSystem;\n'
+            '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
+            '#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
+        )
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, f"braces in string literal must not truncate loop body: {err}")
+
+    def test_13_io_adaptor_uncovered_stateful_file_and_method_name_collision(self) -> None:
+        write_text(
+            self.root,
+            "crates/fraktor-actor-adaptor-tokio/src/queue.rs",
+            "use std::sync::Mutex;\npub struct Queue(Mutex<usize>);\n"
+            "impl Queue { pub fn new() -> Self { Self(Mutex::new(0)) } }\n",
+        )
+        self.assert_fails_with(
+            "IO_ADAPTOR_UNCOVERED_STATEFUL_FILE",
+            "crates/fraktor-actor-adaptor-tokio/src/queue.rs",
+        )
+
+    def test_14_invalid_schema_missing_mode_and_unknown_role(self) -> None:
+        data = json.loads((self.root / "mbt-replays/sample.json").read_text(encoding="utf-8"))
+        del data["mode"]
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("INVALID_SCHEMA", "mbt-replays/sample.json")
+
+        data["mode"] = "fixture"
+        data["role"] = "other"
+        write_json(self.root, "mbt-replays/sample.json", data)
+        self.assert_fails_with("INVALID_SCHEMA", "mbt-replays/sample.json")
+
+
+if __name__ == "__main__":
+    unittest.main()

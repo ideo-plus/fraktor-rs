@@ -150,8 +150,13 @@ struct TestActor {
 }
 
 impl Actor for TestActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.delivered.fetch_add(1, Ordering::AcqRel);
+    Ok(())
   }
 }
 
@@ -161,7 +166,11 @@ struct SendingParent {
 }
 
 impl Actor for SendingParent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let resizer = SendingResizer { system: context.system(), sent: AtomicBool::new(false) };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     let delivered = Arc::clone(&self.delivered);
@@ -169,6 +178,7 @@ impl Actor for SendingParent {
       .actor_of(Props::new(move || TestActor { delivered: Arc::clone(&delivered) }).with_router(pool), "router")
       .expect("the pool is created");
     *self.router.lock().unwrap() = Some(router);
+    Ok(())
   }
 }
 
@@ -178,14 +188,23 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<Terminated>().is_some() {
       *self.terminated.lock().unwrap() = true;
-    }
+    };
+    Ok(())
   }
 }
 

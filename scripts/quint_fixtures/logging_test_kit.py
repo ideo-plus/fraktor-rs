@@ -19,7 +19,7 @@ def project(field: str, value: object) -> object:
 
 FIXTURE = Fixture(
     spec="crates/fraktor-testkit-typed/specs/logging_test_kit.qnt",
-    out="crates/fraktor-testkit-typed/tests/testkit/logging_test_kit_traces.json",
+    out="crates/fraktor-testkit-typed/tests/logging_test_kit_traces.json",
     runs=(
         "defaultOnceTest",
         "missingTest",

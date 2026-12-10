@@ -29,7 +29,6 @@ mod ask_error;
 mod ask_future;
 #[cfg(feature = "blocking-api")]
 mod ask_protocol;
-#[cfg(feature = "blocking-api")]
 mod error_message;
 #[cfg(feature = "blocking-api")]
 mod graceful_stop;
@@ -47,7 +46,6 @@ mod status_ask_error;
 mod status_ask_future;
 #[cfg(feature = "blocking-api")]
 mod status_reply;
-#[cfg(feature = "blocking-api")]
 mod status_reply_ack;
 mod temporary_reply;
 mod timeout;
@@ -59,7 +57,6 @@ pub use ask_error::AskError;
 pub use ask_future::AskFuture;
 #[cfg(feature = "blocking-api")]
 pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer};
-#[cfg(feature = "blocking-api")]
 pub use error_message::ErrorMessage;
 #[cfg(feature = "blocking-api")]
 pub use graceful_stop::{graceful_stop, graceful_stop_with};
@@ -77,7 +74,6 @@ pub use status_ask_error::StatusAskError;
 pub use status_ask_future::StatusAskFuture;
 #[cfg(feature = "blocking-api")]
 pub use status_reply::StatusReply;
-#[cfg(feature = "blocking-api")]
 pub use status_reply_ack::StatusReplyAck;
 pub(crate) use temporary_reply::TemporaryReply;
 pub use timeout::timeout;

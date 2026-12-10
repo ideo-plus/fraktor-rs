@@ -495,6 +495,7 @@ jobs:
 REQUIRED_CHECKS = {
     "Fraktor CI Gate": ("main-pr-ci.yml", "gate"),
     "Quint Verify Gate": ("quint-verify.yml", "gate"),
+    "Lean Verify Gate": ("lean-verify.yml", "gate"),
     "Check unresolved comments": ("review-thread-resolution.yml", "merge-group-status"),
 }
 MERGE_GROUP = {"github": {"event_name": "merge_group", "event": {"merge_group": {"head_sha": "abc"}}}, "inputs": {}}
@@ -1499,6 +1500,94 @@ class ExecutionHostLinkCheckRunners(unittest.TestCase):
 
     def test_before_the_row_took_the_arm64_pool(self):
         self.assertNotIn("macos-15", load("ci.yml")["jobs"]["execution-host-link-check"]["strategy"]["matrix"]["os"])
+
+
+def rerun_finalize_problems(workflow: dict) -> list[str]:
+    """Why a GITHUB_TOKEN rerun could leave Check unresolved comments pending (#2082)."""
+    found = []
+    for job_id, dep_id, recheck_id in (
+        ("refresh-after-rerun", "sync-pr-ci", "review-bots-recheck-after-rerun"),
+        ("refresh-selected-after-rerun", "sync-selected-pr-ci", "review-bots-recheck-selected-after-rerun"),
+    ):
+        job = workflow["jobs"].get(job_id)
+        if not job:
+            found.append(f"{job_id}: missing")
+            continue
+        if job.get("needs") != [dep_id]:
+            found.append(f"{job_id}: does not depend on {dep_id}")
+        if str((job.get("with") or {}).get("wait_for_other_checks", "true")).lower() != "false":
+            found.append(f"{job_id}: wait_for_other_checks must be false")
+        group = str((job.get("concurrency") or {}).get("group", ""))
+        if "review-thread-writer-pr-" not in group:
+            found.append(f"{job_id}: missing PR writer concurrency queue")
+        recheck = workflow["jobs"].get(recheck_id)
+        if not recheck or job_id not in (recheck.get("needs") or []):
+            found.append(f"{recheck_id}: missing bot-wait recheck after {job_id}")
+        elif "review-thread-writer-pr-" not in str((recheck.get("concurrency") or {}).get("group", "")):
+            found.append(f"{recheck_id}: missing PR writer concurrency queue")
+    return found
+
+
+class ReviewCiSyncWorkflow(unittest.TestCase):
+    """Cancel-on-unresolved and rerun-on-resolve wiring with deterministic status finalization (#2082)."""
+
+    def setUp(self):
+        self.workflow = load("review-thread-resolution.yml")
+
+    def test_minimal_actions_write_permissions_are_scoped_to_sync_jobs_only(self):
+        expected = {"actions": "write", "contents": "read", "pull-requests": "read"}
+        self.assertEqual(self.workflow["jobs"]["sync-pr-ci"]["permissions"], expected)
+        self.assertEqual(self.workflow["jobs"]["sync-selected-pr-ci"]["permissions"], expected)
+        for name, job in self.workflow["jobs"].items():
+            if name in ("sync-pr-ci", "sync-selected-pr-ci"):
+                continue
+            self.assertNotIn("actions", job.get("permissions") or {}, name)
+
+    def test_sync_jobs_never_run_on_merge_group(self):
+        for job_id in ("sync-pr-ci", "sync-selected-pr-ci"):
+            condition = str(self.workflow["jobs"][job_id]["if"]).replace("!cancelled()", "true")
+            ctx = {
+                "github": {"event_name": "merge_group", "event": {}},
+                "needs": {
+                    "review-bots": {"result": "skipped", "outputs": {"pr": ""}},
+                    "select-prs": {"result": "skipped", "outputs": {"numbers": ""}},
+                },
+            }
+            self.assertFalse(evaluate(condition, ctx), job_id)
+
+    def test_ten_minute_schedule_sweeps_resolved_prs_even_when_no_held_prs_selected(self):
+        condition = str(self.workflow["jobs"]["sync-selected-pr-ci"]["if"]).replace("!cancelled()", "true")
+        ctx_10m = {
+            "github": {"event_name": "schedule", "event": {"schedule": "*/10 * * * *"}},
+            "needs": {"select-prs": {"result": "success", "outputs": {"numbers": "[]"}}},
+        }
+        self.assertTrue(evaluate(condition, ctx_10m))
+        ctx_daily_empty = {
+            "github": {"event_name": "schedule", "event": {"schedule": "17 18 * * *"}},
+            "needs": {"select-prs": {"result": "success", "outputs": {"numbers": "[]"}}},
+        }
+        self.assertFalse(evaluate(condition, ctx_daily_empty))
+
+    def test_selected_post_rerun_recheck_runs_even_if_another_matrix_leg_failed(self):
+        condition = str(self.workflow["jobs"]["review-bots-recheck-selected-after-rerun"]["if"]).replace("!cancelled()", "true")
+        ctx = {
+            "github": {"event_name": "schedule", "event": {}},
+            "needs": {
+                "refresh-selected-after-rerun": {"result": "failure"},
+                "sync-selected-pr-ci": {"outputs": {"reran_numbers": '["42","43"]'}},
+            },
+        }
+        self.assertTrue(evaluate(condition, ctx))
+
+    def test_rerun_deterministically_finalizes_status_without_waiting_for_other_checks(self):
+        self.assertEqual(rerun_finalize_problems(self.workflow), [])
+        # Negative control: leaving wait_for_other_checks="true" is caught.
+        broken = load("review-thread-resolution.yml")
+        broken["jobs"]["refresh-after-rerun"]["with"]["wait_for_other_checks"] = "true"
+        self.assertEqual(
+            rerun_finalize_problems(broken),
+            ["refresh-after-rerun: wait_for_other_checks must be false"],
+        )
 
 
 if __name__ == "__main__":

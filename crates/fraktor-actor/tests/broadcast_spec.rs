@@ -36,14 +36,19 @@ struct CountingWorker {
 }
 
 impl Actor for CountingWorker {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&payload) = message.downcast_ref::<&'static str>() {
       self.log.lock().unwrap().push((self.name, payload));
       if let Some(reply) = self.reply_with {
         let sender = context.sender();
         context.tell(&sender, reply);
       }
-    }
+    };
+    Ok(())
   }
 }
 

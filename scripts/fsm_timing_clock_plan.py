@@ -34,6 +34,9 @@ def received(prev: dict, now: dict) -> tuple | None:
     if action is None and now["lastAction"] == "acceptNamed":
         [mark] = prev["namedMarks"]
         return ("named", mark)
+    if action is None and now["lastAction"] == "acceptState":
+        [mark] = prev["stateMarks"]
+        return ("state", mark)
     if action not in ("receiveNamedMark", "receiveStateMark"):
         return None
     index = big(now["mbt::nondetPicks"]["i"]["value"])
@@ -75,6 +78,9 @@ def plan(states: list[dict], picks: Callable[[dict], dict]) -> dict | None:
     started_at: dict[int, int] = {}
     armed_at: dict[int, tuple[int, bool]] = {}
     fire_at: dict[tuple, int] = {}
+    init_sid = big(states[0]["stSid"])
+    if init_sid != -1:
+        armed_at[init_sid] = (0, tag(states[0]["lastOverride"]) == "NoOverride")
     for k, (prev, now) in enumerate(zip(states, states[1:]), start=1):
         last = now["lastAction"]
         for _, row in now["timers"]["#map"]:

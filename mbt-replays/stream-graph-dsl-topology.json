@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/graph_dsl_topology.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "graph_dsl_topology_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "graph_dsl_topology_runs_replay",
+  "selection_tracking_issue": 1891
+}

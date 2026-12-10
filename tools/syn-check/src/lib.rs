@@ -10,6 +10,7 @@ pub mod ast;
 mod cargo_targets;
 pub mod check_context;
 pub mod layout;
+pub mod metrics;
 pub mod options;
 pub mod parse_failure;
 mod paths;

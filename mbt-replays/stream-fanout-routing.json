@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/fanout_routing.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "fanout_routing_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "fanout_routing_runs_replay",
+  "selection_tracking_issue": 1891
+}

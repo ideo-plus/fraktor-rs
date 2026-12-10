@@ -69,16 +69,27 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for &child in self.children {
       context.actor_of(node(child, &[], &self.log), child).expect("the child name is free");
     }
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("post_stop:{}", self.name));
+    Ok(())
   }
 }
 
@@ -354,21 +365,35 @@ impl TellsItsRef {
 }
 
 impl Actor for TellsItsRef {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    if !self.create_in_post_stop {
-      self.create_ref(context);
-    }
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    if !self.create_in_post_stop {
+      self.create_ref(context);
+    };
+    Ok(())
+  }
+
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:enter");
     if self.create_in_post_stop {
       self.create_ref(context);
     }
     held(&self.reference).tell("from post_stop", context.self_ref());
     self.log.push("post_stop:return");
+    Ok(())
   }
 }
 
@@ -414,10 +439,20 @@ struct OwnsFunctionRef {
 }
 
 impl Actor for OwnsFunctionRef {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.add_function_ref(|_, _| {});
+    Ok(())
   }
 }
 
@@ -527,14 +562,24 @@ struct OwnsTwoFunctionRefs {
 }
 
 impl Actor for OwnsTwoFunctionRefs {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let first = context.add_function_ref(|_, _| {});
     let second = context.add_function_ref(|_, _| {});
     let mut owned = self.owned.lock().expect("the owned slot");
     owned.push(first.as_actor_ref());
     owned.push(second.as_actor_ref());
+    Ok(())
   }
 }
 
@@ -547,9 +592,18 @@ struct HoldsFunctionWatcher {
 }
 
 impl Actor for HoldsFunctionWatcher {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let second = self.second.clone();
     let notices = self.notices.clone();
     let watcher = context.add_function_ref(move |_, message: Message| {
@@ -558,6 +612,7 @@ impl Actor for HoldsFunctionWatcher {
       }
     });
     *self.slot.lock().expect("the watcher slot") = Some(watcher);
+    Ok(())
   }
 }
 
@@ -662,8 +717,13 @@ struct CountsMessages {
 }
 
 impl Actor for CountsMessages {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -957,18 +1017,28 @@ struct Observer {
 }
 
 impl Actor for Observer {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<Terminated>().is_some_and(|terminated| *terminated.target() == self.target) {
       self.log.push("observed:user");
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.watch(&self.target);
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:observer");
+    Ok(())
   }
 }
 
@@ -1038,19 +1108,29 @@ struct StopsThenReplies {
 }
 
 impl Actor for StopsThenReplies {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "stop" {
       let reply_to = context.sender();
       context.stop_and_reply_after_termination(reply_to, "done");
-    }
+    };
+    Ok(())
   }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.actor_of(node("child", &[], &self.log), "child").expect("the child name is free");
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:parent");
+    Ok(())
   }
 }
 
@@ -1149,10 +1229,15 @@ fn stop_and_reply_after_termination_names_stopped_actor_as_sender() {
   }
 
   impl Actor for CaptureSender {
-    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(text) = message.downcast_ref::<&str>() {
         *self.captured.lock().unwrap() = Some(((*text).to_string(), context.sender()));
-      }
+      };
+      Ok(())
     }
   }
 
@@ -1203,14 +1288,20 @@ struct ReceiveAndStop {
 }
 
 impl Actor for ReceiveAndStop {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.push(format!("receive:{}:{text}", self.name));
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("post_stop:{}", self.name));
+    Ok(())
   }
 }
 
@@ -1526,13 +1617,21 @@ struct HookActor {
 }
 
 impl Actor for HookActor {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for _ in 0..self.register_times {
       context.tell(&self.system_guardian, RegisterTerminationHook);
     }
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<TerminationHook>() {
       self.hook_count.fetch_add(1, Ordering::SeqCst);
       if context.sender() == self.system_guardian {
@@ -1552,20 +1651,22 @@ impl Actor for HookActor {
           context.tell(store, "flush");
         },
       }
-      return;
+      return Ok(());
     }
     if message == "flushed" || message == "flush_done" || message == "release" {
       self.log.push("hook:done");
       context.tell(&self.system_guardian, TerminationHookDone);
-      return;
+      return Ok(());
     }
     if message == "register_now" {
       context.tell(&self.system_guardian, RegisterTerminationHook);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("post_stop:{}", self.name));
+    Ok(())
   }
 }
 
@@ -1574,16 +1675,22 @@ struct StoreActor {
 }
 
 impl Actor for StoreActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "flush" {
       self.log.push("store:flushed");
       let sender = context.sender();
       context.tell(&sender, "flushed");
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:store");
+    Ok(())
   }
 }
 
@@ -1592,19 +1699,25 @@ struct RecordingLogger {
 }
 
 impl Actor for RecordingLogger {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<InitializeLogger>() {
       let sender = context.sender();
       context.tell(&sender, LoggerInitialized);
-      return;
+      return Ok(());
     }
     if let Some(info) = message.downcast_ref::<Info>() {
       self.log.push(format!("log:{}", info.message()));
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:logger");
+    Ok(())
   }
 }
 
@@ -2156,9 +2269,18 @@ struct RegistersInPostStop {
 }
 
 impl Actor for RegistersInPostStop {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push(format!("post_stop:{}", self.name));
     let log = self.log.clone();
     let label = format!("cb:from_post_stop:{}", self.name);
@@ -2169,6 +2291,7 @@ impl Actor for RegistersInPostStop {
       })
       .is_ok();
     self.registration_ok.store(ok, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -2176,8 +2299,13 @@ impl Actor for RegistersInPostStop {
 struct PanicsOnBoom;
 
 impl Actor for PanicsOnBoom {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "fatal actor panic");
+    Ok(())
   }
 }
 
@@ -2189,7 +2317,11 @@ struct ReentersWithPermit {
 }
 
 impl Actor for ReentersWithPermit {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"trigger") {
       let weak = context.system();
       let _outcome = weak.receive_directly(&self.partner, Message::new("ping"), context.self_ref());
@@ -2202,11 +2334,13 @@ impl Actor for ReentersWithPermit {
       let user = context.dead_letters().path().parent().with_child("user");
       let user_ref = weak.resolve_actor_ref(&user);
       context.tell(&user_ref, Kill);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.log.push("post_stop:driver");
+    Ok(())
   }
 }
 

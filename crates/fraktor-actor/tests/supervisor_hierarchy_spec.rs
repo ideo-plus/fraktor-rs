@@ -17,7 +17,6 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorHierarchySpec.scala
 
-use core::any::Any;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 
@@ -51,14 +50,19 @@ struct SpawningSupervisor {
 }
 
 impl Actor for SpawningSupervisor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
-      return;
+      return Ok(());
     };
     let name = format!("child-{}", self.next_child);
     self.next_child += 1;
     let child = context.actor_of(props.clone(), &name).expect("spawn child");
     context.sender().tell(child, context.self_ref());
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -66,12 +70,24 @@ impl Actor for SpawningSupervisor {
   }
 
   // Keep the existing children so the runtime can restart them with this actor.
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(latch) = &self.restart_latch {
       latch.count_down();
-    }
+    };
+    Ok(())
   }
 }
 
@@ -121,18 +137,27 @@ struct PermanentFailureBoss {
 }
 
 impl Actor for PermanentFailureBoss {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let props = spawning_supervisor_props(SupervisorStrategy::default_strategy(), Some(self.restarted.clone()));
     let crasher = context.actor_of(props, "crasher").expect("spawn crasher");
     self.crasher = Some(context.watch(&crasher));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "killCrasher" {
       self.crasher.as_ref().expect("crasher from pre_start").tell(Kill, context.self_ref());
     } else if message.downcast_ref::<Terminated>().is_some() {
       self.terminated.count_down();
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -171,7 +196,11 @@ struct Resumer {
 }
 
 impl Actor for Resumer {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("spawn") => {
         let name = format!("child-{}", self.next_child);
@@ -182,7 +211,8 @@ impl Actor for Resumer {
       | Some("fail") => panic!("expected"),
       | Some("ping") => context.sender().tell("pong", context.self_ref()),
       | _ => {},
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -225,7 +255,13 @@ struct CreationCounts {
 struct WorkingChild;
 
 impl Actor for WorkingChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct FailChild {
@@ -234,7 +270,10 @@ struct FailChild {
 }
 
 impl Actor for FailChild {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     // Props has no context (#487). Run the rest of the constructor in pre_start,
     // where a panic still reports an initialization failure.
     if self.attempt <= 6 && self.attempt.is_multiple_of(3) {
@@ -242,14 +281,25 @@ impl Actor for FailChild {
     }
     assert!(self.attempt >= 6, "OH NO!");
     self.counts.successful_starts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.counts.post_restarts.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.sender().tell(message, context.self_ref());
+    Ok(())
   }
 }
 
@@ -259,17 +309,26 @@ struct FailResumer {
 }
 
 impl Actor for FailResumer {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let counts = Arc::clone(&self.counts);
     let props = Props::new(move || FailChild {
       attempt: counts.attempts.fetch_add(1, Ordering::SeqCst) + 1,
       counts: Arc::clone(&counts),
     });
     self.child = Some(context.actor_of(props, "failChild").expect("spawn failChild"));
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.child.as_ref().expect("failChild from pre_start").forward(message, context);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -352,13 +411,18 @@ struct SlowResumer {
 }
 
 impl Actor for SlowResumer {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "spawn" {
       let name = format!("child-{}", self.next_child);
       self.next_child += 1;
       let child = context.actor_of(Props::new(Resumer::default), &name).expect("spawn resumer");
       context.sender().tell(child, context.self_ref());
-    }
+    };
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

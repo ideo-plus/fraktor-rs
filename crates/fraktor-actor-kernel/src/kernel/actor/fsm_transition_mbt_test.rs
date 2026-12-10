@@ -526,12 +526,18 @@ impl FsmTransitionDriver {
         self.observed.live_notified = live;
         self.observed.sent_to_stopped = dead;
       },
-      | _ if !live.is_empty() || !dead.is_empty() => {
-        return Err(
-          std::io::Error::other(format!("{action:?} sent a Transition: live to {live:?}, dead to {dead:?}")).into(),
-        );
+      | Action::Init
+      | Action::Subscribe(_)
+      | Action::Unsubscribe(_)
+      | Action::StopListener(_)
+      | Action::ProcessNotice
+      | Action::DeliverUnstashed => {
+        if !live.is_empty() || !dead.is_empty() {
+          return Err(
+            std::io::Error::other(format!("{action:?} sent a Transition: live to {live:?}, dead to {dead:?}")).into(),
+          );
+        }
       },
-      | _ => {},
     }
 
     let prober = self.world.prober.clone();

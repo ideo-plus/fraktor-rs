@@ -78,19 +78,28 @@ struct ReceiveTimeoutRecorder {
 }
 
 impl Actor for ReceiveTimeoutRecorder {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(setting) = self.initial {
       context.set_receive_timeout(setting);
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(setting);
     } else if message.is::<ReceiveTimeout>() {
       self.fires.lock().unwrap().push(self.clock.now());
       context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
-    }
+    };
+    Ok(())
   }
 }
 

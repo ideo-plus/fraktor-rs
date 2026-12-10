@@ -261,36 +261,50 @@ struct Child {
 }
 
 impl Actor for Child {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message == "fail" {
       raise(&self.shared);
-    }
+    };
+    Ok(())
   }
 
   /// Ticket669Spec's `preRestart`: answers the sender of the failing message.
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     if let Some(number) = sender_number(&self.shared, &sender) {
       self.shared.lock().child_pre_replies.push(number);
     }
     sender.tell("failure1", context.self_ref());
+    Ok(())
   }
 
   /// Ticket669Spec's `postStop`: answers the sender of the failing message.
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     if let Some(number) = sender_number(&self.shared, &sender) {
       self.shared.lock().child_post_stop_replies.push(number);
     }
     sender.tell("failure2", context.self_ref());
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let ok = {
       let mut script = self.shared.lock();
       script.child_post_restart.push(observed(reason));
@@ -298,7 +312,8 @@ impl Actor for Child {
     };
     if !ok {
       raise(&self.shared);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -309,26 +324,42 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if context.child("c").is_none() {
       let shared = self.shared.clone();
       let child = context.actor_of(Props::new(move || Child { shared: shared.clone() }), "c").expect("start the child");
       self.shared.lock().child = Some(child);
-    }
+    };
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &(dyn core::any::Any + Send),
+    _reason: &crate::kernel::actor::supervision::FailureCause,
     _message: Option<&Message>,
-  ) {
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
   }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.shared.lock().parent_post_restart.push(observed(reason));
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {

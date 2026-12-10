@@ -16,7 +16,12 @@
 
 //! The intercepted behavior, seen from `around_receive`.
 
-use crate::{behavior::Behavior, context::ActorContext};
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+
+use crate::{
+  behavior::{Behavior, Signal},
+  context::ActorContext,
+};
 
 /// Passes a message on to the intercepted behavior.
 ///
@@ -32,7 +37,26 @@ impl<'a, T: 'static> ReceiveTarget<'a, T> {
 
   /// Lets the intercepted behavior handle `message`, and returns its next
   /// behavior.
-  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Behavior<T> {
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when handling `message` fails.
+  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError> {
     self.nested.interpret_message(ctx, message)
+  }
+
+  /// Delivers [`Signal::PreRestart`] to the intercepted behavior.
+  ///
+  /// Mirrors `ReceiveTarget.signalRestart`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when the `PreRestart` handler fails.
+  pub fn signal_restart(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
+    self.nested.interpret_signal(ctx, &Signal::PreRestart)
+  }
+
+  pub(crate) const fn behavior(&self) -> &'a Behavior<T> {
+    self.nested
   }
 }

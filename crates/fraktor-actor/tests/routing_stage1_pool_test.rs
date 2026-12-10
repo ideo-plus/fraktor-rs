@@ -43,7 +43,13 @@ fn new_system(name: &str) -> ActorSystem {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct RecordingRoutee {
@@ -51,10 +57,15 @@ struct RecordingRoutee {
 }
 
 impl Actor for RecordingRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(&value) = message.downcast_ref::<i32>() {
       self.seen.lock().unwrap().push((context.self_ref(), context.sender(), value));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -63,10 +74,15 @@ struct UnhandledCollector {
 }
 
 impl Actor for UnhandledCollector {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
       self.events.lock().unwrap().push(unhandled.recipient().clone());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -75,12 +91,17 @@ struct DeadLetterCollector {
 }
 
 impl Actor for DeadLetterCollector {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
       if let Some(&text) = dead_letter.message().downcast_ref::<&'static str>() {
         self.payloads.lock().unwrap().push(text.to_owned());
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -90,11 +111,15 @@ struct StoppableRoutee {
 }
 
 impl Actor for StoppableRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_path = context.self_ref().path().to_string();
     if let Some(&value) = message.downcast_ref::<u32>() {
       self.seen_numbers.lock().unwrap().push((self_path, value));
-      return;
+      return Ok(());
     }
     if let Some(&command) = message.downcast_ref::<&'static str>() {
       self.seen_strings.lock().unwrap().push((self_path, command.to_owned()));
@@ -102,7 +127,8 @@ impl Actor for StoppableRoutee {
         let self_ref = context.self_ref();
         context.stop(&self_ref);
       }
-    }
+    };
+    Ok(())
   }
 }
 
@@ -117,15 +143,20 @@ struct TimeoutBoundaryRoutee {
 }
 
 impl Actor for TimeoutBoundaryRoutee {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let self_path = context.self_ref().path().to_string();
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       self.timeouts.lock().unwrap().push((self_path, timeout.timeout()));
-      return;
+      return Ok(());
     }
     if let Some(ping) = message.downcast_ref::<QuietPing>() {
       self.quiet_pings.lock().unwrap().push((self_path, ping.0));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -135,15 +166,25 @@ struct ChildRouterParent {
 }
 
 impl Actor for ChildRouterParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let seen = Arc::clone(&self.seen);
     let router_props = Props::new(move || RecordingRoutee { seen: Arc::clone(&seen) })
       .with_router(RouterConfig::new(PoolKind::RoundRobin, 2));
     let child_router = context.actor_of(router_props, "child-router").expect("child router spawns");
     *self.child_out.lock().unwrap() = Some(child_router);
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 #[test]
@@ -404,10 +445,15 @@ struct IdentifyObservingRoutee {
 }
 
 impl Actor for IdentifyObservingRoutee {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<Identify>() {
       *self.seen_identify.lock().unwrap() += 1;
-    }
+    };
+    Ok(())
   }
 }
 

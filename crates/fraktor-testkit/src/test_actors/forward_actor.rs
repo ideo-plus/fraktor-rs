@@ -17,6 +17,7 @@
 //! An actor that forwards the messages it receives to a target.
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
@@ -35,7 +36,8 @@ impl ForwardActor {
 }
 
 impl Actor for ForwardActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.target.forward(message, context);
+    Ok(())
   }
 }

@@ -233,17 +233,22 @@ struct SyncReplyActor {
 }
 
 impl Actor for SyncReplyActor {
-  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(probe) = message.downcast_ref::<FsmSyncProbe>() {
       probe.acknowledge();
-      return;
+      return Ok(());
     }
     let request = message.downcast_ref::<SyncSetState<u8, String>>().unwrap();
     *self.witness.lock() = Some(Arc::downgrade(&request.reply));
     if self.fail_after_write {
       request.answer(SyncSetStateReply::Processed(Some(Duration::MAX)));
       panic!("failed after writing the reply");
-    }
+    };
+    Ok(())
   }
 }
 

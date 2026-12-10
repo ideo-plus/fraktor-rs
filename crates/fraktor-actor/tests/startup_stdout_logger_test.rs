@@ -28,10 +28,12 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::logging::LogEvent;
-use fraktor_actor_kernel::kernel::actor::logging::Warning;
+use fraktor_actor_kernel::kernel::actor::logging::{
+  InitializeLogger, LogEvent, LoggerInitialized, LoggerSpec, LoggersSetup, Warning,
+};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::actor::SchedulerSettings;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, LoggingSettings, Props, SchedulerSettings};
+use fraktor_actor_kernel::kernel::message::Message;
 
 const CHILD_ENV: &str = "FRAKTOR_TEST_RUN_STARTUP_STDOUT_CHILD";
 
@@ -139,10 +141,11 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
       &mut self,
       _context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
       message: fraktor_actor_kernel::kernel::message::Message,
-    ) {
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(debug) = message.downcast_ref::<fraktor_actor_kernel::kernel::actor::logging::Debug>() {
         self.seen.lock().unwrap().push((debug.log_source().to_string(), debug.message().to_string()));
-      }
+      };
+      Ok(())
     }
   }
 
@@ -152,10 +155,11 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
       &mut self,
       context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
       message: fraktor_actor_kernel::kernel::message::Message,
-    ) {
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
         context.sender().tell(fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized, context.self_ref());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -204,10 +208,11 @@ fn start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start
       &mut self,
       context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
       message: fraktor_actor_kernel::kernel::message::Message,
-    ) {
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
         context.sender().tell("not-initialized", context.self_ref());
-      }
+      };
+      Ok(())
     }
   }
 
@@ -248,5 +253,94 @@ fn start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start
   assert!(
     stderr.contains(expected_detail),
     "expected stderr failure detail from start_default_loggers, got stderr: {stderr:?}",
+  );
+}
+
+// #2024: ActorSystem startup must start the configured loggers (defaulting to
+// DefaultLogger under /system/log1-* per reference.conf:19, ActorRefProvider.scala:626,
+// Logging.scala:124-187) without requiring callers to invoke start_default_loggers manually.
+#[test]
+fn actor_system_startup_must_start_default_logger_automatically() {
+  let mut system = ActorSystem::new("DefaultLoggerStartup", Arc::new(ChannelBoundary::new()));
+  system.run_until_idle();
+
+  let selection = system.actor_selection_from_string("/system/log1-*");
+  let ask = selection.ask(fraktor_actor_kernel::kernel::actor::Identify::new(1_u32));
+  system.run_until_idle();
+
+  let response = ask.try_await_result(Duration::from_secs(1));
+  let started_logger = response.ok().and_then(|msg| {
+    msg.downcast_ref::<fraktor_actor_kernel::kernel::actor::ActorIdentity>().and_then(|id| id.actor_ref().cloned())
+  });
+  assert!(
+    started_logger.is_some(),
+    "ActorSystem startup did not start any default logger actor under /system/log1-* (#2024)"
+  );
+  assert_eq!(started_logger.unwrap().path().name(), "log1-DefaultLogger");
+}
+
+#[test]
+fn actor_system_startup_failure_terminates_half_started_system() {
+  struct StopTracker {
+    reply: bool,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+  }
+
+  impl Actor for StopTracker {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      if message.is::<InitializeLogger>() && self.reply {
+        context.tell(&context.sender(), LoggerInitialized);
+      };
+      Ok(())
+    }
+
+    fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+      Ok(())
+    }
+  }
+
+  let first_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let second_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let make_setup = |first: &Arc<std::sync::atomic::AtomicBool>, second: &Arc<std::sync::atomic::AtomicBool>| {
+    let first = Arc::clone(first);
+    let second = Arc::clone(second);
+    ActorSystemSetup::empty()
+      .and(LoggingSettings::defaults().with_logger_startup_timeout(Duration::from_millis(20)))
+      .and(LoggersSetup::defaults().with_loggers(vec![
+        LoggerSpec::new("First", Props::new(move || StopTracker { reply: true, stopped: Arc::clone(&first) })),
+        LoggerSpec::new("Silent", Props::new(move || StopTracker { reply: false, stopped: Arc::clone(&second) })),
+      ]))
+  };
+
+  let err = ActorSystem::try_with_setup(
+    "FailingTrySetup",
+    Arc::new(ChannelBoundary::new()),
+    make_setup(&first_stopped, &second_stopped),
+  )
+  .expect_err("try_with_setup must fail on silent logger");
+  assert!(err.to_string().contains("Could not start logger"), "{err}");
+  assert!(
+    first_stopped.load(std::sync::atomic::Ordering::SeqCst),
+    "try_with_setup must terminate the half-started system on failure",
+  );
+
+  let first_stopped_panic = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let second_stopped_panic = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _system = ActorSystem::with_setup(
+      "FailingWithSetup",
+      Arc::new(ChannelBoundary::new()),
+      make_setup(&first_stopped_panic, &second_stopped_panic),
+    );
+  }));
+  assert!(panicked.is_err(), "with_setup must panic when a configured logger fails to start");
+  assert!(
+    first_stopped_panic.load(std::sync::atomic::Ordering::SeqCst),
+    "with_setup must terminate the half-started system before panicking",
   );
 }

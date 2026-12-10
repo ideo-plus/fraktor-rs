@@ -31,19 +31,22 @@
 //!   `Error` events whose cause is `DeathPactException`, the notices the monitor handled, the
 //!   monitor's `post_restart` calls, and the observer's `Terminated`.
 //! - `monitorHandlesTerminated`, `monitorUnhandledTerminated`, `monitorUnhandledCustom`,
-//!   `monitorRestart`, `notifyObserver`: each takes one recorded effect of its kind, if the system
-//!   recorded one more than the driver has taken. `monitorUnhandledTerminated` takes a
-//!   `DeathPactException` and marks the monitor suspended, or else an `UnhandledMessage`.
-//!   `monitorRestart` also gives the monitor a new target to watch, as the model does.
+//!   `monitorResume`, `monitorRestart`, `notifyObserver`: each takes one recorded effect of its
+//!   kind, if the system recorded one more than the driver has taken. `monitorUnhandledTerminated`
+//!   takes a `DeathPactException` (logged as `Error` on Stop/Restart/Escalate or `Warning` on
+//!   Resume) and marks the monitor suspended, or else an `UnhandledMessage`. `monitorResume` and
+//!   `monitorRestart` also give the monitor a new target to watch, as the model does.
 //! - `monitorStop`: marks the monitor stopped if the system terminated it.
-//! - `supervisorDecide`: nothing to observe.
-//! - `idle`: runs until idle, then takes every recorded effect and reads whether the monitor is
-//!   terminated, so an effect the model does not have shows up in the compared state.
+//! - `supervisorDecide`: records escalation when `CustomEscalate` caused `/user` to terminate the
+//!   supervisor; otherwise nothing to observe.
+//! - `parentSupervisorStop`: marks both supervisor and monitor stopped if `/user` terminated them.
+//! - `idle`: runs until idle, then takes every recorded effect and reads whether the monitor and
+//!   supervisor are terminated, so an effect the model does not have shows up in the compared state.
 //!
 //! The compared state is the model's counters `unhandledPublished`,
-//! `deathPactFailures`, `restarts`, and `handledTerminations`, the monitor's
-//! `state`, and the observer's `receivedTerminated`. `pendingMessage`,
-//! `pendingFailure`, `pendingDirective`, `retriesLeft`, `afterUnhandledRan`,
+//! `deathPactFailures`, `resumes`, `restarts`, `escalations`, and `handledTerminations`,
+//! the monitor's and supervisor's `state`, and the observer's `receivedTerminated`. `pendingMessage`,
+//! `pendingFailure`, `pendingDirective`, `retriesLeft`, `pendingEscalation`, `afterUnhandledRan`,
 //! and `pendingObserverNotify` are steps inside one run of the real system and
 //! are not compared.
 //!
@@ -53,7 +56,6 @@
 //! restarts on `DeathPactException`) must not replay.
 
 use alloc::{format, string::String};
-use core::any::Any;
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -68,7 +70,7 @@ use crate::kernel::{
   actor::actor_system::ActorSystem,
   actor::supervision::{Directive, FailureKind, SupervisorStrategy},
   actor::{
-    logging::{Error, LogEvent},
+    logging::{Error, LogEvent, Warning},
     Actor, ActorContext, Props, Terminated, UnhandledMessage,
   },
   event::EventClass,
@@ -102,6 +104,8 @@ enum Strategy {
   Default,
   CustomRestart,
   CustomStop,
+  CustomResume,
+  CustomEscalate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -118,6 +122,11 @@ struct MonitorView {
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
+struct SupervisorView {
+  state: MonitorState,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct ObserverView {
   #[serde(rename = "receivedTerminated")]
   received_terminated: bool,
@@ -126,12 +135,15 @@ struct ObserverView {
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct WorldView {
   monitor: MonitorView,
+  supervisor: SupervisorView,
   observer: ObserverView,
   #[serde(rename = "unhandledPublished")]
   unhandled_published: i64,
   #[serde(rename = "deathPactFailures")]
   death_pact_failures: i64,
+  resumes: i64,
   restarts: i64,
+  escalations: i64,
   #[serde(rename = "handledTerminations")]
   handled_terminations: i64,
 }
@@ -147,6 +159,7 @@ struct Effects {
   unhandled: i64,
   death_pacts: i64,
   handled: i64,
+  resumes: i64,
   restarts: i64,
   observer_terminated: i64,
 }
@@ -167,25 +180,42 @@ struct Monitor {
 }
 
 impl Actor for Monitor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       match self.watch_mode {
         | WatchMode::Watch => context.watch(target),
         | WatchMode::WatchWithCustom => context.watch_with(target, CustomNotice),
       };
-      return;
+      return Ok(());
     }
     if self.handler == HandlerMode::HandlesTerminated && message.is::<Terminated>() {
       self.recorded.lock().handled += 1;
-      return;
+      return Ok(());
     }
     context.unhandled(message);
+    Ok(())
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _message: Option<&Message>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+  fn post_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &FailureCause,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.recorded.lock().restarts += 1;
+    Ok(())
   }
 }
 
@@ -197,11 +227,21 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     let monitor = context.actor_of(self.monitor_props.clone(), "monitor").expect("the supervisor starts the monitor");
     *self.monitor.lock() = Some(monitor);
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -214,12 +254,17 @@ struct Observer {
 }
 
 impl Actor for Observer {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
     } else if message.is::<Terminated>() {
       self.recorded.lock().observer_terminated += 1;
-    }
+    };
+    Ok(())
   }
 }
 
@@ -234,11 +279,14 @@ fn strategy(strategy: Strategy, max_retries: u32) -> SupervisorStrategy {
     | Strategy::Default => SupervisorStrategy::default_strategy(),
     | Strategy::CustomRestart => on_death_pact(Directive::Restart),
     | Strategy::CustomStop => on_death_pact(Directive::Stop),
+    | Strategy::CustomResume => on_death_pact(Directive::Resume),
+    | Strategy::CustomEscalate => on_death_pact(Directive::Escalate),
   }
 }
 
 struct World {
   system: ActorSystem,
+  supervisor: ActorRef,
   monitor: ActorRef,
   target: ActorRef,
   recorded: Recorded,
@@ -257,9 +305,15 @@ impl World {
         if error.cause_name() == Some("DeathPactException") {
           sink.lock().death_pacts += 1;
         }
+      } else if let Some(warning) = message.downcast_ref::<Warning>() {
+        if warning.message().starts_with("Monitored actor [") {
+          let mut effects = sink.lock();
+          effects.death_pacts += 1;
+          effects.resumes += 1;
+        }
       }
     });
-    for class in [EventClass::of::<UnhandledMessage>(), EventClass::of::<Error>()] {
+    for class in [EventClass::of::<UnhandledMessage>(), EventClass::of::<Error>(), EventClass::of::<Warning>()] {
       assert!(system.event_stream().subscribe(Some(events.clone()), class));
     }
 
@@ -267,7 +321,7 @@ impl World {
     let monitor_props = Props::new(move || Monitor { watch_mode, handler, recorded: monitor_recorded.clone() });
     let started = Arc::new(Mutex::new(None));
     let handed_back = started.clone();
-    system.actor_of(Props::new(move || Supervisor {
+    let supervisor = system.actor_of(Props::new(move || Supervisor {
       strategy: supervisor_strategy.clone(),
       monitor_props: monitor_props.clone(),
       monitor: handed_back.clone(),
@@ -280,7 +334,7 @@ impl World {
     let dead_letters = system.dead_letters();
     observer.tell(WatchTarget(monitor.clone()), dead_letters);
     let target = system.actor_of(Props::empty());
-    let mut world = Self { system, monitor, target, recorded };
+    let mut world = Self { system, supervisor, monitor, target, recorded };
     world.watch_target();
     world
   }
@@ -307,7 +361,10 @@ struct DeathPactDriver {
   world: Option<World>,
   /// The recorded effects the replay has taken so far.
   taken: Effects,
+  strategy: Option<Strategy>,
   monitor_state: Option<MonitorState>,
+  supervisor_state: Option<MonitorState>,
+  escalations: i64,
 }
 
 impl DeathPactDriver {
@@ -323,7 +380,10 @@ impl DeathPactDriver {
     self.world = None;
     self.world = Some(World::new(watch_mode, handler, strategy(strategy_kind, max_retries)));
     self.taken = Effects::default();
+    self.strategy = Some(strategy_kind);
     self.monitor_state = Some(MonitorState::Alive);
+    self.supervisor_state = Some(MonitorState::Alive);
+    self.escalations = 0;
     Ok(())
   }
 
@@ -335,14 +395,18 @@ impl DeathPactDriver {
 impl State<DeathPactDriver> for DeathPactState {
   fn from_driver(driver: &DeathPactDriver) -> Result<Self> {
     let state = driver.monitor_state.ok_or_else(|| std::io::Error::other("no monitor before init"))?;
+    let supervisor_state = driver.supervisor_state.ok_or_else(|| std::io::Error::other("no supervisor before init"))?;
     let taken = driver.taken;
     Ok(Self {
       w: WorldView {
         monitor: MonitorView { state },
+        supervisor: SupervisorView { state: supervisor_state },
         observer: ObserverView { received_terminated: taken.observer_terminated > 0 },
         unhandled_published: taken.unhandled,
         death_pact_failures: taken.death_pacts,
+        resumes: taken.resumes,
         restarts: taken.restarts,
+        escalations: driver.escalations,
         handled_terminations: taken.handled,
       },
     })
@@ -380,7 +444,31 @@ impl Driver for DeathPactDriver {
           self.taken.unhandled += 1;
         }
       },
-      | "supervisorDecide" => {},
+      | "supervisorDecide" => {
+        if self.strategy == Some(Strategy::CustomEscalate) {
+          let world = self.world()?;
+          if world.system.is_actor_terminated(&world.supervisor) {
+            self.supervisor_state = Some(MonitorState::Suspended);
+            self.escalations += 1;
+          }
+        }
+      },
+      | "parentSupervisorStop" => {
+        let world = self.world()?;
+        if world.system.is_actor_terminated(&world.supervisor) && world.system.is_actor_terminated(&world.monitor) {
+          self.supervisor_state = Some(MonitorState::Stopped);
+          self.monitor_state = Some(MonitorState::Stopped);
+        }
+      },
+      | "monitorResume" => {
+        if self.effects()?.resumes > self.taken.resumes {
+          self.taken.resumes += 1;
+          self.monitor_state = Some(MonitorState::Alive);
+          let world = self.world()?;
+          world.target = world.system.actor_of(Props::empty());
+          world.watch_target();
+        }
+      },
       | "monitorRestart" => {
         if self.effects()?.restarts > self.taken.restarts {
           self.taken.restarts += 1;
@@ -405,9 +493,11 @@ impl Driver for DeathPactDriver {
         let world = self.world()?;
         world.system.run_until_idle();
         let stopped = world.system.is_actor_terminated(&world.monitor);
+        let sup_stopped = world.system.is_actor_terminated(&world.supervisor);
         let recorded = world.recorded();
         self.taken = recorded;
         self.monitor_state = Some(if stopped { MonitorState::Stopped } else { MonitorState::Alive });
+        self.supervisor_state = Some(if sup_stopped { MonitorState::Stopped } else { MonitorState::Alive });
       },
       | other => return Err(std::io::Error::other(format!("unexpected death pact action `{other}`")).into()),
     }

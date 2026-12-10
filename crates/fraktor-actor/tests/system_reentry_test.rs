@@ -70,9 +70,14 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let text = message.downcast_ref::<&str>().copied().unwrap_or("other");
     record(&self.log, format!("{} got {text}", self.name));
+    Ok(())
   }
 }
 
@@ -88,10 +93,15 @@ impl<F> Actor for OnReceive<F>
 where
   F: FnOnce(&mut ActorContext<'_>) + Send + 'static,
 {
-  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(body) = self.0.take() {
       body(context);
-    }
+    };
+    Ok(())
   }
 }
 
@@ -421,22 +431,32 @@ struct ReleasedHook {
 }
 
 impl Actor for ReleasedHook {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.is::<TerminationHook>() {
       record(&self.log, "hook asked");
     } else if message == "release" {
       context.tell(&self.system_guardian, TerminationHookDone);
       context.system().run_until_idle();
       record(&self.log, format!("hook resumes with future completed {}", self.future.is_completed()));
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "hook stopped");
+    Ok(())
   }
 }
 
@@ -480,16 +500,25 @@ struct FailingReleasedHook {
 }
 
 impl Actor for FailingReleasedHook {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "release" {
       context.tell(&self.system_guardian, TerminationHookDone);
       context.system().run_until_idle();
       panic!("hook failed after answering");
-    }
+    };
+    Ok(())
   }
 }
 
@@ -536,12 +565,19 @@ fn post_stop_registers_a_termination_callback_while_the_system_ends() {
     log: Log,
   }
   impl Actor for Registers {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
 
-    fn post_stop(&mut self) {
+    fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let log = self.log.clone();
       let accepted = self.system.register_on_termination(move || record(&log, "late callback ran"));
       record(&self.log, format!("post_stop registration ok {}", accepted.is_ok()));
+      Ok(())
     }
   }
   let weak = system.downgrade();
@@ -714,13 +750,19 @@ struct TerminatesFromReceive {
 }
 
 impl Actor for TerminatesFromReceive {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let future = self.system.lock().unwrap().as_mut().expect("the shared system").terminate();
     record(&self.log, format!("receive returns, terminated {}", future.is_completed()));
+    Ok(())
   }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     record(&self.log, "post_stop");
+    Ok(())
   }
 }
 

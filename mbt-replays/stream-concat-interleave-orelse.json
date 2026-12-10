@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "concat_interleave_orelse_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "concat_interleave_orelse_runs_replay",
+  "selection_tracking_issue": 1891
+}

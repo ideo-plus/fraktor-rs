@@ -118,12 +118,21 @@ where
   S: FnMut(&mut ActorContext<'_>) + Send,
   H: FnMut(&mut ActorContext<'_>, &Message) + Send,
 {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     (self.start)(context);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     (self.handle)(context, &message);
+    Ok(())
   }
 }
 
@@ -530,7 +539,10 @@ struct RestartingParent {
 }
 
 impl Actor for RestartingParent {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let restarting = Arc::new(AtomicBool::new(false));
     let probe = self.probe.clone();
     let child = context.actor_of_with_strategy(
@@ -538,11 +550,17 @@ impl Actor for RestartingParent {
       SupervisorStrategy::default_strategy(),
     );
     self.child = Some(child);
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let child = self.child.clone().expect("the child is created in pre_start");
     child.forward(message, context);
+    Ok(())
   }
 }
 
@@ -553,20 +571,32 @@ struct RestartingChild {
 }
 
 impl Actor for RestartingChild {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if self.restarting.load(Ordering::SeqCst) {
       self.probe.tell("restarting", context.self_ref());
       context.set_receive_timeout(finite(millis(500)));
     } else {
       self.probe.tell("starting", context.self_ref());
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.probe.tell("stopping", context.self_ref());
+    Ok(())
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "crash" {
       self.restarting.store(true, Ordering::SeqCst);
       self.probe.tell("crashing", context.self_ref());
@@ -575,11 +605,12 @@ impl Actor for RestartingChild {
     }
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       self.probe.tell(*timeout, context.self_ref());
-      return;
+      return Ok(());
     }
     // `probe ! other`. The port forwards the message as it is; the sender,
     // which the original sets to the child, is not looked at.
     self.probe.forward(message, context);
+    Ok(())
   }
 }
 
@@ -613,16 +644,25 @@ struct StoppingSelfActor {
 }
 
 impl Actor for StoppingSelfActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message == "Stop" {
       context.set_receive_timeout(finite(millis(200)));
       let self_ref = context.self_ref();
       context.stop(&self_ref);
-    }
+    };
+    Ok(())
   }
 
-  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+  fn post_stop_with_context(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.probe.tell("stopping", context.self_ref());
+    Ok(())
   }
 }
 

@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/virtual_publisher.qnt`
+//! against `VirtualPublisher` and `ActorOutputBoundary` (#1884).
+
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+  },
+};
+
+use fraktor_stream_kernel::kernel::{
+  attributes::SubscriptionTimeoutMode,
+  boundary::{ActorOutputBoundary, Publisher, Subscriber, Subscription, VirtualPublisher},
+  error::StreamError,
+};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceRow {
+  action: String,
+  vp_state: String,
+  publisher_registered: bool,
+  real_subscriber_count: usize,
+  cancelling_subscribed: bool,
+  rejected_subscribers: usize,
+  #[serde(rename = "timedOut")]
+  _timed_out: bool,
+  warn_logged: bool,
+}
+
+#[derive(Default)]
+struct RecordingSubscriber {
+  on_subscribe_count: AtomicUsize,
+  on_error_count: AtomicUsize,
+  elements: Mutex<Vec<i32>>,
+}
+
+impl Subscriber<i32> for RecordingSubscriber {
+  fn on_subscribe(&self, _subscription: Arc<dyn Subscription>) {
+    self.on_subscribe_count.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn on_next(&self, element: i32) {
+    self.elements.lock().unwrap().push(element);
+  }
+
+  fn on_error(&self, _error: StreamError) {
+    self.on_error_count.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn on_complete(&self) {}
+}
+
+fn replay_run(run_name: &str, rows: &[TraceRow]) {
+  let vp = Arc::new(VirtualPublisher::<i32>::new());
+  let mut publisher: Option<Arc<ActorOutputBoundary<i32>>> = None;
+  let mut real_sub: Option<Arc<RecordingSubscriber>> = None;
+  let mut rejected_subs: Vec<Arc<RecordingSubscriber>> = Vec::new();
+
+  for (idx, row) in rows.iter().enumerate() {
+    match row.action.as_str() {
+      | "init" | "idle" => {},
+      | "userSubscribeFirst" | "userSubscribeAfterRegister" => {
+        let sub = Arc::new(RecordingSubscriber::default());
+        vp.subscribe(sub.clone());
+        real_sub = Some(sub);
+      },
+      | "userSubscribeRejected" => {
+        let sub = Arc::new(RecordingSubscriber::default());
+        vp.subscribe(sub.clone());
+        rejected_subs.push(sub);
+      },
+      | "registerPublisherFirst" | "registerPublisherAfterSubscribe" => {
+        let boundary = ActorOutputBoundary::<i32>::new();
+        vp.register_publisher(boundary.clone());
+        publisher = Some(boundary);
+      },
+      | "timeoutCancelEmpty" | "timeoutCancelWithPublisher" => {
+        vp.on_subscription_timeout(SubscriptionTimeoutMode::Cancel);
+      },
+      | "timeoutWarn" => {
+        vp.on_subscription_timeout(SubscriptionTimeoutMode::Warn);
+      },
+      | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
+    }
+
+    assert_eq!(vp.state_name(), row.vp_state, "{run_name} step {idx} ({}) vpState", row.action);
+    assert_eq!(
+      vp.is_publisher_registered(),
+      row.publisher_registered,
+      "{run_name} step {idx} ({}) publisherRegistered",
+      row.action
+    );
+    assert_eq!(vp.warn_logged(), row.warn_logged, "{run_name} step {idx} ({}) warnLogged", row.action);
+    assert_eq!(
+      vp.real_subscriber_count(),
+      row.real_subscriber_count,
+      "{run_name} step {idx} ({}) realSubscriberCount",
+      row.action
+    );
+    assert_eq!(
+      vp.is_cancelling_subscribed(),
+      row.cancelling_subscribed,
+      "{run_name} step {idx} ({}) cancellingSubscribed",
+      row.action
+    );
+    assert_eq!(
+      vp.rejected_subscribers(),
+      row.rejected_subscribers,
+      "{run_name} step {idx} ({}) rejectedSubscribers",
+      row.action
+    );
+    if let Some(sub) = &real_sub {
+      assert_eq!(sub.on_subscribe_count.load(Ordering::SeqCst), row.real_subscriber_count);
+    }
+    for sub in &rejected_subs {
+      assert_eq!(sub.on_error_count.load(Ordering::SeqCst), 1);
+    }
+    if row.cancelling_subscribed && row.vp_state == "Inert" {
+      assert!(publisher.as_ref().expect("publisher registered").is_downstream_cancelled());
+    }
+  }
+
+  let weak_vp = Arc::downgrade(&vp);
+  drop(publisher);
+  drop(vp);
+  assert!(weak_vp.upgrade().is_none(), "{run_name}: VirtualPublisher must not retain an Arc cycle");
+}
+
+#[test]
+fn virtual_publisher_runs_replay() {
+  let traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("virtual_publisher_traces.json")).expect("decode virtual_publisher_traces.json");
+  assert!(!traces.is_empty());
+  for (run_name, rows) in &traces {
+    replay_run(run_name, rows);
+  }
+}
+
+#[test]
+fn virtual_publisher_rejects_broken_modes() {
+  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
+  // incrementing rejectedSubscribers.
+  let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("virtual_publisher_skip_reject_count_traces.json"))
+      .expect("decode virtual_publisher_skip_reject_count_traces.json");
+  assert!(!mutant_traces.is_empty());
+  for (run_name, rows) in &mutant_traces {
+    assert!(
+      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
+      "{run_name}: replay harness must reject skip_reject_count mutant trace"
+    );
+  }
+
+  // Negative control 1 (bugAcceptSecondSubscriberTest): second subscriber is always rejected.
+  let vp = Arc::new(VirtualPublisher::<i32>::new());
+  vp.register_publisher(ActorOutputBoundary::<i32>::new());
+  let first = Arc::new(RecordingSubscriber::default());
+  let second = Arc::new(RecordingSubscriber::default());
+  vp.subscribe(first);
+  vp.subscribe(second.clone());
+  assert_eq!(vp.real_subscriber_count(), 1);
+  assert_eq!(second.on_error_count.load(Ordering::SeqCst), 1);
+
+  // Negative control 2 (bugSubscribeAfterCancelTimeoutTest): user after Cancel timeout gets
+  // onError.
+  let vp2 = Arc::new(VirtualPublisher::<i32>::new());
+  vp2.on_subscription_timeout(SubscriptionTimeoutMode::Cancel);
+  let late = Arc::new(RecordingSubscriber::default());
+  vp2.subscribe(late.clone());
+  assert_eq!(vp2.real_subscriber_count(), 0);
+  assert_eq!(late.on_error_count.load(Ordering::SeqCst), 1);
+
+  // Negative control 3 (bugDeliverOnSubscribeWithoutPublisherTest): no onSubscribe before register.
+  let vp3 = Arc::new(VirtualPublisher::<i32>::new());
+  let waiting = Arc::new(RecordingSubscriber::default());
+  vp3.subscribe(waiting.clone());
+  assert_eq!(waiting.on_subscribe_count.load(Ordering::SeqCst), 0);
+}

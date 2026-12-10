@@ -22,7 +22,9 @@ use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DeadLetter, DeadLetterSuppression, Props, SuppressedDeadLetter,
+};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
@@ -35,7 +37,9 @@ enum Action {
   InitDeferStopped,
   TellAccepted,
   TellOverflow,
+  TellOverflowSuppressed,
   TellStopped,
+  TellStoppedSuppressed,
   Drain,
   Stop,
 }
@@ -64,13 +68,16 @@ struct Observation {
 struct Publication {
   id: i64,
   on_sender: bool,
+  suppressed: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Traces {
   overflow_and_recovery_test: Vec<Step>,
+  suppressed_overflow_and_recovery_test: Vec<Step>,
   tell_after_stop_test: Vec<Step>,
+  suppressed_tell_after_stop_test: Vec<Step>,
   dropped_overflow_test: Vec<Step>,
   deferred_stopped_tell_test: Vec<Step>,
 }
@@ -84,13 +91,27 @@ struct Sent {
   thread: ThreadId,
 }
 
+struct SentSuppressed {
+  id: i64,
+  thread: ThreadId,
+}
+
+impl DeadLetterSuppression for SentSuppressed {}
+
 struct RecordingActor(Arc<Mutex<Vec<i64>>>);
 
 impl Actor for RecordingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(sent) = message.downcast_ref::<Sent>() {
       self.0.lock().unwrap().push(sent.id);
-    }
+    } else if let Some(sent) = message.downcast_ref::<SentSuppressed>() {
+      self.0.lock().unwrap().push(sent.id);
+    };
+    Ok(())
   }
 }
 
@@ -109,6 +130,7 @@ impl World {
     settings.define_dispatcher("bounded", MailboxDefinition::bounded(2, 0));
     let setup = ActorSystemSetup::empty().with_setup(settings);
     let mut system = ActorSystem::with_setup("MailboxDeadLetterReplay", Arc::new(ChannelBoundary::new()), setup);
+    system.register_dead_letter_suppression::<SentSuppressed>();
     let handled = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&handled);
     let target = system.actor_of(Props::new(move || RecordingActor(Arc::clone(&record))).with_dispatcher("bounded"));
@@ -121,7 +143,8 @@ impl World {
   fn apply(&mut self, action: Action) {
     match action {
       | Action::Init | Action::InitDropOverflow | Action::InitDeferStopped => {},
-      | Action::TellAccepted | Action::TellOverflow | Action::TellStopped => self.tell(),
+      | Action::TellAccepted | Action::TellOverflow | Action::TellStopped => self.tell(false),
+      | Action::TellOverflowSuppressed | Action::TellStoppedSuppressed => self.tell(true),
       | Action::Drain => self.system.run_until_idle(),
       | Action::Stop => {
         self.system.stop(&self.target);
@@ -130,13 +153,19 @@ impl World {
     }
   }
 
-  fn tell(&mut self) {
+  fn tell(&mut self, suppressed: bool) {
     let id = self.next_id;
     let target = &self.target;
     let sender = self.sender.clone();
     thread::scope(|scope| {
       scope
-        .spawn(move || target.tell(Sent { id, thread: thread::current().id() }, sender))
+        .spawn(move || {
+          if suppressed {
+            target.tell(SentSuppressed { id, thread: thread::current().id() }, sender);
+          } else {
+            target.tell(Sent { id, thread: thread::current().id() }, sender);
+          }
+        })
         .join()
         .expect("the sending thread returns from tell");
     });
@@ -157,14 +186,31 @@ fn subscribe(system: &mut ActorSystem, sender: &ActorRef, target: &ActorRef) -> 
   let sink = Arc::clone(&log);
   let sender = sender.clone();
   let target = target.clone();
+  let dead_letters_ref = system.dead_letters();
   let collector = system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
-    let Some(letter) = message.downcast_ref::<DeadLetter>() else { return };
-    let Some(sent) = letter.message().downcast_ref::<Sent>() else { return };
-    assert_eq!(letter.sender(), &sender);
-    assert_eq!(letter.recipient(), &target);
-    sink.lock().unwrap().push(Publication { id: sent.id, on_sender: thread::current().id() == sent.thread });
+    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+      let Some(sent) = letter.message().downcast_ref::<Sent>() else { return };
+      assert_eq!(letter.sender(), &sender);
+      assert_eq!(letter.recipient(), &target);
+      sink.lock().unwrap().push(Publication {
+        id: sent.id,
+        on_sender: thread::current().id() == sent.thread,
+        suppressed: false,
+      });
+    } else if let Some(letter) = message.downcast_ref::<SuppressedDeadLetter>() {
+      let Some(sent) = letter.message().downcast_ref::<SentSuppressed>() else { return };
+      assert_eq!(letter.sender(), &sender);
+      assert_eq!(letter.recipient(), &dead_letters_ref);
+      sink.lock().unwrap().push(Publication {
+        id: sent.id,
+        on_sender: thread::current().id() == sent.thread,
+        suppressed: true,
+      });
+    }
   });
-  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>());
+  let stream = system.event_stream();
+  stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
+  stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
   log
 }
 
@@ -175,37 +221,47 @@ struct Difference {
   actor_system: Observation,
 }
 
-fn first_difference(trace: &[Step]) -> Option<Difference> {
+fn first_difference(trace: &[Step]) -> Result<(), Difference> {
   let mut world = World::new();
   for step in trace {
     world.apply(step.action);
     let actual = world.observe();
     if actual != step.s.observed {
-      return Some(Difference { action: step.action, model: step.s.observed.clone(), actor_system: actual });
+      return Err(Difference { action: step.action, model: step.s.observed.clone(), actor_system: actual });
     }
   }
-  None
+  Ok(())
 }
 
 #[test]
 fn overflow_tells_match_quint() {
-  assert_eq!(first_difference(&traces().overflow_and_recovery_test), None);
+  assert_eq!(first_difference(&traces().overflow_and_recovery_test), Ok(()));
+}
+
+#[test]
+fn suppressed_overflow_tells_match_quint() {
+  assert_eq!(first_difference(&traces().suppressed_overflow_and_recovery_test), Ok(()));
 }
 
 #[test]
 fn stopped_tells_match_quint() {
-  assert_eq!(first_difference(&traces().tell_after_stop_test), None);
+  assert_eq!(first_difference(&traces().tell_after_stop_test), Ok(()));
+}
+
+#[test]
+fn suppressed_stopped_tells_match_quint() {
+  assert_eq!(first_difference(&traces().suppressed_tell_after_stop_test), Ok(()));
 }
 
 fn assert_missing_publication(trace: &[Step], action: Action, id: i64, stopped: bool) {
   assert_eq!(
     first_difference(trace),
-    Some(Difference {
+    Err(Difference {
       action,
       model: Observation { handled: Vec::new(), dead_letters: Vec::new(), stopped },
       actor_system: Observation {
         handled: Vec::new(),
-        dead_letters: vec![Publication { id, on_sender: true }],
+        dead_letters: vec![Publication { id, on_sender: true, suppressed: false }],
         stopped,
       },
     })

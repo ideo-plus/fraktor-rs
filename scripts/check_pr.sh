@@ -184,13 +184,54 @@ fi
 python3 scripts/local_rust_pause_guard.py
 jobs="${FRAKTOR_JOBS:-2}"
 
+# Auto-enable the isolated local kache v2.5.1 wrapper on Mac workers when installed,
+# without touching global ~/.cargo/config.toml or CI environments.
+# Kill switch: KACHE_DISABLED=1 (or true/TRUE) or the disable flag file.
+configure_local_kache() {
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    return 0
+  fi
+
+  local disable_file="${FRAKTOR_KACHE_DISABLE_FILE:-$HOME/.orca/bots/fraktor-ng-rs/state/kache-disabled}"
+  case "${KACHE_DISABLED:-}" in
+    1|true|TRUE)
+      export KACHE_DISABLED=1
+      unset RUSTC_WRAPPER
+      return 0
+      ;;
+  esac
+  if [ -f "$disable_file" ]; then
+    export KACHE_DISABLED=1
+    unset RUSTC_WRAPPER
+    return 0
+  fi
+
+  if [ -n "${RUSTC_WRAPPER:-}" ]; then
+    return 0
+  fi
+
+  local kache_bin="${FRAKTOR_KACHE_BIN:-$HOME/.local/lib/fraktor-kache/v2.5.1/kache}"
+  local kache_engine="${FRAKTOR_KACHE_ENGINE:-$(dirname "$kache_bin")/kache-engine}"
+  local kache_base="${FRAKTOR_KACHE_BASE:-$HOME/.cache/fraktor-rs/kache}"
+  if [ -x "$kache_bin" ] && [ -x "$kache_engine" ] && [ -f "$kache_base/config.toml" ]; then
+    export KACHE_BIN="$kache_bin"
+    export KACHE_CONFIG="${KACHE_CONFIG:-$kache_base/config.toml}"
+    export KACHE_CACHE_DIR="${KACHE_CACHE_DIR:-$kache_base/store}"
+    export KACHE_SOCKET_PATH="${KACHE_SOCKET_PATH:-$kache_base/kache.sock}"
+    export KACHE_MAX_SIZE="${KACHE_MAX_SIZE:-30GiB}"
+    export RUSTC_WRAPPER="$kache_bin"
+  fi
+}
+
+configure_local_kache
+
 # Every run keeps its output and the elapsed time of each stage in
 # FRAKTOR_CHECK_PR_LOG_DIR (default ~/.cache/fraktor-rs/check-pr-logs).
 log_dir="${FRAKTOR_CHECK_PR_LOG_DIR:-$HOME/.cache/fraktor-rs/check-pr-logs}"
 mkdir -p "$log_dir"
 log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo_root")-$$.log"
 exec > >(tee -a "$log_file") 2>&1
-echo "check_pr: log $log_file (head $(git rev-parse --short HEAD), FRAKTOR_JOBS=$jobs)"
+echo "check_pr: log $log_file (head $(git rev-parse --short HEAD), FRAKTOR_JOBS=$jobs, RUSTC_WRAPPER=${RUSTC_WRAPPER:-unset})"
 
 stage_name=""
 stage_started=$SECONDS
@@ -311,7 +352,9 @@ if in_job condition-one-coverage || in_job fsm-timer-scan-coverage; then
   fi
   rustup component add llvm-tools
   coverage_dir="$repo_root/target/kernel-coverage"
-  coverage_binary="$(RUSTFLAGS="-C instrument-coverage" CARGO_TARGET_DIR="$coverage_dir" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
+  # Coverage instrumentation embeds source paths in LLVM coverage mappings; bypass
+  # kache so cached .rlib artifacts from another checkout path are never reused (#2210).
+  coverage_binary="$(RUSTFLAGS="-C instrument-coverage" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" KACHE_DISABLED=1 CARGO_TARGET_DIR="$coverage_dir" cargo test -j "$jobs" --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run --message-format=json \
     | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable')"
   test -x "$coverage_binary"
 fi

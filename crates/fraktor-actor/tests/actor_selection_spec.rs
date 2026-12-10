@@ -66,33 +66,38 @@ fn node_props() -> Props {
 }
 
 impl Actor for Node {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let sender = context.sender();
     if let Some(Create(name)) = message.downcast_ref::<Create>() {
       let child = context.actor_of(node_props(), name).expect("the child name is free");
       context.tell(&sender, child);
-      return;
+      return Ok(());
     }
     if let Some(SelectString(path)) = message.downcast_ref::<SelectString>() {
       let selection = context.actor_selection_from_string(path);
       context.tell(&sender, selection);
-      return;
+      return Ok(());
     }
     if let Some(SelectPath(path)) = message.downcast_ref::<SelectPath>() {
       let selection = context.actor_selection(path);
       context.tell(&sender, selection);
-      return;
+      return Ok(());
     }
     if let Some(GetSender(to)) = message.downcast_ref::<GetSender>() {
       context.tell(to, sender);
-      return;
+      return Ok(());
     }
     if let Some(Forward(path, msg)) = message.downcast_ref::<Forward>() {
       let selection = context.actor_selection_from_string(path);
       selection.forward(Message::new(*msg), context);
-      return;
+      return Ok(());
     }
     context.tell(&sender, message);
+    Ok(())
   }
 }
 

@@ -535,11 +535,18 @@ struct ClockAdvancingChild {
 }
 
 impl Actor for ClockAdvancingChild {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
-  fn post_stop(&mut self) {
+  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     self.clock.advance(self.advance_by);
     self.stopped.store(true, Ordering::SeqCst);
+    Ok(())
   }
 }
 
@@ -742,12 +749,19 @@ struct UnforwardedPostStopWrapper {
 }
 
 impl Actor for UnforwardedPostStopWrapper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    self.fsm.pre_start(context);
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.fsm.pre_start(context)
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    self.fsm.receive(context, message);
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.fsm.receive(context, message)
   }
 }
 

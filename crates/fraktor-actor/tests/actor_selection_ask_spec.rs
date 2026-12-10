@@ -49,11 +49,16 @@ struct SpawnChild(String);
 struct ParentActor;
 
 impl Actor for ParentActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(SpawnChild(name)) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of(echo_actor_props(), name).expect("spawn child");
       context.sender().tell(child, context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 

@@ -226,12 +226,17 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       self.messages.lock().unwrap().push(text.clone());
     } else if let Some(text) = message.downcast_ref::<&'static str>() {
       self.messages.lock().unwrap().push((*text).to_string());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -493,7 +498,11 @@ fn slice_c_weak_actor_system_scheduler_is_reentrant_safe_inside_receive() {
   }
 
   impl Actor for ReentrantActor {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       // Calling WeakActorSystem::scheduler() AND ActorContext::scheduler()
       // inside `receive` must not panic with `already borrowed`.
       let sched_from_weak = self.weak.scheduler();
@@ -521,6 +530,7 @@ fn slice_c_weak_actor_system_scheduler_is_reentrant_safe_inside_receive() {
           exec_from_ctx,
         )
         .expect("schedule from context inside receive");
+      Ok(())
     }
   }
 
@@ -805,14 +815,19 @@ fn schedule_once_never_fires_prematurely() {
   }
 
   impl Actor for PrematureCheckActor {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(&target_ns) = message.downcast_ref::<u64>() {
         let now_ns = self.clock.monotonic().as_nanos() as u64;
         if now_ns < target_ns {
           self.premature.fetch_add(1, Ordering::AcqRel);
         }
         self.received.fetch_add(1, Ordering::AcqRel);
-      }
+      };
+      Ok(())
     }
   }
 
@@ -914,11 +929,16 @@ fn check_schedule_more_than_once(mode: RepeatMode) {
   }
 
   impl Actor for CountingTickActor {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if self.ticks < 3 {
         self.tocks.fetch_add(1, Ordering::AcqRel);
         self.ticks += 1;
-      }
+      };
+      Ok(())
     }
   }
 
@@ -1246,7 +1266,11 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
   }
 
   impl Actor for RestartableActor {
-    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       if let Some(&msg) = message.downcast_ref::<&'static str>() {
         match msg {
           | "Ping" => {
@@ -1255,11 +1279,17 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
           | "Crash" => panic!("CRASH"),
           | _ => {},
         }
-      }
+      };
+      Ok(())
     }
 
-    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) {
+    fn post_restart(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _reason: &FailureCause,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       self.restarted.fetch_add(1, Ordering::AcqRel);
+      Ok(())
     }
   }
 
@@ -1270,7 +1300,10 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
   }
 
   impl Actor for SupervisorActor {
-    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    fn pre_start(
+      &mut self,
+      context: &mut ActorContext<'_>,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
       let pings = Arc::clone(&self.pings);
       let restarted = Arc::clone(&self.restarted);
       let child = context
@@ -1280,13 +1313,20 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
         )
         .expect("spawn worker");
       *self.child_slot.lock().unwrap() = Some(child);
+      Ok(())
     }
 
     fn supervisor_strategy(&self) -> SupervisorStrategy {
       SupervisorStrategy::all_for_one(3, RestartWindow::Within(Duration::from_secs(1)))
     }
 
-    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+    fn receive(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _message: Message,
+    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      Ok(())
+    }
   }
 
   let (mut system, clock) = default_system_with_clock();

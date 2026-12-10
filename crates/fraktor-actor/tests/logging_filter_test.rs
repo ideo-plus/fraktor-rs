@@ -202,11 +202,16 @@ struct Quiet {
 }
 
 impl Actor for Quiet {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.log::<&str>(LogLevel::Info, text, &[]);
       self.log.log::<&str>(LogLevel::Warning, text, &[]);
-    }
+    };
+    Ok(())
   }
 }
 

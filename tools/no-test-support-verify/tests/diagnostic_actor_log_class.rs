@@ -7,13 +7,13 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, LogPublisher, Warning};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, LoggingSettings, Props};
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::logging::{Debug, Error, Info, LogEvent, LogLevel, LogPublisher, Warning};
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, LoggingSettings, Props};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 
 struct First;
 struct Second;
@@ -21,11 +21,16 @@ struct Second;
 struct Logger<Tag>(LogPublisher, PhantomData<fn() -> Tag>);
 
 impl<Tag> Actor for Logger<Tag> {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     for level in [LogLevel::Debug, LogLevel::Info, LogLevel::Warning, LogLevel::Error] {
       self.0.log::<&str>(level, "probe", &[]);
     }
     self.0.error::<_, &str>(Arc::new(12_i32), "cause", &[]);
+    Ok(())
   }
 }
 
@@ -51,7 +56,11 @@ struct ObservedLog {
 struct Subscriber(Arc<Mutex<Vec<ObservedLog>>>);
 
 impl Actor for Subscriber {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let event = message
       .downcast_ref::<Debug>()
       .map(|event| event as &dyn LogEvent)
@@ -68,6 +77,7 @@ impl Actor for Subscriber {
       level: event.level(),
       cause: event.cause_type_id(),
     });
+    Ok(())
   }
 }
 

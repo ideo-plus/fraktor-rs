@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "rate_buffer_ops_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "rate_buffer_ops_runs_replay",
+  "selection_tracking_issue": 1889
+}

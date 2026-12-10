@@ -9,7 +9,13 @@ use fraktor_testkit::test_kit::TestProbe;
 struct Passive;
 
 impl Actor for Passive {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  fn receive(
+    &mut self,
+    _: &mut ActorContext<'_>,
+    _: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 fn assert_unknown_watch_terminates(spec: &mut FraktorSpec, target: &ActorRef) {

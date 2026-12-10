@@ -128,6 +128,10 @@ struct Fixture {
   named_dispatch: Vec<Step>,
   m31: Vec<Step>,
   m32: Vec<Step>,
+  initialize_default_timeout: Vec<Step>,
+  replying_on_stop: Vec<Step>,
+  replying_on_missing_state: Vec<Step>,
+  when_unhandled_replacement: Vec<Step>,
   timer_boundaries: Vec<TimerBoundary>,
 }
 
@@ -162,6 +166,10 @@ struct Picks {
   ov: String,
   name: String,
   repeat: bool,
+  #[serde(default)]
+  handler: String,
+  #[serde(default, rename = "unhandledEv")]
+  unhandled_ev: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -171,6 +179,8 @@ struct Compare {
   #[serde(rename = "stActive")]
   st_active: bool,
   timers: Vec<String>,
+  #[serde(default)]
+  replies: Vec<u8>,
   #[serde(default)]
   failure: String,
   /// The deliveries of the named timer messages of the step, as (to, from);
@@ -228,11 +238,28 @@ type Senders = Arc<Mutex<Vec<ActorRef>>>;
 #[derive(Clone, Copy)]
 struct Ordinary;
 #[derive(Clone, Copy)]
+struct OrdinaryReplying;
+#[derive(Clone, Copy)]
 struct Crash;
 #[derive(Clone, Copy)]
 struct NamedTimerMessage;
 #[derive(Clone, Copy)]
 struct StopFromState;
+#[derive(Clone, Copy)]
+struct StopFromStateReplying;
+#[derive(Clone, Copy)]
+enum UnhandledKind {
+  Default,
+  CustomA,
+  CustomB,
+}
+#[derive(Clone, Copy)]
+struct ReplaceWhenUnhandled(UnhandledKind);
+#[derive(Clone, Copy)]
+struct UnhandledMsgA;
+#[derive(Clone, Copy)]
+struct UnhandledMsgB;
+type Replies = Arc<Mutex<Vec<u8>>>;
 #[derive(Clone, Copy)]
 struct StartFromRequest {
   name: &'static str,
@@ -284,7 +311,22 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
   if message.is::<StopFromState>() {
     return Some(FsmState::stop());
   }
-  if !(message.is::<Ordinary>() || message.is::<NamedTimerMessage>() || message.is::<StateTimeout>()) {
+  if message.is::<StopFromStateReplying>() {
+    return Some(FsmState::stop().replying(1_u8).replying(2_u8));
+  }
+  if let Some(replace) = message.downcast_ref::<ReplaceWhenUnhandled>() {
+    return Some(match replace.0 {
+      | UnhandledKind::Default => FsmState::stay().clear_unhandled(),
+      | UnhandledKind::CustomA => {
+        FsmState::stay().with_unhandled(|_, _, msg, _| msg.is::<UnhandledMsgA>().then(|| FsmState::goto(1)))
+      },
+      | UnhandledKind::CustomB => {
+        FsmState::stay().with_unhandled(|_, _, msg, _| msg.is::<UnhandledMsgB>().then(|| FsmState::goto(2)))
+      },
+    });
+  }
+  let replying = message.is::<OrdinaryReplying>();
+  if !(message.is::<Ordinary>() || replying || message.is::<NamedTimerMessage>() || message.is::<StateTimeout>()) {
     return None;
   }
   let instruction = {
@@ -297,22 +339,24 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
     | Kind::Stay => FsmState::stay(),
     | Kind::Unhandled => return None,
   };
-  Some(match instruction.timeout {
+  let state = match instruction.timeout {
     | Some(timeout) => state.for_max(timeout),
     | None => state,
-  })
+  };
+  Some(if replying { state.replying(1_u8).replying(2_u8) } else { state })
 }
 
 type TransitionCancel = Arc<Mutex<Option<CancelAtDeadline>>>;
 
 fn machine(
+  initial_state: u8,
   cell: Cell,
   clock: ControlledClock,
   cancel_on_transition: TransitionCancel,
   senders: Senders,
 ) -> Fsm<u8, ()> {
   let mut fsm = Fsm::new();
-  fsm.start_with(0, ());
+  fsm.start_with(initial_state, ());
   for (state, timeout) in
     [(0_u8, None), (1, Some(Duration::from_millis(DEFAULT_MS))), (2, Some(Duration::from_millis(DEFAULT_MS)))]
   {
@@ -358,6 +402,7 @@ struct World {
   /// instruction goes behind the queued one instead of replacing it.
   queued: bool,
   senders: Senders,
+  replies: Replies,
   requester: ActorRef,
   requester_received: Arc<AtomicU64>,
 }
@@ -367,7 +412,13 @@ struct SuspendForQueue;
 struct ResumingGrandparent;
 
 impl Actor for ResumingGrandparent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::one_for_one(100).with_logging_enabled(false).with_decider(|_, _| Directive::Resume)
@@ -377,8 +428,13 @@ impl Actor for ResumingGrandparent {
 struct RestartingParent;
 
 impl Actor for RestartingParent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     assert!(!message.is::<SuspendForQueue>(), "suspend child mailbox for queued replay");
+    Ok(())
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -387,7 +443,7 @@ impl Actor for RestartingParent {
 }
 
 impl World {
-  fn new(tick_ms: u64) -> Self {
+  fn new_with_initial_state(tick_ms: u64, initial_state: u8) -> Self {
     // A `TestFsmRef` runs its machine on the calling-thread dispatcher, which
     // a `FraktorSpec` system defines; this system defines it the same way.
     let calling_thread =
@@ -424,6 +480,7 @@ impl World {
       &mut system,
       move || {
         machine(
+          initial_state,
           Arc::clone(&for_machine),
           machine_clock.clone(),
           Arc::clone(&machine_cancel),
@@ -434,9 +491,13 @@ impl World {
     );
     let requester_received = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&requester_received);
+    let replies: Replies = Replies::default();
+    let recorded_replies = Arc::clone(&replies);
     let requester = system.function_ref("requester", move |_: Option<&ActorRef>, message: Message| {
       if message.is::<NamedTimerMessage>() {
         counted.fetch_add(1, Ordering::SeqCst);
+      } else if let Some(&value) = message.downcast_ref::<u8>() {
+        recorded_replies.lock().unwrap().push(value);
       }
     });
     system.run_until_idle();
@@ -449,6 +510,7 @@ impl World {
       fsm,
       queued: false,
       senders,
+      replies,
       requester,
       requester_received,
     }
@@ -484,13 +546,37 @@ impl World {
   fn apply(&mut self, step: &Step) -> Result<&'static str, String> {
     self.clock.move_to(step.time)?;
     self.senders.lock().unwrap().clear();
+    self.replies.lock().unwrap().clear();
     self.requester_received.store(0, Ordering::SeqCst);
     match step.step.as_str() {
-      | "init" | "namedDue" | "stateDue" => {},
+      | "init" | "initialize" | "namedDue" | "stateDue" => {},
       | last if last.starts_with("drop") => {},
       | "ordinary" => {
         self.instruct(step)?;
         self.fsm.tell(Ordinary, self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | "ordinaryReplying" => {
+        self.instruct(step)?;
+        self.fsm.tell(OrdinaryReplying, self.requester.clone());
+        self.system.run_until_idle();
+      },
+      | "replaceWhenUnhandled" => {
+        let handler = match step.picks.handler.as_str() {
+          | "DefaultUnhandled" => UnhandledKind::Default,
+          | "CustomUnhandledA" => UnhandledKind::CustomA,
+          | "CustomUnhandledB" => UnhandledKind::CustomB,
+          | other => return Err(format!("unexpected unhandled handler {other:?}")),
+        };
+        self.fsm.tell(ReplaceWhenUnhandled(handler), self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | "receiveUnhandled" => {
+        match step.picks.unhandled_ev.as_str() {
+          | "UnhandledEventA" => self.fsm.tell(UnhandledMsgA, self.system.dead_letters()),
+          | "UnhandledEventB" => self.fsm.tell(UnhandledMsgB, self.system.dead_letters()),
+          | other => return Err(format!("unexpected unhandled event {other:?}")),
+        }
         self.system.run_until_idle();
       },
       | "acceptNamed" | "acceptState" | "receiveStateMark" => {
@@ -538,6 +624,10 @@ impl World {
       },
       | "stopFromState" => {
         self.fsm.tell(StopFromState, self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | "stopFromStateReplying" => {
+        self.fsm.tell(StopFromStateReplying, self.requester.clone());
         self.system.run_until_idle();
       },
       | _ => return self.apply_timed(step),
@@ -626,15 +716,17 @@ impl World {
 
   fn observe(&self, model: &Compare, failure: &str) -> Compare {
     let dispatch = model.dispatch.as_ref().map(|_| self.dispatch());
+    let replies = self.replies.lock().unwrap().clone();
     if self.system.is_actor_terminated(&self.fsm.actor_ref()) {
       // A stopped machine cannot be read. The action's result remains observable.
-      return Compare { alive: false, failure: failure.to_string(), dispatch, ..model.clone() };
+      return Compare { alive: false, replies, failure: failure.to_string(), dispatch, ..model.clone() };
     }
     Compare {
       alive: true,
       state: self.fsm.state_name(),
       st_active: self.fsm.is_state_timer_active(),
       timers: NAMES.iter().filter(|name| self.fsm.is_timer_active(name)).map(|name| name.to_string()).collect(),
+      replies,
       failure: failure.to_string(),
       dispatch,
     }
@@ -659,8 +751,8 @@ struct Difference {
   expected: Compare,
 }
 
-fn replay(trace: Vec<Step>, tick_ms: u64, progress: &Progress) -> Result<(), Box<Difference>> {
-  let mut world = World::new(tick_ms);
+fn replay(trace: Vec<Step>, tick_ms: u64, initial_state: u8, progress: &Progress) -> Result<(), Box<Difference>> {
+  let mut world = World::new_with_initial_state(tick_ms, initial_state);
   for (index, step) in trace.into_iter().enumerate() {
     *progress.lock().unwrap() = format!("step {index} ({}) at {} ms", step.step, step.time);
     let failure = world.apply(&step).unwrap_or_else(|error| panic!("step {index} ({}): {error}", step.step));
@@ -682,12 +774,14 @@ fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), Box<Differen
 /// Replays `trace` on a thread of its own, and fails with the step it had
 /// reached when it does not answer within REPLAY_LIMIT.
 fn replay_with_tick(label: &str, trace: Vec<Step>, tick_ms: u64) -> Result<(), Box<Difference>> {
+  let initial_state =
+    if trace.first().is_some_and(|step| step.step == "initialize") { trace[0].compare.state } else { 0 };
   assert!(!trace.is_empty(), "{label}: the fixture holds steps");
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
   let reached = Arc::clone(&progress);
   std::thread::spawn(move || {
-    let _ = answer.send(replay(trace, tick_ms, &reached));
+    let _ = answer.send(replay(trace, tick_ms, initial_state, &reached));
   });
   match answered.recv_timeout(REPLAY_LIMIT) {
     | Ok(result) => result,
@@ -793,7 +887,7 @@ fn replay_on_handle(trace: Vec<Step>) -> Result<(), Box<Difference>> {
   let (for_machine, attached, machine_clock) = (Arc::clone(&cell), handle.clone(), clock.clone());
   let actor = system.actor_of(Props::new(move || {
     let mut fsm =
-      machine(Arc::clone(&for_machine), machine_clock.clone(), TransitionCancel::default(), Senders::default());
+      machine(0, Arc::clone(&for_machine), machine_clock.clone(), TransitionCancel::default(), Senders::default());
     fsm.attach_handle(attached.clone());
     fsm
   }));
@@ -823,6 +917,7 @@ fn replay_on_handle(trace: Vec<Step>) -> Result<(), Box<Difference>> {
       state: if alive { handle.state_name().expect("a running machine has a state") } else { step.compare.state },
       st_active: handle.is_state_timer_active(),
       timers: NAMES.iter().filter(|name| handle.is_timer_active(name)).map(|name| name.to_string()).collect(),
+      replies: Vec::new(),
       failure: String::new(),
       dispatch: None,
     };
@@ -876,4 +971,13 @@ fn fsm_timing_rejects_the_shapes_before_the_fixes() {
   // on to the requester.
   rejects_at_the_last_step("M31", &fixture.named_dispatch, fixture.m31, in_world);
   rejects_at_the_last_step("M32", &fixture.named_dispatch, fixture.m32, in_world);
+}
+
+#[test]
+fn fsm_timing_replays_initialize_replying_and_when_unhandled() {
+  let fixture = fixture();
+  replay_within_limit("initializeArmsDefaultTimeoutTest", fixture.initialize_default_timeout).unwrap();
+  replay_within_limit("replyingOnStopDeliversBeforeTerminateTest", fixture.replying_on_stop).unwrap();
+  replay_within_limit("replyingOnMissingStateDeliversNothingTest", fixture.replying_on_missing_state).unwrap();
+  replay_within_limit("whenUnhandledReplacementOverwritesPreviousTest", fixture.when_unhandled_replacement).unwrap();
 }

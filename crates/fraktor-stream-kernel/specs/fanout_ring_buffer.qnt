@@ -1,0 +1,993 @@
+// SPDX-License-Identifier: Apache-2.0
+// Clean-room Quint specification of FixedSizeBuffer selection & modulo rebase,
+// ResizableMultiReaderRingBuffer multi-cursor tracking & doubling, and
+// FanoutPublisherBridgeStage subscriber lifecycle & subscription timeout
+// (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
+//
+// Sources:
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/Buffers.scala:41-150
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/ResizableMultiReaderRingBuffer.scala:30-185
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/FanoutPublisherBridgeStage.scala:45-246
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/SubscriberManagement.scala:205-247
+//
+// Model bounds:
+//   - Buffer selection inputs: selSize in {0, 16, 256}, selMaxFixed = 128, selKind in {-1=Rejected, 0=FixedSize, 1=Bounded}
+//   - Ring buffer: initial cap = 2, maxCap = 4, writeIx/readIx in 0..8, 2 cursors (c1, c2)
+//   - Fanout subscribers: 0..2, timeoutEvent: 0 = None, 1 = CancelFired, 2 = WarnFired
+//   - Out of scope: arbitrary large buffer sizes (power-of-two arithmetic proved in Lean 4).
+module fanout_ring_buffer {
+  // Buffer selection inputs and chosen kind (0 = FixedSizeBuffer, 1 = BoundedBuffer, -1 = Rejected)
+  var selSize: int
+  var selMaxFixed: int
+  var selKind: int
+  var selRejected: bool
+
+  // Ring buffer state + ghost counters for exact count/offset preservation across growth & rebase
+  var cap: int
+  var maxCap: int
+  var writeIx: int
+  var readIx: int
+  var c1Active: bool
+  var c1Pos: int
+  var c2Active: bool
+  var c2Pos: int
+  var expectedUsed: int
+  var expectedC1Rem: int
+  var expectedC2Rem: int
+  var fullWriteChecked: bool
+  var fullWriteAccepted: bool
+
+  // FanoutPublisherBridgeStage state
+  // upstreamState:  0 = Active, 1 = Completed, 2 = Failed
+  // stageState:     0 = Running, 1 = Completed, 2 = Failed
+  // lateSubOutcome: 0 = None, 1 = Completed, 2 = Failed
+  // timeoutEvent:   0 = None, 1 = CancelFired, 2 = WarnFired
+  var upstreamState: int
+  var subCount: int
+  var everSubscribed: bool
+  var stageState: int
+  var lateSubOutcome: int
+  var timeoutEvent: int
+
+  pure def minActiveCursor(a1: bool, p1: int, a2: bool, p2: int, w: int): int =
+    if (a1 and a2) (if (p1 <= p2) p1 else p2)
+    else if (a1) p1
+    else if (a2) p2
+    else w
+
+  action init: bool = all {
+    selSize' = 16,
+    selMaxFixed' = 128,
+    selKind' = 0,
+    selRejected' = false,
+    cap' = 2,
+    maxCap' = 4,
+    writeIx' = 0,
+    readIx' = 0,
+    c1Active' = true,
+    c1Pos' = 0,
+    c2Active' = false,
+    c2Pos' = 0,
+    expectedUsed' = 0,
+    expectedC1Rem' = 0,
+    expectedC2Rem' = 0,
+    fullWriteChecked' = false,
+    fullWriteAccepted' = false,
+    upstreamState' = 0,
+    subCount' = 0,
+    everSubscribed' = false,
+    stageState' = 0,
+    lateSubOutcome' = 0,
+    timeoutEvent' = 0,
+  }
+
+  // Buffers.scala:42-51,67-70 — select BoundedBuffer (1) when size >= 128 and size >= maxFixed.
+  action selectBufferKind: bool = all {
+    selSize' = 256,
+    selMaxFixed' = 128,
+    selKind' = 1,
+    selRejected' = false,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // Buffers.scala:67-70 — Buffer(0, maxFixed) rejects size < 1.
+  action selectZeroSizeBuffer: bool = all {
+    selSize' = 0,
+    selMaxFixed' = 128,
+    selKind' = -1,
+    selRejected' = true,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // ResizableMultiReaderRingBuffer.scala:98-125 — write element; double & rebase when full and cap < maxCap.
+  action bufWrite: bool = all {
+    writeIx < 8,
+    writeIx - readIx < maxCap,
+    val isFull = (writeIx - readIx) == cap
+    val nextCap = if (isFull and cap < maxCap) cap * 2 else cap
+    val shift = if (isFull and cap < maxCap) readIx else 0
+    val nextRead = readIx - shift
+    val nextWrite = (writeIx - shift) + 1
+    val nextC1 = if (c1Active) c1Pos - shift else 0
+    val nextC2 = if (c2Active) c2Pos - shift else 0
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = nextCap,
+      maxCap' = maxCap,
+      writeIx' = nextWrite,
+      readIx' = nextRead,
+      c1Active' = c1Active,
+      c1Pos' = nextC1,
+      c2Active' = c2Active,
+      c2Pos' = nextC2,
+      expectedUsed' = expectedUsed + 1,
+      expectedC1Rem' = if (c1Active) expectedC1Rem + 1 else 0,
+      expectedC2Rem' = if (c2Active) expectedC2Rem + 1 else 0,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
+      upstreamState' = upstreamState,
+      subCount' = subCount,
+      everSubscribed' = everSubscribed,
+      stageState' = stageState,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // ResizableMultiReaderRingBuffer.scala:98-125 — write when size == maxCap returns false without modifying buffer.
+  action bufWriteRejectedFull: bool = all {
+    writeIx - readIx == maxCap,
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = true,
+    fullWriteAccepted' = false,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // ResizableMultiReaderRingBuffer.scala:89-92 — register second cursor starting at readIx.
+  action bufAddSecondCursor: bool = all {
+    not(c2Active),
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = true,
+    c2Pos' = readIx,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = writeIx - readIx,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // ResizableMultiReaderRingBuffer.scala — advance cursor 1 and update readIx to oldest active cursor.
+  action bufReadCursor1: bool = all {
+    c1Active,
+    c1Pos < writeIx,
+    val nextC1 = c1Pos + 1
+    val nextRead = minActiveCursor(true, nextC1, c2Active, c2Pos, writeIx)
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = nextRead,
+      c1Active' = c1Active,
+      c1Pos' = nextC1,
+      c2Active' = c2Active,
+      c2Pos' = c2Pos,
+      expectedUsed' = writeIx - nextRead,
+      expectedC1Rem' = expectedC1Rem - 1,
+      expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
+      upstreamState' = upstreamState,
+      subCount' = subCount,
+      everSubscribed' = everSubscribed,
+      stageState' = stageState,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // ResizableMultiReaderRingBuffer.scala — advance cursor 2 and update readIx to oldest active cursor.
+  action bufReadCursor2: bool = all {
+    c2Active,
+    c2Pos < writeIx,
+    val nextC2 = c2Pos + 1
+    val nextRead = minActiveCursor(c1Active, c1Pos, true, nextC2, writeIx)
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = nextRead,
+      c1Active' = c1Active,
+      c1Pos' = c1Pos,
+      c2Active' = c2Active,
+      c2Pos' = nextC2,
+      expectedUsed' = writeIx - nextRead,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = expectedC2Rem - 1,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
+      upstreamState' = upstreamState,
+      subCount' = subCount,
+      everSubscribed' = everSubscribed,
+      stageState' = stageState,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // ResizableMultiReaderRingBuffer.scala — standalone ring-buffer cursor removal (outside fanout subscriber lifecycle).
+  action bufRemoveCursor1: bool = all {
+    not(everSubscribed),
+    c1Active,
+    c2Active,
+    val nextRead = minActiveCursor(false, 0, true, c2Pos, writeIx)
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = nextRead,
+      c1Active' = false,
+      c1Pos' = 0,
+      c2Active' = c2Active,
+      c2Pos' = c2Pos,
+      expectedUsed' = writeIx - nextRead,
+      expectedC1Rem' = 0,
+      expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = false,
+      fullWriteAccepted' = false,
+      upstreamState' = upstreamState,
+      subCount' = subCount,
+      everSubscribed' = everSubscribed,
+      stageState' = stageState,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // Buffers.scala:129-143 — ModuloFixedSizeBuffer rebase shifts readIx and writeIx equally preserving used count.
+  action bufModuloRebase: bool = all {
+    readIx > 0,
+    val shift = readIx
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx - shift,
+      readIx' = 0,
+      c1Active' = c1Active,
+      c1Pos' = if (c1Active) c1Pos - shift else 0,
+      c2Active' = c2Active,
+      c2Pos' = if (c2Active) c2Pos - shift else 0,
+      expectedUsed' = expectedUsed,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
+      upstreamState' = upstreamState,
+      subCount' = subCount,
+      everSubscribed' = everSubscribed,
+      stageState' = stageState,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // SubscriberManagement.scala:235-247 — accept subscriber while running (including Completed with non-empty buffer) and bind cursor 2 when registering the second subscriber.
+  action fanoutSubscribe: bool = all {
+    subCount < 2,
+    val canRegister = stageState == 0 and (upstreamState == 0 or (upstreamState == 1 and writeIx > readIx))
+    val initSecondCursor = canRegister and subCount == 1 and not(c2Active)
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = readIx,
+      c1Active' = c1Active,
+      c1Pos' = c1Pos,
+      c2Active' = if (initSecondCursor) true else c2Active,
+      c2Pos' = if (initSecondCursor) readIx else c2Pos,
+      expectedUsed' = expectedUsed,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = if (initSecondCursor) writeIx - readIx else expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
+      upstreamState' = upstreamState,
+      subCount' = if (canRegister) subCount + 1 else subCount,
+      everSubscribed' = true,
+      stageState' = stageState,
+      lateSubOutcome' = if (canRegister) lateSubOutcome else if (stageState != 0) stageState else upstreamState,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // FanoutPublisherBridgeStage.scala:78-81 — partial cancel deactivates cancelled subscriber's cursor and keeps remaining alive; last cancel shuts down normally.
+  action fanoutCancelSub: bool = all {
+    stageState == 0,
+    subCount > 0,
+    val nextSub = subCount - 1
+    val nextStage = if (nextSub == 0) 1 else 0
+    val dropC2 = subCount == 2 and c2Active and c1Active
+    val nextC2Active = if (dropC2) false else c2Active
+    val nextC2Pos = if (dropC2) 0 else c2Pos
+    val nextRead = minActiveCursor(c1Active, c1Pos, nextC2Active, nextC2Pos, writeIx)
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = nextRead,
+      c1Active' = c1Active,
+      c1Pos' = c1Pos,
+      c2Active' = nextC2Active,
+      c2Pos' = nextC2Pos,
+      expectedUsed' = writeIx - nextRead,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = if (dropC2) 0 else expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
+      upstreamState' = upstreamState,
+      subCount' = nextSub,
+      everSubscribed' = everSubscribed,
+      stageState' = nextStage,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // SubscriberManagement.scala:205-221 — on upstream complete, keep stage running while unread elements remain for active subscribers.
+  action fanoutUpstreamComplete: bool = all {
+    upstreamState == 0,
+    stageState == 0,
+    val hasUnread = subCount > 0 and writeIx > readIx
+    all {
+      selSize' = selSize,
+      selMaxFixed' = selMaxFixed,
+      selKind' = selKind,
+      selRejected' = selRejected,
+      cap' = cap,
+      maxCap' = maxCap,
+      writeIx' = writeIx,
+      readIx' = readIx,
+      c1Active' = c1Active,
+      c1Pos' = c1Pos,
+      c2Active' = c2Active,
+      c2Pos' = c2Pos,
+      expectedUsed' = expectedUsed,
+      expectedC1Rem' = expectedC1Rem,
+      expectedC2Rem' = expectedC2Rem,
+      fullWriteChecked' = fullWriteChecked,
+      fullWriteAccepted' = fullWriteAccepted,
+      upstreamState' = 1,
+      subCount' = if (hasUnread) subCount else 0,
+      everSubscribed' = everSubscribed,
+      stageState' = if (hasUnread) 0 else 1,
+      lateSubOutcome' = lateSubOutcome,
+      timeoutEvent' = timeoutEvent,
+    }
+  }
+
+  // SubscriberManagement.scala:205-221 — complete stage once all unread elements are drained after upstream complete.
+  action fanoutCompleteAfterDrain: bool = all {
+    upstreamState == 1,
+    stageState == 0,
+    writeIx == readIx,
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = 0,
+    everSubscribed' = everSubscribed,
+    stageState' = 1,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // FanoutPublisherBridgeStage.scala:123-127 — upstream failure transitions stage to Failed.
+  action fanoutUpstreamFail: bool = all {
+    upstreamState == 0,
+    stageState == 0,
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = 2,
+    subCount' = 0,
+    everSubscribed' = everSubscribed,
+    stageState' = 2,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  // FanoutPublisherBridgeStage.scala:92-113 — CancelTermination fails stage when never subscribed.
+  action fanoutTimeoutCancel: bool = all {
+    stageState == 0,
+    not(everSubscribed),
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = 2,
+    subCount' = 0,
+    everSubscribed' = everSubscribed,
+    stageState' = 2,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = 1,
+  }
+
+  // FanoutPublisherBridgeStage.scala:92-113 — WarnTermination logs warning and keeps stage Running.
+  action fanoutTimeoutWarn: bool = all {
+    stageState == 0,
+    not(everSubscribed),
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = 0,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = 2,
+  }
+
+  action idle: bool = all {
+    selSize' = selSize,
+    selMaxFixed' = selMaxFixed,
+    selKind' = selKind,
+    selRejected' = selRejected,
+    cap' = cap,
+    maxCap' = maxCap,
+    writeIx' = writeIx,
+    readIx' = readIx,
+    c1Active' = c1Active,
+    c1Pos' = c1Pos,
+    c2Active' = c2Active,
+    c2Pos' = c2Pos,
+    expectedUsed' = expectedUsed,
+    expectedC1Rem' = expectedC1Rem,
+    expectedC2Rem' = expectedC2Rem,
+    fullWriteChecked' = fullWriteChecked,
+    fullWriteAccepted' = fullWriteAccepted,
+    upstreamState' = upstreamState,
+    subCount' = subCount,
+    everSubscribed' = everSubscribed,
+    stageState' = stageState,
+    lateSubOutcome' = lateSubOutcome,
+    timeoutEvent' = timeoutEvent,
+  }
+
+  action step: bool = any {
+    selectBufferKind,
+    selectZeroSizeBuffer,
+    bufWrite,
+    bufWriteRejectedFull,
+    bufAddSecondCursor,
+    bufReadCursor1,
+    bufReadCursor2,
+    bufRemoveCursor1,
+    bufModuloRebase,
+    fanoutSubscribe,
+    fanoutCancelSub,
+    fanoutUpstreamComplete,
+    fanoutCompleteAfterDrain,
+    fanoutUpstreamFail,
+    fanoutTimeoutCancel,
+    fanoutTimeoutWarn,
+    idle,
+  }
+
+  // EARS-SFB-001: size == 0 is rejected; positive inputs match FixedSize vs Bounded selection.
+  val bufferSelectionMatchesPekko: bool =
+    (selSize == 0 implies selRejected) and
+    (selSize > 0 implies (
+      not(selRejected) and
+      ((selSize < 128 or selSize < selMaxFixed) implies selKind == 0) and
+      ((selSize >= 128 and selSize >= selMaxFixed) implies selKind == 1)
+    ))
+
+  // EARS-SFB-003, EARS-SFB-004: bounded size, cursor order, and full-buffer write rejection.
+  val ringSizeWithinMaxAndCursorOrder: bool =
+    0 <= writeIx - readIx and writeIx - readIx <= maxCap and
+    (c1Active implies (readIx <= c1Pos and c1Pos <= writeIx)) and
+    (c2Active implies (readIx <= c2Pos and c2Pos <= writeIx)) and
+    (fullWriteChecked implies not(fullWriteAccepted))
+
+  // EARS-SFB-002, EARS-SFB-004: used count and per-cursor remaining counts preserved across growth & rebase.
+  val ringGrowthPreservesCount: bool =
+    (writeIx - readIx == expectedUsed) and
+    (c1Active implies (writeIx - c1Pos == expectedC1Rem)) and
+    (c2Active implies (writeIx - c2Pos == expectedC2Rem))
+
+  // EARS-SFB-005
+  val partialCancelKeepsRemainingAlive: bool =
+    (upstreamState == 0 and subCount > 0) implies stageState == 0
+
+  // EARS-SFB-005
+  val lateSubscriberReceivesTerminalSignal: bool =
+    (stageState != 0 and lateSubOutcome != 0) implies (lateSubOutcome == stageState)
+
+  // EARS-SFB-006: actual timeoutEvent vs stageState relationship.
+  val timeoutModeSemantics: bool =
+    (timeoutEvent == 1 implies stageState == 2) and
+    ((timeoutEvent == 2 and upstreamState == 0 and not(everSubscribed)) implies stageState == 0)
+
+  val invariant = and {
+    bufferSelectionMatchesPekko,
+    ringSizeWithinMaxAndCursorOrder,
+    ringGrowthPreservesCount,
+    partialCancelKeepsRemainingAlive,
+    lateSubscriberReceivesTerminalSignal,
+    timeoutModeSemantics,
+  }
+
+  // --- Witness runs ---
+
+  run ringBufferGrowCursorAndRebaseTest =
+    init
+      .then(selectBufferKind)
+      .then(bufWrite)
+      .then(bufAddSecondCursor)
+      .then(all { assert(invariant), assert(c2Pos == readIx), bufWrite })
+      .then(bufWrite)
+      .then(all { assert(invariant), assert(cap == 4), bufReadCursor1 })
+      .then(bufRemoveCursor1)
+      .then(all { assert(invariant), assert(readIx == c2Pos), idle })
+
+  run ringBufferRejectsWriteWhenFullTest =
+    init
+      .then(selectZeroSizeBuffer)
+      .then(all { assert(invariant), assert(selRejected), bufWrite })
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWriteRejectedFull)
+      .then(all { assert(invariant), assert(fullWriteChecked), assert(not(fullWriteAccepted)), idle })
+
+  run fanoutPartialCancelAndLateSubscriberTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutSubscribe)
+      .then(fanoutCancelSub)
+      .then(bufWrite)
+      .then(all { assert(invariant), assert(subCount == 1), assert(not(c2Active)), assert(stageState == 0), fanoutUpstreamComplete })
+      .then(all { assert(invariant), assert(stageState == 0), bufReadCursor1 })
+      .then(bufModuloRebase)
+      .then(fanoutCompleteAfterDrain)
+      .then(fanoutSubscribe)
+      .then(all { assert(invariant), assert(stageState == 1), assert(lateSubOutcome == 1), idle })
+
+  run fanoutBothCursorsDrainAndLateSubWhileNonEmptyTest =
+    init
+      .then(fanoutSubscribe)
+      .then(bufWrite)
+      .then(fanoutUpstreamComplete)
+      .then(fanoutSubscribe)
+      .then(all { assert(invariant), assert(subCount == 2), assert(c2Active), assert(c2Pos == readIx), assert(stageState == 0), assert(lateSubOutcome == 0), bufReadCursor1 })
+      .then(bufReadCursor2)
+      .then(fanoutCompleteAfterDrain)
+      .then(all { assert(invariant), assert(stageState == 1), assert(writeIx == readIx), idle })
+
+  run fanoutLastSubscriberCancelShutsDownTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutCancelSub)
+      .then(fanoutSubscribe)
+      .then(all { assert(invariant), assert(subCount == 0), assert(stageState == 1), assert(lateSubOutcome == 1), idle })
+
+  run fanoutTimeoutModesAndFailTest =
+    init
+      .then(fanoutTimeoutWarn)
+      .then(all { assert(invariant), assert(stageState == 0), fanoutTimeoutCancel })
+      .then(fanoutSubscribe)
+      .then(all { assert(invariant), assert(stageState == 2), assert(lateSubOutcome == 2), idle })
+
+  run fanoutUpstreamFailLateSubscriberTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutUpstreamFail)
+      .then(fanoutSubscribe)
+      .then(all { assert(invariant), assert(stageState == 2), assert(lateSubOutcome == 2), idle })
+
+  // --- Negative control runs (mutants) ---
+
+  // EARS-SFB-001: selecting FixedSizeBuffer (0) for size=256 >= maxFixed=128 breaks bufferSelectionMatchesPekko.
+  run bugBufferSelectionWrongKindTest =
+    init
+      .then(all {
+        selSize' = 256,
+        selMaxFixed' = 128,
+        selKind' = 0,
+        selRejected' = false,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(bufferSelectionMatchesPekko))
+
+  // EARS-SFB-001: accepting size == 0 instead of rejecting breaks bufferSelectionMatchesPekko.
+  run bugZeroSizeBufferAcceptedTest =
+    init
+      .then(all {
+        selSize' = 0,
+        selMaxFixed' = 128,
+        selKind' = 0,
+        selRejected' = false,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(bufferSelectionMatchesPekko))
+
+  // EARS-SFB-003: writing past maxCap breaks ringSizeWithinMaxAndCursorOrder.
+  run bugRingWriteOverflowsMaxCapTest =
+    init
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx + 1,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed + 1,
+        expectedC1Rem' = expectedC1Rem + 1,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(ringSizeWithinMaxAndCursorOrder))
+
+  // EARS-SFB-004: reporting write success when buffer is already at maxCap breaks ringSizeWithinMaxAndCursorOrder.
+  run bugFullWriteReportsSuccessTest =
+    init
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = true,
+        fullWriteAccepted' = true,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(ringSizeWithinMaxAndCursorOrder))
+
+  // EARS-SFB-002, EARS-SFB-004: rebase losing 1 unread element breaks ringGrowthPreservesCount.
+  run bugRebaseDropsCursorOffsetTest =
+    init
+      .then(bufWrite)
+      .then(bufWrite)
+      .then(bufReadCursor1)
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = 0,
+        readIx' = 0,
+        c1Active' = c1Active,
+        c1Pos' = 0,
+        c2Active' = c2Active,
+        c2Pos' = 0,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = upstreamState,
+        subCount' = subCount,
+        everSubscribed' = everSubscribed,
+        stageState' = stageState,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(ringGrowthPreservesCount))
+
+  // EARS-SFB-005: cancelling one subscriber killing remaining subscribers breaks partialCancelKeepsRemainingAlive.
+  run bugCancelOneKillsAllSubscribersTest =
+    init
+      .then(fanoutSubscribe)
+      .then(fanoutSubscribe)
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = 0,
+        subCount' = 1,
+        everSubscribed' = true,
+        stageState' = 1,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(partialCancelKeepsRemainingAlive))
+
+  // EARS-SFB-005: late subscriber receiving Completed instead of Failed breaks lateSubscriberReceivesTerminalSignal.
+  run bugLateSubscriberWrongTerminalSignalTest =
+    init
+      .then(fanoutUpstreamFail)
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = 2,
+        subCount' = 0,
+        everSubscribed' = true,
+        stageState' = 2,
+        lateSubOutcome' = 1,
+        timeoutEvent' = timeoutEvent,
+      })
+      .expect(not(lateSubscriberReceivesTerminalSignal))
+
+  // EARS-SFB-006: WarnTermination failing stage breaks timeoutModeSemantics without helper bug flags.
+  run bugWarnTimeoutFailsStageTest =
+    init
+      .then(all {
+        selSize' = selSize,
+        selMaxFixed' = selMaxFixed,
+        selKind' = selKind,
+        selRejected' = selRejected,
+        cap' = cap,
+        maxCap' = maxCap,
+        writeIx' = writeIx,
+        readIx' = readIx,
+        c1Active' = c1Active,
+        c1Pos' = c1Pos,
+        c2Active' = c2Active,
+        c2Pos' = c2Pos,
+        expectedUsed' = expectedUsed,
+        expectedC1Rem' = expectedC1Rem,
+        expectedC2Rem' = expectedC2Rem,
+        fullWriteChecked' = fullWriteChecked,
+        fullWriteAccepted' = fullWriteAccepted,
+        upstreamState' = 0,
+        subCount' = 0,
+        everSubscribed' = false,
+        stageState' = 2,
+        lateSubOutcome' = lateSubOutcome,
+        timeoutEvent' = 2,
+      })
+      .expect(not(timeoutModeSemantics))
+}

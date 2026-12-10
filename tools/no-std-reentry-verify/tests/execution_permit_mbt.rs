@@ -50,9 +50,9 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{Actor, ActorContext, Props},
   actor::actor_ref::ActorRef,
   actor::actor_system::{ActorSystem, WeakActorSystem},
+  actor::{Actor, ActorContext, Props},
   message::Message,
 };
 use no_std_reentry_verify::system_declaring;
@@ -190,11 +190,21 @@ struct Keeper {
 }
 
 impl Actor for Keeper {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  fn pre_start(
+    &mut self,
+    context: &mut ActorContext<'_>,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     *self.slot.lock().expect("the kept handle") = Some(context.system());
+    Ok(())
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 /// Returns the handle an actor of `system` took before it stopped.
@@ -220,13 +230,18 @@ thread_local! {
 struct Frame;
 
 impl Actor for Frame {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     WORKER.with(|worker| {
       let worker = worker.get().expect("a frame runs on a worker thread");
       worker.report(Seen::Entered);
       let exit = worker.serve();
       EXIT.with(|cell| cell.set(exit));
     });
+    Ok(())
   }
 }
 

@@ -91,7 +91,7 @@ class SelectTests(unittest.TestCase):
         self.assertIn(self.OTHER, self.picked([self.QUEUE]))
 
     def test_the_imports_of_the_repository_specs_resolve_to_files(self):
-        for spec in ("docs/design/specs/frequency_sketch_test.qnt", "docs/design/specs/double_linked_list_test.qnt"):
+        for spec in ("crates/fraktor-actor/specs/frequency_sketch_test.qnt", "crates/fraktor-actor/specs/double_linked_list_test.qnt"):
             text = (ROOT / spec).read_text(encoding="utf-8")
             with self.subTest(spec=spec):
                 found = quint_full_frame.imported(spec, text)

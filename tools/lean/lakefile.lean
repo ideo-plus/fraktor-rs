@@ -45,6 +45,18 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «LoggerInit» {}
 
+@[default_target] lean_lib «TerminationSettle» {}
+
+@[default_target] lean_lib «FatalDelivery» {}
+
+@[default_target] lean_lib «CallingThreadLock» {}
+
+@[default_target] lean_lib «HookOutcomeResolution» {}
+
+@[default_target] lean_lib «StreamDomain» {}
+
+@[default_target] lean_lib «TypedSupervise» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where

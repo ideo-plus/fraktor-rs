@@ -45,6 +45,8 @@ enum ModelReason {
 #[serde(rename_all = "camelCase")]
 struct SystemState {
   run_by_terminate: bool,
+  terminate_actor_system: bool,
+  config_rejected: bool,
   waits_for_actor: bool,
   reason: ModelReason,
   terminated: bool,
@@ -65,6 +67,9 @@ struct Traces {
   run_ends_the_system_test: Vec<Step>,
   not_run_by_terminate_test: Vec<Step>,
   terminate_directly_while_a_run_waits_test: Vec<Step>,
+  terminate_off_run_leaves_system_alive_test: Vec<Step>,
+  terminate_off_waits_for_actor_and_leaves_system_alive_test: Vec<Step>,
+  conflicting_config_is_rejected_test: Vec<Step>,
   unwired_test: Vec<Step>,
 }
 
@@ -109,9 +114,19 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   let first = steps[0].system;
   let config = CoordinatedShutdownConfig {
     run_by_actor_system_terminate: first.run_by_terminate,
+    terminate_actor_system: first.terminate_actor_system,
     ..CoordinatedShutdownConfig::default()
   };
-  let settings = CoordinatedShutdownSettings::try_from(config).expect("the config is valid");
+  let settings = match CoordinatedShutdownSettings::try_from(config) {
+    | Ok(settings) => {
+      assert!(!first.config_rejected, "model expected configuration rejection");
+      settings
+    },
+    | Err(_) => {
+      assert!(first.config_rejected, "unexpected configuration rejection");
+      return Ok(());
+    },
+  };
   let mut system = ActorSystem::with_setup(
     "coordinatedShutdownSystem",
     Arc::new(ChannelBoundary::new()),
@@ -124,7 +139,14 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   }
   for step in steps {
     match step.action.as_str() {
-      | "initWaiting" | "initNoTask" | "initNotRunByTerminate" | "initUnwired" => {},
+      | "initWaiting"
+      | "initNoTask"
+      | "initNotRunByTerminate"
+      | "initNoTerminateWaiting"
+      | "initNoTerminateNoTask"
+      | "initConflictingConfig"
+      | "initUnwired"
+      | "idle" => {},
       | "terminate" => drop(system.terminate()),
       | "runCustom" => drop(co.run(CustomReason)),
       | "stopActor" => system.stop(&actor),
@@ -150,6 +172,9 @@ fn coordinated_shutdown_system_replays_every_run_of_the_spec() {
     traces.run_ends_the_system_test,
     traces.not_run_by_terminate_test,
     traces.terminate_directly_while_a_run_waits_test,
+    traces.terminate_off_run_leaves_system_alive_test,
+    traces.terminate_off_waits_for_actor_and_leaves_system_alive_test,
+    traces.conflicting_config_is_rejected_test,
   ] {
     assert!(!trace.is_empty());
     replay(&trace).unwrap();

@@ -19,21 +19,11 @@
 //     the actor was suspended on the resuming thread, scooping up what other
 //     threads queued (:152-160).
 //
-// fraktor has one execution permit per system (Executor::lend). The sender
-// runs the actor when it can take the permit or already holds it further out
-// on its stack. When another thread holds the permit, the sender must not
-// wait for it: that thread may be waiting for the sender (a relay that joins
-// the thread it started, #1257), and the sender must not enter the system
-// either (#1257). It enqueues, submits the run, and returns; the next thread
-// that drives the system runs it (`drive`).
-//
-// TEMPORARY DIFFERENCE #1831, not Pekko's behavior. Pekko's sender waits for
-// the actor and runs it itself (:144-150, :310-330), and Pekko's resume runs
-// the queue on the resuming thread (:152-160). Here a deferred send waits for
-// the next drive (`deferredOnlyWhenPermitTaken` bounds when it happens), and
-// a resume after such a deferral finds the run already submitted and leaves
-// it for the next drive too (`resumeAfterDeferralWaitsForADriveTest`). #1831
-// rewrites both to Pekko's behavior.
+// CallingThreadDispatcher uses a per-actor `ctdLock` (`CallingThreadLockDecision`,
+// #1831, #2224): another thread holding the system's permit for an unrelated
+// actor (`outerHolder != NONE`) never defers a send or resume for this actor.
+// The sender enqueues and, unless this actor is suspended or already scheduled
+// on a running thread, processes the queue synchronously on its own thread.
 //
 // Re-entry needs no marker of its own: the run that has the actor's cell
 // holds the mailbox's scheduled bit, so a nested send cannot reserve a second
@@ -108,7 +98,6 @@ module calling_thread_dispatch {
   // Why a send from `t` returns before its message is processed.
   def deferralCause(t: Thread): str =
     if (suspended and mode != RunWhileSuspended) "suspended"
-    else if (not(canRun(t))) "permit"
     else if (scheduled) "scheduled"
     else "submitted"
 
@@ -186,14 +175,11 @@ module calling_thread_dispatch {
       senderFailed' = senderFailed,
       queue' = queue.append(m),
       processed' = processed,
-      if (mode == AlwaysSubmit or (suspended and mode != RunWhileSuspended) or not(canRun(t)) or scheduled) all {
+      if (mode == AlwaysSubmit or (suspended and mode != RunWhileSuspended) or scheduled) all {
         // Enqueue only. A free scheduled bit is reserved and the run submitted,
         // unless the actor is suspended (a suspended mailbox is not scheduled).
-        // When another thread holds the permit (`not(canRun(t))`), this is
-        // the temporary difference #1831, not Pekko's behavior: Pekko's
-        // sender waits for the actor and runs it itself
-        // (CallingThreadDispatcher.scala:144-150, :310-330); #1831 rewrites it
-        // to that.
+        // Per-actor `ctdLock` (#1831, #2224) runs on the sender's thread even
+        // when another thread holds the system permit (`outerHolder != NONE`).
         scheduled' = (scheduled or not(suspended)),
         submitted' = (submitted or (not(scheduled) and not(suspended))),
         runner' = runner,
@@ -202,8 +188,8 @@ module calling_thread_dispatch {
         returnedUnprocessed' = returnedUnprocessed.union(Set(m)),
         deferralCauses' = deferralCauses.union(Set((m, deferralCause(t)))),
       } else all {
-        // The sender takes the permit and the scheduled bit and runs the
-        // actor on its own thread before its send returns.
+        // The sender acquires this actor's per-actor `ctdLock` and scheduled
+        // bit and runs the actor on its own thread before its send returns.
         scheduled' = true,
         submitted' = submitted,
         runner' = t,
@@ -288,21 +274,16 @@ module calling_thread_dispatch {
   def resumeRuns: bool = mode != ResumeIdle and queue.length() > 0 and not(scheduled)
 
   // Thread `t` resumes the actor and, as Pekko's resume does, runs what was
-  // queued while it was suspended.
+  // queued while it was suspended directly on `t` under per-actor `ctdLock`
+  // (`CallingThreadDispatcher.scala:152-160`, #1831, #2224).
   action resume(t: Thread): bool = all {
     suspended,
     runner == NONE,
     pendingSend == -1,
     suspended' = false,
-    if (resumeRuns and canRun(t)) all {
+    if (resumeRuns) all {
       runner' = t, scheduled' = true, submitted' = submitted,
-    } else if (resumeRuns) all {
-      runner' = runner, scheduled' = true, submitted' = true,
     } else all {
-      // With a run already submitted by a deferred send, the resume leaves
-      // the queue to the next drive: the temporary difference #1831, not
-      // Pekko's behavior. Pekko's resume runs it on the resuming thread
-      // (CallingThreadDispatcher.scala:152-160); #1831 rewrites it to that.
       runner' = runner, scheduled' = scheduled, submitted' = submitted,
     },
     queue' = queue, processed' = processed, pendingSend' = pendingSend,
@@ -392,14 +373,15 @@ module calling_thread_dispatch {
     idle,
   }
 
-  // At most one thread runs the actor, and only one that may hold the permit.
-  val runnerMayHoldPermit = runner == NONE or canRun(runner)
+  // At most one thread runs the actor at a time (per-actor `ctdLock`).
+  val runnerMayHoldPermit = runner == NONE or THREADS.contains(runner)
 
   // A send returns before its message is processed only when the actor is
-  // suspended, another thread holds the permit, or a run already has the
-  // scheduled bit (a re-entrant send, or a run another sender started).
+  // suspended or a run already has the scheduled bit (re-entry or another
+  // sender running this actor); never merely because another thread holds
+  // the system's permit (#1831, #2224).
   val deferredOnlyWhenPermitTaken =
-    deferralCauses.forall(c => c._2 == "suspended" or c._2 == "permit" or c._2 == "scheduled")
+    deferralCauses.forall(c => c._2 == "suspended" or c._2 == "scheduled")
 
   // A send that runs the actor returns only after the actor has handled it,
   // or with a recorded cause: every send that returned unprocessed has one,
@@ -451,17 +433,17 @@ module calling_thread_dispatch {
       .then(finishRun("T1"))
       .expect(processed == List(1, 11) and invariant)
 
-  // Another thread sends while a relay on T1 holds the permit: the send only
-  // submits and returns; T1 runs the actor once the relay is done.
+  // Another thread sends while a relay on T1 holds the system's permit:
+  // with per-actor `ctdLock` (#1831, #2224), T2 runs the actor synchronously
+  // on T2 before its send returns without waiting for T1's permit.
   run sendFromAnotherThreadWhilePermitTakenTest =
     init
       .then(holdPermit("T1"))
       .then(send("T2", 2))
+      .then(process("T2"))
+      .then(finishRun("T2"))
       .then(releasePermit("T1"))
-      .then(drive("T1"))
-      .then(process("T1"))
-      .then(finishRun("T1"))
-      .expect(processed == List(2) and returnedUnprocessed == Set(2) and not(senderFailed) and invariant)
+      .expect(processed == List(2) and returnedUnprocessed == Set() and not(senderFailed) and invariant)
 
   // A send to a suspended actor only enqueues; resume runs it on the
   // resuming thread.
@@ -474,25 +456,23 @@ module calling_thread_dispatch {
       .then(finishRun("T1"))
       .expect(processed == List(2) and returnedUnprocessed == Set(2) and invariant)
 
-  // The temporary difference #1831, not Pekko's behavior: Pekko's resume
-  // runs the queue on the resuming thread (CallingThreadDispatcher.scala:152-160),
-  // and #1831 rewrites this run to that. Here the send deferred while T1 held
-  // the permit left a submitted run, so the resume on T2 runs nothing and the
-  // messages wait for the next drive.
+  // Pekko's behavior (#1831, #2224): a send while T1 holds the system's permit
+  // runs immediately on T2; then a suspend + send while suspended + resume on T2
+  // drains the queued message immediately on T2 without waiting for a drive
+  // (`CallingThreadDispatcher.scala:152-160`).
   run resumeAfterDeferralWaitsForADriveTest =
     init
       .then(holdPermit("T1"))
       .then(send("T2", 2))
+      .then(process("T2"))
+      .then(finishRun("T2"))
       .then(suspend)
       .then(send("T2", 4))
       .then(releasePermit("T1"))
       .then(resume("T2"))
-      .expect(runner == NONE and submitted and queue == List(2, 4) and processed == List() and invariant)
-      .then(drive("T2"))
-      .then(process("T2"))
       .then(process("T2"))
       .then(finishRun("T2"))
-      .expect(processed == List(2, 4) and invariant)
+      .expect(processed == List(2, 4) and returnedUnprocessed == Set(4) and invariant)
 
   // A value names one send: once T1's send of 2 is handled, no thread sends
   // 2 again, so `pendingStillQueued` never takes another send's 2 for T1's.

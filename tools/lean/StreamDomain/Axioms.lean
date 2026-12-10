@@ -1,0 +1,30 @@
+import HeavyQueueGuard
+import StreamDomain
+#print axioms StreamDomain.Proofs.pull_in_requires_open_in_ready
+#print axioms StreamDomain.Proofs.push_requires_out_ready
+#print axioms StreamDomain.Proofs.decode_never_push_after_cancel
+#print axioms StreamDomain.Proofs.decode_push_before_close
+#print axioms StreamDomain.Proofs.fail_sets_out_closed
+#print axioms StreamDomain.Proofs.non_positive_request_rejected
+#print axioms StreamDomain.Proofs.saturating_demand_bounds
+#print axioms StreamDomain.Proofs.consume_demand_decrements_positive
+#print axioms StreamDomain.Proofs.consume_demand_zero_is_none
+#print axioms StreamDomain.Proofs.batch_size_bounds
+#print axioms StreamDomain.Proofs.on_next_preserves_budget
+#print axioms StreamDomain.Proofs.not_completed_while_keep_going
+#print axioms StreamDomain.Proofs.disable_keep_going_triggers_only_when_was_set
+#print axioms StreamDomain.Proofs.complete_strategy_never_fails
+#print axioms StreamDomain.Proofs.fail_strategy_always_fails
+#print axioms StreamDomain.Proofs.propagate_failure_distinguishes_normal_cancel
+#print axioms StreamDomain.Proofs.complete_aborts_chased_push
+#print axioms StreamDomain.Proofs.fail_aborts_chased_push
+#print axioms StreamDomain.Proofs.cancel_aborts_chased_pull
+#print axioms StreamDomain.Proofs.consume_never_exceeds_limit
+#print axioms StreamDomain.Proofs.chase_budget_bounded_by_both
+#print axioms StreamDomain.Proofs.fuzzing_zero_chase_never_consumes
+#print axioms StreamDomain.Proofs.complete_defers_while_emitting
+#print axioms StreamDomain.Proofs.flush_closes_when_deferred
+#print axioms StreamDomain.Proofs.fail_aborts_emitting
+#print axioms StreamDomain.Proofs.resume_keeps_stage_open
+#print axioms StreamDomain.Proofs.restart_resets_and_keeps_open
+#print axioms StreamDomain.Proofs.stop_fails_stage

@@ -40,6 +40,19 @@ use fraktor_actor_port::Clock;
 
 mod failure_catcher_replacement_mbt_test;
 
+impl super::SchedulerInner {
+  pub(super) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
+    let replaced = self.failure_catcher.with(|slot| core::mem::replace(slot, catcher));
+    drop(replaced);
+  }
+}
+
+impl LightArrayRevolverScheduler {
+  pub(crate) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
+    self.inner.set_failure_catcher(catcher);
+  }
+}
+
 #[test]
 fn clock_correction_preserves_wrapped_time_across_replacements() {
   let last_positive = Duration::from_nanos(i64::MAX as u64);
@@ -136,8 +149,13 @@ struct SinkActor {
 }
 
 impl Actor for SinkActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     self.received.fetch_add(1, Ordering::SeqCst);
+    Ok(())
   }
 }
 

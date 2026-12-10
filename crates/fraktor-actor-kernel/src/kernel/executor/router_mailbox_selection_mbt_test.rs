@@ -64,11 +64,16 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
     NEEDS_CONTROL.then_some(MailboxRequirement::ControlAware)
   }
 
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
     if message.is::<GetRoutees>() {
       let sender = context.sender();
       context.tell(&sender, Routees::new(Vec::new()));
-    }
+    };
+    Ok(())
   }
 }
 
@@ -77,7 +82,13 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
 struct StoppingParent;
 
 impl Actor for StoppingParent {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::stopping_strategy()

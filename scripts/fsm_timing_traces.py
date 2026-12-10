@@ -79,7 +79,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = "crates/fraktor-actor/specs/fsm_timing.qnt"
 FIXTURE = ROOT / "crates/fraktor-actor/tests/fsm_timing_traces.json"
 SEED = "0x198"
-SAMPLES = 60
+SAMPLES = 80
 STEPS = 20
 # Mutants of scripts/quint_fsm_timing_cases.py whose defect shows in the state
 # the replay compares, for the negative control.
@@ -106,12 +106,22 @@ TIMED_START = {"startTimedPoisonPill", "startZeroFixedDelay", "startZeroFixedRat
 # The picks each action of the replay reads.
 NEEDED = {
     "ordinary": ("kind", "target", "ov"),
+    "ordinaryReplying": ("kind", "target", "ov"),
+    "replaceWhenUnhandled": ("handler",),
+    "receiveUnhandled": ("unhandledEv",),
     "start:new": ("name", "repeat"),
     "start:replace": ("name", "repeat"),
     "cancel:present": ("name",),
     "cancel:absent": ("name",),
     "acceptNamed": ("kind", "target", "ov"),
     "acceptState": ("kind", "target", "ov"),
+}
+
+EXTRA_RUNS = {
+    "initialize_default_timeout": "initializeArmsDefaultTimeoutTest",
+    "replying_on_stop": "replyingOnStopDeliversBeforeTerminateTest",
+    "replying_on_missing_state": "replyingOnMissingStateDeliversNothingTest",
+    "when_unhandled_replacement": "whenUnhandledReplacementOverwritesPreviousTest",
 }
 
 
@@ -123,7 +133,7 @@ def plain(value):
 
 # Every step carries every pick, with these values where the step uses none:
 # the ITF decoder of the replay reads an empty object as a unit value.
-UNUSED = {"kind": "", "target": 0, "ov": "", "name": "", "repeat": False}
+UNUSED = {"kind": "", "target": 0, "ov": "", "name": "", "repeat": False, "handler": "", "unhandledEv": ""}
 
 
 def picks(state):
@@ -139,8 +149,12 @@ def picks(state):
 
 def fixed_picks(state: dict) -> dict:
     match state["lastAction"]:
-        case "ordinary" | "acceptNamed" | "acceptState" | "setStateTimed":
+        case "ordinary" | "ordinaryReplying" | "acceptNamed" | "acceptState" | "setStateTimed":
             return {**UNUSED, "kind": "Goto", "target": big(state["lastTarget"]), "ov": tag(state["lastOverride"])}
+        case "replaceWhenUnhandled":
+            return {**UNUSED, "handler": tag(state["unhandledHandler"])}
+        case "receiveUnhandled":
+            return {**UNUSED, "unhandledEv": tag(state["lastUnhandledEvent"])}
         case "start:new":
             [(name, row)] = state["timers"]["#map"]
             return {**UNUSED, "name": name, "repeat": row["repeat"]}
@@ -168,6 +182,7 @@ def compared(state: dict) -> dict:
         "state": big(state["state"]),
         "stActive": state["stActive"],
         "timers": sorted(name for name, _ in state["timers"]["#map"]),
+        "replies": [big(x) for x in state["deliveredReplies"]],
     }
 
 
@@ -240,6 +255,18 @@ def require_divergence(run: str, ident: str, positive: list[dict], mutant: list[
             or mutant[index] != {**positive[index], "compare": mutant[index]["compare"]}
             or mutant[index]["compare"] == positive[index]["compare"]):
         raise SystemExit(f"{ident}: {run} must first disagree on the failed step's observed state")
+
+
+def extra_traces() -> dict:
+    source = (ROOT / SPEC).read_text()
+    traces = {}
+    for label, run in EXTRA_RUNS.items():
+        states = named_run(source, run, expected_exit=0)
+        planned = plan(states, picks)
+        if planned is None:
+            raise SystemExit(f"{run}: cannot plan the clock")
+        traces[label] = fixture_steps(states, planned)
+    return traces
 
 
 def stop_reason_traces() -> dict:
@@ -341,6 +368,7 @@ def main() -> int:
     parts = ['"traces":[\n' + ",\n".join(lines) + "\n]"]
     parts += [f'"{ident.lower()}":{compact(chosen)}' for ident, chosen in mutants.items()]
     parts += [f'"{label}":{compact(trace)}' for label, trace in stop_reason_traces().items()]
+    parts += [f'"{label}":{compact(trace)}' for label, trace in extra_traces().items()]
     # Imported here: that module builds on this one.
     from fsm_timing_fix_runs import fix_traces
 

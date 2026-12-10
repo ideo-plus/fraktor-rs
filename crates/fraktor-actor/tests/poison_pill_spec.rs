@@ -52,14 +52,19 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.received.lock().unwrap().push((*text).to_string());
       let sender = context.sender();
       sender.tell(*text, context.self_ref());
     } else {
       self.received.lock().unwrap().push(message.payload_type_name().to_string());
-    }
+    };
+    Ok(())
   }
 }
 

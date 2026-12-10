@@ -102,11 +102,15 @@ impl Parent {
 }
 
 impl Actor for Parent {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       assert_eq!(terminated.target(), &self.child());
       self.notices.lock().unwrap().push(terminated.existence_confirmed());
-      return;
+      return Ok(());
     }
     match message.downcast_ref::<Command>() {
       | Some(Command::Spawn) => {
@@ -118,14 +122,21 @@ impl Actor for Parent {
         context.watch(&self.child());
       },
       | None => {},
-    }
+    };
+    Ok(())
   }
 }
 
 struct Child;
 
 impl Actor for Child {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    Ok(())
+  }
 }
 
 struct World {

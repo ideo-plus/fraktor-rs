@@ -244,11 +244,16 @@ struct NoiseSender {
 }
 
 impl Actor for NoiseSender {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     if message.downcast_ref::<usize>().is_some() {
       self.probe.tell("noise", context.self_ref());
       context.self_ref().tell(1usize, context.self_ref());
-    }
+    };
+    Ok(())
   }
 }
 
@@ -372,9 +377,13 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
     let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
-      return;
+      return Ok(());
     };
     let (target, sender, kill) = (request.target.clone(), request.sender.clone(), request.kill);
     let sent = thread::spawn(move || {
@@ -387,7 +396,8 @@ impl Actor for Relay {
     .join();
     if sent.is_err() {
       self.sender_failed.store(true, Ordering::SeqCst);
-    }
+    };
+    Ok(())
   }
 }
 

@@ -273,14 +273,10 @@ impl World {
     let debug_recorder = system.function_ref("start_debugs", move |_: Option<&ActorRef>, message: Message| {
       if let Some(debug) = message.downcast_ref::<Debug>() {
         if debug.log_source() == expected_source {
-          match debug.message() {
-            | "logger Logger started" => {
-              debug_tx.send(StartDebug::LoggerStarted).expect("the replay is still recording debugs")
-            },
-            | "Default Loggers started" => {
-              debug_tx.send(StartDebug::DefaultLoggersStarted).expect("the replay is still recording debugs")
-            },
-            | _ => {},
+          if debug.message() == "logger Logger started" {
+            debug_tx.send(StartDebug::LoggerStarted).expect("the replay is still recording debugs");
+          } else if debug.message() == "Default Loggers started" {
+            debug_tx.send(StartDebug::DefaultLoggersStarted).expect("the replay is still recording debugs");
           }
         }
       }

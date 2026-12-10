@@ -20,6 +20,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
+  error::Error,
   time::Duration,
 };
 
@@ -29,8 +30,9 @@ use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
-  internal::context::TypedScheduleOncePayload,
+  internal::{context::TypedScheduleOncePayload, supervision::SupervisorSignal},
   logging::ActorLogger,
+  pattern::StatusReply,
   timer::TimerScheduler,
 };
 
@@ -166,6 +168,35 @@ pub trait ActorContext<T: 'static> {
   /// Forgets the behavior [`keep_behavior_on_failure`](Self::keep_behavior_on_failure)
   /// kept.
   fn forget_behavior_on_failure(&mut self) {}
+
+  /// Takes and clears the behavior kept by
+  /// [`keep_behavior_on_failure`](Self::keep_behavior_on_failure), if any.
+  fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    None
+  }
+
+  /// Cancels every active timer registered on this actor.
+  fn cancel_all_timers(&mut self) {}
+
+  /// Returns the monotonic elapsed time used for supervision windows and backoff.
+  fn now_monotonic(&self) -> Duration {
+    Duration::ZERO
+  }
+
+  /// Publishes a [`Dropped`](fraktor_actor_kernel::kernel::actor::Dropped) event
+  /// for a message discarded by a full supervision stash buffer.
+  fn publish_dropped(&mut self, _reason: &str) {}
+
+  /// Schedules an internal [`SupervisorSignal`] to be delivered to this actor
+  /// after `delay`.
+  #[doc(hidden)]
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>;
+
+  /// Returns the default stash capacity used while a supervisor waits for
+  /// children to stop or backoff to elapse.
+  fn restart_stash_capacity(&self) -> usize {
+    1000
+  }
 
   /// Returns a [`TimerScheduler`] for this actor.
   ///
@@ -342,5 +373,27 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     map_response: impl Fn(Result<Res, TimeoutException>) -> T + Send + Sync + 'static,
   ) {
     self.ask_erased(AskRequest::new(target, response_timeout, create_request, map_response));
+  }
+
+  /// Sends a request created by `create_request` to `target` expecting a
+  /// [`StatusReply<Res>`], unwrapping a successful reply into `Ok(Res)` and
+  /// turning either a failed `StatusReply` or a [`TimeoutException`] into
+  /// `Err(Arc<dyn Error + Send + Sync>)` before passing it to `map_response`.
+  ///
+  /// Mirrors `ActorContext.askWithStatus` (`ActorContextImpl.scala:236-243`).
+  pub fn ask_with_status<Req: Clone + Send + Sync + 'static, Res: Send + 'static>(
+    &mut self,
+    target: &ActorRef<Req>,
+    response_timeout: Duration,
+    create_request: impl FnOnce(ActorRef<StatusReply<Res>>) -> Req + Send + 'static,
+    map_response: impl Fn(Result<Res, Arc<dyn Error + Send + Sync>>) -> T + Send + Sync + 'static,
+  ) {
+    self.ask(target, response_timeout, create_request, move |res| match res {
+      | Ok(reply) => map_response(reply.into_result()),
+      | Err(timeout) => {
+        let boxed: Box<dyn Error + Send + Sync> = Box::new(timeout);
+        map_response(Err(Arc::from(boxed)))
+      },
+    });
   }
 }
