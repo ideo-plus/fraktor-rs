@@ -14,7 +14,7 @@ requirements:
 - id: EARS-RHS-002
   parent: SRS-RHS-001
   pattern: state_driven
-  text: 最初の HandshakeReq を送ってから完了通知を受けるまでの間、送信レーンは通常メッセージを流さず、再送タイマの tick 時に下流の需要があれば HandshakeReq を再送しなければならない。
+  text: ハンドシェイクの完了待ちの間、送信レーンは通常メッセージを流さず、再送タイマの tick 時に下流の需要があれば HandshakeReq を再送しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-90
