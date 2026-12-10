@@ -22,11 +22,9 @@ use crate::kernel::error::StreamError;
 pub(crate) enum ContextPoll<T> {
   /// The next value, produced for the downstream demand.
   Ready(T),
-  /// The last value: the stream ends right after it.
-  ReadyLast(T),
   /// Nothing can be produced until upstream pushes another element.
   Pending,
-  /// The stream ended: upstream completed and nothing is buffered, or a truncating
+  /// Nothing more comes: upstream ended and nothing is buffered, or a truncating
   /// operator reached its end.
   Finished,
   /// The stream failed, after every `mapError` on the way.
@@ -38,7 +36,6 @@ impl<T> ContextPoll<T> {
   pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> ContextPoll<U> {
     match self {
       | Self::Ready(value) => ContextPoll::Ready(f(value)),
-      | Self::ReadyLast(value) => ContextPoll::ReadyLast(f(value)),
       | Self::Pending => ContextPoll::Pending,
       | Self::Finished => ContextPoll::Finished,
       | Self::Failed(error) => ContextPoll::Failed(error),

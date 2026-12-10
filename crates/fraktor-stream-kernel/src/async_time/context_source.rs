@@ -26,4 +26,8 @@ pub(crate) trait ContextSource<T> {
   /// Returns whether upstream failed: operators that buffer drop what they hold, as Pekko's
   /// operators do when they fail the stage.
   fn is_failing(&self) -> bool;
+
+  /// Tells upstream that no more input is needed, as a truncating operator cancels its
+  /// inlet when it completes.
+  fn cancel(&mut self);
 }

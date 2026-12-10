@@ -19,6 +19,8 @@
 
 extern crate fraktor_actor;
 
+use std::{iter, time::Duration};
+
 use fraktor_stream_kernel::{
   async_time::{FlowWithContext, StageTimerRegistry},
   kernel::error::StreamError,
@@ -38,6 +40,7 @@ fn limit_after_map_concat_emits_the_pair_within_the_budget_before_failing() {
   let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples().map_concat(|x| [x, x + 1]).limit(1);
   let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::from_elements(vec![Ok((1, "one"))], stage(flow));
   probe.request(1).expect_next((1, "one"));
+  assert!(probe.next_signal_within(Duration::ZERO).is_none(), "no pair is evaluated without demand");
   probe.request(1);
   assert_eq!(probe.expect_error().to_string(), "limit of 1 reached");
 }
@@ -68,4 +71,27 @@ fn upstream_failure_reaches_downstream_without_demand_through_map_error() {
     | Some(AsyncTimeSignal::Error(error)) => assert_eq!(error.to_string(), "mapped"),
     | other => panic!("expected the mapped failure, got {other:?}"),
   }
+}
+
+#[test]
+fn take_cancels_upstream_at_once_and_a_later_operator_still_drains_its_buffer() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples()
+    .take(1)
+    .map_concat(|x| [x, x, x])
+    .map_error(|_| StreamError::from_message("mapped"));
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::manual(stage(flow));
+  probe.request(1);
+  probe.send_next((7, "seven")).expect_next((7, "seven"));
+  assert!(probe.upstream_cancellation().is_some(), "take cancels upstream when it completes");
+  probe.request(2).expect_next((7, "seven")).expect_next((7, "seven")).expect_complete();
+}
+
+#[test]
+fn upstream_finish_without_demand_does_not_evaluate_the_chain() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples()
+    .map_concat(|_| iter::once(1).chain(iter::repeat(2)))
+    .filter(|x| *x == 1);
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::from_elements(vec![Ok((0, "zero"))], stage(flow));
+  probe.request(1).expect_next((1, "zero"));
+  assert!(probe.next_signal_within(Duration::ZERO).is_none(), "the finish waits for demand");
 }
