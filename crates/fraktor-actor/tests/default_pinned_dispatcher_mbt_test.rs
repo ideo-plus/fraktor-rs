@@ -20,7 +20,7 @@
 
 use core::any::Any;
 use std::{
-  collections::HashSet,
+  collections::{BTreeSet, HashSet},
   num::NonZeroUsize,
   sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -71,13 +71,13 @@ struct SpecState {
   actor1_slot: i64,
   actor2_slot: i64,
   next_slot: i64,
+  allocated_slots: BTreeSet<i64>,
   in_flight_actor: i64,
   rollback_count: i64,
   reentry_count: i64,
-  leaked_slots: i64,
   balancing_kind: String,
   unregistered_custom_kind: String,
-  coexist_placement: String,
+  reregistered_placement: String,
   last_action: String,
 }
 
@@ -99,14 +99,22 @@ struct ObservedState {
   actor1_slot: i64,
   actor2_slot: i64,
   next_slot: i64,
+  allocated_slots: BTreeSet<i64>,
   in_flight_actor: i64,
   rollback_count: i64,
   reentry_count: i64,
-  leaked_slots: i64,
   balancing_kind: String,
   unregistered_custom_kind: String,
-  coexist_placement: String,
+  reregistered_placement: String,
   last_action: String,
+}
+
+#[derive(Debug)]
+struct ReplayMismatch {
+  step: usize,
+  action: String,
+  observed: ObservedState,
+  expected: ObservedState,
 }
 
 impl ObservedState {
@@ -122,13 +130,13 @@ impl ObservedState {
       actor1_slot: spec.actor1_slot,
       actor2_slot: spec.actor2_slot,
       next_slot: spec.next_slot,
+      allocated_slots: spec.allocated_slots.clone(),
       in_flight_actor: spec.in_flight_actor,
       rollback_count: spec.rollback_count,
       reentry_count: spec.reentry_count,
-      leaked_slots: spec.leaked_slots,
       balancing_kind: spec.balancing_kind.clone(),
       unregistered_custom_kind: spec.unregistered_custom_kind.clone(),
-      coexist_placement: spec.coexist_placement.clone(),
+      reregistered_placement: spec.reregistered_placement.clone(),
       last_action: spec.last_action.clone(),
     }
   }
@@ -293,12 +301,13 @@ struct Driver {
   actor1_slot: i64,
   actor2_slot: i64,
   next_slot: i64,
+  allocated_slots: BTreeSet<i64>,
   in_flight_actor: i64,
   rollback_count: i64,
   reentry_count: i64,
   balancing_kind: String,
   unregistered_custom_kind: String,
-  coexist_placement: String,
+  reregistered_placement: String,
   last_action: String,
 }
 
@@ -327,12 +336,13 @@ impl Driver {
       actor1_slot: 0,
       actor2_slot: 0,
       next_slot: 2,
+      allocated_slots: BTreeSet::new(),
       in_flight_actor: 0,
       rollback_count: 0,
       reentry_count: 0,
       balancing_kind: "None".to_string(),
       unregistered_custom_kind: "None".to_string(),
-      coexist_placement: "None".to_string(),
+      reregistered_placement: "None".to_string(),
       last_action: "init".to_string(),
     }
   }
@@ -401,6 +411,8 @@ impl Driver {
     self.sink_rx = Some(sink_rx);
     self.default_throughput = Self::throughput_tag(system.dispatcher().throughput());
     self.guardian_slot = 1;
+    self.allocated_slots.clear();
+    self.allocated_slots.insert(1);
     self.system = Some(system);
   }
 
@@ -478,7 +490,7 @@ impl Driver {
     self.last_action = "queryUnregisteredCustom".to_string();
   }
 
-  fn evaluate_coexisting_placement(&mut self) {
+  fn evaluate_reregistered_shared_placement(&mut self) {
     let counters = PinnedCounters::new();
     let factory = TrackingFactory::new(Arc::clone(&counters));
     let dispatchers = Dispatchers::with_defaults()
@@ -488,13 +500,13 @@ impl Driver {
       .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
       .with_setup(DeadLetterSettings::new(DeadLetterLogLimit::Off, None))
       .with_setup(dispatchers);
-    let mut system = ActorSystem::with_setup("CoexistPlacementMbt", Arc::new(ChannelBoundary::new()), setup);
+    let mut system = ActorSystem::with_setup("ReregisteredSharedMbt", Arc::new(ChannelBoundary::new()), setup);
     let actor = system.actor_of(Props::new(|| ProbeActor));
     let (_tid, _name) = Self::probe_actor(&system, &actor);
-    self.coexist_placement =
+    self.reregistered_placement =
       if counters.created() == 0 { "SharedPoolSlot".to_string() } else { "DedicatedPinnedExecutor".to_string() };
     system.terminate_and_run();
-    self.last_action = "evaluateCoexistingPlacement".to_string();
+    self.last_action = "evaluateReregisteredSharedPlacement".to_string();
   }
 
   fn start_dead_letter_listener(&mut self) {
@@ -508,6 +520,7 @@ impl Driver {
       assert_eq!(self.counters.created(), before + 1, "deadLetterListener must allocate a dedicated pinned executor");
       assert!(!name.starts_with("bootstrap-mbt"), "pinned deadLetterListener must not run on bootstrap thread");
       self.dead_letter_slot = self.next_slot;
+      self.allocated_slots.insert(self.next_slot);
       self.next_slot += 1;
     } else {
       assert_eq!(self.counters.created(), before, "shared deadLetterListener must not allocate a pinned executor");
@@ -531,6 +544,7 @@ impl Driver {
       assert_eq!(self.counters.created(), before + 1, "pinned actor must allocate a dedicated pinned executor");
       assert!(!name.starts_with("bootstrap-mbt"), "pinned actor must not run on bootstrap thread");
       let allocated = self.next_slot;
+      self.allocated_slots.insert(allocated);
       self.next_slot += 1;
       allocated
     } else {
@@ -592,6 +606,7 @@ impl Driver {
     self.actor2_ref = Some(child);
     self.actor2_tid = Some(tid);
     self.actor2_slot = self.next_slot;
+    self.allocated_slots.insert(self.next_slot);
     self.next_slot += 1;
     self.reentry_count += 1;
     self.assert_distinct_pinned_threads();
@@ -633,14 +648,23 @@ impl Driver {
     }
     match which {
       | 1 => {
+        if self.actor1_slot >= 2 {
+          self.allocated_slots.remove(&self.actor1_slot);
+        }
         self.actor1_slot = 0;
         self.actor1_tid = None;
       },
       | 2 => {
+        if self.actor2_slot >= 2 {
+          self.allocated_slots.remove(&self.actor2_slot);
+        }
         self.actor2_slot = 0;
         self.actor2_tid = None;
       },
       | 3 => {
+        if self.dead_letter_slot >= 2 {
+          self.allocated_slots.remove(&self.dead_letter_slot);
+        }
         self.dead_letter_slot = 0;
         self.dead_letter_tid = None;
       },
@@ -661,7 +685,11 @@ impl Driver {
 
   fn observe(&self) -> ObservedState {
     let live_actual = self.counters.created().saturating_sub(self.counters.shut_down());
-    let leaked = live_actual.saturating_sub(self.live_expected_pinned()) as i64;
+    let leaked = live_actual.saturating_sub(self.live_expected_pinned());
+    let mut allocated_slots = self.allocated_slots.clone();
+    for offset in 0..leaked {
+      allocated_slots.insert(9_000 + offset as i64);
+    }
     ObservedState {
       default_mode: self.default_mode.clone(),
       kind_of_default: self.kind_of_default.clone(),
@@ -673,13 +701,13 @@ impl Driver {
       actor1_slot: self.actor1_slot,
       actor2_slot: self.actor2_slot,
       next_slot: self.next_slot,
+      allocated_slots,
       in_flight_actor: self.in_flight_actor,
       rollback_count: self.rollback_count,
       reentry_count: self.reentry_count,
-      leaked_slots: leaked,
       balancing_kind: self.balancing_kind.clone(),
       unregistered_custom_kind: self.unregistered_custom_kind.clone(),
-      coexist_placement: self.coexist_placement.clone(),
+      reregistered_placement: self.reregistered_placement.clone(),
       last_action: self.last_action.clone(),
     }
   }
@@ -693,7 +721,7 @@ impl Drop for Driver {
   }
 }
 
-fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
+fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), Box<ReplayMismatch>> {
   let mut driver = Driver::new();
   for (idx, step) in steps.iter().enumerate() {
     match step.action.as_str() {
@@ -705,7 +733,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       | "reregisterDefaultShared" => driver.reregister_default_shared(),
       | "reregisterBalancingShared" => driver.reregister_balancing_shared(),
       | "queryUnregisteredCustom" => driver.query_unregistered_custom(),
-      | "evaluateCoexistingPlacement" => driver.evaluate_coexisting_placement(),
+      | "evaluateReregisteredSharedPlacement" => driver.evaluate_reregistered_shared_placement(),
       | "startDeadLetterListener" => driver.start_dead_letter_listener(),
       | "spawnActor1" => driver.spawn_actor(1),
       | "spawnActor2" => driver.spawn_actor(2),
@@ -720,15 +748,12 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
       | "bugDeadLetterNotPinned" => driver.start_dead_letter_listener(),
       | "bugFailedBuildLeaksSlot" => driver.fail_build_and_rollback(),
       | "bugBalancingOverwrittenToForkJoin" => driver.reregister_balancing_shared(),
-      | other => return Err(format!("{name} step {idx}: unexpected action {other}")),
+      | other => panic!("{name} step {idx}: unexpected action {other}"),
     }
     let observed = driver.observe();
     let expected = ObservedState::from_spec(&step.state);
     if observed != expected {
-      return Err(format!(
-        "{name} step {idx} ({}) mismatch:\n  observed: {observed:?}\n  expected: {expected:?}",
-        step.action
-      ));
+      return Err(Box::new(ReplayMismatch { step: idx, action: step.action.clone(), observed, expected }));
     }
   }
   Ok(())
@@ -739,6 +764,8 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
 struct Traces {
   #[serde(default)]
   default_pinned_with_dead_letter_and_actors_test: Vec<TraceStep>,
+  #[serde(default)]
+  default_pinned_with_bootstrap_runs_pinned_test: Vec<TraceStep>,
   #[serde(default)]
   default_pinned_ignores_bootstrap_and_reregister_test: Vec<TraceStep>,
   #[serde(default)]
@@ -762,13 +789,19 @@ fn default_pinned_dispatcher_matches_quint_spec() {
   let traces: Traces = itf::from_str(include_str!("default_pinned_dispatcher_traces.json")).expect("valid trace json");
   for (name, steps) in [
     ("defaultPinnedWithDeadLetterAndActorsTest", &traces.default_pinned_with_dead_letter_and_actors_test),
+    ("defaultPinnedWithBootstrapRunsPinnedTest", &traces.default_pinned_with_bootstrap_runs_pinned_test),
     ("defaultPinnedIgnoresBootstrapAndReregisterTest", &traces.default_pinned_ignores_bootstrap_and_reregister_test),
     ("aliasedPinnedWithDeadLetterTest", &traces.aliased_pinned_with_dead_letter_test),
     ("abnormalInFlightReentryAndRollbackTest", &traces.abnormal_in_flight_reentry_and_rollback_test),
     ("purePolicyEdgeCasesTest", &traces.pure_policy_edge_cases_test),
   ] {
     assert!(!steps.is_empty(), "{name} trace must not be empty");
-    replay_trace(name, steps).unwrap_or_else(|error| panic!("{error}"));
+    replay_trace(name, steps).unwrap_or_else(|mismatch| {
+      panic!(
+        "{name} step {} ({}) mismatch:\n  observed: {:?}\n  expected: {:?}",
+        mismatch.step, mismatch.action, mismatch.observed, mismatch.expected
+      )
+    });
   }
 }
 
@@ -776,20 +809,38 @@ fn default_pinned_dispatcher_matches_quint_spec() {
 fn default_pinned_dispatcher_rejects_broken_mutants() {
   let m1: Traces = itf::from_str(include_str!("default_pinned_dispatcher_default_kind_always_default_traces.json"))
     .expect("valid mutant 1");
-  assert!(replay_trace("bugDefaultKindAlwaysDefaultTest", &m1.bug_default_kind_always_default_test).is_err());
+  let diff1 = replay_trace("bugDefaultKindAlwaysDefaultTest", &m1.bug_default_kind_always_default_test)
+    .expect_err("mutant 1 must disagree with runtime");
+  assert_eq!(diff1.step, 1);
+  assert_eq!(diff1.action, "bugDefaultKindAlwaysDefault");
+  assert_eq!(diff1.observed.kind_of_default, "Pinned");
+  assert_eq!(diff1.expected.kind_of_default, "Default");
 
   let m2: Traces = itf::from_str(include_str!("default_pinned_dispatcher_dead_letter_not_pinned_traces.json"))
     .expect("valid mutant 2");
-  assert!(replay_trace("bugDeadLetterNotPinnedTest", &m2.bug_dead_letter_not_pinned_test).is_err());
+  let diff2 = replay_trace("bugDeadLetterNotPinnedTest", &m2.bug_dead_letter_not_pinned_test)
+    .expect_err("mutant 2 must disagree with runtime");
+  assert_eq!(diff2.step, 2);
+  assert_eq!(diff2.action, "bugDeadLetterNotPinned");
+  assert_eq!(diff2.observed.dead_letter_slot, 2);
+  assert_eq!(diff2.expected.dead_letter_slot, 1);
 
   let m3: Traces = itf::from_str(include_str!("default_pinned_dispatcher_failed_build_leaks_slot_traces.json"))
     .expect("valid mutant 3");
-  assert!(replay_trace("bugFailedBuildLeaksSlotTest", &m3.bug_failed_build_leaks_slot_test).is_err());
+  let diff3 = replay_trace("bugFailedBuildLeaksSlotTest", &m3.bug_failed_build_leaks_slot_test)
+    .expect_err("mutant 3 must disagree with runtime");
+  assert_eq!(diff3.step, 2);
+  assert_eq!(diff3.action, "bugFailedBuildLeaksSlot");
+  assert_eq!(diff3.observed.allocated_slots, BTreeSet::from([1]));
+  assert_eq!(diff3.expected.allocated_slots, BTreeSet::from([1, 2]));
 
   let m4: Traces =
     itf::from_str(include_str!("default_pinned_dispatcher_balancing_overwritten_to_fork_join_traces.json"))
       .expect("valid mutant 4");
-  assert!(
-    replay_trace("bugBalancingOverwrittenToForkJoinTest", &m4.bug_balancing_overwritten_to_fork_join_test).is_err()
-  );
+  let diff4 = replay_trace("bugBalancingOverwrittenToForkJoinTest", &m4.bug_balancing_overwritten_to_fork_join_test)
+    .expect_err("mutant 4 must disagree with runtime");
+  assert_eq!(diff4.step, 1);
+  assert_eq!(diff4.action, "bugBalancingOverwrittenToForkJoin");
+  assert_eq!(diff4.observed.balancing_kind, "Balancing");
+  assert_eq!(diff4.expected.balancing_kind, "ForkJoin");
 }

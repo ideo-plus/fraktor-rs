@@ -13,7 +13,7 @@
 // Rust abnormal transitions modeled:
 // 1. In-flight actor execution (`inFlightActor`) while another actor spawns/stops.
 // 2. Build failure / Drop rollback (`failBuildAndRollback`) releasing the allocated
-//    pinned slot without leaking (`leakedSlots == 0`).
+//    pinned slot from `allocatedSlots` without leaving unowned slots behind.
 // 3. Re-entrant actor spawn from an in-flight callback (`reenterSpawnActor2`).
 
 module default_pinned_dispatcher {
@@ -32,18 +32,24 @@ module default_pinned_dispatcher {
     actor1Slot: int,
     actor2Slot: int,
     nextSlot: int,
+    allocatedSlots: Set[int],
     inFlightActor: int,
     rollbackCount: int,
     reentryCount: int,
-    leakedSlots: int,
     balancingKind: str,
     unregisteredCustomKind: str,
-    coexistPlacement: str,
+    reregisteredPlacement: str,
     lastAction: str
   }
 
   pure def isPinnedMode(mode: str): bool =
     mode == "Pinned" or mode == "AliasedPinned"
+
+  pure def ownedSlots(s: PinnedDefaultState): Set[int] =
+    (if (s.guardianSlot > 0) Set(s.guardianSlot) else Set())
+      .union(if (s.deadLetterSlot > 0) Set(s.deadLetterSlot) else Set())
+      .union(if (s.actor1Slot > 0) Set(s.actor1Slot) else Set())
+      .union(if (s.actor2Slot > 0) Set(s.actor2Slot) else Set())
 
   // Pure policy operators (translated 1:1 to `tools/lean/DispatcherResolution/Spec.lean`).
   // Kind tags: "None" | "Default" | "ForkJoin" | "Pinned" | "Balancing" | "Manual" | "CallingThread"
@@ -85,13 +91,13 @@ module default_pinned_dispatcher {
       actor1Slot: 0,
       actor2Slot: 0,
       nextSlot: 2,
+      allocatedSlots: Set(),
       inFlightActor: 0,
       rollbackCount: 0,
       reentryCount: 0,
-      leakedSlots: 0,
       balancingKind: "None",
       unregisteredCustomKind: "None",
-      coexistPlacement: "None",
+      reregisteredPlacement: "None",
       lastAction: "init"
     }
   }
@@ -110,6 +116,7 @@ module default_pinned_dispatcher {
       bootstrapActive: withBootstrap and allowsBootstrapOverride(true, false, true),
       defaultThroughput: THROUGHPUT_PINNED,
       guardianSlot: 1,
+      allocatedSlots: Set(1),
       lastAction: "configureDefaultPinned"
     }
   }
@@ -128,6 +135,7 @@ module default_pinned_dispatcher {
       bootstrapActive: withBootstrap and allowsBootstrapOverride(false, false, true),
       defaultThroughput: THROUGHPUT_PINNED,
       guardianSlot: 1,
+      allocatedSlots: Set(1),
       lastAction: "configureAliasedPinned"
     }
   }
@@ -146,6 +154,7 @@ module default_pinned_dispatcher {
       bootstrapActive: withBootstrap and allowsBootstrapOverride(true, true, false),
       defaultThroughput: THROUGHPUT_DEFAULT,
       guardianSlot: 1,
+      allocatedSlots: Set(1),
       lastAction: "configureDefaultShared"
     }
   }
@@ -164,6 +173,7 @@ module default_pinned_dispatcher {
       bootstrapActive: state.bootstrapPresent and allowsBootstrapOverride(true, true, false),
       defaultThroughput: THROUGHPUT_DEFAULT,
       guardianSlot: 1,
+      allocatedSlots: Set(1),
       lastAction: "reregisterDefaultShared"
     }
   }
@@ -186,12 +196,12 @@ module default_pinned_dispatcher {
     }
   }
 
-  // When shared and pinned executors coexist, actor placement selects SharedPoolSlot.
-  action evaluateCoexistingPlacement: bool = all {
+  // After re-registering a pinned default dispatcher as shared, actor placement is SharedPoolSlot.
+  action evaluateReregisteredSharedPlacement: bool = all {
     state' = {
       ...state,
-      coexistPlacement: actorPlacement(true, true),
-      lastAction: "evaluateCoexistingPlacement"
+      reregisteredPlacement: actorPlacement(true, false),
+      lastAction: "evaluateReregisteredSharedPlacement"
     }
   }
 
@@ -204,6 +214,7 @@ module default_pinned_dispatcher {
         ...state,
         deadLetterSlot: state.nextSlot,
         nextSlot: state.nextSlot + 1,
+        allocatedSlots: state.allocatedSlots.union(Set(state.nextSlot)),
         lastAction: "startDeadLetterListener"
       }
     } else {
@@ -224,6 +235,7 @@ module default_pinned_dispatcher {
         ...state,
         actor1Slot: state.nextSlot,
         nextSlot: state.nextSlot + 1,
+        allocatedSlots: state.allocatedSlots.union(Set(state.nextSlot)),
         lastAction: "spawnActor1"
       }
     } else {
@@ -244,6 +256,7 @@ module default_pinned_dispatcher {
         ...state,
         actor2Slot: state.nextSlot,
         nextSlot: state.nextSlot + 1,
+        allocatedSlots: state.allocatedSlots.union(Set(state.nextSlot)),
         lastAction: "spawnActor2"
       }
     } else {
@@ -277,12 +290,14 @@ module default_pinned_dispatcher {
     }
   }
 
-  // Rust abnormal transition 2: mailbox build fails / drops and rolls back its pinned slot.
+  // Rust abnormal transition 2: mailbox build fails / drops and removes its allocated pinned slot.
   action failBuildAndRollback: bool = all {
     isPinnedMode(state.defaultMode),
+    val allocated = state.allocatedSlots.union(Set(state.nextSlot))
     state' = {
       ...state,
       nextSlot: state.nextSlot + 1,
+      allocatedSlots: allocated.exclude(Set(state.nextSlot)),
       rollbackCount: state.rollbackCount + 1,
       lastAction: "failBuildAndRollback"
     }
@@ -297,6 +312,7 @@ module default_pinned_dispatcher {
       ...state,
       actor2Slot: state.nextSlot,
       nextSlot: state.nextSlot + 1,
+      allocatedSlots: state.allocatedSlots.union(Set(state.nextSlot)),
       reentryCount: state.reentryCount + 1,
       lastAction: "reenterSpawnActor2"
     }
@@ -308,6 +324,9 @@ module default_pinned_dispatcher {
     state' = {
       ...state,
       actor1Slot: 0,
+      allocatedSlots:
+        if (state.actor1Slot >= 2) state.allocatedSlots.exclude(Set(state.actor1Slot))
+        else state.allocatedSlots,
       lastAction: "stopActor1"
     }
   }
@@ -318,6 +337,9 @@ module default_pinned_dispatcher {
     state' = {
       ...state,
       actor2Slot: 0,
+      allocatedSlots:
+        if (state.actor2Slot >= 2) state.allocatedSlots.exclude(Set(state.actor2Slot))
+        else state.allocatedSlots,
       lastAction: "stopActor2"
     }
   }
@@ -328,6 +350,9 @@ module default_pinned_dispatcher {
     state' = {
       ...state,
       deadLetterSlot: 0,
+      allocatedSlots:
+        if (state.deadLetterSlot >= 2) state.allocatedSlots.exclude(Set(state.deadLetterSlot))
+        else state.allocatedSlots,
       lastAction: "stopDeadLetterListener"
     }
   }
@@ -342,7 +367,7 @@ module default_pinned_dispatcher {
     reregisterDefaultShared,
     reregisterBalancingShared,
     queryUnregisteredCustom,
-    evaluateCoexistingPlacement,
+    evaluateReregisteredSharedPlacement,
     startDeadLetterListener,
     spawnActor1,
     spawnActor2,
@@ -387,8 +412,9 @@ module default_pinned_dispatcher {
         and (state.actor2Slot == 0 or state.actor2Slot == 1)
     }
 
+  // Every allocated slot in the pool must have a live owner (guardian or live actor/listener).
   val noLeakedSlotsOnStopOrRollback: bool =
-    state.leakedSlots == 0
+    state.allocatedSlots == ownedSlots(state)
 
   val inFlightSlotIsLive: bool =
     (state.inFlightActor == 0)
@@ -399,7 +425,7 @@ module default_pinned_dispatcher {
   val purePolicyConsistency: bool = all {
     state.balancingKind == "None" or state.balancingKind == "Balancing",
     state.unregisteredCustomKind == "None",
-    state.coexistPlacement == "None" or state.coexistPlacement == "SharedPoolSlot",
+    state.reregisteredPlacement == "None" or state.reregisteredPlacement == "SharedPoolSlot",
     kindAfterRegistration(false, "Balancing", false) == "Balancing",
     resolveKind(false, false, "None") == "None",
     actorPlacement(true, true) == "SharedPoolSlot",
@@ -424,6 +450,13 @@ module default_pinned_dispatcher {
       .then(spawnActor2)
       .then(beginInFlight(1))
       .then(completeInFlight)
+      .then(stopActor1)
+
+  run defaultPinnedWithBootstrapRunsPinnedTest =
+    init
+      .then(configureDefaultPinned(true))
+      .then(startDeadLetterListener)
+      .then(spawnActor1)
       .then(stopActor1)
 
   run defaultPinnedIgnoresBootstrapAndReregisterTest =
@@ -454,7 +487,7 @@ module default_pinned_dispatcher {
     init
       .then(reregisterBalancingShared)
       .then(queryUnregisteredCustom)
-      .then(evaluateCoexistingPlacement)
+      .then(evaluateReregisteredSharedPlacement)
 
   // --- Negative-control mutants (Apalache [violation] + Rust MBT rejection) ---
 
@@ -469,6 +502,7 @@ module default_pinned_dispatcher {
       bootstrapActive: false,
       defaultThroughput: THROUGHPUT_PINNED,
       guardianSlot: 1,
+      allocatedSlots: Set(1),
       lastAction: "configureDefaultPinned"
     }
   }
@@ -502,14 +536,15 @@ module default_pinned_dispatcher {
       .then(configureDefaultPinned(false))
       .then(bugDeadLetterNotPinned)
 
-  // Mutant 3 (abnormal transition 2): failed build leaks its pinned slot instead of rolling back.
+  // Mutant 3 (abnormal transition 2): failed build omits `.exclude(Set(state.nextSlot))`,
+  // leaving an unowned slot in `allocatedSlots`.
   action bugFailedBuildLeaksSlot: bool = all {
     isPinnedMode(state.defaultMode),
     state' = {
       ...state,
       nextSlot: state.nextSlot + 1,
+      allocatedSlots: state.allocatedSlots.union(Set(state.nextSlot)),
       rollbackCount: state.rollbackCount + 1,
-      leakedSlots: state.leakedSlots + 1,
       lastAction: "failBuildAndRollback"
     }
   }

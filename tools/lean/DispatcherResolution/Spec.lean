@@ -124,7 +124,7 @@ def allowsBootstrapOverride (isDefaultId hasShared hasPinned : Bool) : Bool :=
 
 /-- Direct translation of `default_pinned_dispatcher.qnt::actorPlacement`
 (verified under `pinnedDefaultActorsHaveDedicatedDistinctSlots`, `purePolicyConsistency`,
-and `evaluateCoexistingPlacement`). -/
+and `evaluateReregisteredSharedPlacement`). -/
 def actorPlacement (hasShared hasPinned : Bool) : Placement :=
   if hasShared then .sharedPoolSlot
   else if hasPinned then .dedicatedPinnedExecutor

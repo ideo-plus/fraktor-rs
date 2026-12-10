@@ -262,8 +262,8 @@ theorem unregistered_custom_resolves_to_none :
       ok none := by
   rfl
 
-/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency` /
-`evaluateCoexistingPlacement`: when shared and pinned coexist, placement selects `SharedPoolSlot`. -/
+/- Informal: translated from `default_pinned_dispatcher.qnt::purePolicyConsistency`:
+when shared and pinned coexist, placement selects `SharedPoolSlot`. -/
 theorem coexisting_shared_and_pinned_prefers_shared :
     dispatch.default_dispatcher_policy.DefaultDispatcherPolicy.actor_placement true true =
       ok .SharedPoolSlot := by

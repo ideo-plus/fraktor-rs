@@ -65,6 +65,7 @@ fn pinned_default_is_never_overridden_by_bootstrap_context() {
 #[test]
 fn actor_placement_chooses_dedicated_pinned_when_default_is_pinned() {
   assert_eq!(DefaultDispatcherPolicy::actor_placement(true, false), ActorExecutorPlacement::SharedPoolSlot);
+  assert_eq!(DefaultDispatcherPolicy::actor_placement(true, true), ActorExecutorPlacement::SharedPoolSlot);
   assert_eq!(DefaultDispatcherPolicy::actor_placement(false, true), ActorExecutorPlacement::DedicatedPinnedExecutor);
   assert_eq!(DefaultDispatcherPolicy::actor_placement(false, false), ActorExecutorPlacement::Manual);
 }

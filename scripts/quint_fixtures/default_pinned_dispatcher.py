@@ -9,6 +9,7 @@ FIXTURE = actor_fixture(
     "default_pinned_dispatcher",
     runs=(
         "defaultPinnedWithDeadLetterAndActorsTest",
+        "defaultPinnedWithBootstrapRunsPinnedTest",
         "defaultPinnedIgnoresBootstrapAndReregisterTest",
         "aliasedPinnedWithDeadLetterTest",
         "abnormalInFlightReentryAndRollbackTest",
