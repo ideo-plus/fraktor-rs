@@ -399,7 +399,7 @@ fn zero_delay_single_timer_is_delivered_when_scheduled_inline() {
   let delivered = Arc::new(AtomicUsize::new(0));
   let delivered_in_actor = Arc::clone(&delivered);
   let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
-  let mut system = ActorSystem::with_setup(
+  let system = ActorSystem::with_setup(
     Behaviors::with_timers(move |timers: TimerScheduler<&'static str>| {
       timers.start_single_timer("zero", "fired", Duration::ZERO);
       let delivered_in_actor = Arc::clone(&delivered_in_actor);
@@ -432,7 +432,7 @@ fn panicking_child_setup_cancels_repeating_timer_reservation() {
     );
     Behaviors::ignore()
   });
-  let mut system = ActorSystem::with_setup(guardian, "ActorTimersSetupPanic", Arc::new(ChannelBoundary::new()), setup);
+  let system = ActorSystem::with_setup(guardian, "ActorTimersSetupPanic", Arc::new(ChannelBoundary::new()), setup);
   let clock = ControlledClock::default();
   system.classic().set_clock(Arc::new(clock.clone()));
 

@@ -428,7 +428,7 @@ impl LoggingFilter for RequireActorLogClassFilter {
 fn typed_context_log_passes_actor_log_class_to_logging_filter() {
   let setup =
     ActorSystemSetup::empty().with_setup(LoggingFilterSetup::new(|_stream| Arc::new(RequireActorLogClassFilter)));
-  let mut system = ActorSystem::with_setup(
+  let system = ActorSystem::with_setup(
     Behaviors::receive(|ctx, text: String| {
       ctx.log().info(&text);
       Behaviors::same()

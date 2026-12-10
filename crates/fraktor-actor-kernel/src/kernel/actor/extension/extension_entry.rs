@@ -28,6 +28,7 @@ use crate::kernel::sync::Arc;
 /// created, and failed with the failure kept. A request that finds
 /// `Creating` fails with an in-progress error; it does not wait, because
 /// creation runs under `&mut` access to the system (see [`ExtensionError`]).
+#[derive(Clone)]
 pub(crate) enum ExtensionEntry {
   /// Creation has started and has not finished. Also the state a panicked
   /// creation leaves behind.

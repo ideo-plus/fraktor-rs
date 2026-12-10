@@ -306,7 +306,7 @@ fn no_catcher_typed_actor_converges_actor_error_to_supervision_without_std_unwin
       Ok(Behaviors::same())
     },
   );
-  let mut typed = ActorSystem::new(root, "typed-no-catcher", Arc::new(NoCatcherBoundary::new()));
+  let typed = ActorSystem::new(root, "typed-no-catcher", Arc::new(NoCatcherBoundary::new()));
   typed.tell("fail");
   typed.classic().downgrade().run_until_idle();
   assert_eq!(post_stops.load(Ordering::SeqCst), 1);

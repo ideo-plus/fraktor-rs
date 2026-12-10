@@ -49,7 +49,7 @@ library_extension!(RegisteredHereId);
 
 #[test]
 fn a_registration_from_another_crate_reaches_a_new_system() {
-  let mut system = ActorSystem::new("another-crate", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new("another-crate", Arc::new(ChannelBoundary::new()));
 
   assert!(system.has_extension(&RegisteredHereId));
 

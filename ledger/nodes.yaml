@@ -7271,7 +7271,8 @@ nodes:
     module: actor-typed-tests
     class: AdapterSpec
     test_cases_approx: 18
-  status: red
+  status: green
+  verified_against: v2.0.0
   triage:
     kind: pending
     reason: null
@@ -7284,8 +7285,8 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 17
-    passing: 17
+    ported: 18
+    passing: 18
     excluded: []
   rust:
     crate: fraktor-testkit-typed

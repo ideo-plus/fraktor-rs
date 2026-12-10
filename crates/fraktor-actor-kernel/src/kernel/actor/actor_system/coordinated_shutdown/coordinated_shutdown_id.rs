@@ -50,6 +50,12 @@ impl ExtensionId for CoordinatedShutdownId {
   type Ext = CoordinatedShutdown;
 
   fn create_extension(&self, system: &mut ActorSystem) -> Result<Self::Ext, ExtensionError> {
+    Ok(Self::create(system))
+  }
+}
+
+impl CoordinatedShutdownId {
+  pub(crate) fn create(system: &ActorSystem) -> CoordinatedShutdown {
     let settings = system.setup().get::<CoordinatedShutdownSettings>().cloned().unwrap_or_default();
     let stream = system.event_stream().downgrade();
     let log: ShutdownLog = Arc::new(move |level: LogLevel, message: String| match level {
@@ -65,6 +71,6 @@ impl ExtensionId for CoordinatedShutdownId {
       &SpinLockFactory,
     );
     coordinated.init(system.when_terminated());
-    Ok(coordinated)
+    coordinated
   }
 }

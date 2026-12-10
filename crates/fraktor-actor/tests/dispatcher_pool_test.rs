@@ -1312,7 +1312,7 @@ fn the_pool_drives_the_end_terminate_requests() {
   let shutdown_config = CoordinatedShutdownConfig { run_by_actor_system_terminate: false, ..Default::default() };
   let setup = ActorSystemSetup::empty()
     .with_setup(CoordinatedShutdownSettings::try_from(shutdown_config).expect("valid shutdown settings"));
-  let (mut system, ended) = queued_system("PoolQueuedTerminate", &tasks, setup);
+  let (system, ended) = queued_system("PoolQueuedTerminate", &tasks, setup);
 
   drop(system.terminate());
   tasks.run_all();

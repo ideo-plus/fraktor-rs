@@ -255,7 +255,7 @@ impl Driver for ActorEventBusOrderDriver {
     self.last_senders.clear();
     match step.action_taken.as_str() {
       | "init" => {
-        if let Some(mut old) = self.world.replace(World::new()) {
+        if let Some(old) = self.world.replace(World::new()) {
           old.system.terminate();
         }
       },
@@ -280,7 +280,7 @@ impl Driver for ActorEventBusOrderDriver {
 
 #[test]
 fn the_subscribers_are_created_against_their_order() {
-  let mut world = World::new();
+  let world = World::new();
   for pair in world.subscribers.windows(2) {
     assert_eq!(pair[0].compare_to(&pair[1]), Ordering::Less, "{} orders before {}", pair[0], pair[1]);
   }

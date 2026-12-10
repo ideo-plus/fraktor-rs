@@ -28,8 +28,7 @@ use fraktor_actor_typed::{actor_system::ActorSystem, behavior::Behaviors};
 // ActorSystemTest.java L28-34: testGetWhenTerminated
 #[test]
 fn test_get_when_terminated() {
-  let mut system =
-    ActorSystem::new(Behaviors::empty::<()>(), "GetWhenTerminatedSystem", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new(Behaviors::empty::<()>(), "GetWhenTerminatedSystem", Arc::new(ChannelBoundary::new()));
   let _termination = system.terminate();
   system.classic().downgrade().run_until_idle();
   assert!(

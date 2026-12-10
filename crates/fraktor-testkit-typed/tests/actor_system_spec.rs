@@ -95,7 +95,7 @@ fn shuts_down_if_guardian_shuts_down_immediately() {
 fn terminates_the_guardian_actor() {
   let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
   let setup_log = Arc::clone(&log);
-  let mut sys = new_system(
+  let sys = new_system(
     "terminate",
     Behaviors::setup::<(), _>(move |_| {
       setup_log.lock().expect("lock log").push("started");
@@ -122,7 +122,7 @@ fn terminates_the_guardian_actor() {
 // "be able to terminate immediately"
 #[test]
 fn terminates_immediately() {
-  let mut sys = new_system("terminate", Behaviors::receive_message(|_: Probe| Behaviors::unhandled()));
+  let sys = new_system("terminate", Behaviors::receive_message(|_: Probe| Behaviors::unhandled()));
 
   let terminated = sys.terminate();
   sys.classic().downgrade().run_until_idle();
@@ -133,7 +133,7 @@ fn terminates_immediately() {
 // "have a name"
 #[test]
 fn has_a_name() {
-  let mut sys = new_system("name", Behaviors::empty::<String>());
+  let sys = new_system("name", Behaviors::empty::<String>());
   assert_eq!(sys.name(), "adapter-name");
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
@@ -185,7 +185,7 @@ impl ShardBoundary for SteppableClockBoundary {
 #[test]
 fn reports_its_uptime() {
   let boundary = Arc::new(SteppableClockBoundary::new(Duration::from_secs(10)));
-  let mut sys = ActorSystem::new(Behaviors::empty::<String>(), &format!("{SUITE}-uptime"), boundary.clone());
+  let sys = ActorSystem::new(Behaviors::empty::<String>(), &format!("{SUITE}-uptime"), boundary.clone());
   assert!(sys.uptime() < 1, "uptime right after the start: {}", sys.uptime());
   boundary.advance(Duration::from_millis(1000));
   assert!(sys.uptime() >= 1, "uptime after a second: {}", sys.uptime());
@@ -200,7 +200,7 @@ fn reports_its_uptime() {
 // the port sends the value over a channel and waits for it.
 #[test]
 fn has_a_working_thread_factory() {
-  let mut sys = new_system("thread", Behaviors::empty::<String>());
+  let sys = new_system("thread", Behaviors::empty::<String>());
   let timeout = TestKitSettings::new().dilated(Duration::from_secs(3));
   let (sender, receiver) = mpsc::channel();
   let factory = sys.thread_factory().expect("the standard boundary has threads");
@@ -217,7 +217,7 @@ fn has_a_working_thread_factory() {
 // the computation on it and sends the value over a channel.
 #[test]
 fn is_able_to_run_futures() {
-  let mut sys = new_system("futures", Behaviors::empty::<String>());
+  let sys = new_system("futures", Behaviors::empty::<String>());
   let timeout = TestKitSettings::new().dilated(Duration::from_secs(3));
   let caller_thread = thread::current().id();
   let (started_tx, started_rx) = mpsc::channel();
@@ -250,7 +250,7 @@ fn is_able_to_run_futures() {
 // exception.
 #[test]
 fn does_not_allow_null_messages() {
-  let mut sys = new_system("null-messages", Behaviors::empty::<String>());
+  let sys = new_system("null-messages", Behaviors::empty::<String>());
   let error = sys.try_tell(None).expect_err("a None message is refused");
   assert_eq!(error, InvalidMessageException::null_message());
   assert_eq!(error.to_string(), "[null] is not an allowed message");
@@ -262,7 +262,7 @@ fn does_not_allow_null_messages() {
 // "return default address "
 #[test]
 fn returns_default_address() {
-  let mut sys = new_system("address", Behaviors::empty::<String>());
+  let sys = new_system("address", Behaviors::empty::<String>());
   assert_eq!(sys.path().root().address(), &Address::new("pekko", "adapter-address"));
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
@@ -285,7 +285,7 @@ fn outcome_of_a_guardian_on(name: &str, props: Props) -> GuardianOutcome {
     record.lock().expect("lock handled").push(number);
     Behaviors::same()
   });
-  let mut sys = ActorSystem::with_props(guardian, &format!("{SUITE}-{name}"), Arc::new(ChannelBoundary::new()), props);
+  let sys = ActorSystem::with_props(guardian, &format!("{SUITE}-{name}"), Arc::new(ChannelBoundary::new()), props);
   let dead_letters = Arc::new(Mutex::new(0_usize));
   let count = Arc::clone(&dead_letters);
   let listener =

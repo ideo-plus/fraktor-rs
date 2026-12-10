@@ -333,7 +333,7 @@ fn logs_dead_letters_sent_without_sender_reference() {
 // Original: "run termination callbacks in order" (ActorSystemSpec.scala:215-235, R1/P1)
 #[test]
 fn runs_termination_callbacks_in_order() {
-  let mut system = ActorSystem::new("TerminationCallbacks", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new("TerminationCallbacks", Arc::new(ChannelBoundary::new()));
   adaptor::attach_wait_driver(&system);
   let order = Arc::new(Mutex::new(Vec::new()));
 
@@ -360,7 +360,7 @@ fn runs_termination_callbacks_in_order() {
 // Original: "awaitTermination after termination callbacks" (ActorSystemSpec.scala:237-251, R2/P2)
 #[test]
 fn completes_termination_after_termination_callbacks() {
-  let mut system = ActorSystem::new("AwaitTermination", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new("AwaitTermination", Arc::new(ChannelBoundary::new()));
   adaptor::attach_wait_driver(&system);
   let when_terminated = system.when_terminated();
   let callback_was_run = Arc::new(AtomicBool::new(false));
@@ -414,7 +414,7 @@ fn rejects_termination_callback_when_already_terminated() {
 // it is either rejected or run, and either way exactly once.
 #[test]
 fn runs_or_rejects_termination_callback_when_shutting_down() {
-  let mut system = ActorSystem::new("RejectedExecution-2", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new("RejectedExecution-2", Arc::new(ChannelBoundary::new()));
   adaptor::attach_wait_driver(&system);
   let count = Arc::new(AtomicUsize::new(0));
 
@@ -442,7 +442,7 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
 // the two `Terminated` values.
 #[test]
 fn returns_is_terminated_status_correctly() {
-  let mut system = ActorSystem::new("IsTerminatedStatus", Arc::new(ChannelBoundary::new()));
+  let system = ActorSystem::new("IsTerminatedStatus", Arc::new(ChannelBoundary::new()));
   adaptor::attach_wait_driver(&system);
   let root = ActorPath::from_string("pekko://IsTerminatedStatus").expect("the root path parses");
   let wt = system.when_terminated();
@@ -611,7 +611,7 @@ fn is_valid_system_name(name: &str) -> bool {
 
 fn assert_name_rejected(name: &str) {
   match ActorSystem::try_new(name, Arc::new(ChannelBoundary::new())) {
-    | Ok(mut system) => {
+    | Ok(system) => {
       system.terminate();
       panic!("the invalid name {name:?} was accepted");
     },

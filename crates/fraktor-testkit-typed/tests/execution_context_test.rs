@@ -29,7 +29,7 @@ use fraktor_actor_typed::{actor_system::ActorSystem, behavior::Behaviors};
 
 #[test]
 fn execution_context_runs_task_on_dispatcher_thread_without_blocking_caller() {
-  let mut sys = ActorSystem::new(Behaviors::empty::<String>(), "ec-off-thread", Arc::new(ChannelBoundary::new()));
+  let sys = ActorSystem::new(Behaviors::empty::<String>(), "ec-off-thread", Arc::new(ChannelBoundary::new()));
   let caller_thread = thread::current().id();
   let (started_tx, started_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -58,7 +58,7 @@ fn execution_context_runs_task_on_dispatcher_thread_without_blocking_caller() {
 
 #[test]
 fn execution_context_catches_task_panic_and_reports_task_invocation_error() {
-  let mut sys = ActorSystem::new(Behaviors::empty::<String>(), "ec-panic", Arc::new(ChannelBoundary::new()));
+  let sys = ActorSystem::new(Behaviors::empty::<String>(), "ec-panic", Arc::new(ChannelBoundary::new()));
   let (errors_tx, errors_rx) = mpsc::channel();
   let listener =
     sys.classic().downgrade().function_ref("ec-panic-errors", move |_: Option<&ClassicActorRef>, message: Message| {
@@ -80,7 +80,7 @@ fn execution_context_catches_task_panic_and_reports_task_invocation_error() {
 
 #[test]
 fn execution_context_report_failure_uses_dispatcher_class_name() {
-  let mut sys = ActorSystem::new(Behaviors::empty::<String>(), "ec-report-failure", Arc::new(ChannelBoundary::new()));
+  let sys = ActorSystem::new(Behaviors::empty::<String>(), "ec-report-failure", Arc::new(ChannelBoundary::new()));
   let (errors_tx, errors_rx) = mpsc::channel();
   let listener = sys.classic().downgrade().function_ref(
     "ec-report-failure-errors",

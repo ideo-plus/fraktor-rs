@@ -108,7 +108,7 @@ mod hello_world_main {
 fn run(out: &mut dyn Write) -> io::Result<()> {
   let transcript: Transcript = Arc::new(Mutex::new(Vec::new()));
   let setup = ActorSystemSetup::empty().and(LoggingSettings::defaults().with_log_level(LogLevel::Off));
-  let mut system: ActorSystem<hello_world_main::SayHello> = ActorSystem::with_setup(
+  let system: ActorSystem<hello_world_main::SayHello> = ActorSystem::with_setup(
     hello_world_main::behavior(Arc::clone(&transcript)),
     "hello",
     Arc::new(ChannelBoundary::new()),

@@ -334,7 +334,7 @@ impl ScatterGatherFixture {
     assert!(!notices[0].address_terminated());
   }
 
-  fn finish(mut self) {
+  fn finish(self) {
     drop(self.asking.terminate());
     drop(self.watching.terminate());
   }

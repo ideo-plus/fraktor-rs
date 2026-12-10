@@ -114,7 +114,7 @@ fn not_include_username_in_to_string() {
   let user_home = format!("/home/{USER_NAME}");
   let boundary = Arc::new(NamedUserBoundary { transport: ChannelBoundary::new() });
   let setup = ActorSystemSetup::empty().with_setup(JavaPropertyHome { home: user_home.clone() });
-  let mut system = ActorSystem::with_setup(Behaviors::empty::<String>(), "config-test-system", boundary, setup);
+  let system = ActorSystem::with_setup(Behaviors::empty::<String>(), "config-test-system", boundary, setup);
 
   let debug_text = system.settings().to_string();
   assert!(!debug_text.contains(&user_name), "the settings name the user: {debug_text}");
