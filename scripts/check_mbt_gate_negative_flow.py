@@ -187,9 +187,10 @@ class ReplayValues:
     def finish_call(self, index: int, opening: int) -> None:
         name_index = call_name_index(self.body, opening)
         before = self.body[opening - 1] if opening else ""
-        name = rust_identifier(self.body[name_index]) if name_index >= 0 else ""
+        spelling = self.body[name_index] if name_index >= 0 else ""
+        name = rust_identifier(spelling)
         arguments = tuple(self.value(span) for span in argument_spans(self.body, opening + 1, index))
-        if not name.isidentifier() or name in {"if", "in", "match", "return", "while"}:
+        if not name.isidentifier() or spelling in {"if", "in", "match", "return", "while"}:
             if before == ")":
                 value, _ = self.invoke(index, self.values[opening - 1], arguments)
                 self.mark(index, value)

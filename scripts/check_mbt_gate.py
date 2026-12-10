@@ -136,7 +136,7 @@ def check_replay_files_exist(entry: ReplayEntry, root: Path, violations: list[Vi
     source_path = root / source if isinstance(source, str) and source else None
     if source_path is None or not source_path.is_file():
         fail(violations, "DEAD_REGISTRATION", entry.path, f"source does not exist: {source!r}")
-    else:
+    elif data.get("role") != "negative":
         test_name = data.get("test")
         if isinstance(test_name, str) and test_name:
             leaf = rust_test_path(test_name)[-1]

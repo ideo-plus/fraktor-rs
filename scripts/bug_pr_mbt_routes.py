@@ -22,7 +22,7 @@ QUINT_DECLARATIONS = {"run", "val", "def", "action", "pure", "var", "const", "im
 RUST_TOKENS = re.compile(
     r"//[^\n]*|/\*"
     r'|[bc]?r(#*)"[\s\S]*?"\1'
-    r'|[bc]?"(?:\\.|[^"\\])*"'
+    r'|[bc]?"(?:\\[\s\S]|[^"\\])*"'
     r"|b?'(?:\\.|[^\\'])'"
     r"|'[A-Za-z_][A-Za-z_0-9]*"
     r"|r#|[A-Za-z_][A-Za-z_0-9]*|\S"

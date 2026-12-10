@@ -1,21 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check trace references and replay results reachable from registered negative controls."""
+"""Check negative MBT trace loads and replay assertions (#2237, #2260) with no external dependencies.
+Path-sensitive alias analysis and constant folding (such as if false) are outside this check.
+It excludes complex block conditions and assertions that discard the comparison result."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
 
-from bug_pr_mbt_routes import OPENERS, closing_index, rust_identifier, rust_module_items, rust_test_path, rust_tokens
+from bug_pr_mbt_routes import CLOSERS, OPENERS, closing_index, rust_identifier, rust_module_items, rust_test_path, rust_tokens
 from check_mbt_gate_negative_flow import Observation, ReplayValues, Value, is_named_replay, parameter_values
-from check_mbt_gate_negative_syntax import RustPath, argument_spans, next_symbol, pattern_names, type_annotation
+from check_mbt_gate_negative_syntax import (
+    RustPath,
+    argument_spans,
+    call_name_index,
+    call_path,
+    next_symbol,
+    pattern_names,
+    type_annotation,
+    ungroup,
+)
 from check_mbt_gate_scan import ReplayEntry, Violation, fail
 
 QUINT_RUNNER = ("quint_connect", "runner", "run_test")
 MBT_HELPERS = {"run_mbt", "run_mbt_with_step", "replay_mbt", "assert_rejects_mutants", "assert_rejects_run_mutants"}
+INCLUDE_MACROS = {"include_str", "include_bytes"}
+FILE_READERS = {("std", "fs", "read"), ("std", "fs", "read_to_string"), ("std", "fs", "File", "open")}
+RUST_ESCAPE = re.compile(
+    r"""\\(?:u\{(?P<unicode>(?:[0-9a-fA-F]_*){1,6})\}|x(?P<hex>[0-7][0-9a-fA-F])"""
+    r"""|\r?\n[ \t\r\n]*|(?P<simple>[nrt0\\"']))"""
+)
+ESCAPE_VALUES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"', "'": "'"}
 
 
 def use_paths(tokens: list[str]) -> Iterator[tuple[str, RustPath]]:
@@ -66,7 +85,7 @@ def relative_path(scope: RustPath, path: RustPath) -> RustPath:
         scope, path = scope[:-1], path[1:]
     if path[:1] == ("crate",):
         return path[1:]
-    if path[:1] == ("quint_connect",):
+    if path and path[0] in {"quint_connect", "std"}:
         return path
     return scope + (path[1:] if path[:1] == ("self",) else path)
 
@@ -138,7 +157,7 @@ class ReplaySource:
         if not local or local in visited:
             return None
         visited.add(local)
-        if local in self.functions or local in self.constants or is_quint_runner(local):
+        if local in self.functions or local in self.constants or local in FILE_READERS or is_quint_runner(local):
             return local
         scope, name = local[:-1], local[-1]
         for end in range(len(local), 0, -1):
@@ -217,20 +236,76 @@ def fixture_paths(entry: ReplayEntry) -> set[PurePosixPath]:
     return {PurePosixPath(normpath(path)) for path in paths if isinstance(path, str) and path}
 
 
-def fixture_references(entry: ReplayEntry, bodies: dict[RustPath, list[str]]) -> set[PurePosixPath]:
+def decode_escape(match: re.Match[str]) -> str:
+    if digits := match["unicode"] or match["hex"]:
+        return chr(int(digits.replace("_", ""), 16))
+    return ESCAPE_VALUES.get(match["simple"], "")
+
+
+def fixture_literal(tokens: list[str]) -> str | None:
+    """Read a Rust string token whose value is a path."""
+    if len(tokens) != 1:
+        return None
+    prefix, quote, rest = tokens[0].partition('"')
+    value, closing_quote, _ = rest.rpartition('"')
+    if not quote or not closing_quote:
+        return None
+    if prefix.startswith("r") and not prefix[1:].strip("#"):
+        return value
+    if prefix:
+        return None
+    try:
+        return RUST_ESCAPE.sub(decode_escape, value)
+    except ValueError:
+        return None
+
+
+def file_argument(source: ReplaySource, scope: RustPath, tokens: list[str]) -> str | None:
+    span = ungroup(tokens, range(len(tokens)))
+    tokens = tokens[span.start:span.stop]
+    if tokens[:1] == ["&"]:
+        tokens = tokens[1:]
+    if not tokens:
+        return None
+    if value := fixture_literal(tokens):
+        return value
+    path = call_path(tokens, len(tokens) - 1)
+    if path[-1].isidentifier() and len(tokens) == 3 * len(path) - 2:
+        return fixture_literal(source.constants.get(source.resolve(scope, path), []))
+    return None
+
+
+def is_file_reader(source: ReplaySource, scope: RustPath, body: list[str], opening: int) -> bool:
+    index = call_name_index(body, opening)
+    if index < 0 or body[index - 1:index] == ["."] or not rust_identifier(body[index]).isidentifier():
+        return False
+    return source.resolve(scope, call_path(body, index)) in FILE_READERS
+
+
+def read_paths(source: ReplaySource, scope: RustPath, body: list[str]) -> Iterator[tuple[PurePosixPath, bool]]:
+    for opening, token in enumerate(body):
+        include = opening >= 2 and token in OPENERS and (
+            body[opening - 1] == "!" and rust_identifier(body[opening - 2]) in INCLUDE_MACROS
+        )
+        if not include and (token != "(" or not is_file_reader(source, scope, body, opening)):
+            continue
+        end = next_symbol(body, opening + 1, {",", *CLOSERS})
+        tokens = body[opening + 1:end]
+        value = fixture_literal(tokens) if include else file_argument(source, scope, tokens)
+        if value:
+            yield PurePosixPath(value), include
+
+
+def fixture_references(
+    entry: ReplayEntry, source: ReplaySource, bodies: dict[RustPath, list[str]],
+) -> set[PurePosixPath]:
     expected = fixture_paths(entry)
     directory = PurePosixPath(entry.data["source"]).parent
     referenced: set[PurePosixPath] = set()
-    for body in bodies.values():
-        for index, token in enumerate(body):
-            if '"' not in token:
-                continue
-            value = PurePosixPath(token.split('"', 1)[1].rsplit('"', 1)[0])
+    for path, body in bodies.items():
+        for value, include in read_paths(source, path[:-1], body):
             source_relative = PurePosixPath(normpath((directory / value).as_posix()))
-            if (
-                index >= 3 and body[index - 3] in {"include_str", "include_bytes"}
-                and body[index - 2] == "!" and body[index - 1] in OPENERS
-            ):
+            if include:
                 referenced.add(source_relative)
                 continue
             candidates = expected.intersection({PurePosixPath(normpath(value.as_posix())), source_relative})
@@ -241,12 +316,14 @@ def fixture_references(entry: ReplayEntry, bodies: dict[RustPath, list[str]]) ->
     return referenced
 
 
-def trace_guidance(entry: ReplayEntry, bodies: dict[RustPath, list[str]], calls_quint: bool) -> str:
+def trace_guidance(
+    entry: ReplayEntry, source: ReplaySource, bodies: dict[RustPath, list[str]], calls_quint: bool,
+) -> str:
     if entry.data.get("mode") == "quint-connect" and not calls_quint:
         runner = "::".join(QUINT_RUNNER)
         return f"call `{runner}` or a Quint replay helper"
     if entry.data.get("mode") == "fixture":
-        missing = fixture_paths(entry) - fixture_references(entry, bodies)
+        missing = fixture_paths(entry) - fixture_references(entry, source, bodies)
         if missing:
             files = ", ".join(f"`{name}`" for name in sorted(missing))
             return f"read {files} in the test or a called helper"
@@ -255,12 +332,14 @@ def trace_guidance(entry: ReplayEntry, bodies: dict[RustPath, list[str]], calls_
 
 def check_negative_replay(entry: ReplayEntry, source: ReplaySource, violations: list[Violation]) -> None:
     test = entry.data.get("test")
-    path = source.test_path(test) if isinstance(test, str) and test else None
-    if path is None:
+    if not isinstance(test, str) or not test:
+        return
+    location = f"`{test}` in `{entry.data['source']}`"
+    if (path := source.test_path(test)) is None:
+        fail(violations, "DEAD_REGISTRATION", entry.path, f"test path {location} could not be resolved")
         return
     bodies, calls_quint = source.reachable(path)
-    location = f"`{test}` in `{entry.data['source']}`"
-    if guidance := trace_guidance(entry, bodies, calls_quint):
+    if guidance := trace_guidance(entry, source, bodies, calls_quint):
         fail(violations, "NEGATIVE_CONTROL_MISSING_TRACE", entry.path, f"{location} must {guidance}")
         return
     if checks_only_replay_status(source, path):

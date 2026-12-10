@@ -962,6 +962,85 @@ fn sample_rejects_mutant() {
         self.write_negative_control(header + '  assert_eq!(replay_fixture(include_str! { "b/trace.json" }).unwrap_err().step, 2);\n}\n')
         self.assertEqual(run_cli(self.root), (0, ""))
 
+    def test_fixture_filename_must_reach_a_file_read(self) -> None:
+        for statement in (
+            'assert!(true, "sample_traces.json");',
+            'assert_eq!(TRACE, "sample_traces.json");',
+            'assert!(replay_fixture(TRACE).is_err());',
+        ):
+            with self.subTest(statement=statement):
+                self.write_negative_control(f"""\
+const TRACE: &str = "sample_traces.json";
+
+#[test]
+fn sample_rejects_mutant() {{
+  {statement}
+}}
+""")
+                self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control("""\
+use std::fs::read_to_string as read_fixture;
+const TRACE: &str = "crates/fraktor-actor/tests/sample_traces.json";
+
+#[test]
+fn sample_rejects_mutant() {
+  let json = read_fixture(TRACE).unwrap();
+  assert_eq!(replay_fixture(&json).unwrap_err().step, 2);
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_negative_control_reports_an_unresolved_test_path(self) -> None:
+        rust = "mod actual {\n" + SAMPLE_NEGATIVE_TEST + "}\n"
+        self.write_negative_control(rust, test="wrong::sample_rejects_mutant")
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1)
+        self.assertIn("[DEAD_REGISTRATION] mbt-replays/sample-mutants.json", error)
+        self.assertIn("wrong::sample_rejects_mutant", error)
+        self.assertIn("sample_mbt_test.rs", error)
+
+        self.write_negative_control(rust, test="outside_file::actual::sample_rejects_mutant")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_raw_identifier_helper_returns_the_replay_result(self) -> None:
+        for helper in ("check_result", "r#match"):
+            with self.subTest(helper=helper):
+                self.write_negative_control(f"""\
+fn {helper}(trace: &str) -> Result<(), ReplayError> {{ replay_fixture(trace) }}
+
+#[test]
+fn sample_rejects_mutant() {{
+  assert!({helper}(include_str!("sample_traces.json")).is_err());
+}}
+""")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_include_path_uses_the_rust_literal_value(self) -> None:
+        for literal in (
+            '"sample_traces.json"',
+            r'"sample\u{5__f_}traces.json"',
+            r'"sample\x5ftraces.json"',
+            '"sample_\\\n    traces.json"',
+            'r#"sample_traces.json"#',
+        ):
+            with self.subTest(literal=literal):
+                self.write_negative_control(f"""\
+#[test]
+fn sample_rejects_mutant() {{
+  assert_eq!(replay_fixture(include_str!({literal})).unwrap_err().step, 2);
+}}
+""")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+        self.write_negative_control(r'''
+#[test]
+fn sample_rejects_mutant() {
+  assert_eq!(replay_fixture(include_str!(r#"sample\u{5f}traces.json"#)).unwrap_err().step, 2);
+}
+''')
+        self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
+
 
 if __name__ == "__main__":
     unittest.main()
