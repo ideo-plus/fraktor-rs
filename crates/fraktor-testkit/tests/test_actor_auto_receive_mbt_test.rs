@@ -70,10 +70,11 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
+use fraktor_testkit::test_kit_extension::TestKitSettings;
 use serde::Deserialize;
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
-const DRAIN: Duration = Duration::from_millis(100);
+const DRAIN: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -297,8 +298,10 @@ impl Replay {
   }
 
   fn observe(&mut self) -> Observed {
+    self.system.run_until_idle();
     let target_ref = self.target_ref.clone();
-    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(DRAIN), |message: &Message| {
+    let idle = TestKitSettings::from_system(&self.system).dilated(DRAIN);
+    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(idle), |message: &Message| {
       Some(classify(message, &target_ref))
     });
     for kind in seen {

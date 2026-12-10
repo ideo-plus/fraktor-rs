@@ -124,7 +124,9 @@ fn be_able_to_kill_the_middle_actor_and_see_itself_and_its_child_restarted() {
     middle.tell(Kill, sender);
     expect_path(spec, &middle.path());
     expect_path(spec, &last.path());
-    spec.test_kit_mut().expect_no_message(Duration::from_secs(2));
+    spec.system_mut().run_until_idle();
+    let no_message_wait = spec.test_kit_settings().dilated(Duration::from_millis(50));
+    spec.test_kit_mut().expect_no_message(no_message_wait);
     spec.system_mut().stop(&head);
     spec.system_mut().run_until_idle();
   });

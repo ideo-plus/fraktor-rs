@@ -137,7 +137,7 @@ fn expect_msg_fails_on_a_different_value() {
 fn expect_msg_times_out_when_nothing_arrives() {
   let mut kit = test_kit();
 
-  kit.expect_msg("hello");
+  kit.expect_msg_within(Duration::from_millis(50), "hello");
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn expect_msg_receives_a_message_that_arrives_at_the_deadline() {
   let test_actor = kit.test_actor();
   test_actor.tell("hello", test_actor.clone());
 
-  let received = kit.expect_msg("hello");
+  let received = kit.expect_msg_within(Duration::from_millis(50), "hello");
 
   assert_eq!(received, *"hello");
 }
@@ -183,12 +183,12 @@ fn expect_msg_times_out_while_an_actor_keeps_sending() {
   actor.tell(1usize, actor.clone());
   let started = Instant::now();
 
-  let outcome = catch_unwind(AssertUnwindSafe(|| kit.expect_msg("hello")));
+  let outcome = catch_unwind(AssertUnwindSafe(|| kit.expect_msg_within(Duration::from_millis(100), "hello")));
 
   let elapsed = started.elapsed();
   assert!(outcome.is_err(), "expect_msg returned although the expected message never arrived");
   assert!(
-    elapsed < kit.test_kit_settings().dilated(core::time::Duration::from_secs(4)),
+    elapsed < kit.test_kit_settings().dilated(Duration::from_secs(2)),
     "expect_msg checked its deadline after {elapsed:?}, only once the burst had drained"
   );
 }
