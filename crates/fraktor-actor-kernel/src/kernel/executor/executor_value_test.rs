@@ -10718,7 +10718,7 @@ mod parallel_isolation_c1_to_c4_tests {
   #[test]
   fn c2_in_run_guard_run_returned_is_isolated_per_context() {
     let executor = Arc::new(new_executor("IsolationC2"));
-    let guard_a = InRunGuard::enter(&executor);
+    let guard_a = InRunGuard::try_enter(&executor).expect("executor open");
     let ctx_a = guard_a.context;
     let flag_a = Arc::new(AtomicBool::new(false));
     executor.inner.with(|s| {
@@ -10729,7 +10729,7 @@ mod parallel_isolation_c1_to_c4_tests {
     // Thread B enters and leaves its own InRunGuard while Thread A is still inside its frame.
     let other = Arc::clone(&executor);
     let b_released = std::thread::spawn(move || {
-      let guard_b = InRunGuard::enter(&other);
+      let guard_b = InRunGuard::try_enter(&other).expect("executor open");
       assert_ne!(guard_b.context, ctx_a, "distinct threads must have distinct context IDs");
       guard_b.finish()
     })
@@ -10832,7 +10832,7 @@ mod active_runs_termination_c7_tests {
   #[test]
   fn c7_finish_if_ready_waits_until_active_runs_reaches_zero() {
     let executor = new_executor("ActiveRunsFinishC7");
-    let guard = InRunGuard::enter(&executor);
+    let guard = InRunGuard::try_enter(&executor).expect("executor open");
     assert_eq!(executor.inner.with(|s| s.active_runs), 1);
 
     executor.inner.with(|s| s.lifecycle.ready_to_finish());
@@ -10848,6 +10848,11 @@ mod active_runs_termination_c7_tests {
 
     executor.finish_if_ready();
     assert!(executor.is_terminated(), "finish_if_ready must close system once active_runs == 0");
+    assert!(
+      InRunGuard::try_enter(&executor).is_none(),
+      "InRunGuard must refuse new runs once finish_if_ready publishes routes_closed"
+    );
+    assert_eq!(executor.inner.with(|s| s.active_runs), 0);
   }
 
   /// C7 (#1224, #2209): `advance_termination` and `finish_requested_fatal_shutdown`
@@ -10855,7 +10860,7 @@ mod active_runs_termination_c7_tests {
   #[test]
   fn c7_advance_and_fatal_shutdown_wait_for_active_runs_zero() {
     let executor = new_executor("ActiveRunsAdvanceC7");
-    let guard = InRunGuard::enter(&executor);
+    let guard = InRunGuard::try_enter(&executor).expect("executor open");
 
     executor.begin_termination();
     executor.advance_termination();

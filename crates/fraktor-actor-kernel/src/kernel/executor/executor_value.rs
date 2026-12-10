@@ -1998,7 +1998,11 @@ impl SharedTables {
     let mut next = Some(run);
     while let Some(run) = next.take() {
       let fatal = FatalOnUnwind::delivery(self);
-      let in_run = InRunGuard::enter(self);
+      let Some(in_run) = InRunGuard::try_enter(self) else {
+        drop(run);
+        fatal.disarm();
+        return;
+      };
       let mut env = self;
       let report = run.run(&mut env, None);
       if let MailboxOutcome::Again(again) = report.outcome {
@@ -4082,7 +4086,9 @@ impl SharedTables {
   /// Runs `target`'s behaviour once with `message`, outside its mailbox.
   #[cfg(feature = "test-support")]
   pub(crate) fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
-    let in_run = InRunGuard::enter(self);
+    let Some(in_run) = InRunGuard::try_enter(self) else {
+      panic!("underlying actor is terminated");
+    };
     let outcome = self.receive_directly_in_run(target, message, sender);
     let ready = in_run.finish();
     self.settle_after_run();
@@ -6396,7 +6402,11 @@ impl SharedTables {
   /// an actor or delivered an envelope.
   pub(super) fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
     let fatal = FatalOnUnwind::delivery(self);
-    let in_run = InRunGuard::enter(self);
+    let Some(in_run) = InRunGuard::try_enter(self) else {
+      drop(task);
+      fatal.disarm();
+      return false;
+    };
     let delivered = match task {
       | ManualTask::Envelope(envelope) => match envelope.into_parts() {
         | (Some(recipient), message, sender) => self.deliver(recipient, message, sender, budget),
@@ -7235,7 +7245,9 @@ impl SharedTables {
 
   fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
-    self.routes_closed.store(true, Ordering::SeqCst);
+    self.inner.with(|_| {
+      self.routes_closed.store(true, Ordering::SeqCst);
+    });
     self.end_reply_deadlines_at_termination();
     self.close_user_guardian_watch();
     let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
@@ -9180,13 +9192,17 @@ pub(super) struct InRunGuard<'a> {
 }
 
 impl<'a> InRunGuard<'a> {
-  pub(super) fn enter(shared: &'a SharedTables) -> Self {
+  pub(super) fn try_enter(shared: &'a SharedTables) -> Option<Self> {
     let context = shared.effective_context_key();
-    shared.inner.with(|s| {
+    let entered = shared.inner.with(|s| {
+      if shared.routes_closed.load(Ordering::SeqCst) {
+        return false;
+      }
       s.active_runs += 1;
       s.run_returned.entry(context).or_default().push(None);
+      true
     });
-    Self { shared, context, finished: false }
+    entered.then_some(Self { shared, context, finished: false })
   }
 
   fn finish(mut self) -> bool {
