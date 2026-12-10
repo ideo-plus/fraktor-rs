@@ -16,18 +16,21 @@
 
 //! Stream `Sink` blueprint (`Sink.asPublisher`, `Sink.fromSubscriber`).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, string::String};
 
 use crate::kernel::{
+  attributes::Attributes,
   boundary::{Publisher, Subscriber, VirtualPublisher},
+  error::StreamError,
   materializer::StreamMaterializer,
   sync::Arc,
 };
 
-type AttachFn<In, Mat> = Box<dyn FnOnce(Arc<dyn Publisher<In>>, &StreamMaterializer) -> Mat>;
+type AttachFn<In, Mat> = Box<dyn FnOnce(Arc<dyn Publisher<In>>, &StreamMaterializer, &Attributes) -> Mat>;
 
 /// A stream consumer blueprint consuming elements of type `In` and materializing `Mat`.
 pub struct Sink<In, Mat> {
+  attributes: Attributes,
   attach: AttachFn<In, Mat>,
 }
 
@@ -36,12 +39,13 @@ impl<In: Send + 'static> Sink<In, Arc<VirtualPublisher<In>>> {
   /// `Sinks.scala:88-109`).
   ///
   /// # Panics
-  /// Panics if `fanout` is `true` (fanout publisher is deferred beyond Stage 1).
+  /// Panics if `fanout` is `true` (use `FanoutPublisherBridge` for multi-subscriber fanout).
   #[must_use]
   pub fn as_publisher(fanout: bool) -> Self {
-    assert!(!fanout, "Sink::as_publisher(fanout = true) is not in Stage 1 scope");
+    assert!(!fanout, "use FanoutPublisherBridge for multi-subscriber fanout");
     Self {
-      attach: Box::new(|upstream, _mat| {
+      attributes: Attributes::none(),
+      attach: Box::new(|upstream, _mat, _attrs| {
         let vp = Arc::new(VirtualPublisher::new());
         vp.register_publisher(upstream);
         vp
@@ -56,22 +60,78 @@ impl<In: Send + 'static> Sink<In, ()> {
   #[must_use]
   pub fn from_subscriber(subscriber: Arc<dyn Subscriber<In>>) -> Self {
     Self {
-      attach: Box::new(|upstream, _mat| {
+      attributes: Attributes::none(),
+      attach: Box::new(|upstream, _mat, _attrs| {
         upstream.subscribe(subscriber);
       }),
     }
   }
 }
 
-impl<In, Mat> Sink<In, Mat> {
+impl<In: 'static, Mat: 'static> Sink<In, Mat> {
   /// Creates a custom `Sink` from a materialization closure (used by `TestSink`).
   #[must_use]
   pub fn from_materializer(attach: impl FnOnce(Arc<dyn Publisher<In>>, &StreamMaterializer) -> Mat + 'static) -> Self {
-    Self { attach: Box::new(attach) }
+    Self { attributes: Attributes::none(), attach: Box::new(move |up, mat, _attrs| attach(up, mat)) }
   }
 
-  /// Attaches `upstream` to this sink and returns the materialized value `Mat`.
-  pub(crate) fn materialize(self, upstream: Arc<dyn Publisher<In>>, materializer: &StreamMaterializer) -> Mat {
-    (self.attach)(upstream, materializer)
+  /// Defers sink construction until materialization, exposing the materializer and inherited
+  /// [`Attributes`] (`Sink.fromMaterializer`, `Sink.scala:167`).
+  #[must_use]
+  pub fn from_materializer_with_attrs(
+    factory: impl FnOnce(&StreamMaterializer, &Attributes) -> Result<Self, StreamError> + 'static,
+  ) -> Sink<In, Result<Mat, StreamError>> {
+    Sink {
+      attributes: Attributes::none(),
+      attach: Box::new(move |upstream, mat, outer_attrs| {
+        let inner = factory(mat, outer_attrs)?;
+        let merged = outer_attrs.and(&inner.attributes);
+        Ok((inner.attach)(upstream, mat, &merged))
+      }),
+    }
+  }
+
+  /// Returns this sink's own [`Attributes`].
+  #[must_use]
+  pub const fn attributes(&self) -> &Attributes {
+    &self.attributes
+  }
+
+  /// Replaces this sink's attributes (`Sink.withAttributes`).
+  #[must_use]
+  pub fn with_attributes(mut self, attributes: Attributes) -> Self {
+    self.attributes = attributes;
+    self
+  }
+
+  /// Combines `attributes` onto this sink (`Sink.addAttributes`).
+  #[must_use]
+  pub fn add_attributes(mut self, attributes: Attributes) -> Self {
+    self.attributes = self.attributes.and(&attributes);
+    self
+  }
+
+  /// Adds a [`NameAttribute`](crate::kernel::attributes::NameAttribute) (`Sink.named`).
+  #[must_use]
+  pub fn named(self, name: impl Into<String>) -> Self {
+    self.add_attributes(Attributes::name(name))
+  }
+
+  /// Marks this sink with an [`AsyncBoundaryAttribute`](crate::kernel::attributes::AsyncBoundaryAttribute)
+  /// (`Sink.async`).
+  #[must_use]
+  pub fn async_boundary(self) -> Self {
+    self.add_attributes(Attributes::async_boundary())
+  }
+
+  /// Attaches `upstream` to this sink with `outer_attrs` and returns the materialized value `Mat`.
+  pub(crate) fn materialize_with_attrs(
+    self,
+    upstream: Arc<dyn Publisher<In>>,
+    materializer: &StreamMaterializer,
+    outer_attrs: &Attributes,
+  ) -> Mat {
+    let effective = outer_attrs.and(&self.attributes);
+    (self.attach)(upstream, materializer, &effective)
   }
 }

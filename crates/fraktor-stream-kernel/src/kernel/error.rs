@@ -16,12 +16,14 @@
 
 //! Unified stream failure types (`StreamError` and Pekko-aligned error kinds, #1884).
 
+mod abrupt_termination_error;
 mod message_stream_error;
 mod spec_violation_error;
 mod stream_detached_error;
 mod stream_error;
 mod subscription_timeout_error;
 
+pub use abrupt_termination_error::AbruptTerminationError;
 pub use message_stream_error::MessageStreamError;
 pub use spec_violation_error::SpecViolationError;
 pub use stream_detached_error::StreamDetachedError;

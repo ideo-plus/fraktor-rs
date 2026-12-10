@@ -17,20 +17,22 @@
 //! Stream `Source` blueprint (`Source.single`, `Source.failed`, `Source.fromPublisher`,
 //! `SourceSpec.scala:56-64`).
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 use super::{RunnableGraph, Sink};
 use crate::kernel::{
+  attributes::Attributes,
   boundary::{ActorOutputBoundary, Publisher, RetainedPublisher},
   error::StreamError,
   materializer::StreamMaterializer,
   sync::Arc,
 };
 
-type BuildPublisherFn<Out> = Box<dyn FnOnce(&StreamMaterializer) -> Arc<dyn Publisher<Out>>>;
+type BuildPublisherFn<Out> = Box<dyn FnOnce(&StreamMaterializer, &Attributes) -> Arc<dyn Publisher<Out>>>;
 
 /// A stream producer blueprint emitting elements of type `Out`.
 pub struct Source<Out> {
+  attributes: Attributes,
   build: BuildPublisherFn<Out>,
 }
 
@@ -40,7 +42,8 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn single(element: Out) -> Self {
     Self {
-      build: Box::new(|mat| {
+      attributes: Attributes::none(),
+      build: Box::new(|mat, _attrs| {
         let boundary = ActorOutputBoundary::new();
         boundary.offer_upstream(element);
         boundary.complete_upstream();
@@ -56,7 +59,8 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn from_vec(elements: Vec<Out>) -> Self {
     Self {
-      build: Box::new(|mat| {
+      attributes: Attributes::none(),
+      build: Box::new(|mat, _attrs| {
         let boundary = ActorOutputBoundary::new();
         for element in elements {
           boundary.offer_upstream(element);
@@ -74,7 +78,8 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn from_vec_then_fail(elements: Vec<Out>, error: StreamError) -> Self {
     Self {
-      build: Box::new(|mat| {
+      attributes: Attributes::none(),
+      build: Box::new(|mat, _attrs| {
         let boundary = ActorOutputBoundary::new();
         for element in elements {
           boundary.offer_upstream(element);
@@ -92,7 +97,8 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn failed(error: StreamError) -> Self {
     Self {
-      build: Box::new(|mat| {
+      attributes: Attributes::none(),
+      build: Box::new(|mat, _attrs| {
         let boundary = ActorOutputBoundary::new();
         boundary.fail_upstream(error);
         let (registry, token) = mat.retain(boundary.clone());
@@ -107,7 +113,8 @@ impl<Out: Send + 'static> Source<Out> {
   #[must_use]
   pub fn from_publisher(publisher: Arc<dyn Publisher<Out>>) -> Self {
     Self {
-      build: Box::new(move |mat| {
+      attributes: Attributes::none(),
+      build: Box::new(move |mat, _attrs| {
         let holder: Box<dyn core::any::Any + Send + Sync> = Box::new(publisher.clone());
         let (registry, token) = mat.retain(Arc::from(holder));
         let wrapped: Box<dyn Publisher<Out>> = Box::new(RetainedPublisher::new(publisher, registry, token));
@@ -116,12 +123,73 @@ impl<Out: Send + 'static> Source<Out> {
     }
   }
 
+  /// Defers source construction until materialization, exposing the materializer and
+  /// inherited [`Attributes`] (`Source.fromMaterializer`, `Source.scala:400`).
+  #[must_use]
+  pub fn from_materializer(
+    factory: impl FnOnce(&StreamMaterializer, &Attributes) -> Result<Self, StreamError> + 'static,
+  ) -> Self {
+    Self {
+      attributes: Attributes::none(),
+      build: Box::new(move |mat, outer_attrs| match factory(mat, outer_attrs) {
+        | Ok(inner) => {
+          let merged = outer_attrs.and(&inner.attributes);
+          (inner.build)(mat, &merged)
+        },
+        | Err(err) => {
+          let boundary = ActorOutputBoundary::new();
+          boundary.fail_upstream(err);
+          let (registry, token) = mat.retain(boundary.clone());
+          boundary.set_retention(registry, token);
+          let publisher: Arc<dyn Publisher<Out>> = boundary;
+          publisher
+        },
+      }),
+    }
+  }
+
+  /// Returns this source's own [`Attributes`].
+  #[must_use]
+  pub const fn attributes(&self) -> &Attributes {
+    &self.attributes
+  }
+
+  /// Replaces this source's attributes (`Source.withAttributes`).
+  #[must_use]
+  pub fn with_attributes(mut self, attributes: Attributes) -> Self {
+    self.attributes = attributes;
+    self
+  }
+
+  /// Combines `attributes` onto this source (`Source.addAttributes`).
+  #[must_use]
+  pub fn add_attributes(mut self, attributes: Attributes) -> Self {
+    self.attributes = self.attributes.and(&attributes);
+    self
+  }
+
+  /// Adds a [`NameAttribute`](crate::kernel::attributes::NameAttribute) (`Source.named`).
+  #[must_use]
+  pub fn named(self, name: impl Into<String>) -> Self {
+    self.add_attributes(Attributes::name(name))
+  }
+
+  /// Marks this source with an [`AsyncBoundaryAttribute`](crate::kernel::attributes::AsyncBoundaryAttribute)
+  /// (`Source.async`).
+  #[must_use]
+  pub fn async_boundary(self) -> Self {
+    self.add_attributes(Attributes::async_boundary())
+  }
+
   /// Connects this `Source` to `sink`, returning a [`RunnableGraph`].
   #[must_use]
   pub fn to_mat<Mat: 'static>(self, sink: Sink<Out, Mat>) -> RunnableGraph<Mat> {
-    RunnableGraph::new(move |materializer| {
-      let publisher = (self.build)(materializer);
-      sink.materialize(publisher, materializer)
+    let source_attrs = self.attributes;
+    let build = self.build;
+    RunnableGraph::with_attr_runner(Attributes::none(), move |materializer, graph_attrs| {
+      let effective = graph_attrs.and(&source_attrs);
+      let publisher = build(materializer, &effective);
+      sink.materialize_with_attrs(publisher, materializer, graph_attrs)
     })
   }
 
