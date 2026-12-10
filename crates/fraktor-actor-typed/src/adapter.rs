@@ -28,10 +28,15 @@
 //! its argument types, so [`ClassicActorContextOps`] names them
 //! `watch_typed`, `unwatch_typed` and `stop_typed`.
 
+use alloc::sync::Arc;
+
+use crate::scheduler::Scheduler;
+
 mod classic_actor_context_ops;
 mod classic_actor_ref_ops;
 mod classic_actor_system_ops;
 mod props_adapter;
+pub mod scheduler;
 mod typed_actor_context_ops;
 mod typed_actor_ref_ops;
 mod typed_actor_system_ops;
@@ -43,3 +48,11 @@ pub use props_adapter::PropsAdapter;
 pub use typed_actor_context_ops::TypedActorContextOps;
 pub use typed_actor_ref_ops::TypedActorRefOps;
 pub use typed_actor_system_ops::TypedActorSystemOps;
+
+/// Adapts a classic scheduler to the typed scheduling API.
+///
+/// Mirrors `ClassicSchedulerOps` in Pekko's `scaladsl/adapter/package.scala`.
+pub trait ClassicSchedulerOps {
+  /// Returns a typed view of the same scheduler.
+  fn to_typed(&self) -> Arc<dyn Scheduler>;
+}

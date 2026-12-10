@@ -17,10 +17,8 @@
 //! Port of Pekko v2.0.0
 //! `actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/adapter/AdapterSpec.scala`.
 //!
-//! All 18 cases are written here. Sixteen run; two are ignored until the
-//! feature they test is ported: `only happen once for a given actor system`
-//! needs `ClassicActorSystemOps::to_typed` (#2271), and `convert Scheduler`
-//! needs the typed `Scheduler` and its `SchedulerAdapter` (#2272).
+//! Seventeen of the 18 cases run. `only happen once for a given actor system`
+//! needs `ClassicActorSystemOps::to_typed` (#2271).
 //!
 //! The original runs on a classic system and checks logs with
 //! `LoggingTestKit` on `system.toTyped`. Without `toTyped` the port checks
@@ -48,13 +46,15 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::library_extension;
 use fraktor_actor_typed::actor_ref::ActorRef;
 use fraktor_actor_typed::actor_system::ActorSystem;
+use fraktor_actor_typed::adapter::scheduler::TypedSchedulerOps;
 use fraktor_actor_typed::adapter::{
-  ClassicActorContextOps, ClassicActorRefOps, ClassicActorSystemOps, PropsAdapter, TypedActorContextOps,
-  TypedActorRefOps, TypedActorSystemOps,
+  ClassicActorContextOps, ClassicActorRefOps, ClassicActorSystemOps, ClassicSchedulerOps, PropsAdapter,
+  TypedActorContextOps, TypedActorRefOps, TypedActorSystemOps,
 };
 use fraktor_actor_typed::behavior::{Behavior, Behaviors, Signal};
 use fraktor_actor_typed::context::ActorContext;
 use fraktor_actor_typed::props::Props;
+use fraktor_actor_typed::scheduler::Scheduler;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
@@ -331,11 +331,15 @@ fn actor_system_adaption_does_not_crash_if_guardian_is_stopped_very_quickly() {
   }
 }
 
-// "convert Scheduler" (`AdapterSpec.scala:247-251`)
+// "convert Scheduler" (`AdapterSpec.scala:237-241`)
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/2272"]
 fn actor_system_adaption_converts_scheduler() {
-  panic!("the typed Scheduler and its SchedulerAdapter are not ported yet; see #2272");
+  let mut spec = new_spec();
+  let classic = spec.system().scheduler();
+  let typed: Arc<dyn Scheduler> = classic.to_typed();
+  let round_trip = TypedSchedulerOps::to_classic(typed.as_ref());
+  assert!(Arc::ptr_eq(&round_trip, &spec.system().scheduler()));
+  spec.terminate();
 }
 
 // "allow seamless access to untyped extensions" (`AdapterSpec.scala:253-255`)
