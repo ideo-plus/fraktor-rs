@@ -53,8 +53,7 @@ use fraktor_actor_typed::{
   stash::StashBuffer,
 };
 use fraktor_testkit_typed::{
-  actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, test_probe::TestProbe, TestException,
-  TestKitSettings,
+  actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, test_probe::TestProbe, TestException, TestKitSettings,
 };
 
 #[derive(Clone, Debug)]
