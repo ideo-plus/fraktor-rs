@@ -56,10 +56,12 @@ module std_boundary {
     pending: int,
     next: int,
     raised: bool,
-    notified: bool,
+    pendingRaise: bool,
+    wakes: int,
     poller: PollPhase,
     sleeper: SleepPhase,
     accepted: Set[int],
+    acceptedAtClose: Set[int],
     dropped: Set[int],
     lastPolled: int,
     reentry: Reentry,
@@ -75,10 +77,12 @@ module std_boundary {
       pending: 0,
       next: 0,
       raised: false,
-      notified: false,
+      pendingRaise: false,
+      wakes: 0,
       poller: PollIdle,
       sleeper: SleepIdle,
       accepted: Set(),
+      acceptedAtClose: Set(),
       dropped: Set(),
       lastPolled: 0,
       reentry: NoReentry,
@@ -90,14 +94,15 @@ module std_boundary {
   action initCloseDropsQueued = initWith(CloseDropsQueued)
   action initDropInsideLock = initWith(DropInsideLock)
 
-  // Raising the wake signal: a waiting sleeper wakes and lowers it.
+  // Raising the wake signal: a waiting sleeper wakes and lowers it; with no
+  // sleeper waiting, the raise stays pending until the next wait takes it.
   def raise(st: State): State =
     if (st.sleeper == SleepWaiting)
-      { ...st, sleeper: SleepWoke, raised: false, notified: true }
+      { ...st, sleeper: SleepWoke, raised: false, pendingRaise: false, wakes: st.wakes + 1 }
     else if (st.mode == LoseEarlyNotify)
-      { ...st, notified: true }
+      { ...st, pendingRaise: true }
     else
-      { ...st, raised: true, notified: true }
+      { ...st, raised: true, pendingRaise: true }
 
   // A value arriving at an open boundary: a waiting poller takes it at once.
   def arrive(st: State, v: int): State =
@@ -150,18 +155,19 @@ module std_boundary {
   action close = all {
     s.open,
     if (s.mode == CloseDropsQueued)
-      s' = { ...s, open: false, queue: List(), pending: 0,
+      s' = { ...s, open: false, acceptedAtClose: s.accepted, queue: List(), pending: 0,
              dropped: s.dropped.union(s.queue.foldl(Set(), (acc, e) => acc.union(Set(e)))) }
     else
-      s' = { ...s, open: false },
+      s' = { ...s, open: false, acceptedAtClose: s.accepted },
   }
 
   action notify = s' = raise(s)
 
   action sleep = all {
-    s.sleeper == SleepIdle,
+    s.sleeper != SleepWaiting,
+    s.wakes < 3,
     if (s.raised)
-      s' = { ...s, sleeper: SleepWoke, raised: false }
+      s' = { ...s, sleeper: SleepWoke, raised: false, pendingRaise: false, wakes: s.wakes + 1 }
     else
       s' = { ...s, sleeper: SleepWaiting },
   }
@@ -182,17 +188,18 @@ module std_boundary {
   // (1) the pending count is the number of values waiting to be taken.
   val pendingMatchesQueue =
     s.pending == s.queue.length()
-  // (1) a raise is never lost: it is still raised or a sleeper took it.
+  // (1) a raise no wait has taken yet is never lost: it is still raised.
   val raiseIsNotLost =
-    s.notified implies (s.raised or s.sleeper == SleepWoke)
+    s.pendingRaise implies s.raised
   // (2) a value the boundary accepted is never dropped by it.
   val acceptedIsNeverDropped =
     s.accepted.intersect(s.dropped) == Set()
   // (3) a re-entrant post from a dropped value completes.
   val reentryCompletes =
     s.reentry != ReentryDeadlocked
+  // (2) a closed boundary accepts no new value; the queued ones stay takeable.
   val noValueAfterClose =
-    not(s.open) implies s.queue.foldl(true, (ok, e) => ok and s.accepted.contains(e))
+    not(s.open) implies s.accepted == s.acceptedAtClose
 
   val invariant =
     pendingMatchesQueue
@@ -222,6 +229,14 @@ module std_boundary {
       .then(sleep)
       .expect(s.sleeper == SleepWoke and not(s.raised) and invariant)
 
+  run eachWaitTakesItsOwnNotifyTest =
+    initWith(Fixed)
+      .then(notify)
+      .then(sleep)
+      .then(notify)
+      .then(sleep)
+      .expect(s.sleeper == SleepWoke and s.wakes == 2 and not(s.raised) and invariant)
+
   run postWakesSleeperTest =
     initWith(Fixed)
       .then(sleep)
@@ -235,6 +250,12 @@ module std_boundary {
       .then(post)
       .then(poll)
       .expect(s.lastPolled == 1 and s.dropped == Set(2) and s.pending == 0 and invariant)
+
+  run postToClosedEmptyBoundaryIsDroppedTest =
+    initWith(Fixed)
+      .then(close)
+      .then(post)
+      .expect(s.dropped == Set(1) and s.pending == 0 and s.accepted == Set() and invariant)
 
   run reentrantDropOnClosedPostTest =
     initWith(Fixed)

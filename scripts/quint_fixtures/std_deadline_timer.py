@@ -10,8 +10,15 @@ from quint_fixtures import Fixture
 NOT_RUN = {"Idle", "Pending", "Cancelled"}
 
 
+# A decision stuck in its re-entrant schedule has already recorded that it
+# decided; what tells the stuck timer from a working one is that the decision
+# it schedules never runs (`NotRun`).
+OBSERVED = {"Stuck": "Decided"}
+
+
 def phase(entry: dict) -> str:
-    return "NotRun" if entry["tag"] in NOT_RUN else entry["tag"]
+    tag = entry["tag"]
+    return "NotRun" if tag in NOT_RUN else OBSERVED.get(tag, tag)
 
 
 def observed_state(_field: str, state: dict) -> dict:

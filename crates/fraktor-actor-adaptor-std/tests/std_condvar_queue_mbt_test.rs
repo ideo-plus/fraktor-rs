@@ -39,7 +39,12 @@ use fraktor_actor_adaptor_std::CondvarQueueCondition;
 use fraktor_actor_port::{ConditionTicket, QueueCondition};
 use serde::Deserialize;
 
+/// The limit of a timed wait the model expects to run out.
 const TIMED_WAIT: Duration = Duration::from_millis(200);
+/// The limit of a timed wait the model expects a signal to end. The port lets
+/// a woken wait return zero when its time ran out as the signal came, so the
+/// limit is long enough that zero means the time ran out without a signal.
+const SIGNALLED_WAIT: Duration = Duration::from_secs(5);
 const WAKE_WAIT: Duration = Duration::from_secs(5);
 const STILL_BLOCKED: Duration = Duration::from_millis(150);
 /// The window the last step of a negative control gives the real side, so a
@@ -122,13 +127,14 @@ impl Replay {
     self.slots[index] = Slot::Waiting(returned_rx, handle);
   }
 
-  fn await_for(&mut self, index: usize) {
+  fn await_for(&mut self, index: usize, expected: &str) {
     let ticket = self.ticket(index);
-    let left = self.condition.await_signal_for(ticket, TIMED_WAIT);
+    let limit = if expected == "Woken" { SIGNALLED_WAIT } else { TIMED_WAIT };
+    let left = self.condition.await_signal_for(ticket, limit);
     self.slots[index] = if left.is_zero() { Slot::TimedOut } else { Slot::Woken };
   }
 
-  fn step(&mut self, action: &str) {
+  fn step(&mut self, action: &str, expected: &[String]) {
     let (name, argument) = match action.split_once('(') {
       | Some((name, rest)) => (name, rest.trim_end_matches(')')),
       | None => (action, ""),
@@ -137,7 +143,10 @@ impl Replay {
       | "initWith" => {},
       | "enroll" => self.enroll(),
       | "awaitSignal" => self.await_signal(argument.parse().expect("a ticket index")),
-      | "awaitFor" => self.await_for(argument.parse().expect("a ticket index")),
+      | "awaitFor" => {
+        let index: usize = argument.parse().expect("a ticket index");
+        self.await_for(index, &expected[index]);
+      },
       | "signal" => self.condition.signal(),
       | "signalAll" => self.condition.signal_all(),
       | other => panic!("unknown action in std_condvar_queue trace: {other}"),
@@ -221,7 +230,7 @@ fn replay(name: &str, negative: bool) -> Result<(), Diverged> {
     if negative && index + 1 == rows.len() {
       replay.window = NEGATIVE_WINDOW;
     }
-    replay.step(&row.action);
+    replay.step(&row.action, &row.s.phases);
     replay.observe(&row.s.phases);
     replay.check(index, &row.action, &row.s)?;
   }

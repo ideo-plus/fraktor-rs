@@ -44,6 +44,7 @@ module std_thread_pool {
   type State = {
     mode: Mode,
     shutdown: bool,
+    dropped: bool,
     threadAlive: bool,
     threadNo: int,
     running: int,
@@ -69,6 +70,7 @@ module std_thread_pool {
     s' = {
       mode: mode,
       shutdown: false,
+      dropped: false,
       threadAlive: true,
       threadNo: 1,
       running: 0,
@@ -115,7 +117,9 @@ module std_thread_pool {
       else
         { ...queued, queue: queued.queue.append(t) }
 
+  // Only a live handle submits: after `dropPool` no caller holds one.
   action execute(k: Kind): bool = all {
+    not(s.dropped),
     s.next < (if (k == Reenters) 2 else 3),
     not(s.blocked),
     val t = s.next + 1
@@ -156,7 +160,7 @@ module std_thread_pool {
       cleared
 
   action shutdownPool = all { not(s.shutdown), s' = close(s) }
-  action dropPool = all { not(s.shutdown), s' = close(s) }
+  action dropPool = all { not(s.shutdown), s' = { ...close(s), dropped: true } }
 
   action factorySpawn = all {
     s.factoryNext < 4,
@@ -172,8 +176,9 @@ module std_thread_pool {
 
   action idle = s' = s
 
-  // `dropPool` takes the transition of `shutdownPool`, and the nested spawn
-  // that of two spawns, so the search leaves them to the runs.
+  // `dropPool` closes as `shutdownPool` does and only removes the handle, so
+  // its states are among those of `shutdownPool`; the nested spawn takes the
+  // transition of two spawns. The search leaves both to the runs.
   action step = any {
     nondet k = oneOf(Set(Plain, Panics, Reenters))
     execute(k),

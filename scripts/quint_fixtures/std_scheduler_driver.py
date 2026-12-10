@@ -6,9 +6,15 @@ from __future__ import annotations
 from quint_fixtures import Fixture
 
 
+# A driver whose `Drop` waits for its own thread stays inside the tick that
+# dropped it: the replay sees that tick still running (`Ticking`) where a
+# working driver has ended (`Exited`).
+OBSERVED_PHASE = {"Deadlocked": "Ticking"}
+
+
 def observed_state(_field: str, state: dict) -> dict:
     return {
-        "phase": state["phase"]["tag"],
+        "phase": OBSERVED_PHASE.get(state["phase"]["tag"], state["phase"]["tag"]),
         "ticks": int(state["ticks"]["#bigint"]),
         "closes": int(state["closes"]["#bigint"]),
         "closer": state["closer"]["tag"],

@@ -62,11 +62,15 @@ struct Row {
   s: Observed,
 }
 
+/// A field where the real adaptors left the model: its name, the model's
+/// value and the real one.
+type FieldDiff = (&'static str, String, String);
+
 #[derive(Debug)]
 struct Diverged {
   step: usize,
   action: String,
-  detail: String,
+  fields: Vec<FieldDiff>,
 }
 
 type Command = Box<dyn FnOnce() + Send>;
@@ -155,17 +159,30 @@ impl Replay {
     self.draws = if ids.len() > 1 { "Varied" } else { "Frozen" };
   }
 
+  /// Runs the section on a thread of its own and waits for it at most `WAIT`.
+  /// A `try_lock` that waited for its own lock would never return; the
+  /// replay then reports `Hung` and leaves the thread behind instead of
+  /// joining it, so the test still ends.
   fn lock_with_reentrant_try(&mut self) {
     let lock = Arc::clone(&self.lock);
     let sections = Arc::clone(&self.sections);
-    let mut acquired = false;
-    self.lock.lock(&mut || {
-      acquired = lock.try_lock(&mut || {
+    let (result_tx, result) = channel();
+    drop(thread::spawn(move || {
+      let inner = Arc::clone(&lock);
+      let mut acquired = false;
+      lock.lock(&mut || {
+        acquired = inner.try_lock(&mut || {
+          sections.fetch_add(1, Ordering::SeqCst);
+        });
         sections.fetch_add(1, Ordering::SeqCst);
       });
-      sections.fetch_add(1, Ordering::SeqCst);
-    });
-    self.last_try = if acquired { "Acquired" } else { "Refused" };
+      result_tx.send(acquired).unwrap_or(());
+    }));
+    self.last_try = match result.recv_timeout(WAIT) {
+      | Ok(true) => "Acquired",
+      | Ok(false) => "Refused",
+      | Err(_) => "Hung",
+    };
   }
 
   fn panic_in_section(&self) {
@@ -238,12 +255,18 @@ impl Replay {
       last_try: String::from(self.last_try),
       held: self.held.load(Ordering::SeqCst),
     };
-    if &actual != expected {
-      return Err(Diverged {
-        step,
-        action: action.to_owned(),
-        detail: format!("expected {expected:?}, got {actual:?}"),
-      });
+    let fields: Vec<FieldDiff> = [
+      ("contexts", format!("{:?}", expected.contexts), format!("{:?}", actual.contexts)),
+      ("draws", expected.draws.clone(), actual.draws.clone()),
+      ("sections", expected.sections.to_string(), actual.sections.to_string()),
+      ("lastTry", expected.last_try.clone(), actual.last_try.clone()),
+      ("held", expected.held.to_string(), actual.held.to_string()),
+    ]
+    .into_iter()
+    .filter(|(_, model, real)| model != real)
+    .collect();
+    if !fields.is_empty() {
+      return Err(Diverged { step, action: action.to_owned(), fields });
     }
     Ok(())
   }
@@ -281,20 +304,24 @@ fn std_thread_context_replays_positive_runs() {
     "panicLeavesLockUsableTest",
   ] {
     replay(run)
-      .unwrap_or_else(|error| panic!("{run} diverged at step {} ({}): {}", error.step, error.action, error.detail));
+      .unwrap_or_else(|error| panic!("{run} diverged at step {} ({}): {:?}", error.step, error.action, error.fields));
   }
 }
 
 #[test]
 fn std_thread_context_rejects_negative_control_runs() {
-  for (run, expected_action) in [
-    ("sharedContextIdViolatesInvariantTest", "contextOn(2)"),
-    ("frozenRandomStateViolatesInvariantTest", "drawIds"),
-    ("tryIgnoresHolderViolatesInvariantTest", "tryFromOther"),
-    ("reentrantTryAcquiresViolatesInvariantTest", "lockWithReentrantTry"),
-    ("poisonRefusesViolatesInvariantTest", "lockWithReentrantTry"),
+  // Each broken run must leave the real adaptors at its action, on the field
+  // that shows the mistake, with the model's value and the real one.
+  for (run, expected_action, field, model, real) in [
+    ("sharedContextIdViolatesInvariantTest", "contextOn(2)", "contexts", "[0, 0]", "[0, 1]"),
+    ("frozenRandomStateViolatesInvariantTest", "drawIds", "draws", "Frozen", "Varied"),
+    ("tryIgnoresHolderViolatesInvariantTest", "tryFromOther", "lastTry", "Acquired", "Refused"),
+    ("reentrantTryAcquiresViolatesInvariantTest", "lockWithReentrantTry", "lastTry", "Acquired", "Refused"),
+    ("poisonRefusesViolatesInvariantTest", "lockWithReentrantTry", "sections", "0", "1"),
   ] {
     let error = replay(run).expect_err(&format!("broken run {run} must diverge from the real adaptors"));
-    assert_eq!(error.action, expected_action, "unexpected divergence for {run}: {}", error.detail);
+    assert_eq!(error.action, expected_action, "unexpected divergence for {run}: {:?}", error.fields);
+    let expected = (field, String::from(model), String::from(real));
+    assert!(error.fields.contains(&expected), "{run} must differ on {expected:?}, got {:?}", error.fields);
   }
 }

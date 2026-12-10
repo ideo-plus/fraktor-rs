@@ -88,6 +88,9 @@ struct SteeredTick {
   inside: AtomicBool,
   ticks: AtomicUsize,
   closes: AtomicUsize,
+  /// The tick started to drop the driver, and that drop returned normally.
+  drop_started: AtomicBool,
+  drop_returned: AtomicBool,
 }
 
 impl SchedulerTick for SteeredTick {
@@ -106,7 +109,9 @@ impl SchedulerTick for SteeredTick {
         | Ok(Command::Sleep) => TickOutcome::Sleep(LONG_SLEEP),
         | Ok(Command::DropDriver) => {
           let driver = lock(&self.handoff).take();
+          self.drop_started.store(true, Ordering::SeqCst);
           drop(driver);
+          self.drop_returned.store(true, Ordering::SeqCst);
           TickOutcome::Sleep(LONG_SLEEP)
         },
         | Err(_) => TickOutcome::Stopped,
@@ -146,6 +151,8 @@ impl Replay {
       inside: AtomicBool::new(false),
       ticks: AtomicUsize::new(0),
       closes: AtomicUsize::new(0),
+      drop_started: AtomicBool::new(false),
+      drop_returned: AtomicBool::new(false),
     });
     let driver = Arc::new(RevolverSchedulerDriver::start(Arc::clone(&tick)));
     let watch = Arc::downgrade(&driver);
@@ -190,7 +197,11 @@ impl Replay {
     let driver_holders = usize::from(self.watch.strong_count() > 0);
     // The replay's handle, the driver's, and the driver thread's.
     let thread_alive = Arc::strong_count(&self.tick) > 1 + driver_holders;
-    let phase = if !thread_alive {
+    let drop_failed = self.tick.drop_started.load(Ordering::SeqCst) && !self.tick.drop_returned.load(Ordering::SeqCst);
+    let phase = if !thread_alive && drop_failed {
+      // The driver thread ended inside the drop: the drop panicked.
+      "DropPanicked"
+    } else if !thread_alive {
       "Exited"
     } else if self.tick.inside.load(Ordering::SeqCst) {
       "Ticking"

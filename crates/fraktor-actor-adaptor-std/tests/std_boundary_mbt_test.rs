@@ -30,7 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::mem::replace;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -39,7 +39,10 @@ use fraktor_actor_adaptor_std::ChannelBoundary;
 use fraktor_actor_port::{Transport, WakeSignal};
 use serde::Deserialize;
 
-const THREAD_MAX: Duration = Duration::from_secs(2);
+/// The limit of a waiting thread's own wait. It is longer than `WAKE_WAIT`, so
+/// a wait that returns only at its limit never passes for one a `post` or a
+/// `notify` woke.
+const THREAD_MAX: Duration = Duration::from_secs(10);
 const WAKE_WAIT: Duration = Duration::from_secs(5);
 const STILL_BLOCKED: Duration = Duration::from_millis(150);
 /// The window the last step of a negative control gives the real side, so a
@@ -52,6 +55,7 @@ struct Observed {
   has_pending: bool,
   poller: String,
   sleeper: String,
+  wakes: u32,
   dropped: Vec<u32>,
   last_polled: u32,
   reentry: String,
@@ -94,7 +98,6 @@ impl Drop for Value {
     self.drops.lock().expect("the drop log is not poisoned").push(self.id);
     if let Some(boundary) = self.repost.take() {
       boundary.post(Value { id: self.id + 1, consumed: false, drops: Arc::clone(&self.drops), repost: None });
-      assert!(!boundary.has_pending(), "a closed boundary keeps nothing pending");
     }
   }
 }
@@ -104,6 +107,8 @@ enum Worker<T> {
   Idle,
   Running(Receiver<T>, JoinHandle<()>),
   Returned(T),
+  /// The thread ended without handing back a result: it panicked.
+  Panicked,
 }
 
 impl<T: Send + 'static> Worker<T> {
@@ -115,16 +120,21 @@ impl<T: Send + 'static> Worker<T> {
     Worker::Running(returned_rx, handle)
   }
 
-  /// Collects the result if the thread returns within `wait`.
+  /// Collects the result if the thread returns within `wait`. A thread that
+  /// ends without a result panicked; it is recorded, not raised again.
   fn collect(&mut self, wait: Duration) {
     let Worker::Running(returned, _) = self else {
       return;
     };
-    let Ok(value) = returned.recv_timeout(wait) else {
-      return;
+    let next = match returned.recv_timeout(wait) {
+      | Ok(value) => Worker::Returned(value),
+      | Err(RecvTimeoutError::Timeout) => return,
+      | Err(RecvTimeoutError::Disconnected) => Worker::Panicked,
     };
-    if let Worker::Running(_, handle) = replace(self, Worker::Returned(value)) {
-      handle.join().expect("the replay's thread does not panic");
+    if let Worker::Running(_, handle) = replace(self, next) {
+      if handle.join().is_err() {
+        *self = Worker::Panicked;
+      }
     }
   }
 
@@ -142,6 +152,7 @@ struct Replay {
   last_polled: u32,
   poller: Worker<Option<u32>>,
   sleeper: Worker<bool>,
+  earlier_wakes: u32,
   reentry: Worker<()>,
 }
 
@@ -158,6 +169,7 @@ impl Replay {
       last_polled: 0,
       poller: Worker::Idle,
       sleeper: Worker::Idle,
+      earlier_wakes: 0,
       reentry: Worker::Idle,
     }
   }
@@ -196,6 +208,9 @@ impl Replay {
       | "close" => self.boundary.close(),
       | "notify" => self.signal.notify(),
       | "sleep" => {
+        if matches!(self.sleeper, Worker::Returned(true)) {
+          self.earlier_wakes += 1;
+        }
         let signal = Arc::clone(&self.signal);
         self.sleeper = Worker::start(move || signal.wait(THREAD_MAX));
       },
@@ -226,17 +241,21 @@ impl Replay {
       | Worker::Running(..) => String::from("PollWaiting"),
       | Worker::Returned(Some(id)) => format!("PollTook({id})"),
       | Worker::Returned(None) => String::from("PollTimedOut"),
+      | Worker::Panicked => String::from("PollPanicked"),
     };
     let sleeper = match &self.sleeper {
       | Worker::Idle => "SleepIdle",
       | Worker::Running(..) => "SleepWaiting",
       | Worker::Returned(true) => "SleepWoke",
       | Worker::Returned(false) => "SleepTimedOut",
+      | Worker::Panicked => "SleepPanicked",
     };
+    let wakes = self.earlier_wakes + u32::from(matches!(self.sleeper, Worker::Returned(true)));
     let reentry = match &self.reentry {
       | Worker::Idle => "NoReentry",
       | Worker::Running(..) => "ReentryDeadlocked",
       | Worker::Returned(()) => "ReentryDone",
+      | Worker::Panicked => "ReentryPanicked",
     };
     let mut dropped = self.drops.lock().expect("the drop log is not poisoned").clone();
     dropped.sort_unstable();
@@ -244,6 +263,7 @@ impl Replay {
       has_pending: self.boundary.has_pending(),
       poller,
       sleeper: String::from(sleeper),
+      wakes,
       dropped,
       last_polled: self.last_polled,
       reentry: String::from(reentry),
@@ -265,7 +285,8 @@ impl Replay {
 
 impl Drop for Replay {
   fn drop(&mut self) {
-    // Release the sleeper; the poller returns by its own limit.
+    // Release the sleeper. A poller still waiting is left to end by its own
+    // limit rather than joined.
     self.signal.notify();
     self.sleeper.collect(WAKE_WAIT);
     self.poller.collect(WAKE_WAIT);
@@ -298,8 +319,10 @@ fn std_boundary_replays_positive_runs() {
     "postThenPollKeepsOrderTest",
     "waitingPollerTakesPostTest",
     "notifyBeforeSleepIsKeptTest",
+    "eachWaitTakesItsOwnNotifyTest",
     "postWakesSleeperTest",
     "closeKeepsQueuedValuesTest",
+    "postToClosedEmptyBoundaryIsDroppedTest",
     "reentrantDropOnClosedPostTest",
   ] {
     replay(run, false)
