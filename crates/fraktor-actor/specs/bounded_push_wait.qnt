@@ -31,6 +31,30 @@ module bounded_push_wait {
   // InfiniteTimesOut: negative pushTimeOut wrongly times out when full.
   type Mode = Normal | LateEnqueue | CloseNoWake | ImmediateWaits | InfiniteTimesOut
   type TimeoutKind = Immediate | Finite | Infinite
+  type OptTimeout = NoneTimeout | SomeTimeout(TimeoutKind)
+
+  // Mirrors `PushTimeout::from_signed_nanos` (reference.conf:689-694).
+  pure def fromSignedNanos(nanos: int): TimeoutKind =
+    if (nanos < 0) Infinite
+    else if (nanos == 0) Immediate
+    else Finite
+
+  // Mirrors `PushTimeout::resolve` (Mailboxes.scala:220-226, reference.conf:694):
+  // `bounded-capacity:N` is always Immediate; otherwise explicit wins, then
+  // default-mailbox, then Finite (10s default).
+  pure def resolvePushTimeout(
+    explicit: OptTimeout,
+    defaultMailbox: OptTimeout,
+    isBoundedCapacityId: bool
+  ): TimeoutKind =
+    if (isBoundedCapacityId) Immediate
+    else match explicit {
+      | SomeTimeout(t) => t
+      | NoneTimeout => match defaultMailbox {
+        | SomeTimeout(t) => t
+        | NoneTimeout => Finite
+      }
+    }
   type Phase = Idle | Gap | Blocked | Retrying | Done
   type Sender = { phase: Phase, epoch: int }
   type State = {
@@ -240,4 +264,15 @@ module bounded_push_wait {
   run infiniteTimesOutBreaksInvariantTest =
     initInfiniteTimesOut.then(offerBy("a")).then(offerBy("b")).then(timeOut)
       .expect(not(infiniteNeverTimesOut) and s.timedOut)
+
+  run pushTimeoutConfigResolutionTest =
+    init.expect(
+      fromSignedNanos(-1) == Infinite
+        and fromSignedNanos(0) == Immediate
+        and fromSignedNanos(500) == Finite
+        and resolvePushTimeout(SomeTimeout(Infinite), SomeTimeout(Finite), true) == Immediate
+        and resolvePushTimeout(SomeTimeout(Immediate), SomeTimeout(Finite), false) == Immediate
+        and resolvePushTimeout(NoneTimeout, SomeTimeout(Infinite), false) == Infinite
+        and resolvePushTimeout(NoneTimeout, NoneTimeout, false) == Finite
+    )
 }

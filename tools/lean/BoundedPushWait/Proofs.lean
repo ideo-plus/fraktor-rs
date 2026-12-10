@@ -5,6 +5,8 @@ decision rules (#1512).
 
 Source specification (Quint):
 * `crates/fraktor-actor/specs/bounded_push_wait.qnt`:
+  - `fromSignedNanos`
+  - `resolvePushTimeout`
   - `immediateNeverBlocks`
   - `infiniteNeverTimesOut`
   - `enterWait` / `timeOut`

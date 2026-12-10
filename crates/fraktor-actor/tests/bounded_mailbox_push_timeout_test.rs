@@ -304,16 +304,19 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
   assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block-then-stop"));
   target.tell("fill", sender.clone());
 
+  let (started_tx, started_rx) = mpsc::channel();
   let waiting_sender = {
     let target = target.clone();
     let sender = sender.clone();
     thread::spawn(move || {
       let started = Instant::now();
+      started_tx.send(()).unwrap();
       target.tell("blocked-until-stop", sender);
       started.elapsed()
     })
   };
 
+  assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)), Ok(()));
   let hold = Duration::from_millis(40);
   thread::sleep(hold);
   release_tx.send(()).unwrap();
