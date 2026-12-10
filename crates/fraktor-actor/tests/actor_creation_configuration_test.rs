@@ -45,6 +45,7 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::routing::AdjustPoolSize;
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
 
@@ -1200,12 +1201,20 @@ fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_me
   router.tell(42_i32, sender.clone());
   system.run_until_idle();
 
-  assert_eq!(routee_starts.load(Ordering::SeqCst), 0, "child router must start RouterHeadActor, not the routee actor");
-  assert_eq!(routee_received.load(Ordering::SeqCst), 0, "routee actor must not receive messages sent to the head");
-  let unhandled = recv.try_recv().expect("RouterHeadActor must report the message as UnhandledMessage");
-  assert_eq!(unhandled.message().downcast_ref::<i32>(), Some(&42));
+  assert_eq!(routee_starts.load(Ordering::SeqCst), 5, "child consistent-hashing pool must start its 5 routees");
+  assert_eq!(routee_received.load(Ordering::SeqCst), 0, "unmapped message must not be delivered to routees");
+
+  let group_props = Props::empty()
+    .with_group_router(GroupRouterConfig::new(GroupKind::ConsistentHashing { virtual_nodes_factor: 10 }, Vec::new()));
+  let group = in_context(&mut system, &parent, move |context| context.actor_of(group_props.clone(), "group-router"))
+    .expect("valid child group router must be created");
+  group.tell(AdjustPoolSize::new(1), sender.clone());
+  system.run_until_idle();
+
+  let unhandled = recv.try_recv().expect("RouterHeadActor must report AdjustPoolSize on group as UnhandledMessage");
+  assert_eq!(unhandled.message().downcast_ref::<AdjustPoolSize>(), Some(&AdjustPoolSize::new(1)));
   assert_eq!(unhandled.sender(), &sender);
-  assert_eq!(unhandled.recipient(), &router);
+  assert_eq!(unhandled.recipient(), &group);
 }
 
 #[test]
@@ -1938,11 +1947,7 @@ fn group_head_whose_queue_throws_routes_nothing() {
   let received = Arc::new(Mutex::new(Vec::new()));
   let routee = system.actor_of_named(recording_props(&received), "routee").unwrap();
   system.run_until_idle();
-  let group = GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec![routee.path().to_string_without_address()],
-    router_dispatcher: None,
-  };
+  let group = GroupRouterConfig::new(GroupKind::RoundRobin, vec![routee.path().to_string_without_address()]);
   let head = system.try_actor_of(Props::empty().with_mailbox(ERROR_MAILBOX).with_group_router(group), Some("group"));
   let head = head.expect("the handle returns before the guardian builds the head's queue");
 

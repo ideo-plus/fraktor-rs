@@ -14,8 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The pure judgments of a resizable pool router.
+//! Pure judgments of router pools and routing logic.
 
+mod consistent_hash_ring;
 mod resizer_bounds;
+mod tail_chopping_schedule;
+mod tail_chopping_step;
 
+pub use consistent_hash_ring::ConsistentHashRing;
 pub use resizer_bounds::ResizerBounds;
+pub use tail_chopping_schedule::TailChoppingSchedule;
+pub use tail_chopping_step::TailChoppingStep;

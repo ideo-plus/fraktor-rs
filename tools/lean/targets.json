@@ -364,6 +364,18 @@
       "extract": null
     },
     {
+      "name": "RouterDelivery",
+      "lake_target": "RouterDelivery",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/RouterDelivery.lean",
+        "tools/lean/RouterDelivery/*"
+      ],
+      "axioms_file": "RouterDelivery/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "LoggerInit",
       "lake_target": "LoggerInit",
       "depends_on": ["RestartHistory"],

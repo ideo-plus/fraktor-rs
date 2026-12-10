@@ -9690,11 +9690,8 @@ mod stage4c2_tests {
       )
       .expect("worker spawns");
 
-    let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::RoundRobin,
-      paths: vec!["../w1".into()],
-      router_dispatcher: None,
-    }));
+    let router = system
+      .actor_of(Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["../w1".into()])));
     let weak_mailbox = router.mailbox_weak();
 
     let dead_letters = system.dead_letters();
