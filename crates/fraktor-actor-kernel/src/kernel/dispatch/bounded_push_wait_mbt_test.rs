@@ -18,7 +18,7 @@
 //! tests that replay `specs/bounded_push_wait.qnt` traces against a real
 //! mailbox and a real [`BlockingBoundedQueue`] via `quint-connect`.
 //!
-//! Every offer goes through the mailbox's gate, every close through
+//! Every offer goes through `Mailbox::offer`, every close through
 //! [`Mailbox::close`], and every dequeue through the queue. A waiting sender
 //! is put among the queue's waiters with a signal that records whether it was
 //! raised, in place of the host's signal it would sleep on: the driver keeps
@@ -42,7 +42,8 @@ use portable_atomic::{AtomicBool, Ordering};
 use quint_connect::{Config, Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
-use super::{super::Offer, Keeper, Mailbox};
+use super::{Keeper, Mailbox};
+use crate::kernel::dispatch::Offer;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,

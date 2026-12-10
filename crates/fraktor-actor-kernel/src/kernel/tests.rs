@@ -30,8 +30,9 @@ pub(crate) use manual_ask_timer::{
   sync_manual_clock_to_host, MANUAL_ASK_TIMER,
 };
 pub(crate) use mbt_support_test::{
-  assert_all_rejected, assert_rejects_mutants, assert_rejects_run_mutants, pick_bool, pick_enum, pick_i64, pick_value,
-  rejected_as_named, replay_mbt, run_mbt, run_mbt_with_step, ModelEntry, RunMutant, TraceMutant,
+  assert_all_rejected, assert_rejects_mutants, assert_rejects_mutants_at, assert_rejects_run_mutants, pick_bool,
+  pick_enum, pick_i64, pick_value, rejected_as_named, replay_mbt, run_mbt, run_mbt_with_step, ModelEntry, RunMutant,
+  TraceMutant,
 };
 pub(crate) use sender_thread_trampoline::SenderThreadTrampoline;
 pub(crate) use std_lock_factory::StdLockFactory;
