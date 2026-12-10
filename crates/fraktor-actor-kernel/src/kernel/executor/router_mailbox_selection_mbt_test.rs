@@ -176,11 +176,7 @@ impl Input {
     if self.pool {
       props.with_router(RouterConfig::new(PoolKind::RoundRobin, self.instances).with_router_dispatcher(HEAD))
     } else {
-      props.with_group_router(GroupRouterConfig {
-        kind: GroupKind::RoundRobin,
-        paths: Vec::new(),
-        router_dispatcher: Some(HEAD.into()),
-      })
+      props.with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, Vec::new()).with_router_dispatcher(HEAD))
     }
   }
 

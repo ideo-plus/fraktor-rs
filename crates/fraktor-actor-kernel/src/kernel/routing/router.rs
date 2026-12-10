@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::routing::Broadcast;
+use crate::kernel::routing::ConsistentHashableEnvelope;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::RoutingLogic;
 use crate::kernel::sync::Arc;
@@ -112,8 +113,14 @@ impl Router {
 
   fn unwrap(message: Message) -> Message {
     let mut current = message;
-    while let Some(broadcast) = current.downcast_ref::<Broadcast>() {
-      current = broadcast.message().clone();
+    loop {
+      if let Some(broadcast) = current.downcast_ref::<Broadcast>() {
+        current = broadcast.message().clone();
+      } else if let Some(envelope) = current.downcast_ref::<ConsistentHashableEnvelope>() {
+        current = envelope.message().clone();
+      } else {
+        break;
+      }
     }
     current
   }
