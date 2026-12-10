@@ -388,6 +388,20 @@
       "extract": null
     },
     {
+      "name": "UtcTimeOfDay",
+      "lake_target": "UtcTimeOfDay",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/UtcTimeOfDay.lean",
+        "tools/lean/UtcTimeOfDay/*"
+      ],
+      "axioms_file": "UtcTimeOfDay/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "DispatcherResolution",
       "lake_target": "DispatcherResolution",
       "depends_on": ["RestartHistory"],
