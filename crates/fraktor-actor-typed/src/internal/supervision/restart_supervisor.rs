@@ -25,7 +25,10 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::{scheduler::Cancellable, supervision::ActorError};
+use fraktor_actor_kernel::kernel::actor::{
+  scheduler::Cancellable,
+  supervision::{ActorError, FailureCause},
+};
 use spin::Mutex;
 
 use crate::{
@@ -438,7 +441,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure during start, stopping",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         Ok(Behavior::failed(error))
@@ -448,7 +452,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure during start, restarting",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         self.prepare_restart(ctx, false)
@@ -491,7 +496,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure, max restarts reached, stopping",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         Ok(Behavior::failed(error))
@@ -501,7 +507,8 @@ impl<T: 'static> RestartSupervisor<T> {
           ctx,
           self.config.logging_enabled,
           self.effective_log_level(count_for_log),
-          "saw failure, restarting",
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
           &error,
         );
         let pre_restart_target = ctx.take_behavior_on_failure().or_else(|| failed_behavior.cloned());
@@ -509,13 +516,9 @@ impl<T: 'static> RestartSupervisor<T> {
           if let Err(pre_err) =
             FailureMatcher::run_intercepted(|| target_behavior.interpret_signal(ctx, &Signal::PreRestart))
           {
-            FailureMatcher::log_failure(
-              ctx,
-              self.config.logging_enabled,
-              LogLevel::Error,
-              "failure during PreRestart",
-              &pre_err,
-            );
+            let logger = ctx.log();
+            let pre_err = logger.describe_failure(&pre_err).unwrap_or(pre_err);
+            logger.log(LogLevel::Error, "failure during PreRestart", Some(FailureCause::from(pre_err)), None);
           }
         }
         self.prepare_restart(ctx, true)

@@ -16,7 +16,7 @@
 
 //! Object-safe logger trait for typed actor contexts.
 
-use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, FailureCause};
 
 use crate::logging::LogLevel;
 
@@ -32,6 +32,13 @@ pub trait ActorLogger {
   /// Returns whether `level` is enabled on this logger.
   fn is_enabled(&self, _level: LogLevel) -> bool {
     true
+  }
+
+  /// Returns `error` with the type name and the text the actor's system
+  /// gives its panic payload, or `None` when this logger cannot describe it.
+  #[doc(hidden)]
+  fn describe_failure(&self, _error: &ActorError) -> Option<ActorError> {
+    None
   }
 }
 

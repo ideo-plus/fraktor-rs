@@ -44,7 +44,7 @@ impl<T: 'static> StopSupervisor<T> {
 
   fn handle_error(&self, ctx: &mut dyn ActorContext<T>, error: ActorError) -> Result<Behavior<T>, ActorError> {
     if self.matcher.matches(&error) {
-      FailureMatcher::log_failure(ctx, self.logging_enabled, self.log_level, "saw failure, stopping", &error);
+      FailureMatcher::log_failure(ctx, self.logging_enabled, self.log_level, "StopSupervisor", None, &error);
       Ok(Behavior::failed(error))
     } else {
       Err(error)
