@@ -32,6 +32,8 @@ module typed_supervision {
   var preRestartCount: int
   var escalated: bool
   var childFailedSent: bool
+  var parentErrorLogged: bool
+  var errorLogCount: int
   var lastErrType: str       // "" | "ErrA" | "ErrB"
   var lastVia: str           // "" | "ActorError" | "Panic"
   var lastAction: str
@@ -41,6 +43,8 @@ module typed_supervision {
 
   pure def canCatch(via: str, catcher: bool): bool =
     via == "ActorError" or catcher
+
+  pure def parentLogsTypedFailed: bool = false
 
   action initWith(strat: str, target: str, maxR: int, stopCh: bool, catcher: bool): bool = all {
     strategy' = strat,
@@ -60,6 +64,8 @@ module typed_supervision {
     preRestartCount' = 0,
     escalated' = false,
     childFailedSent' = false,
+    parentErrorLogged' = false,
+    errorLogCount' = 0,
     lastErrType' = "",
     lastVia' = "",
     lastAction' = "init",
@@ -94,6 +100,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -119,6 +127,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -144,6 +154,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -170,6 +182,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -196,6 +210,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -219,6 +235,8 @@ module typed_supervision {
         phase' = "Stopped",
         escalated' = true,
         childFailedSent' = true,
+        parentErrorLogged' = true,
+        errorLogCount' = errorLogCount + 1,
         restartCount' = restartCount,
         windowActive' = windowActive,
         activeChildren' = activeChildren,
@@ -232,6 +250,8 @@ module typed_supervision {
         phase' = "Failed",
         escalated' = false,
         childFailedSent' = true,
+        parentErrorLogged' = parentLogsTypedFailed,
+        errorLogCount' = errorLogCount + (if (parentLogsTypedFailed) 2 else 1),
         restartCount' = restartCount,
         windowActive' = windowActive,
         activeChildren' = activeChildren,
@@ -245,6 +265,8 @@ module typed_supervision {
         phase' = "Stopped",
         escalated' = true,
         childFailedSent' = true,
+        parentErrorLogged' = true,
+        errorLogCount' = errorLogCount + 1,
         restartCount' = restartCount,
         windowActive' = windowActive,
         activeChildren' = activeChildren,
@@ -263,6 +285,8 @@ module typed_supervision {
           phase' = if (immediate) "Starting" else "WaitingRestart",
           escalated' = false,
           childFailedSent' = false,
+          parentErrorLogged' = false,
+          errorLogCount' = errorLogCount + 1,
           restartCount' = nextCount,
           windowActive' = nextWindow,
           activeChildren' = activeChildren - toStop,
@@ -297,6 +321,8 @@ module typed_supervision {
         phase' = "Stopped",
         escalated' = true,
         childFailedSent' = true,
+        parentErrorLogged' = true,
+        errorLogCount' = errorLogCount + 1,
         timersActive' = false,
         restartCount' = restartCount,
         windowActive' = windowActive,
@@ -311,6 +337,8 @@ module typed_supervision {
         phase' = "Running",
         escalated' = false,
         childFailedSent' = false,
+        parentErrorLogged' = false,
+        errorLogCount' = errorLogCount + 1,
         timersActive' = timersActive,
         restartCount' = restartCount,
         windowActive' = windowActive,
@@ -325,6 +353,8 @@ module typed_supervision {
         phase' = "Failed",
         escalated' = false,
         childFailedSent' = true,
+        parentErrorLogged' = parentLogsTypedFailed,
+        errorLogCount' = errorLogCount + (if (parentLogsTypedFailed) 2 else 1),
         timersActive' = false,
         restartCount' = restartCount,
         windowActive' = windowActive,
@@ -339,6 +369,8 @@ module typed_supervision {
         phase' = "Stopped",
         escalated' = true,
         childFailedSent' = true,
+        parentErrorLogged' = true,
+        errorLogCount' = errorLogCount + 1,
         timersActive' = false,
         restartCount' = restartCount,
         windowActive' = windowActive,
@@ -353,6 +385,8 @@ module typed_supervision {
         phase' = "Failed",
         escalated' = false,
         childFailedSent' = true,
+        parentErrorLogged' = parentLogsTypedFailed,
+        errorLogCount' = errorLogCount + (if (parentLogsTypedFailed) 2 else 1),
         timersActive' = false,
         restartCount' = restartCount,
         windowActive' = windowActive,
@@ -372,6 +406,8 @@ module typed_supervision {
           phase' = if (immediate) "Running" else "WaitingRestart",
           escalated' = false,
           childFailedSent' = false,
+          parentErrorLogged' = false,
+          errorLogCount' = errorLogCount + 1,
           timersActive' = false,
           restartCount' = nextCount,
           windowActive' = nextWindow,
@@ -418,6 +454,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -447,6 +485,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -476,6 +516,8 @@ module typed_supervision {
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
   }
@@ -497,6 +539,8 @@ module typed_supervision {
         phase' = "Stopped",
         escalated' = true,
         childFailedSent' = true,
+        parentErrorLogged' = true,
+        errorLogCount' = errorLogCount + 1,
         restartCount' = restartCount,
         gotScheduledRestart' = true,
         stashLen' = stashLen,
@@ -505,6 +549,8 @@ module typed_supervision {
         phase' = "Failed",
         escalated' = false,
         childFailedSent' = true,
+        parentErrorLogged' = parentLogsTypedFailed,
+        errorLogCount' = errorLogCount + (if (parentLogsTypedFailed) 2 else 1),
         restartCount' = restartCount,
         gotScheduledRestart' = true,
         stashLen' = stashLen,
@@ -513,6 +559,8 @@ module typed_supervision {
         phase' = "WaitingRestart",
         escalated' = false,
         childFailedSent' = false,
+        parentErrorLogged' = false,
+        errorLogCount' = errorLogCount + 1,
         restartCount' = restartCount + 1,
         gotScheduledRestart' = false,
         stashLen' = stashLen,
@@ -571,6 +619,9 @@ module typed_supervision {
   val timersCancelledOnFailureAndRestart: bool =
     (phase == "WaitingRestart" or phase == "Failed" or phase == "Stopped") implies not(timersActive)
 
+  val typedFailedSuppressesParentErrorLog: bool =
+    (phase == "Failed") implies not(parentErrorLogged)
+
   val invariant: bool = all {
     typeMismatchAlwaysEscalates,
     actorErrorWorksWithoutCatcher,
@@ -578,6 +629,7 @@ module typed_supervision {
     childrenStoppedBeforeRestart,
     stashBoundedAndPreservedOnUnstashFailure,
     timersCancelledOnFailureAndRestart,
+    typedFailedSuppressesParentErrorLog,
   }
 
   // Deterministic MBT fixture runs
@@ -630,5 +682,11 @@ module typed_supervision {
       .then(failOnStart("ErrA", "ActorError"))
       .then(receiveWhileRestarting)
       .then(scheduledRestartSetupFailed("ErrA", "ActorError"))
-      .expect(phase == "Failed" and childFailedSent and restartCount == 1 and stashLen == 1 and invariant)
+      .expect(phase == "Failed" and childFailedSent and restartCount == 1 and stashLen == 1 and not(parentErrorLogged) and errorLogCount == 2 and invariant)
+
+  run stopSupervisionSuppressesParentErrorLogTest =
+    initWith("Stop", "ErrA", -1, true, true)
+      .then(startOk)
+      .then(failOnMessage("ErrA", "Panic"))
+      .expect(phase == "Failed" and childFailedSent and not(escalated) and not(parentErrorLogged) and errorLogCount == 1 and invariant)
 }

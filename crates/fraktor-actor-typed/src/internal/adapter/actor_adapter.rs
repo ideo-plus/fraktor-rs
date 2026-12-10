@@ -17,7 +17,7 @@
 //! The kernel actor that runs a typed behavior.
 
 use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
-use core::{any::Any, convert::Infallible};
+use core::{any::Any, convert::Infallible, mem};
 
 use fraktor_actor_kernel::kernel::{
   actor::{
@@ -225,6 +225,24 @@ impl<T: Send + 'static> ActorAdapter<T> {
       Signal::Terminated(Terminated::new(&actor_ref))
     }
   }
+  fn is_typed_actor_failed(cause: &FailureCause) -> bool {
+    cause.is::<TypedActorFailedError>() || cause.cause().is_some_and(FailureCause::is::<TypedActorFailedError>)
+  }
+
+  fn unwrap_typed_actor_failed(cause: &FailureCause) -> Option<FailureCause> {
+    cause
+      .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
+      .ok()
+      .flatten()
+      .or_else(|| {
+        cause.cause().and_then(|inner| {
+          inner
+            .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
+            .ok()
+            .flatten()
+        })
+      })
+  }
 }
 
 impl<T: Send + 'static> Actor for ActorAdapter<T> {
@@ -321,27 +339,25 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     let failures = Arc::clone(&self.child_failures);
     let watched_refs = Arc::clone(&self.state.watched_refs);
-    SupervisorStrategy::stopping_strategy().with_decider(move |child: &ClassicActorRef, cause: &FailureCause| {
-      let is_watched = watched_refs.lock().iter().any(|w| w == child);
-      if !is_watched {
-        return Directive::Stop;
-      }
-      let recorded_cause = cause
-        .with_ref::<TypedActorFailedError, _>(|wrapped| FailureCause::from(wrapped.cause().clone()))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| cause.clone());
-      let replaced = {
-        let mut guard = failures.lock();
-        if let Some(existing) = guard.iter_mut().find(|(c, _)| c == child) {
-          Some(core::mem::replace(&mut existing.1, recorded_cause))
-        } else {
-          guard.push((child.clone(), recorded_cause));
-          None
+    SupervisorStrategy::stopping_strategy().with_log_filter(|cause| !Self::is_typed_actor_failed(cause)).with_decider(
+      move |child: &ClassicActorRef, cause: &FailureCause| {
+        let is_watched = watched_refs.lock().iter().any(|w| w == child);
+        if !is_watched {
+          return Directive::Stop;
         }
-      };
-      drop(replaced);
-      Directive::Stop
-    })
+        let recorded_cause = Self::unwrap_typed_actor_failed(cause).unwrap_or_else(|| cause.clone());
+        let replaced = {
+          let mut guard = failures.lock();
+          if let Some(existing) = guard.iter_mut().find(|(c, _)| c == child) {
+            Some(mem::replace(&mut existing.1, recorded_cause))
+          } else {
+            guard.push((child.clone(), recorded_cause));
+            None
+          }
+        };
+        drop(replaced);
+        Directive::Stop
+      },
+    )
   }
 }

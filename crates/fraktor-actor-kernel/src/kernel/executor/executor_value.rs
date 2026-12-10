@@ -3254,6 +3254,20 @@ impl SharedTables {
     self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), origin, name.is_some())
   }
 
+  /// Starts an anonymous child of `parent` under the parent's strategy.
+  pub(crate) fn spawn_anonymous_child(&self, parent: &ActorRef, props: Props) -> ActorRef {
+    self.assert_can_spawn_under(parent);
+    let strategy = self
+      .inner
+      .with(|s| s.parent_entry(parent).map(|entry| entry.strategy.clone()))
+      .unwrap_or_else(SupervisorStrategy::default_strategy);
+    match self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::Inherited) {
+      | Ok(child) => child,
+      | Err(ActorCreationError::Configuration(error)) => panic!("{error}"),
+      | Err(error) => panic!("spawn cannot conflict on child name: {error:?}"),
+    }
+  }
+
   /// Starts an actor below `parent`, using `name` when one is given.
   pub(crate) fn spawn_child(
     &self,
@@ -7815,7 +7829,7 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        if strategy.is_logging_enabled() {
+        if Self::should_log_supervision_failure(&strategy, &failure) {
           self.log_supervision_failure(&failure, local);
         }
         if self.can_decide_user_failure(child, table_parent) {
@@ -7871,7 +7885,7 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        if strategy.is_logging_enabled() {
+        if Self::should_log_supervision_failure(&strategy, &failure) {
           self.log_supervision_failure(&failure, local);
         }
         let cause = RestartCause::of(&failure);
@@ -7928,7 +7942,7 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        if strategy.is_logging_enabled() {
+        if Self::should_log_supervision_failure(&strategy, &failure) {
           self.log_supervision_failure(&failure, local);
         }
         let cause = RestartCause::of(&failure);
@@ -8564,6 +8578,17 @@ impl SharedTables {
     let event =
       Self::failure_reason(target, cause_name, message, cause_payload, (None, InitializationWrapper::Creation));
     self.publish_as_cell(event);
+  }
+
+  /// Returns whether `strategy` should publish a supervision log for `failure`.
+  fn should_log_supervision_failure(strategy: &SupervisorStrategy, failure: &Failure) -> bool {
+    if !strategy.is_logging_enabled() {
+      return false;
+    }
+    if !strategy.has_log_filter() {
+      return true;
+    }
+    strategy.should_log_failure(&Self::failure_cause(failure))
   }
 
   /// Publishes the failure a chosen `directive` answers for.

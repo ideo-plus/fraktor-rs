@@ -27,7 +27,6 @@ use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef as ClassicActorRef,
     scheduler::{Cancellable, FnSchedulerTask},
-    supervision::SupervisorStrategy,
     ActorContext as ClassicActorContext, DeadLetter, Dropped,
   },
   routing::TimeoutException,
@@ -132,14 +131,13 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   /// for an anonymous child.
   ///
   /// Mirrors `ActorRefFactoryAdapter.spawn` and `spawnAnonymous`, which call
-  /// the classic `actorOf(props, name)` and `actorOf(props)`. The kernel
-  /// places an anonymous child under the strategy it is given, which is the
-  /// typed parent's own: it stops a child that fails.
+  /// the classic `actorOf(props, name)` and `actorOf(props)`. Both named and
+  /// anonymous children inherit this actor's `Actor::supervisor_strategy`.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
     let props = behavior.classic_props();
     let child = match name {
       | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
-      | None => self.classic.actor_of_with_strategy(props, SupervisorStrategy::stopping_strategy()),
+      | None => self.classic.actor_of_anonymous(props),
     };
     ActorRef::new(Arc::new(ErasedClassicRef::new(child, self.classic.dead_letters(), behavior.tell_classic())))
   }
