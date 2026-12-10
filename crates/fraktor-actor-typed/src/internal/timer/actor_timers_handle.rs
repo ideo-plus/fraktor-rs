@@ -16,9 +16,7 @@
 
 //! The timers of a typed actor, seen by the actor that runs them.
 
-use alloc::sync::Arc;
-
-use crate::internal::timer::{TimerMsg, TimerSchedulerImpl};
+use crate::internal::timer::TimerMsg;
 
 /// What the actor asks of its timers: the message a fired timer stands for,
 /// and to cancel them all when the behavior stops or restarts.
@@ -32,7 +30,4 @@ pub(crate) trait ActorTimersHandle<T: 'static>: Send + Sync {
 
   /// Cancels every active timer.
   fn cancel_every_timer(&self);
-
-  /// Returns the timers as the scheduler the behavior starts timers with.
-  fn as_scheduler(self: Arc<Self>) -> Arc<dyn TimerSchedulerImpl<T>>;
 }

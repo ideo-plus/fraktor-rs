@@ -44,6 +44,10 @@ impl ActorRefImpl<Box<dyn Any + Send>> for AnyInboxRef {
     self.queue.push(message);
   }
 
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
+    self.queue.push(message);
+  }
+
   fn path(&self) -> &ActorPath {
     &self.path
   }

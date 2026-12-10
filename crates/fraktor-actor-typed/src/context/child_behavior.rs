@@ -18,7 +18,7 @@
 
 use alloc::{boxed::Box, sync::Arc};
 use core::{
-  any::{type_name, Any},
+  any::{type_name, Any, TypeId},
   fmt,
 };
 
@@ -134,6 +134,10 @@ impl ChildBehavior {
 /// returns takes any message, and a caller that restores the child's type
 /// sends only messages of that type.
 fn tell_classic<U: Send + 'static>(target: &ClassicActorRef, message: Box<dyn Any + Send>, sender: ClassicActorRef) {
+  if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+    target.tell(CarriedMessage::new(message), sender);
+    return;
+  }
   match message.downcast::<U>() {
     | Ok(message) => target.tell(CarriedMessage::new(*message), sender),
     | Err(_) => panic!("a child whose messages are of type {} was sent a message of another type", type_name::<U>()),

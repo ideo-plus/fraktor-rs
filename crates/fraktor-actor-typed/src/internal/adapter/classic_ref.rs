@@ -16,7 +16,8 @@
 
 //! A typed reference to an actor of the kernel.
 
-use core::marker::PhantomData;
+use alloc::boxed::Box;
+use core::{any::Any, marker::PhantomData};
 
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef};
 
@@ -44,6 +45,10 @@ impl<T> ClassicRef<T> {
 
 impl<T: Send + 'static> ActorRefImpl<T> for ClassicRef<T> {
   fn tell(&self, message: T) {
+    self.target.tell(CarriedMessage::new(message), self.no_sender.clone());
+  }
+
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
     self.target.tell(CarriedMessage::new(message), self.no_sender.clone());
   }
 

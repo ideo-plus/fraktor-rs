@@ -155,11 +155,6 @@ impl<T: Send + 'static> TestInbox<T> {
     }
   }
 
-  /// Unboxes a raw item into `T`.
-  pub(crate) fn unbox_raw(message: Box<dyn Any + Send>) -> T {
-    Self::unbox(message)
-  }
-
   fn poll(&self) -> Option<T> {
     self.queue.pop().map(Self::unbox)
   }
