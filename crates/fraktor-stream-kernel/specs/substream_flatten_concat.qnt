@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Clean-room Quint specification of FlattenMerge (flatMapMerge / flatMapConcat),
 // FlattenConcat (flatMapConcat with parallelism), concatAllLazy, and mergeAll:
-// breadth/parallelism capacity, FIFO head ordering in FlattenConcat, Success(null) empty
-// FutureSource fast path, pull suppression & resume, postStop resource cleanup,
-// and Rust 3-perspective abnormal transitions (in-flight, unexecuted Drop, re-entry)
+// explicit 2-slot FIFO queue (head ordering preserved across F1->F2->S3),
+// Success(null) empty FutureSource fast path, pull suppression & resume,
+// distinct unexecuted Drop vs normal stop cleanup, real demand-checked callback push,
+// and Rust 3-perspective abnormal transitions
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
@@ -13,12 +14,21 @@
 module substream_flatten_concat {
   pure val CAPACITY = 2
 
+  // Explicit FIFO slot states:
+  // 0 = Empty, 1 = SubSinkReady, 2 = PendingFuture
+  pure val SLOT_EMPTY = 0
+  pure val SLOT_SUBSINK = 1
+  pure val SLOT_PENDING_FUTURE = 2
+
   // Pure domain decisions (FlattenMerge / FlattenConcat):
   // StreamOfStreams.scala:51, 63, 110, 234-245 & FlattenConcat.scala:41, 75, 80
   pure def isValidBreadth(b: int): bool = b >= 1
 
   pure def totalActiveSources(subSinks: int, pendingSingle: int, pendingInflight: int): int =
     subSinks + pendingSingle + pendingInflight
+
+  pure def slotOccupancy(s0: int, s1: int): int =
+    (if (s0 != SLOT_EMPTY) 1 else 0) + (if (s1 != SLOT_EMPTY) 1 else 0)
 
   pure def shouldResumePullAfterRemove(activeBeforeRemove: int, cap: int): bool =
     activeBeforeRemove == cap
@@ -28,66 +38,61 @@ module substream_flatten_concat {
 
   // Mode: 0 = FlattenMerge (breadth=CAPACITY), 1 = FlattenConcat (parallelism=CAPACITY, FIFO head order)
   var concatOrderMode: int
-  var activeSubSinks: int
-  // Perspective 1: in-flight pending FutureSource / value-presented source occupying a slot
-  var pendingInflight: int
-  var headSlotPendingFuture: bool
-  var queuedReadyCount: int
+  // Explicit 2-slot FIFO queue: slot0 is head, slot1 is tail
+  var slot0: int
+  var slot1: int
+  var extraOverflowSlots: int
+
   var upstreamPulled: bool
   var upstreamClosed: bool
   var downstreamAvailable: bool
   var stageCompleted: bool
   var stageFailed: bool
+  var droppedBeforeExecution: bool
   var emittedCount: int
 
-  // Negative-control violation trackers
-  var exceededCapacity: bool
-  var outOfOrderEmitInConcat: bool
-  var nullElementPushed: bool
-  var leakedInflightOnStop: bool
-  var reentrantDoublePush: bool
+  // Real observation counters (no dummy booleans)
+  var outOfOrderEmitCount: int
+  var nullPushCount: int
+  var pushWithoutDemandCount: int
 
   action init: bool = all {
     concatOrderMode' = 0,
-    activeSubSinks' = 0,
-    pendingInflight' = 0,
-    headSlotPendingFuture' = false,
-    queuedReadyCount' = 0,
+    slot0' = SLOT_EMPTY,
+    slot1' = SLOT_EMPTY,
+    extraOverflowSlots' = 0,
     upstreamPulled' = false,
     upstreamClosed' = false,
     downstreamAvailable' = false,
     stageCompleted' = false,
     stageFailed' = false,
+    droppedBeforeExecution' = false,
     emittedCount' = 0,
-    exceededCapacity' = false,
-    outOfOrderEmitInConcat' = false,
-    nullElementPushed' = false,
-    leakedInflightOnStop' = false,
-    reentrantDoublePush' = false,
+    outOfOrderEmitCount' = 0,
+    nullPushCount' = 0,
+    pushWithoutDemandCount' = 0,
   }
 
   // Select FlattenConcat ordered mode before processing
   action selectConcatOrderMode: bool = all {
     concatOrderMode == 0,
-    totalActiveSources(activeSubSinks, 0, pendingInflight) == 0,
+    slotOccupancy(slot0, slot1) == 0,
     not(stageCompleted),
     not(stageFailed),
     concatOrderMode' = 1,
-    activeSubSinks' = activeSubSinks,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot0,
+    slot1' = slot1,
+    extraOverflowSlots' = extraOverflowSlots,
     upstreamPulled' = upstreamPulled,
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = downstreamAvailable,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
   // Downstream requests an element
@@ -96,211 +101,226 @@ module substream_flatten_concat {
     not(stageFailed),
     not(downstreamAvailable),
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = activeSubSinks,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
-    upstreamPulled' = (upstreamPulled or (not(upstreamClosed) and totalActiveSources(activeSubSinks, 0, pendingInflight) < CAPACITY)),
+    slot0' = slot0,
+    slot1' = slot1,
+    extraOverflowSlots' = extraOverflowSlots,
+    upstreamPulled' = (upstreamPulled or (not(upstreamClosed) and slotOccupancy(slot0, slot1) < CAPACITY)),
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = true,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
-  // StreamOfStreams.scala:107-111, 214-231 — attach SubSinkInlet within breadth/parallelism
+  // StreamOfStreams.scala:107-111, 214-231 — enqueue SubSinkInlet into FIFO tail within capacity
   action attachSubSinkSource: bool = all {
     not(stageCompleted),
     not(stageFailed),
     not(upstreamClosed),
-    totalActiveSources(activeSubSinks, 0, pendingInflight) < CAPACITY,
-    val nextTotal = totalActiveSources(activeSubSinks + 1, 0, pendingInflight)
+    slotOccupancy(slot0, slot1) < CAPACITY,
+    val nextS0 = if (slot0 == SLOT_EMPTY) SLOT_SUBSINK else slot0
+    val nextS1 = if (slot0 == SLOT_EMPTY) slot1 else SLOT_SUBSINK
+    val nextTotal = slotOccupancy(nextS0, nextS1)
     all {
       concatOrderMode' = concatOrderMode,
-      activeSubSinks' = activeSubSinks + 1,
-      pendingInflight' = pendingInflight,
-      headSlotPendingFuture' = headSlotPendingFuture,
-      queuedReadyCount' = queuedReadyCount,
+      slot0' = nextS0,
+      slot1' = nextS1,
+      extraOverflowSlots' = extraOverflowSlots,
       upstreamPulled' = (nextTotal < CAPACITY),
       upstreamClosed' = upstreamClosed,
       downstreamAvailable' = downstreamAvailable,
       stageCompleted' = stageCompleted,
       stageFailed' = stageFailed,
+      droppedBeforeExecution' = droppedBeforeExecution,
       emittedCount' = emittedCount,
-      exceededCapacity' = exceededCapacity,
-      outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-      nullElementPushed' = nullElementPushed,
-      leakedInflightOnStop' = leakedInflightOnStop,
-      reentrantDoublePush' = reentrantDoublePush,
+      outOfOrderEmitCount' = outOfOrderEmitCount,
+      nullPushCount' = nullPushCount,
+      pushWithoutDemandCount' = pushWithoutDemandCount,
     }
   }
 
-  // Perspective 1: StreamOfStreams.scala:207-212 — add pending FutureSource occupying a slot
+  // Perspective 1: StreamOfStreams.scala:207-212 — enqueue pending FutureSource into FIFO tail
   action addPendingFutureSource: bool = all {
     not(stageCompleted),
     not(stageFailed),
     not(upstreamClosed),
-    totalActiveSources(activeSubSinks, 0, pendingInflight) < CAPACITY,
-    val wasEmpty = (totalActiveSources(activeSubSinks, 0, pendingInflight) == 0)
-    val nextTotal = totalActiveSources(activeSubSinks, 0, pendingInflight + 1)
+    slotOccupancy(slot0, slot1) < CAPACITY,
+    val nextS0 = if (slot0 == SLOT_EMPTY) SLOT_PENDING_FUTURE else slot0
+    val nextS1 = if (slot0 == SLOT_EMPTY) slot1 else SLOT_PENDING_FUTURE
+    val nextTotal = slotOccupancy(nextS0, nextS1)
     all {
       concatOrderMode' = concatOrderMode,
-      activeSubSinks' = activeSubSinks,
-      pendingInflight' = pendingInflight + 1,
-      headSlotPendingFuture' = (headSlotPendingFuture or wasEmpty),
-      queuedReadyCount' = queuedReadyCount,
+      slot0' = nextS0,
+      slot1' = nextS1,
+      extraOverflowSlots' = extraOverflowSlots,
       upstreamPulled' = (nextTotal < CAPACITY),
       upstreamClosed' = upstreamClosed,
       downstreamAvailable' = downstreamAvailable,
       stageCompleted' = stageCompleted,
       stageFailed' = stageFailed,
+      droppedBeforeExecution' = droppedBeforeExecution,
       emittedCount' = emittedCount,
-      exceededCapacity' = exceededCapacity,
-      outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-      nullElementPushed' = nullElementPushed,
-      leakedInflightOnStop' = leakedInflightOnStop,
-      reentrantDoublePush' = reentrantDoublePush,
+      outOfOrderEmitCount' = outOfOrderEmitCount,
+      nullPushCount' = nullPushCount,
+      pushWithoutDemandCount' = pushWithoutDemandCount,
     }
   }
 
-  // StreamOfStreams.scala:188-196 & FlattenConcat.scala:57-68 — Success(null) completes slot without emitting null
+  // StreamOfStreams.scala:188-196 & FlattenConcat.scala:57-68 —
+  // head PendingFuture completes with Success(null): pops head and shifts slot1 -> slot0!
+  // If slot1 was F2 (SLOT_PENDING_FUTURE), slot0' stays SLOT_PENDING_FUTURE so S3 cannot overtake F2.
   action inflightFutureSuccessNullCompletesSlot: bool = all {
     not(stageCompleted),
     not(stageFailed),
-    pendingInflight > 0,
-    val activeBefore = totalActiveSources(activeSubSinks, 0, pendingInflight)
-    val nextPending = pendingInflight - 1
-    val activeAfter = totalActiveSources(activeSubSinks, 0, nextPending)
+    slot0 == SLOT_PENDING_FUTURE,
+    val activeBefore = slotOccupancy(slot0, slot1)
+    val nextS0 = slot1
+    val nextS1 = SLOT_EMPTY
+    val activeAfter = slotOccupancy(nextS0, nextS1)
     val resumePull = not(upstreamClosed) and shouldResumePullAfterRemove(activeBefore, CAPACITY)
     val done = shouldCompleteOnDrain(upstreamClosed, activeAfter)
     all {
       concatOrderMode' = concatOrderMode,
-      activeSubSinks' = activeSubSinks,
-      pendingInflight' = nextPending,
-      headSlotPendingFuture' = false,
-      queuedReadyCount' = queuedReadyCount,
+      slot0' = nextS0,
+      slot1' = nextS1,
+      extraOverflowSlots' = extraOverflowSlots,
       upstreamPulled' = (upstreamPulled or resumePull),
       upstreamClosed' = upstreamClosed,
       downstreamAvailable' = downstreamAvailable,
       stageCompleted' = done,
       stageFailed' = stageFailed,
+      droppedBeforeExecution' = droppedBeforeExecution,
       emittedCount' = emittedCount,
-      exceededCapacity' = exceededCapacity,
-      outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-      nullElementPushed' = nullElementPushed,
-      leakedInflightOnStop' = leakedInflightOnStop,
-      reentrantDoublePush' = reentrantDoublePush,
+      outOfOrderEmitCount' = outOfOrderEmitCount,
+      nullPushCount' = nullPushCount,
+      pushWithoutDemandCount' = pushWithoutDemandCount,
     }
   }
 
-  // StreamOfStreams.scala:74-86, 217-224 & FlattenConcat.scala:57-70 — emit element respecting concat FIFO order
-  // Perspective 3: callback emits safely only when downstreamAvailable, clearing downstreamAvailable before any resume pull
+  // StreamOfStreams.scala:74-86, 217-224 & FlattenConcat.scala:57-70 —
+  // emit element from head slot0 (in Concat mode, strictly slot0; in Merge mode, slot0 or ready slot1)
+  // Perspective 3: requires downstreamAvailable and clears it immediately so re-entry cannot double-push
   action emitFromActiveSource: bool = all {
     not(stageCompleted),
     not(stageFailed),
     downstreamAvailable,
     emittedCount < 3,
-    (activeSubSinks > 0 or pendingInflight > 0),
-    // In FlattenConcat mode, cannot emit from a non-head source while headSlotPendingFuture is still pending
-    ((concatOrderMode == 0) or not(headSlotPendingFuture) or pendingInflight > 0),
-    val consumeInflight = (pendingInflight > 0 and (headSlotPendingFuture or activeSubSinks == 0))
-    val activeBefore = totalActiveSources(activeSubSinks, 0, pendingInflight)
-    val nextSubSinks = if (consumeInflight) activeSubSinks else (activeSubSinks - 1)
-    val nextPending = if (consumeInflight) (pendingInflight - 1) else pendingInflight
-    val activeAfter = totalActiveSources(nextSubSinks, 0, nextPending)
+    (slot0 != SLOT_EMPTY),
+    // In FlattenConcat mode, only head slot0 may emit (slot1 never overtakes slot0)
+    val emitSlot =
+      if (concatOrderMode == 1) 0
+      else if (slot0 == SLOT_SUBSINK or slot0 == SLOT_PENDING_FUTURE) 0
+      else 1
+    val activeBefore = slotOccupancy(slot0, slot1)
+    val nextS0 = if (emitSlot == 0) slot1 else slot0
+    val nextS1 = SLOT_EMPTY
+    val activeAfter = slotOccupancy(nextS0, nextS1)
     val resumePull = not(upstreamClosed) and shouldResumePullAfterRemove(activeBefore, CAPACITY)
     val done = shouldCompleteOnDrain(upstreamClosed, activeAfter)
+    val violatedOrder = (concatOrderMode == 1 and emitSlot != 0 and slot0 != SLOT_EMPTY)
     all {
       concatOrderMode' = concatOrderMode,
-      activeSubSinks' = nextSubSinks,
-      pendingInflight' = nextPending,
-      headSlotPendingFuture' = if (consumeInflight) false else headSlotPendingFuture,
-      queuedReadyCount' = queuedReadyCount,
+      slot0' = nextS0,
+      slot1' = nextS1,
+      extraOverflowSlots' = extraOverflowSlots,
       upstreamPulled' = (upstreamPulled or resumePull),
       upstreamClosed' = upstreamClosed,
       downstreamAvailable' = false,
       stageCompleted' = done,
       stageFailed' = stageFailed,
+      droppedBeforeExecution' = droppedBeforeExecution,
       emittedCount' = emittedCount + 1,
-      exceededCapacity' = exceededCapacity,
-      outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-      nullElementPushed' = nullElementPushed,
-      leakedInflightOnStop' = leakedInflightOnStop,
-      reentrantDoublePush' = reentrantDoublePush,
+      outOfOrderEmitCount' = if (violatedOrder) (outOfOrderEmitCount + 1) else outOfOrderEmitCount,
+      nullPushCount' = nullPushCount,
+      pushWithoutDemandCount' = pushWithoutDemandCount,
     }
   }
 
-  // StreamOfStreams.scala:113 & FlattenConcat.scala:80 — upstream finish completes only when activeSources == 0
+  // StreamOfStreams.scala:113 & FlattenConcat.scala:80 — upstream finish completes only when queue empty
   action onUpstreamFinish: bool = all {
     not(stageCompleted),
     not(stageFailed),
     not(upstreamClosed),
-    val active = totalActiveSources(activeSubSinks, 0, pendingInflight)
+    val active = slotOccupancy(slot0, slot1)
     all {
       concatOrderMode' = concatOrderMode,
-      activeSubSinks' = activeSubSinks,
-      pendingInflight' = pendingInflight,
-      headSlotPendingFuture' = headSlotPendingFuture,
-      queuedReadyCount' = queuedReadyCount,
+      slot0' = slot0,
+      slot1' = slot1,
+      extraOverflowSlots' = extraOverflowSlots,
       upstreamPulled' = false,
       upstreamClosed' = true,
       downstreamAvailable' = downstreamAvailable,
       stageCompleted' = shouldCompleteOnDrain(true, active),
       stageFailed' = stageFailed,
+      droppedBeforeExecution' = droppedBeforeExecution,
       emittedCount' = emittedCount,
-      exceededCapacity' = exceededCapacity,
-      outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-      nullElementPushed' = nullElementPushed,
-      leakedInflightOnStop' = leakedInflightOnStop,
-      reentrantDoublePush' = reentrantDoublePush,
+      outOfOrderEmitCount' = outOfOrderEmitCount,
+      nullPushCount' = nullPushCount,
+      pushWithoutDemandCount' = pushWithoutDemandCount,
     }
   }
 
-  // Perspective 2: StreamOfStreams.scala:248-259 & FlattenConcat.scala:82-85 —
-  // postStop / downstream cancel / failure cancels all SubSinkInlets & queued InflightSources
+  // Perspective 2a: normal failure (upstream/substream failure) cancels all active & queued sources
   action stopOrFailCancelsAllInflight: bool = all {
     not(stageCompleted),
     not(stageFailed),
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = 0,
-    pendingInflight' = 0,
-    headSlotPendingFuture' = false,
-    queuedReadyCount' = 0,
+    slot0' = SLOT_EMPTY,
+    slot1' = SLOT_EMPTY,
+    extraOverflowSlots' = 0,
     upstreamPulled' = false,
     upstreamClosed' = true,
     downstreamAvailable' = false,
     stageCompleted' = false,
     stageFailed' = true,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
+  }
+
+  // Perspective 2b: unexecuted Drop (downstream cancel / postStop while queued sources never executed)
+  // StreamOfStreams.scala:248-259 — cancels every queued InflightSource & SubSinkInlet cleanly
+  action dropQueuedInflightOnCancel: bool = all {
+    not(stageCompleted),
+    not(stageFailed),
+    slotOccupancy(slot0, slot1) > 0,
+    concatOrderMode' = concatOrderMode,
+    slot0' = SLOT_EMPTY,
+    slot1' = SLOT_EMPTY,
+    extraOverflowSlots' = 0,
+    upstreamPulled' = false,
+    upstreamClosed' = true,
+    downstreamAvailable' = false,
+    stageCompleted' = true,
+    stageFailed' = false,
+    droppedBeforeExecution' = true,
+    emittedCount' = emittedCount,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
   action idle: bool = all {
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = activeSubSinks,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot0,
+    slot1' = slot1,
+    extraOverflowSlots' = extraOverflowSlots,
     upstreamPulled' = upstreamPulled,
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = downstreamAvailable,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
   action step: bool = any {
@@ -312,26 +332,25 @@ module substream_flatten_concat {
     emitFromActiveSource,
     onUpstreamFinish,
     stopOrFailCancelsAllInflight,
+    dropQueuedInflightOnCancel,
     idle,
   }
 
-  // --- Invariants ---
+  // --- Invariants (all derived from real FIFO slots & counters) ---
   val activeSourcesWithinCapacity =
-    not(exceededCapacity) and
-    (totalActiveSources(activeSubSinks, 0, pendingInflight) <= CAPACITY)
+    (slotOccupancy(slot0, slot1) + extraOverflowSlots) <= CAPACITY
 
   val concatPreservesHeadOrder =
-    not(outOfOrderEmitInConcat)
+    outOfOrderEmitCount == 0
 
   val noNullEmittedFromFutureSource =
-    not(nullElementPushed)
+    nullPushCount == 0
 
   val stopDrainsAllInflightSources =
-    not(leakedInflightOnStop) and
-    ((stageCompleted or stageFailed) implies (totalActiveSources(activeSubSinks, 0, pendingInflight) == 0))
+    (stageCompleted or stageFailed or droppedBeforeExecution) implies (slotOccupancy(slot0, slot1) == 0)
 
   val noReentrantDoublePush =
-    not(reentrantDoublePush)
+    pushWithoutDemandCount == 0
 
   val invariant = and {
     activeSourcesWithinCapacity,
@@ -344,113 +363,104 @@ module substream_flatten_concat {
   // --- Negative-control bug actions ---
   // Bug 1: attach source ignoring breadth/parallelism capacity
   action bugExceedCapacity: bool = all {
-    totalActiveSources(activeSubSinks, 0, pendingInflight) == CAPACITY,
+    slotOccupancy(slot0, slot1) == CAPACITY,
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = activeSubSinks + 1,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot0,
+    slot1' = slot1,
+    extraOverflowSlots' = extraOverflowSlots + 1,
     upstreamPulled' = upstreamPulled,
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = downstreamAvailable,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount,
-    exceededCapacity' = true,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
-  // Bug 2 (Perspective 1): FlattenConcat emits from tail source while head FutureSource is still pending
+  // Bug 2 (Perspective 1): FlattenConcat emits slot1 (SubSink) while slot0 (PendingFuture) is still pending
   action bugConcatEmitsOutOfOrder: bool = all {
     concatOrderMode == 1,
-    headSlotPendingFuture,
-    activeSubSinks > 0,
+    slot0 == SLOT_PENDING_FUTURE,
+    slot1 == SLOT_SUBSINK,
     downstreamAvailable,
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = activeSubSinks - 1,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot0,
+    slot1' = SLOT_EMPTY,
+    extraOverflowSlots' = extraOverflowSlots,
     upstreamPulled' = upstreamPulled,
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = false,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount + 1,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = true,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount + 1,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
   // Bug 3: push null on FutureSource Success(null) instead of completing slot
   action bugPushNullOnFutureNull: bool = all {
-    pendingInflight > 0,
+    slot0 == SLOT_PENDING_FUTURE,
     downstreamAvailable,
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = activeSubSinks,
-    pendingInflight' = pendingInflight - 1,
-    headSlotPendingFuture' = false,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot1,
+    slot1' = SLOT_EMPTY,
+    extraOverflowSlots' = extraOverflowSlots,
     upstreamPulled' = upstreamPulled,
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = false,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount + 1,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = true,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount + 1,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
-  // Bug 4 (Perspective 2 - Drop leak): fail/stop stage leaving queued InflightSource uncancelled
+  // Bug 4 (Perspective 2 - Drop leak): unexecuted Drop leaves queued FutureSource uncancelled
   action bugStopLeaksInflight: bool = all {
-    pendingInflight > 0,
+    slotOccupancy(slot0, slot1) > 0,
+    not(stageCompleted),
     not(stageFailed),
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = 0,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot0,
+    slot1' = slot1,
+    extraOverflowSlots' = extraOverflowSlots,
     upstreamPulled' = false,
     upstreamClosed' = true,
     downstreamAvailable' = false,
-    stageCompleted' = false,
-    stageFailed' = true,
+    stageCompleted' = true,
+    stageFailed' = false,
+    droppedBeforeExecution' = true,
     emittedCount' = emittedCount,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = true,
-    reentrantDoublePush' = reentrantDoublePush,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount,
   }
 
-  // Bug 5 (Perspective 3 - Re-entry): callback pushes twice without checking downstreamAvailable
+  // Bug 5 (Perspective 3 - Re-entry): callback pushes while downstreamAvailable == false
   action bugReentrantDoublePush: bool = all {
     not(downstreamAvailable),
-    activeSubSinks > 0,
+    slotOccupancy(slot0, slot1) > 0,
     concatOrderMode' = concatOrderMode,
-    activeSubSinks' = activeSubSinks,
-    pendingInflight' = pendingInflight,
-    headSlotPendingFuture' = headSlotPendingFuture,
-    queuedReadyCount' = queuedReadyCount,
+    slot0' = slot0,
+    slot1' = slot1,
+    extraOverflowSlots' = extraOverflowSlots,
     upstreamPulled' = upstreamPulled,
     upstreamClosed' = upstreamClosed,
     downstreamAvailable' = false,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
+    droppedBeforeExecution' = droppedBeforeExecution,
     emittedCount' = emittedCount + 1,
-    exceededCapacity' = exceededCapacity,
-    outOfOrderEmitInConcat' = outOfOrderEmitInConcat,
-    nullElementPushed' = nullElementPushed,
-    leakedInflightOnStop' = leakedInflightOnStop,
-    reentrantDoublePush' = true,
+    outOfOrderEmitCount' = outOfOrderEmitCount,
+    nullPushCount' = nullPushCount,
+    pushWithoutDemandCount' = pushWithoutDemandCount + 1,
   }
 
   action mutantStep: bool = any { step, bugStopLeaksInflight }
@@ -469,18 +479,27 @@ module substream_flatten_concat {
         invariant,
         isValidBreadth(2),
         not(isValidBreadth(0)),
+        totalActiveSources(1, 0, 1) == 2,
         shouldResumePullAfterRemove(2, 2),
         shouldCompleteOnDrain(true, 0),
         stageCompleted,
         emittedCount == 2,
       })
 
+  // Explicitly exercises F1 -> F2 -> F1 Success(null) (slot0 stays F2!) -> S3 attaches at slot1 -> F2 completes -> S3 emits
   run flattenConcatNullFutureAndOrderTest =
     init
       .then(selectConcatOrderMode)
       .then(downstreamPull)
       .then(addPendingFutureSource)
+      .then(addPendingFutureSource)
+      .then(inflightFutureSuccessNullCompletesSlot)
       .then(attachSubSinkSource)
+      .expect(and {
+        invariant,
+        slot0 == SLOT_PENDING_FUTURE,
+        slot1 == SLOT_SUBSINK,
+      })
       .then(inflightFutureSuccessNullCompletesSlot)
       .then(emitFromActiveSource)
       .then(onUpstreamFinish)
@@ -488,7 +507,7 @@ module substream_flatten_concat {
         invariant,
         stageCompleted,
         emittedCount == 1,
-        pendingInflight == 0,
+        slotOccupancy(slot0, slot1) == 0,
       })
 
   run stopCancelsAllInflightTest =
@@ -499,8 +518,19 @@ module substream_flatten_concat {
       .expect(and {
         invariant,
         stageFailed,
-        activeSubSinks == 0,
-        pendingInflight == 0,
+        slotOccupancy(slot0, slot1) == 0,
+      })
+
+  run dropQueuedInflightOnCancelTest =
+    init
+      .then(addPendingFutureSource)
+      .then(attachSubSinkSource)
+      .then(dropQueuedInflightOnCancel)
+      .expect(and {
+        invariant,
+        droppedBeforeExecution,
+        stageCompleted,
+        slotOccupancy(slot0, slot1) == 0,
       })
 
   // --- Negative-control runs ---
@@ -516,6 +546,8 @@ module substream_flatten_concat {
       .then(selectConcatOrderMode)
       .then(downstreamPull)
       .then(addPendingFutureSource)
+      .then(addPendingFutureSource)
+      .then(inflightFutureSuccessNullCompletesSlot)
       .then(attachSubSinkSource)
       .then(bugConcatEmitsOutOfOrder)
       .expect(not(concatPreservesHeadOrder) and not(invariant))

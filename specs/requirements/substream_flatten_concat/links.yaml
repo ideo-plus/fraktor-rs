@@ -71,8 +71,21 @@ scenarios:
     - mbt-replays/stream-substream-flatten-concat.json
     rust_tests: []
     pekko_sources:
-    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:248-259
     - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlattenConcat.scala:82-85
+  SCN-SFC-004:
+    quint_runs:
+    - dropQueuedInflightOnCancelTest
+    quint_invariants:
+    - stopDrainsAllInflightSources
+    quint_actions:
+    - addPendingFutureSource
+    - attachSubSinkSource
+    - dropQueuedInflightOnCancel
+    mbt_replays:
+    - mbt-replays/stream-substream-flatten-concat.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:248-259
 negative_control_runs:
   bugExceedCapacityTest:
     ears_ids:
@@ -125,44 +138,44 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: on onError on master stream cancel the current open substream and signal error
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: on onError on master stream cancel the currently opening substream and signal
     error
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: 'on onError on opening substream, cancel the master stream and signal error '
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: 'on onError on open substream, cancel the master stream and signal error '
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: on cancellation cancel the current open substream and the master stream
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: on cancellation cancel the currently opening substream and the master stream
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllSpec.scala
   case: pass along early cancellation
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllLazySpec.scala
@@ -180,13 +193,13 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllLazySpec.scala
   case: can cancel other upstream sources
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllLazySpec.scala
   case: can cancel other upstream sources with error
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatAllLazySpec.scala
@@ -312,25 +325,25 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
   case: cancel substreams when failing from main stream
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
   case: cancel substreams when failing from substream
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
   case: cancel substreams when failing map function
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
   case: cancel substreams when being cancelled
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
@@ -402,13 +415,13 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
   case: close JavaStream-backed inner sources on exhaustion
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlattenMergeSpec.scala
   case: close JavaStream-backed inner sources on downstream cancel
   scenarios:
-  - SCN-SFC-003
+  - SCN-SFC-004
   gaps:
   - GAP-SFC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowMergeAllSpec.scala

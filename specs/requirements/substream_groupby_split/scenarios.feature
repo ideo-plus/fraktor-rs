@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # language: ja
-機能: GroupBy・SplitWhen・SplitAfter（サブストリーム上限・背圧・再生成・キャンセル）
+機能: GroupBy・SplitWhen・SplitAfter（サブストリーム上限・背圧・再生成・分割・キャンセル）
   Pekko v2.0.0 の原典コードとテストから順方向に起こした受け入れシナリオ（reverse-draft）。
 
   @SCN-SGS-001 @EARS-SGS-001 @EARS-SGS-002 @EARS-SGS-004 @status:reverse-draft
-  シナリオ: GroupBy で上限内オープン・監督スキップ・背圧要素保持・上流完了後に全保持要素を配送して完了する
+  シナリオ: GroupBy で別サブストリーム B のキャンセル時も A の背圧保持要素を維持し全配送後に完了する
     前提 GroupBy は maxSubstreams=2 で初期状態である
-    もし 2 サブストリームを開き監督スキップ・背圧要素保持・上流完了の後にサブストリーム pull で全保持要素を配送する
-    ならば 全保持要素の配送完了後にのみステージが完了し重複 pull は起きない
+    もし A を開いて初回配送し B を開いて A の背圧要素を保持した状態で B をキャンセルし、監督スキップと上流完了後に A へ配送する
+    ならば B キャンセル時に A の保持要素は維持され全配送後にのみ完了し重複 pull は起きない
 
   @SCN-SGS-002 @EARS-SGS-001 @EARS-SGS-003 @status:reverse-draft
   シナリオ: allowClosedSubstreamRecreation 有効時は閉鎖済みキーを再利用しマスターキャンセル後に全サブストリーム終了で完了する
@@ -32,3 +32,9 @@
     前提 GroupBy に稼働中サブストリームが 1 件存在する
     もし 上流失敗アボートを実行する
     ならば 稼働サブストリームと未配送初回要素は 0 となりステージが失敗する
+
+  @SCN-SGS-006 @EARS-SGS-002 @EARS-SGS-004 @status:reverse-draft
+  シナリオ: SplitAfter は GroupBy の累積上限に縛られず通常分割ロールオーバーを繰り返して完了する
+    前提 SplitAfter は eagerCancel 無効で初期状態である
+    もし 初回サブストリームを開いた後に 3 回の通常分割ロールオーバー・初回配送・上流完了を実行する
+    ならば closedSubstreams は増えず 3 回以上の分割後に正常完了する

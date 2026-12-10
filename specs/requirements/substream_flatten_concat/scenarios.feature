@@ -10,13 +10,19 @@
     ならば 稼働ソース総数は 2 以下を保ち全ソース掃き出し直後にのみステージが完了する
 
   @SCN-SFC-002 @EARS-SFC-002 @EARS-SFC-003 @EARS-SFC-005 @status:reverse-draft
-  シナリオ: FlattenConcat で先頭 FutureSource が Success(null) 完了した後に後続ソースを送出する
+  シナリオ: FlattenConcat で F1 の Success(null) 完了後も F2 が先頭を保ち F2 完了後に S3 を送出する
     前提 FlattenConcat は parallelism=2 で初期状態である
-    もし 先頭 FutureSource 登録・後続 SubSink 接続・先頭 Success(null) 空完了・後続要素送出・上流完了を実行する
-    ならば null は送出されず先頭解放後に後続ソースの要素が送出されて完了する
+    もし F1 と F2 を追加し F1 が Success(null) 完了した後に S3 を接続し F2 完了後に S3 を送出して上流完了する
+    ならば null は送出されず F2 が先頭を保持し S3 が F2 を追い越さずに完了する
 
   @SCN-SFC-003 @EARS-SFC-004 @status:reverse-draft
-  シナリオ: 失敗または postStop 時に全稼働 SubSinkInlet と滞留 FutureSource をキャンセルする
+  シナリオ: 上流またはサブストリーム失敗時に全稼働 SubSinkInlet と滞留 FutureSource をキャンセルする
     前提 滞留 FutureSource と稼働 SubSinkInlet が各 1 件存在する
-    もし 停止または失敗による全滞留キャンセルを実行する
-    ならば 稼働 SubSinkInlet と滞留 FutureSource はともに 0 となる
+    もし 失敗による全滞留キャンセルを実行する
+    ならば 稼働スロットは 0 となりステージが失敗終了する
+
+  @SCN-SFC-004 @EARS-SFC-004 @status:reverse-draft
+  シナリオ: 未実行の滞留ソースが存在する状態で下流キャンセル Drop が起きたとき全スロットを解放する
+    前提 滞留 FutureSource と稼働 SubSinkInlet が各 1 件存在する
+    もし 未実行 Drop による全滞留解放を実行する
+    ならば droppedBeforeExecution が記録され全スロットが 0 となる

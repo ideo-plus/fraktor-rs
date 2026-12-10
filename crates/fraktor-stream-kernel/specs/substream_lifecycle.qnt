@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Clean-room Quint specification of SubSink / SubSource / SubSinkInlet / SubSourceOutlet
-// lifecycle, pre-materialization command buffering, subscription timeout, parent shutdown
-// delegation, and Rust 3-perspective abnormal transitions (in-flight, unexecuted Drop, re-entry)
+// lifecycle, pre-materialization command buffering, subscription timeout (including late
+// subscription after timeout), parent shutdown delegation, and Rust 3-perspective abnormal
+// transitions (in-flight, unexecuted Drop, re-entry)
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
@@ -51,18 +52,18 @@ module substream_lifecycle {
   var srcState: int
   var srcMatCount: int
   var srcDoubleMatFailed: bool
+  var srcTimeoutDeliveredOnMat: bool
   var srcOutletClosed: bool
 
-  // Rust abnormal-transition tracking:
+  // Rust abnormal-transition state:
   // (1) in-flight async callback dispatched before closed
   var inFlightCallbacks: int
   // (2) parent stage terminated (complete / cancel / fail) -> children must close
   var parentTerminated: bool
-  // (3) callback re-entry guard
-  var reentrantCallbackDelivered: bool
-  var illegalDoubleMatAccepted: bool
-  var leakedChildAfterParentStop: bool
-  var deliveredAfterClose: bool
+  // (3) real callback delivery & re-entry observation counters
+  var deliveredWhileOpenCount: int
+  var deliveredWhileClosedCount: int
+  var reentrantCloseHandled: bool
 
   action init: bool = all {
     sinkState' = SINK_UNINIT,
@@ -73,13 +74,13 @@ module substream_lifecycle {
     srcState' = SRC_UNINIT,
     srcMatCount' = 0,
     srcDoubleMatFailed' = false,
+    srcTimeoutDeliveredOnMat' = false,
     srcOutletClosed' = false,
     inFlightCallbacks' = 0,
     parentTerminated' = false,
-    reentrantCallbackDelivered' = false,
-    illegalDoubleMatAccepted' = false,
-    leakedChildAfterParentStop' = false,
-    deliveredAfterClose' = false,
+    deliveredWhileOpenCount' = 0,
+    deliveredWhileClosedCount' = 0,
+    reentrantCloseHandled' = false,
   }
 
   // StreamOfStreams.scala:817-828 — schedule RequestOne before SubSink materialization (perspective 1: deferred)
@@ -95,13 +96,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // StreamOfStreams.scala:829-835 — Cancel overrides pending RequestOne (and is idempotent on Cancel)
@@ -116,13 +117,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // StreamOfStreams.scala:858-884 — SubSink preStart delivers pending command once and transitions to Materialized
@@ -137,13 +138,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // StreamOfStreams.scala:873-875 — second materialization of SubSink fails with IllegalStateException
@@ -158,13 +159,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // StreamOfStreams.scala:949-967 — SubSource first materialization transitions Uninitialized -> Materialized
@@ -180,13 +181,35 @@ module substream_lifecycle {
     srcState' = SRC_MATERIALIZED,
     srcMatCount' = srcMatCount + 1,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
+  }
+
+  // StreamOfStreams.scala:953 & SubstreamSubscriptionTimeoutSpec.scala:65-72 —
+  // late initial materialization after timeout delivers SubscriptionTimeoutException without binding callback
+  action subSourceMaterializeAfterTimeout: bool = all {
+    srcState == SRC_TIMED_OUT,
+    not(srcTimeoutDeliveredOnMat),
+    sinkState' = sinkState,
+    sinkMatCount' = sinkMatCount,
+    sinkDoubleMatFailed' = sinkDoubleMatFailed,
+    sinkPendingDelivered' = sinkPendingDelivered,
+    sinkInletClosed' = sinkInletClosed,
+    srcState' = srcState,
+    srcMatCount' = srcMatCount,
+    srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = true,
+    srcOutletClosed' = srcOutletClosed,
+    inFlightCallbacks' = inFlightCallbacks,
+    parentTerminated' = parentTerminated,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // StreamOfStreams.scala:954-956 — second materialization of SubSource fails with IllegalStateException
@@ -201,13 +224,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = true,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // StreamOfStreams.scala:933-937 & GraphStage.scala:1811-1812 — subscription timeout aborts unmaterialized SubSource
@@ -222,19 +245,19 @@ module substream_lifecycle {
     srcState' = nextSubSourceTerminal(srcState, SRC_TIMED_OUT),
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = true,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
-  // Perspective 1: enqueue in-flight async callback while substream is open
+  // Perspective 1: enqueue in-flight async callback while SubSourceOutlet is open
   action enqueueInFlightCallback: bool = all {
     not(parentTerminated),
-    (not(sinkInletClosed) or not(srcOutletClosed)),
+    not(srcOutletClosed),
     inFlightCallbacks < 2,
     sinkState' = sinkState,
     sinkMatCount' = sinkMatCount,
@@ -244,17 +267,17 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks + 1,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
-  // Perspective 1 & 3: deliver in-flight callback; ignored if already closed (GraphStage.scala:1713, 1792, 1797)
-  // Also models re-entrant close inside callback safely setting closed = true without double delivery.
+  // Perspective 1: deliver in-flight callback to SubSourceOutlet;
+  // GraphStage.scala:1792, 1797 — delivers to handler iff not(srcOutletClosed), otherwise drops cleanly
   action deliverInFlightCallbackSafe: bool = all {
     inFlightCallbacks > 0,
     sinkState' = sinkState,
@@ -265,17 +288,40 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks - 1,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = if (not(srcOutletClosed)) (deliveredWhileOpenCount + 1) else deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
+  }
+
+  // Perspective 3: handler closes SubSourceOutlet re-entrantly during callback execution;
+  // subsequent queued callbacks observe srcOutletClosed == true and are dropped without delivery
+  action reentrantCallbackCloseOutlet: bool = all {
+    not(parentTerminated),
+    not(srcOutletClosed),
+    inFlightCallbacks > 0,
+    sinkState' = sinkState,
+    sinkMatCount' = sinkMatCount,
+    sinkDoubleMatFailed' = sinkDoubleMatFailed,
+    sinkPendingDelivered' = sinkPendingDelivered,
+    sinkInletClosed' = sinkInletClosed,
+    srcState' = nextSubSourceTerminal(srcState, SRC_COMPLETED),
+    srcMatCount' = srcMatCount,
+    srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
+    srcOutletClosed' = true,
+    inFlightCallbacks' = inFlightCallbacks - 1,
+    parentTerminated' = parentTerminated,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount + 1,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = true,
   }
 
   // Perspective 2: parent stage completes/cancels/fails -> automatically closes SubSinkInlet & SubSourceOutlet
-  // GraphStage.scala:1729, 1806 & SubInletOutletSpec.scala:194-213
+  // and drops any unexecuted in-flight callbacks (GraphStage.scala:1729, 1806 & SubInletOutletSpec.scala:194-213)
   action parentStageTerminateClosesChildren: bool = all {
     not(parentTerminated),
     sinkState' = if (sinkState == SINK_MATERIALIZED) sinkState else nextSubSinkState(sinkState, 2),
@@ -286,13 +332,13 @@ module substream_lifecycle {
     srcState' = nextSubSourceTerminal(srcState, SRC_COMPLETED),
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = true,
     inFlightCallbacks' = 0,
     parentTerminated' = true,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   action idle: bool = all {
@@ -304,13 +350,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   action step: bool = any {
@@ -319,27 +365,28 @@ module substream_lifecycle {
     subSinkMaterialize,
     subSinkSecondMaterializeFails,
     subSourceMaterialize,
+    subSourceMaterializeAfterTimeout,
     subSourceSecondMaterializeFails,
     subSourceSubscriptionTimeout,
     enqueueInFlightCallback,
     deliverInFlightCallbackSafe,
+    reentrantCallbackCloseOutlet,
     parentStageTerminateClosesChildren,
     idle,
   }
 
-  // --- Invariants ---
+  // --- Invariants (derived directly from real state/counters) ---
   val singleMaterializationEnforced =
-    (sinkMatCount <= 1) and (srcMatCount <= 1) and not(illegalDoubleMatAccepted)
+    (sinkMatCount <= 1) and (srcMatCount <= 1)
 
   val timeoutClosesUnmaterializedSource =
     (srcState == SRC_TIMED_OUT) implies (srcOutletClosed and srcMatCount == 0)
 
   val parentTerminationClosesAllChildren =
-    not(leakedChildAfterParentStop) and
-    (parentTerminated implies (sinkInletClosed and srcOutletClosed and inFlightCallbacks == 0))
+    parentTerminated implies (sinkInletClosed and srcOutletClosed and inFlightCallbacks == 0)
 
   val noCallbackDeliveredAfterClose =
-    not(deliveredAfterClose) and not(reentrantCallbackDelivered)
+    deliveredWhileClosedCount == 0
 
   val invariant = and {
     singleMaterializationEnforced,
@@ -349,7 +396,7 @@ module substream_lifecycle {
   }
 
   // --- Negative-control bug actions ---
-  // Bug 1: allow second materialization of SubSource without failing
+  // Bug 1: allow second materialization of SubSource without failing (srcMatCount exceeds 1)
   action bugAllowSecondMaterialization: bool = all {
     srcState == SRC_MATERIALIZED,
     sinkState' = sinkState,
@@ -360,16 +407,16 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount + 1,
     srcDoubleMatFailed' = false,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = true,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
-  // Bug 2 (Perspective 2 - Drop leak): parent terminates without closing child SubSinkInlet/SubSourceOutlet
+  // Bug 2 (Perspective 2 - Drop leak): parent terminates without closing child SubSourceOutlet
   action bugParentStopLeaksChild: bool = all {
     not(parentTerminated),
     not(srcOutletClosed),
@@ -381,19 +428,20 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = false,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = true,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = true,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
-  // Bug 3 (Perspective 1 & 3 - in-flight / re-entry after close): deliver callback after outlet/inlet closed
+  // Bug 3 (Perspective 1 & 3 - missing closed guard on callback delivery):
+  // delivers queued callback to handler even though srcOutletClosed == true
   action bugDeliverCallbackAfterClose: bool = all {
     inFlightCallbacks > 0,
-    (sinkInletClosed or srcOutletClosed),
+    srcOutletClosed,
     sinkState' = sinkState,
     sinkMatCount' = sinkMatCount,
     sinkDoubleMatFailed' = sinkDoubleMatFailed,
@@ -402,13 +450,13 @@ module substream_lifecycle {
     srcState' = srcState,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = srcOutletClosed,
     inFlightCallbacks' = inFlightCallbacks - 1,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = true,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = true,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount + 1,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   // Bug 4: subscription timeout fails to close unmaterialized SubSource
@@ -422,13 +470,13 @@ module substream_lifecycle {
     srcState' = SRC_TIMED_OUT,
     srcMatCount' = srcMatCount,
     srcDoubleMatFailed' = srcDoubleMatFailed,
+    srcTimeoutDeliveredOnMat' = srcTimeoutDeliveredOnMat,
     srcOutletClosed' = false,
     inFlightCallbacks' = inFlightCallbacks,
     parentTerminated' = parentTerminated,
-    reentrantCallbackDelivered' = reentrantCallbackDelivered,
-    illegalDoubleMatAccepted' = illegalDoubleMatAccepted,
-    leakedChildAfterParentStop' = leakedChildAfterParentStop,
-    deliveredAfterClose' = deliveredAfterClose,
+    deliveredWhileOpenCount' = deliveredWhileOpenCount,
+    deliveredWhileClosedCount' = deliveredWhileClosedCount,
+    reentrantCloseHandled' = reentrantCloseHandled,
   }
 
   action mutantStep: bool = any { step, bugParentStopLeaksChild }
@@ -453,7 +501,25 @@ module substream_lifecycle {
   run subSourceTimeoutAndParentCleanupTest =
     init
       .then(enqueueInFlightCallback)
+      .then(enqueueInFlightCallback)
+      .then(reentrantCallbackCloseOutlet)
+      .then(deliverInFlightCallbackSafe)
+      .then(parentStageTerminateClosesChildren)
+      .expect(and {
+        invariant,
+        reentrantCloseHandled,
+        deliveredWhileOpenCount == 1,
+        deliveredWhileClosedCount == 0,
+        srcOutletClosed,
+        sinkInletClosed,
+        parentTerminated,
+      })
+
+  run subSourceLateSubscribeAfterTimeoutTest =
+    init
+      .then(enqueueInFlightCallback)
       .then(subSourceSubscriptionTimeout)
+      .then(subSourceMaterializeAfterTimeout)
       .then(deliverInFlightCallbackSafe)
       .then(parentStageTerminateClosesChildren)
       .expect(and {
@@ -461,9 +527,9 @@ module substream_lifecycle {
         nextSubSourceTerminal(SRC_UNINIT, SRC_TIMED_OUT) == SRC_TIMED_OUT,
         nextSubSourceTerminal(SRC_TIMED_OUT, SRC_COMPLETED) == SRC_TIMED_OUT,
         srcState == SRC_TIMED_OUT,
-        srcOutletClosed,
-        sinkInletClosed,
-        parentTerminated,
+        srcTimeoutDeliveredOnMat,
+        srcMatCount == 0,
+        deliveredWhileClosedCount == 0,
       })
 
   run subSourceSingleMaterializationTest =
@@ -494,7 +560,8 @@ module substream_lifecycle {
   run bugDeliverCallbackAfterCloseTest =
     init
       .then(enqueueInFlightCallback)
-      .then(subSourceSubscriptionTimeout)
+      .then(enqueueInFlightCallback)
+      .then(reentrantCallbackCloseOutlet)
       .then(bugDeliverCallbackAfterClose)
       .expect(not(noCallbackDeliveredAfterClose) and not(invariant))
 

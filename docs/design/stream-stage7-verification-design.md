@@ -17,11 +17,11 @@
 | — | **合計** | — | **4 `.qnt` ファイル** | **4 件（`selection_tracking_issue: 1895`）** | **12** | **159** |
 
 - 担当 Spec 内訳（Pekko v2.0.0 一次確認済み）:
-  - `SSU`: `SubInletOutletSpec.scala`（4）、`SubstreamSubscriptionTimeoutSpec.scala`（3）
-  - `SGS`: `FlowGroupBySpec.scala`（23）、`FlowSplitWhenSpec.scala`（13）、`FlowSplitAfterSpec.scala`（11）
+  - `SSU`: `SubInletOutletSpec.scala`（4、注：`in new TestSetup {` 形式の `SubSinkInlet` 側 4 ケース L112/122/132/142 は共有ツール `trace_snapshot.py` 側で別追跡）、`SubstreamSubscriptionTimeoutSpec.scala`（3）
+  - `SGS`: `FlowGroupBySpec.scala`（23）、`FlowSplitWhenSpec.scala`（13、うち二重 materialize ケース 1 件は `SSU` の責務とし `GAP-SGS-001` のみで追跡）、`FlowSplitAfterSpec.scala`（11）
   - `SFC`: `FlowConcatAllSpec.scala`（9）、`FlowConcatAllLazySpec.scala`（6）、`FlowFlatMapConcatParallelismSpec.scala`（9）、`FlowFlattenMergeSpec.scala`（26）、`FlowMergeAllSpec.scala`（4）
   - `SPT`: `FlowPrefixAndTailSpec.scala`（16）、`FlowFlatMapPrefixSpec.scala`（35）
-- 全 12 Spec・159 ケースを 4 ドメインへ 100% 割当済み（`requirements_trace.py check --all` で穴 0・指摘 0）。
+- 全 12 Spec・抽出 159 ケースを 4 ドメインへ 100% 割当済み（`requirements_trace.py check --all` で指摘 0）。
 
 ---
 
@@ -31,10 +31,10 @@
 
 | 仕様 | ① `pop` 後〜完了前の `in-flight`/`deferred` | ② キュー投入後の未実行 `Drop`（shutdown/cancel/abort） | ③ コールバック内の再入（re-entry） |
 |---|---|---|---|
-| `substream_lifecycle.qnt` | `SubSink` の materialize 前 `RequestOne`/`Cancel` 保留と滞留 `inFlightCallbacks` | `parentStageTerminateClosesChildren` による全子ポート閉鎖・滞留解放（負の対照: `bugParentStopLeaksChild`） | 閉鎖後コールバック配送抑止（負の対照: `bugDeliverCallbackAfterClose`） |
-| `substream_groupby_split.qnt` | 未配送初回要素 `firstPushPending` と背圧保持 `hasNextElement` の `keepGoing` 維持（負の対照: `bugCompleteDroppingFirstPush`） | `onUpstreamFailureAbort`・`substreamCancelOrTimeout` での全稼働サブストリーム解放（負の対照: `bugAbortLeaksActiveSubstream`） | サブストリーム `onPull`/`onDownstreamFinish` からの重複 `pull(in)` 防止（負の対照: `bugReentrantDoublePull`） |
-| `substream_flatten_concat.qnt` | `pendingInflight`（`InflightPendingFutureSource`）のスロット占有と `FlattenConcat` 先頭順序保持（負の対照: `bugConcatEmitsOutOfOrder`） | `stopOrFailCancelsAllInflight` による全 `SubSinkInlet`・滞留ソース解放（負の対照: `bugStopLeaksInflight`） | 非同期完了・`SubSinkInlet.onPush` からの未要求二重 `push` 防止（負の対照: `bugReentrantDoublePush`） |
-| `substream_prefix_tail.qnt` | `propagateToNestedMaterialization` による早期下流キャンセル保留と `materializeFlow` 時適用（負の対照: `bugDropDeferredCancelOnMaterialize`） | `abruptTerminateOrFail` による `matPromise` 失敗完了と `tailSubscriptionTimeoutCancel` の `tail` 閉鎖（負の対照: `bugStopLeavesMatPromisePending`） | 先頭完了後の再入による二重 `materializeFlow` 防止（負の対照: `bugReentrantDoubleMaterialize`） |
+| `substream_lifecycle.qnt` | `SubSink` の materialize 前 `RequestOne`/`Cancel` 保留と滞留 `inFlightCallbacks`、およびタイムアウト後遅延購読 `subSourceMaterializeAfterTimeout` | `parentStageTerminateClosesChildren` による全子ポート閉鎖・滞留解放（負の対照: `bugParentStopLeaksChild`） | `reentrantCallbackCloseOutlet` によるハンドラ内閉鎖と実配送カウンタ `deliveredWhileClosedCount == 0` 検証（負の対照: `bugDeliverCallbackAfterClose`） |
+| `substream_groupby_split.qnt` | 2 スロット所有権（`sub0`/`sub1`・`nextElemOwner`）で別サブストリームキャンセル時も保持要素と未配送初回要素を維持（負の対照: `bugCompleteDroppingFirstPush`） | `onUpstreamFailureAbort`・`substreamCancelOrTimeout` での全稼働サブストリーム解放（負の対照: `bugAbortLeaksActiveSubstream`） | 実要求状態 `parentInPulled` と重複カウンタ `parentPullOverlapCount == 0` で再入重複 pull を検証（負の対照: `bugReentrantDoublePull`） |
+| `substream_flatten_concat.qnt` | 明示 2 スロット FIFO（`slot0`/`slot1`）で `F1→F2→S3` の先頭順序と `outOfOrderEmitCount == 0` を実状態で検証（負の対照: `bugConcatEmitsOutOfOrder`） | 通常失敗 `stopOrFailCancelsAllInflight` と未実行 Drop `dropQueuedInflightOnCancel` を区別して全スロット解放を検証（負の対照: `bugStopLeaksInflight`） | 実需要状態 `downstreamAvailable` と未要求送出カウンタ `pushWithoutDemandCount == 0` で再入二重 push を検証（負の対照: `bugReentrantDoublePush`） |
+| `substream_prefix_tail.qnt` | `deferredDownstreamCancel` を出力側のみへ適用し入力側稼働を分離、空入力時も入れ子出力を保持（負の対照: `bugDropDeferredCancelOnMaterialize`） | `onUpstreamFailure`（`NeverMaterialized`）と `abruptTerminatePostStop`（`AbruptStageTermination`）を分離し `matPromise` 解決を検証（負の対照: `bugStopLeavesMatPromisePending`） | `reentrantCallbackAfterMaterialize` と実回数 `matCount <= 1` で二重 materialize 防止を検証（負の対照: `bugReentrantDoubleMaterialize`） |
 
 ---
 
@@ -68,11 +68,11 @@
 
 ## 5. 段 7A 検証実測記録（Apalache 48s 上限・負の対照ミュータント）
 
-全 4 仕様について `heavy-queue run --kind apalache` で `quint verify --max-steps=6 --invariant=invariant` および `--step=mutantStep` を実測した（Apalache 0.56.1）。全仕様とも 48 秒上限を大きく下回る 6 秒台で完了し、全ミュータントで `[violation]` を実証した。
+全 4 仕様について `heavy-queue run --kind apalache` で `quint verify --max-steps=6 --invariant=invariant` および `--step=mutantStep` を実測した（Apalache 0.56.1）。全仕様とも 48 秒上限を大きく下回る 1〜5 秒台で完了し、全ミュータントで `[violation]` を実証した。
 
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]` (`max_steps=6`) | Apalache ミュータント (`--step=mutantStep`) | 破綻不変条件・反例ステップ |
 |---|---:|---:|---:|---|
-| `substream_lifecycle.qnt` | 7 passing | `[ok]` 6.27s（壁時計 7.16s） | `[violation]` 6.03s（壁時計 6.98s） | `bugParentStopLeaksChild` → State 1 で `parentTerminationClosesAllChildren` 破綻 |
-| `substream_groupby_split.qnt` | 9 passing | `[ok]` 6.71s（壁時計 7.55s） | `[violation]` 6.88s（壁時計 7.70s） | `bugExceedMaxSubstreams` → State 3 で `budgetNeverExceeded` 破綻 |
-| `substream_flatten_concat.qnt` | 8 passing | `[ok]` 6.18s（壁時計 7.28s） | `[violation]` 5.37s（壁時計 6.13s） | `bugStopLeaksInflight` → State 2 で `stopDrainsAllInflightSources` 破綻 |
-| `substream_prefix_tail.qnt` | 10 passing | `[ok]` 6.16s（壁時計 6.77s） | `[violation]` 5.92s（壁時計 7.01s） | `bugStopLeavesMatPromisePending` → State 2 で `matPromiseResolvedOnFlatMapStop` 破綻 |
+| `substream_lifecycle.qnt` | 8 passing | `[ok]` 1.01s（壁時計 1.70s） | `[violation]` 0.53s（壁時計 1.06s） | `bugParentStopLeaksChild` → State 1 で `parentTerminationClosesAllChildren` 破綻 |
+| `substream_groupby_split.qnt` | 10 passing | `[ok]` 4.99s（壁時計 5.59s） | `[violation]` 5.55s（壁時計 6.31s） | `bugExceedMaxSubstreams` → State 3 で `budgetNeverExceeded` 破綻 |
+| `substream_flatten_concat.qnt` | 9 passing | `[ok]` 4.12s（壁時計 4.69s） | `[violation]` 3.96s（壁時計 4.52s） | `bugStopLeaksInflight` → State 2 で `stopDrainsAllInflightSources` 破綻 |
+| `substream_prefix_tail.qnt` | 12 passing | `[ok]` 5.14s（壁時計 5.70s） | `[violation]` 3.91s（壁時計 4.44s） | `bugStopLeavesMatPromisePending` → State 2 で `matPromiseResolvedOnFlatMapStop` 破綻 |

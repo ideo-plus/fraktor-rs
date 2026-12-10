@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Clean-room Quint specification of PrefixAndTail and FlatMapPrefix:
 // prefix countdown (n < 0 clamp vs require n >= 0), tail substream handoff & keepGoing,
-// NestedMaterializationCancellationPolicy (defer early downstream cancel vs NeverMaterializedException),
-// abrupt termination failing matPromise, subscription timeout,
-// and Rust 3-perspective abnormal transitions (in-flight/deferred, unexecuted Drop, re-entry)
+// NestedMaterializationCancellationPolicy (defer early downstream cancel applied only to
+// nested output while nested input can still consume), empty-input FlatMapPrefix keeping
+// nested output alive, distinct onUpstreamFailure (NeverMaterialized) vs postStop
+// (AbruptStageTermination), real matCount re-entry guard, and Rust 3-perspective abnormal transitions
 // (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
 //
 // Sources:
 //   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:269-380
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:28-235
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:28-203
 module substream_prefix_tail {
   pure val PREFIX_N = 2
 
@@ -29,43 +30,42 @@ module substream_prefix_tail {
   var opMode: int
   var prefixLeft: int
   var prefixComplete: bool
+  // Real materialization count (replaces dummy re-entry flag)
+  var matCount: int
   var tailOpen: bool
   var tailSubscribed: bool
   var keepGoing: bool
   var timerActive: bool
 
+  // FlatMapPrefix independent nested input/output lifecycle (FlatMapPrefix.scala:158-185)
+  var nestedInputOpen: bool
+  var nestedOutputOpen: bool
   // Perspective 1: deferred early downstream cancellation held until materializeFlow()
   var deferredDownstreamCancel: bool
-  // FlatMapPrefix materialized value promise: 0 = Pending, 1 = Completed, 2 = NeverMaterialized, 3 = AbruptTermination
+  // FlatMapPrefix materialized value promise:
+  // 0 = Pending, 1 = Completed, 2 = NeverMaterializedException, 3 = AbruptStageTerminationException
   var matPromiseState: int
 
   var upstreamClosed: bool
   var stageCompleted: bool
   var stageFailed: bool
 
-  // Negative-control violation flags
-  var droppedDeferredCancel: bool
-  var matPromiseLeftPendingOnStop: bool
-  var reentrantDoubleMaterialize: bool
-  var timeoutIgnoredInCancelMode: bool
-
   action init: bool = all {
     opMode' = 0,
     prefixLeft' = PREFIX_N,
     prefixComplete' = false,
+    matCount' = 0,
     tailOpen' = false,
     tailSubscribed' = false,
     keepGoing' = false,
     timerActive' = false,
+    nestedInputOpen' = false,
+    nestedOutputOpen' = false,
     deferredDownstreamCancel' = false,
     matPromiseState' = 0,
     upstreamClosed' = false,
     stageCompleted' = false,
     stageFailed' = false,
-    droppedDeferredCancel' = false,
-    matPromiseLeftPendingOnStop' = false,
-    reentrantDoubleMaterialize' = false,
-    timeoutIgnoredInCancelMode' = false,
   }
 
   // Select FlatMapPrefix with propagateToNestedMaterialization = true
@@ -78,19 +78,18 @@ module substream_prefix_tail {
     opMode' = 1,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = tailOpen,
     tailSubscribed' = tailSubscribed,
     keepGoing' = keepGoing,
     timerActive' = timerActive,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
   // Select FlatMapPrefix with propagateToNestedMaterialization = false
@@ -103,23 +102,25 @@ module substream_prefix_tail {
     opMode' = 2,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = tailOpen,
     tailSubscribed' = tailSubscribed,
     keepGoing' = keepGoing,
     timerActive' = timerActive,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
-  // StreamOfStreams.scala:330-341 & FlatMapPrefix.scala:65-78 — accumulate prefix element;
-  // when prefixLeft reaches 0, open tail / materializeFlow() and apply any deferredDownstreamCancel
+  // StreamOfStreams.scala:330-341 & FlatMapPrefix.scala:65-78, 182-185 — accumulate prefix element;
+  // when prefixLeft reaches 0:
+  // - PrefixAndTail opens tailSource (keepGoing + SubscriptionTimer)
+  // - FlatMapPrefix materializes nested flow (matCount += 1), applies deferredDownstreamCancel ONLY to
+  //   nested output (nestedOutputOpen = not(deferredDownstreamCancel)), while nestedInputOpen stays true!
   action pushPrefixElement: bool = all {
     not(stageCompleted),
     not(stageFailed),
@@ -134,19 +135,73 @@ module substream_prefix_tail {
       opMode' = opMode,
       prefixLeft' = nextLeft,
       prefixComplete' = reachedZero,
-      tailOpen' = (reachedZero and not(applyDeferred)),
-      tailSubscribed' = (reachedZero and isFlatMap and not(applyDeferred)),
+      matCount' = if (reachedZero) (matCount + 1) else matCount,
+      tailOpen' = (reachedZero and opMode == 0),
+      tailSubscribed' = tailSubscribed,
       keepGoing' = (reachedZero and opMode == 0),
       timerActive' = (reachedZero and opMode == 0),
+      nestedInputOpen' = (reachedZero and isFlatMap),
+      nestedOutputOpen' = (reachedZero and isFlatMap and not(applyDeferred)),
       deferredDownstreamCancel' = if (applyDeferred) false else deferredDownstreamCancel,
       matPromiseState' = if (reachedZero and isFlatMap) 1 else matPromiseState,
-      upstreamClosed' = if (applyDeferred) true else upstreamClosed,
-      stageCompleted' = applyDeferred,
+      upstreamClosed' = upstreamClosed,
+      stageCompleted' = stageCompleted,
       stageFailed' = stageFailed,
-      droppedDeferredCancel' = droppedDeferredCancel,
-      matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-      reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-      timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
+    }
+  }
+
+  // Perspective 3: re-entrant callback after prefixComplete delegates to open subSource/subSink
+  // without re-invoking materializeFlow() (matCount stays 1)
+  action reentrantCallbackAfterMaterialize: bool = all {
+    not(stageCompleted),
+    not(stageFailed),
+    prefixComplete,
+    (tailOpen or nestedInputOpen or nestedOutputOpen),
+    opMode' = opMode,
+    prefixLeft' = prefixLeft,
+    prefixComplete' = prefixComplete,
+    matCount' = matCount,
+    tailOpen' = tailOpen,
+    tailSubscribed' = tailSubscribed,
+    keepGoing' = keepGoing,
+    timerActive' = timerActive,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
+    deferredDownstreamCancel' = deferredDownstreamCancel,
+    matPromiseState' = matPromiseState,
+    upstreamClosed' = upstreamClosed,
+    stageCompleted' = stageCompleted,
+    stageFailed' = stageFailed,
+  }
+
+  // FlatMapPrefix.scala:140-185 — nested flow finishes output or cancels input independently;
+  // stage completes only once both nestedInputOpen and nestedOutputOpen are closed
+  action nestedFlowFinishPort: bool = all {
+    (opMode == 1 or opMode == 2),
+    not(stageCompleted),
+    not(stageFailed),
+    prefixComplete,
+    (nestedInputOpen or nestedOutputOpen),
+    val closeOut = nestedOutputOpen
+    val nextOut = if (closeOut) false else nestedOutputOpen
+    val nextIn = if (closeOut) nestedInputOpen else false
+    val done = not(nextIn) and not(nextOut)
+    all {
+      opMode' = opMode,
+      prefixLeft' = prefixLeft,
+      prefixComplete' = prefixComplete,
+      matCount' = matCount,
+      tailOpen' = false,
+      tailSubscribed' = tailSubscribed,
+      keepGoing' = false,
+      timerActive' = false,
+      nestedInputOpen' = nextIn,
+      nestedOutputOpen' = nextOut,
+      deferredDownstreamCancel' = deferredDownstreamCancel,
+      matPromiseState' = matPromiseState,
+      upstreamClosed' = if (not(nextIn)) true else upstreamClosed,
+      stageCompleted' = done,
+      stageFailed' = stageFailed,
     }
   }
 
@@ -161,19 +216,18 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = tailOpen,
     tailSubscribed' = true,
     keepGoing' = false,
     timerActive' = false,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
   // StreamOfStreams.scala:290-307 — PrefixAndTail subscription timeout (CancelTermination closes tail & stage)
@@ -186,19 +240,18 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = false,
     tailSubscribed' = false,
     keepGoing' = false,
     timerActive' = false,
+    nestedInputOpen' = false,
+    nestedOutputOpen' = false,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = true,
     stageCompleted' = true,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
   // Perspective 1: FlatMapPrefix.scala:113-129 & StreamOfStreams.scala:368-371 — early downstream cancel
@@ -212,52 +265,58 @@ module substream_prefix_tail {
       opMode' = opMode,
       prefixLeft' = prefixLeft,
       prefixComplete' = prefixComplete,
+      matCount' = matCount,
       tailOpen' = tailOpen,
       tailSubscribed' = tailSubscribed,
       keepGoing' = keepGoing,
       timerActive' = timerActive,
+      nestedInputOpen' = nestedInputOpen,
+      nestedOutputOpen' = nestedOutputOpen,
       deferredDownstreamCancel' = deferCancel,
       matPromiseState' = if (opMode == 2) 2 else matPromiseState,
       upstreamClosed' = not(deferCancel),
       stageCompleted' = not(deferCancel),
       stageFailed' = stageFailed,
-      droppedDeferredCancel' = droppedDeferredCancel,
-      matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-      reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-      timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
     }
   }
 
-  // StreamOfStreams.scala:349-359 & FlatMapPrefix.scala:80-85 — upstream finishes (short input or after tail open)
+  // StreamOfStreams.scala:349-359 & FlatMapPrefix.scala:80-85 — upstream finishes:
+  // - PrefixAndTail completes stage immediately (emitting (prefix, Source.empty) or completing tailSource)
+  // - FlatMapPrefix materializes nested flow if not yet materialized and keeps nestedOutputOpen alive
+  //   (unless deferredDownstreamCancel closed nested output already) so e.g. prepend(Source(100,101)) can emit!
   action onUpstreamFinish: bool = all {
     not(stageCompleted),
     not(stageFailed),
     not(upstreamClosed),
     val isFlatMap = (opMode == 1 or opMode == 2)
-    val materializeOnFinish = isFlatMap and not(prefixComplete)
+    val matNow = isFlatMap and not(prefixComplete)
+    val nextOut =
+      if (not(isFlatMap)) false
+      else if (matNow) not(deferredDownstreamCancel)
+      else nestedOutputOpen
+    val done = not(nextOut)
     all {
       opMode' = opMode,
       prefixLeft' = prefixLeft,
       prefixComplete' = true,
+      matCount' = if (matNow) (matCount + 1) else matCount,
       tailOpen' = false,
       tailSubscribed' = tailSubscribed,
       keepGoing' = false,
       timerActive' = false,
+      nestedInputOpen' = false,
+      nestedOutputOpen' = nextOut,
       deferredDownstreamCancel' = false,
-      matPromiseState' = if (materializeOnFinish) 1 else matPromiseState,
+      matPromiseState' = if (matNow) 1 else matPromiseState,
       upstreamClosed' = true,
-      stageCompleted' = true,
+      stageCompleted' = done,
       stageFailed' = stageFailed,
-      droppedDeferredCancel' = droppedDeferredCancel,
-      matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-      reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-      timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
     }
   }
 
-  // Perspective 2: FlatMapPrefix.scala:57-63 & StreamOfStreams.scala:361-366 —
-  // abrupt termination / upstream failure before materialization completes matPromise with failure
-  action abruptTerminateOrFail: bool = all {
+  // FlatMapPrefix.scala:87-95 & StreamOfStreams.scala:361-366 —
+  // upstream failure before materialization fails matPromise with NeverMaterializedException (state 2)
+  action onUpstreamFailure: bool = all {
     not(stageCompleted),
     not(stageFailed),
     val isFlatMap = (opMode == 1 or opMode == 2)
@@ -265,19 +324,43 @@ module substream_prefix_tail {
       opMode' = opMode,
       prefixLeft' = prefixLeft,
       prefixComplete' = prefixComplete,
+      matCount' = matCount,
       tailOpen' = false,
       tailSubscribed' = tailSubscribed,
       keepGoing' = false,
       timerActive' = false,
+      nestedInputOpen' = false,
+      nestedOutputOpen' = false,
+      deferredDownstreamCancel' = false,
+      matPromiseState' = if (isFlatMap and matPromiseState == 0) 2 else matPromiseState,
+      upstreamClosed' = true,
+      stageCompleted' = false,
+      stageFailed' = true,
+    }
+  }
+
+  // Perspective 2: FlatMapPrefix.scala:57-63 —
+  // abrupt termination (postStop) before materialization fails matPromise with AbruptStageTerminationException (state 3)
+  action abruptTerminatePostStop: bool = all {
+    not(stageCompleted),
+    not(stageFailed),
+    val isFlatMap = (opMode == 1 or opMode == 2)
+    all {
+      opMode' = opMode,
+      prefixLeft' = prefixLeft,
+      prefixComplete' = prefixComplete,
+      matCount' = matCount,
+      tailOpen' = false,
+      tailSubscribed' = tailSubscribed,
+      keepGoing' = false,
+      timerActive' = false,
+      nestedInputOpen' = false,
+      nestedOutputOpen' = false,
       deferredDownstreamCancel' = false,
       matPromiseState' = if (isFlatMap and matPromiseState == 0) 3 else matPromiseState,
       upstreamClosed' = true,
       stageCompleted' = false,
       stageFailed' = true,
-      droppedDeferredCancel' = droppedDeferredCancel,
-      matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-      reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-      timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
     }
   }
 
@@ -285,50 +368,49 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = tailOpen,
     tailSubscribed' = tailSubscribed,
     keepGoing' = keepGoing,
     timerActive' = timerActive,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
   action step: bool = any {
     selectFlatMapPrefixPropagate,
     selectFlatMapPrefixNoPropagate,
     pushPrefixElement,
+    reentrantCallbackAfterMaterialize,
+    nestedFlowFinishPort,
     tailSubscribeAndPull,
     tailSubscriptionTimeoutCancel,
     earlyDownstreamCancel,
     onUpstreamFinish,
-    abruptTerminateOrFail,
+    onUpstreamFailure,
+    abruptTerminatePostStop,
     idle,
   }
 
-  // --- Invariants ---
+  // --- Invariants (all derived from real state/counters) ---
   val prefixLeftNonNegative = prefixLeft >= 0 and prefixLeft <= PREFIX_N
 
   val deferredCancelAppliedOnMaterialize =
-    not(droppedDeferredCancel) and
-    (prefixComplete implies not(deferredDownstreamCancel))
+    prefixComplete implies not(deferredDownstreamCancel)
 
   val matPromiseResolvedOnFlatMapStop =
-    not(matPromiseLeftPendingOnStop) and
-    (((opMode == 1 or opMode == 2) and (stageCompleted or stageFailed)) implies (matPromiseState != 0))
+    ((opMode == 1 or opMode == 2) and (stageCompleted or stageFailed)) implies (matPromiseState != 0)
 
   val subscriptionTimeoutClosesTail =
-    not(timeoutIgnoredInCancelMode) and
-    ((stageCompleted or stageFailed) implies (not(timerActive) and not(tailOpen)))
+    (stageCompleted or stageFailed) implies (not(timerActive) and not(tailOpen) and not(nestedInputOpen) and not(nestedOutputOpen))
 
   val noReentrantDoubleMaterialize =
-    not(reentrantDoubleMaterialize)
+    matCount <= 1
 
   val invariant = and {
     prefixLeftNonNegative,
@@ -347,22 +429,21 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = 0,
     prefixComplete' = true,
-    tailOpen' = true,
-    tailSubscribed' = true,
+    matCount' = matCount + 1,
+    tailOpen' = false,
+    tailSubscribed' = false,
     keepGoing' = keepGoing,
     timerActive' = timerActive,
+    nestedInputOpen' = true,
+    nestedOutputOpen' = true,
     deferredDownstreamCancel' = true,
     matPromiseState' = 1,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = false,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = true,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
-  // Bug 2 (Perspective 2 - Drop leak): abrupt stop leaves FlatMapPrefix matPromise pending
+  // Bug 2 (Perspective 2 - Drop leak): abrupt stop leaves FlatMapPrefix matPromise pending (state 0)
   action bugStopLeavesMatPromisePending: bool = all {
     (opMode == 1 or opMode == 2),
     matPromiseState == 0,
@@ -370,40 +451,38 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = false,
     tailSubscribed' = tailSubscribed,
     keepGoing' = false,
     timerActive' = false,
+    nestedInputOpen' = false,
+    nestedOutputOpen' = false,
     deferredDownstreamCancel' = false,
     matPromiseState' = 0,
     upstreamClosed' = true,
     stageCompleted' = false,
     stageFailed' = true,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = true,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
-  // Bug 3 (Perspective 3 - Re-entry): re-entrant callback triggers second materializeFlow()
+  // Bug 3 (Perspective 3 - Re-entry): omits prefixComplete guard and materializes nested flow a second time (matCount becomes 2)
   action bugReentrantDoubleMaterialize: bool = all {
     prefixComplete,
     opMode' = opMode,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount + 1,
     tailOpen' = tailOpen,
     tailSubscribed' = tailSubscribed,
     keepGoing' = keepGoing,
     timerActive' = timerActive,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = true,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
   // Bug 4: subscription timeout fails to close tail in CancelTermination mode
@@ -414,19 +493,18 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = prefixLeft,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = true,
     tailSubscribed' = false,
     keepGoing' = false,
     timerActive' = false,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = true,
     stageCompleted' = true,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = true,
   }
 
   // Bug 5: prefixLeft decrements below 0 (underflow)
@@ -435,19 +513,18 @@ module substream_prefix_tail {
     opMode' = opMode,
     prefixLeft' = -1,
     prefixComplete' = prefixComplete,
+    matCount' = matCount,
     tailOpen' = tailOpen,
     tailSubscribed' = tailSubscribed,
     keepGoing' = keepGoing,
     timerActive' = timerActive,
+    nestedInputOpen' = nestedInputOpen,
+    nestedOutputOpen' = nestedOutputOpen,
     deferredDownstreamCancel' = deferredDownstreamCancel,
     matPromiseState' = matPromiseState,
     upstreamClosed' = upstreamClosed,
     stageCompleted' = stageCompleted,
     stageFailed' = stageFailed,
-    droppedDeferredCancel' = droppedDeferredCancel,
-    matPromiseLeftPendingOnStop' = matPromiseLeftPendingOnStop,
-    reentrantDoubleMaterialize' = reentrantDoubleMaterialize,
-    timeoutIgnoredInCancelMode' = timeoutIgnoredInCancelMode,
   }
 
   action mutantStep: bool = any { step, bugStopLeavesMatPromisePending }
@@ -458,6 +535,7 @@ module substream_prefix_tail {
       .then(pushPrefixElement)
       .then(pushPrefixElement)
       .then(tailSubscribeAndPull)
+      .then(reentrantCallbackAfterMaterialize)
       .then(onUpstreamFinish)
       .expect(and {
         invariant,
@@ -465,6 +543,7 @@ module substream_prefix_tail {
         clampPrefixAndTailCount(2) == 2,
         isValidFlatMapPrefixCount(0),
         not(isValidFlatMapPrefixCount(-1)),
+        matCount == 1,
         stageCompleted,
         tailSubscribed,
         not(timerActive),
@@ -482,6 +561,7 @@ module substream_prefix_tail {
         not(timerActive),
       })
 
+  // Deferred cancel closes nested output on materializeFlow() while nested input stays open until cancelled/finished
   run flatMapPrefixDeferredCancelTest =
     init
       .then(selectFlatMapPrefixPropagate)
@@ -493,11 +573,40 @@ module substream_prefix_tail {
         earlyCancelDecision(true) == 1,
         earlyCancelDecision(false) == 2,
         matPromiseState == 1,
-        stageCompleted,
+        matCount == 1,
+        not(nestedOutputOpen),
+        nestedInputOpen,
+        not(stageCompleted),
         not(deferredDownstreamCancel),
       })
+      .then(nestedFlowFinishPort)
+      .expect(and {
+        invariant,
+        not(nestedInputOpen),
+        stageCompleted,
+      })
 
-  run flatMapPrefixNoPropagateAndAbruptTest =
+  // Empty-input FlatMapPrefix materializes nested flow and stays active until nested output finishes
+  run flatMapPrefixEmptyUpstreamEmitsTest =
+    init
+      .then(selectFlatMapPrefixPropagate)
+      .then(onUpstreamFinish)
+      .expect(and {
+        invariant,
+        matCount == 1,
+        matPromiseState == 1,
+        upstreamClosed,
+        nestedOutputOpen,
+        not(stageCompleted),
+      })
+      .then(nestedFlowFinishPort)
+      .expect(and {
+        invariant,
+        not(nestedOutputOpen),
+        stageCompleted,
+      })
+
+  run flatMapPrefixNoPropagateAndUpstreamFailTest =
     init
       .then(selectFlatMapPrefixNoPropagate)
       .then(earlyDownstreamCancel)
@@ -507,10 +616,20 @@ module substream_prefix_tail {
         stageCompleted,
       })
 
+  run flatMapPrefixUpstreamFailureBeforeMatTest =
+    init
+      .then(selectFlatMapPrefixPropagate)
+      .then(onUpstreamFailure)
+      .expect(and {
+        invariant,
+        matPromiseState == 2,
+        stageFailed,
+      })
+
   run flatMapPrefixAbruptTerminationTest =
     init
       .then(selectFlatMapPrefixPropagate)
-      .then(abruptTerminateOrFail)
+      .then(abruptTerminatePostStop)
       .expect(and {
         invariant,
         matPromiseState == 3,

@@ -24,18 +24,20 @@ scenarios:
     quint_invariants:
     - budgetNeverExceeded
     - firstPushKeptAliveBeforeComplete
+    - heldElemOwnerIsActive
     - noReentrantDoublePull
     quint_actions:
     - openSubstream
     - resumeSkipOnError
     - holdNextElementBackpressure
+    - substreamCancelOrTimeout
     - onUpstreamFinish
     - substreamPullDeliversPending
     mbt_replays:
     - mbt-replays/stream-substream-groupby-split.json
     rust_tests: []
     pekko_sources:
-    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:464-558
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:464-566
   SCN-SGS-002:
     quint_runs:
     - groupByRecreationAndMasterCancelTest
@@ -93,6 +95,24 @@ scenarios:
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:462-463
+  SCN-SGS-006:
+    quint_runs:
+    - splitAfterRolloverBeyondMaxTest
+    quint_invariants:
+    - budgetNeverExceeded
+    - firstPushKeptAliveBeforeComplete
+    - noReentrantDoublePull
+    quint_actions:
+    - configureSplitAfter
+    - openSubstream
+    - splitRolloverToNextSubstream
+    - substreamPullDeliversPending
+    - onUpstreamFinish
+    mbt_replays:
+    - mbt-replays/stream-substream-groupby-split.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:642-675
 negative_control_runs:
   bugExceedMaxSubstreamsTest:
     ears_ids:
@@ -265,7 +285,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
   case: work in the happy case
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
@@ -277,7 +297,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
   case: work when first element is split-by
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
@@ -307,13 +327,12 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
   case: work with single elem splits
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
   case: fail substream if materialized twice
-  scenarios:
-  - SCN-SGS-003
+  scenarios: []
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
@@ -325,7 +344,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
   case: resume stream when splitWhen function throws
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
@@ -337,25 +356,25 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitWhenSpec.scala
   case: support eager cancellation of master stream on cancelling substreams
   scenarios:
-  - SCN-SGS-002
+  - SCN-SGS-003
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
   case: work in the happy case
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
   case: work when first element is split-by
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
   case: work with single elem splits
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
@@ -379,7 +398,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
   case: resume stream when splitAfter function throws
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
@@ -391,13 +410,13 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
   case: support eager cancellation of master stream on cancelling substreams
   scenarios:
-  - SCN-SGS-002
+  - SCN-SGS-003
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala
   case: work when last element is split-by
   scenarios:
-  - SCN-SGS-001
+  - SCN-SGS-006
   gaps:
   - GAP-SGS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSplitAfterSpec.scala

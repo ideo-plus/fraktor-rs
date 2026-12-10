@@ -27,6 +27,7 @@ scenarios:
     quint_actions:
     - pushPrefixElement
     - tailSubscribeAndPull
+    - reentrantCallbackAfterMaterialize
     - onUpstreamFinish
     mbt_replays:
     - mbt-replays/stream-substream-prefix-tail.json
@@ -57,14 +58,15 @@ scenarios:
     - selectFlatMapPrefixPropagate
     - pushPrefixElement
     - earlyDownstreamCancel
+    - nestedFlowFinishPort
     mbt_replays:
     - mbt-replays/stream-substream-prefix-tail.json
     rust_tests: []
     pekko_sources:
-    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:65-135
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:65-185
   SCN-SPT-004:
     quint_runs:
-    - flatMapPrefixNoPropagateAndAbruptTest
+    - flatMapPrefixNoPropagateAndUpstreamFailTest
     quint_invariants:
     - matPromiseResolvedOnFlatMapStop
     quint_actions:
@@ -82,12 +84,40 @@ scenarios:
     - matPromiseResolvedOnFlatMapStop
     quint_actions:
     - selectFlatMapPrefixPropagate
-    - abruptTerminateOrFail
+    - abruptTerminatePostStop
     mbt_replays:
     - mbt-replays/stream-substream-prefix-tail.json
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:57-63
+  SCN-SPT-006:
+    quint_runs:
+    - flatMapPrefixUpstreamFailureBeforeMatTest
+    quint_invariants:
+    - matPromiseResolvedOnFlatMapStop
+    quint_actions:
+    - selectFlatMapPrefixPropagate
+    - onUpstreamFailure
+    mbt_replays:
+    - mbt-replays/stream-substream-prefix-tail.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:87-95
+  SCN-SPT-007:
+    quint_runs:
+    - flatMapPrefixEmptyUpstreamEmitsTest
+    quint_invariants:
+    - matPromiseResolvedOnFlatMapStop
+    - noReentrantDoubleMaterialize
+    quint_actions:
+    - selectFlatMapPrefixPropagate
+    - onUpstreamFinish
+    - nestedFlowFinishPort
+    mbt_replays:
+    - mbt-replays/stream-substream-prefix-tail.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/FlatMapPrefix.scala:80-85
 negative_control_runs:
   bugDropDeferredCancelOnMaterializeTest:
     ears_ids:
@@ -256,13 +286,13 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: propagate failure to create the downstream flow
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: propagate flow failures
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
@@ -274,13 +304,13 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: succeed when upstream produces no elements
   scenarios:
-  - SCN-SPT-003
+  - SCN-SPT-007
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: apply materialized flow's semantics when upstream produces no elements
   scenarios:
-  - SCN-SPT-003
+  - SCN-SPT-007
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
@@ -310,7 +340,7 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: propagate materialization failure (when application of 'f' succeeds)
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
@@ -334,13 +364,13 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: early downstream failure is deferred until prefix completion
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: downstream failure is propagated via the materialized flow
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
@@ -365,19 +395,19 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: behave like via when n = 0 and upstream produces no elements
   scenarios:
-  - SCN-SPT-003
+  - SCN-SPT-007
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: propagate errors during flow's creation when n = 0
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: propagate materialization failures when n = 0
   scenarios:
-  - SCN-SPT-005
+  - SCN-SPT-006
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala

@@ -4,10 +4,10 @@
   Pekko v2.0.0 の原典コードとテストから順方向に起こした受け入れシナリオ（reverse-draft）。
 
   @SCN-SPT-001 @EARS-SPT-001 @EARS-SPT-004 @EARS-SPT-005 @status:reverse-draft
-  シナリオ: PrefixAndTail で先頭 2 件を蓄積し tail 購読でタイマー解除した後に上流完了で終了する
+  シナリオ: PrefixAndTail で先頭 2 件を蓄積し tail 購読と再入コールバックの後に上流完了で終了する
     前提 PrefixAndTail は n=2 で初期状態である
-    もし 先頭 2 要素の蓄積・tail 購読 pull・上流完了を順に実行する
-    ならば 購読タイムアウトは解除され上流完了時にステージが正常完了する
+    もし 先頭 2 要素の蓄積・tail 購読 pull・再入コールバック・上流完了を順に実行する
+    ならば materialize 回数は 1 に保たれ購読タイムアウト解除後に正常完了する
 
   @SCN-SPT-002 @EARS-SPT-004 @status:reverse-draft
   シナリオ: PrefixAndTail の tail が未購読のままタイムアウトすると tail とステージを閉じて完了する
@@ -16,19 +16,31 @@
     ならば tail とタイマーが閉鎖されステージが完了する
 
   @SCN-SPT-003 @EARS-SPT-002 @EARS-SPT-003 @EARS-SPT-005 @status:reverse-draft
-  シナリオ: FlatMapPrefix の伝播有効モードでは早期下流キャンセルを保留し先頭完了時の materialize で適用する
+  シナリオ: FlatMapPrefix の伝播有効モードでは保留キャンセルを出力側のみへ適用し入力側完了後に終了する
     前提 FlatMapPrefix は propagateToNestedMaterialization=true で初期状態である
-    もし 1 要素蓄積・早期下流キャンセル保留・2 要素目蓄積による materializeFlow を順に実行する
-    ならば matPromise は完了し保留キャンセルが適用されてステージが終了する
+    もし 1 要素蓄積・早期下流キャンセル保留・2 要素目蓄積による materializeFlow・入れ子入力側終了を順に実行する
+    ならば 出力側のみキャンセルされ入力側は稼働継続した後にステージが完了する
 
   @SCN-SPT-004 @EARS-SPT-003 @status:reverse-draft
   シナリオ: FlatMapPrefix の伝播無効モードでは早期下流キャンセルで即座に NeverMaterialized 失敗となる
     前提 FlatMapPrefix は propagateToNestedMaterialization=false で初期状態である
     もし 早期下流キャンセルを実行する
-    ならば matPromise は NeverMaterialized で解決しステージが終了する
+    ならば matPromise は NeverMaterializedException で解決しステージが終了する
 
   @SCN-SPT-005 @EARS-SPT-003 @status:reverse-draft
-  シナリオ: FlatMapPrefix が materialize 前に突然終了したとき matPromise は AbruptTermination で失敗する
+  シナリオ: FlatMapPrefix が materialize 前に postStop の突然終了を迎えたとき matPromise は AbruptStageTerminationException で失敗する
     前提 FlatMapPrefix は propagateToNestedMaterialization=true で初期状態である
-    もし materialize 前の突然終了または上流失敗を実行する
-    ならば matPromise は AbruptTermination で解決し未解決のまま残らない
+    もし materialize 前の postStop 突然終了を実行する
+    ならば matPromise は AbruptStageTerminationException（状態 3）で解決する
+
+  @SCN-SPT-006 @EARS-SPT-003 @status:reverse-draft
+  シナリオ: FlatMapPrefix が materialize 前に上流失敗を迎えたとき matPromise は NeverMaterializedException で失敗する
+    前提 FlatMapPrefix は propagateToNestedMaterialization=true で初期状態である
+    もし materialize 前の onUpstreamFailure を実行する
+    ならば matPromise は NeverMaterializedException（状態 2）で解決する
+
+  @SCN-SPT-007 @EARS-SPT-003 @EARS-SPT-005 @status:reverse-draft
+  シナリオ: FlatMapPrefix で空入力のまま上流完了したとき入れ子フローを materialize し出力完了まで稼働を保つ
+    前提 FlatMapPrefix は propagateToNestedMaterialization=true で初期状態である
+    もし 空入力で上流完了した後にテスト側の入れ子出力完了を実行する
+    ならば 上流完了直後は入れ子出力が開いたまま維持され出力終了後にステージが完了する

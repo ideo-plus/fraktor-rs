@@ -36,19 +36,17 @@ scenarios:
     quint_runs:
     - subSourceTimeoutAndParentCleanupTest
     quint_invariants:
-    - timeoutClosesUnmaterializedSource
     - parentTerminationClosesAllChildren
     - noCallbackDeliveredAfterClose
     quint_actions:
     - enqueueInFlightCallback
-    - subSourceSubscriptionTimeout
+    - reentrantCallbackCloseOutlet
     - deliverInFlightCallbackSafe
     - parentStageTerminateClosesChildren
     mbt_replays:
     - mbt-replays/stream-substream-lifecycle.json
     rust_tests: []
     pekko_sources:
-    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:933-937
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1711-1865
   SCN-SSU-003:
     quint_runs:
@@ -65,6 +63,24 @@ scenarios:
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:949-973
+  SCN-SSU-004:
+    quint_runs:
+    - subSourceLateSubscribeAfterTimeoutTest
+    quint_invariants:
+    - timeoutClosesUnmaterializedSource
+    - parentTerminationClosesAllChildren
+    - noCallbackDeliveredAfterClose
+    quint_actions:
+    - enqueueInFlightCallback
+    - subSourceSubscriptionTimeout
+    - subSourceMaterializeAfterTimeout
+    - deliverInFlightCallbackSafe
+    - parentStageTerminateClosesChildren
+    mbt_replays:
+    - mbt-replays/stream-substream-lifecycle.json
+    rust_tests: []
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/StreamOfStreams.scala:933-958
 negative_control_runs:
   bugAllowSecondMaterializationTest:
     ears_ids:
@@ -127,14 +143,14 @@ source_cases:
   case: timeout and cancel substream publishers when no-one subscribes to them after
     some time (time them out)
   scenarios:
-  - SCN-SSU-002
+  - SCN-SSU-004
   gaps:
   - GAP-SSU-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SubstreamSubscriptionTimeoutSpec.scala
   case: timeout and stop groupBy parent actor if none of the substreams are actually
     consumed
   scenarios:
-  - SCN-SSU-002
+  - SCN-SSU-004
   gaps:
   - GAP-SSU-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/SubstreamSubscriptionTimeoutSpec.scala
