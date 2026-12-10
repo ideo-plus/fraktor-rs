@@ -555,6 +555,10 @@ negative_control_runs:
     ears_ids: [EARS-ES-025]
     breaks: [event_stream_subscriptions::onlyAnsweringLoggersStart]
     mbt_excluded_reason: 壊れたモード。quint test が破れを見る
+  event_stream_subscriptions::bugAcceptingAnUnexpectedReplyBreaksTheInvariantTest:
+    ears_ids: [EARS-ES-025]
+    breaks: [event_stream_subscriptions::onlyAnsweringLoggersStart]
+    mbt_replays: [mbt-replays/event-stream-subscriptions-mutants.json]
   event_stream_subscriptions::bugStartWithoutDebugBreaksTheInvariantTest:
     ears_ids: [EARS-ES-026]
     breaks: [event_stream_subscriptions::startedLoggersPublishStartDebug]
