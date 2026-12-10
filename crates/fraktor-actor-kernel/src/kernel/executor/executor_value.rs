@@ -6741,7 +6741,8 @@ impl SharedTables {
       s.catcher.clone()
     });
     let frame = FrameGuard { shared: self, key };
-    let failed_payload = message.clone();
+    let failed_type = message.payload_type_name();
+    let failed_payload = cell.retains_message_during_receive().then(|| message.clone());
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
       Self::invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
@@ -6755,7 +6756,12 @@ impl SharedTables {
     match outcome {
       | HookOutcome::Completed => Next::Continue,
       | HookOutcome::Failed { message, cause_type, cause, .. } => {
-        cell.set_failed_message(Some(FailedMessage { sender, message: failed_payload, is_child_failure: false }));
+        cell.set_failed_message(Some(FailedMessage {
+          sender,
+          message: failed_payload,
+          message_type: failed_type,
+          is_child_failure: false,
+        }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
@@ -6864,7 +6870,13 @@ impl SharedTables {
   ) -> Next {
     let key = cell.key();
     let timeout_before = self.receive_timeout_before(key, true);
-    cell.set_failed_message(Some(FailedMessage { sender, message, is_child_failure: false }));
+    let message_type = message.payload_type_name();
+    cell.set_failed_message(Some(FailedMessage {
+      sender,
+      message: Some(message),
+      message_type,
+      is_child_failure: false,
+    }));
     let failure = Failure {
       child: cell.self_ref(),
       kind: FailureKind::Killed,
@@ -8166,9 +8178,12 @@ impl SharedTables {
   /// run using the retained failure envelope.
   fn handle_failed(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
+    let failed_msg = Message::new(failure.clone());
+    let message_type = failed_msg.payload_type_name();
     cell.set_failed_message(Some(FailedMessage {
       sender: failure.child.clone(),
-      message: Message::new(failure.clone()),
+      message: Some(failed_msg),
+      message_type,
       is_child_failure: true,
     }));
     if !self.is_child_in_table(&self_ref, &failure.child) {

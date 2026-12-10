@@ -310,6 +310,10 @@ impl<T: Send + 'static> ActorAdapter<T> {
 }
 
 impl<T: Send + 'static> Actor for ActorAdapter<T> {
+  fn retains_message_during_receive(&self) -> bool {
+    false
+  }
+
   fn pre_start(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
     if self.behavior.is_alive() {
       let started = {
@@ -382,10 +386,17 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       if let Some(payload) = watch_msg.take() {
         self.handle_any_message(classic, payload)?;
       }
-    } else if let Some(message) = self.classic_message.and_then(|read| read(&message)) {
-      self.handle_message(classic, message)?;
     } else {
-      panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
+      match message.try_into_inner::<T>() {
+        | Ok(message) => self.handle_message(classic, message)?,
+        | Err(message) => {
+          if let Some(message) = self.classic_message.and_then(|read| read(&message)) {
+            self.handle_message(classic, message)?;
+          } else {
+            panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
+          }
+        },
+      }
     }
     Ok(())
   }

@@ -32,12 +32,12 @@ pub trait ClassicActorRefOps {
   /// message as it is, without a sender.
   ///
   /// Mirrors `ClassicActorRefOps.toTyped[T]`. A classic actor reads the
-  /// message by its type. A typed actor reads it when the adapter started
-  /// it (see [`PropsAdapter`](super::PropsAdapter)), as Pekko's typed actor
-  /// reads every message of its type; a typed actor started otherwise takes
-  /// only the messages its typed references send, and fails on this one, as
-  /// a Pekko behavior fails on a message of another class. The kernel carries
-  /// a message across threads and shares it among its readers, so `T` must be
+  /// message by its type. Any typed actor reads a uniquely owned raw message
+  /// of its own type `T` (without requiring `T: Clone`), and an actor started
+  /// through [`PropsAdapter`](super::PropsAdapter) can also clone a shared
+  /// message; a message of another type fails the typed actor, as a Pekko
+  /// behavior fails on a message of another class. The kernel carries a
+  /// message across threads and shares it among its readers, so `T` must be
   /// `Send + Sync`.
   fn to_typed<T: Send + Sync + 'static>(&self) -> ActorRef<T>;
 }

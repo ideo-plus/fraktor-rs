@@ -605,10 +605,16 @@ impl ActorCell {
     self.failed_message.as_ref().filter(|failed| failed.is_child_failure).map(|failed| failed.sender.clone())
   }
 
+  /// Returns whether the cell's current actor asks the kernel to retain a
+  /// clone of the message while `receive` runs.
+  pub(crate) fn retains_message_during_receive(&self) -> bool {
+    self.behavior.as_ref().is_none_or(|behavior| behavior.retains_message_during_receive())
+  }
+
   /// Returns the message whose handling failed, which `pre_restart` receives
   /// as its `message` argument (Pekko's `optionalMessage` of `faultRecreate`).
   pub(crate) fn failed_message(&self) -> Option<Message> {
-    self.failed_message.as_ref().map(|failed| failed.message.clone())
+    self.failed_message.as_ref().and_then(|failed| failed.message.clone())
   }
 
   /// Returns the name of the type of the message whose handling failed,
@@ -616,7 +622,7 @@ impl ActorCell {
   /// (Pekko's `optionalMessage` of `faultRecreate`). Kept in the same
   /// record as [`failed_sender`](Self::failed_sender).
   pub(crate) fn failed_message_type(&self) -> Option<&'static str> {
-    self.failed_message.as_ref().map(|failed| failed.message.payload_type_name())
+    self.failed_message.as_ref().map(|failed| failed.message_type)
   }
 
   /// Records or clears the failed message as one record.

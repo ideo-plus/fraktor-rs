@@ -83,7 +83,7 @@ enum ParentCmd {
 
 #[derive(Clone, Debug)]
 enum TypedChildMsg {
-  Hello,
+  Hello(&'static str),
   Fail,
 }
 
@@ -153,8 +153,8 @@ fn failing_classic_child() -> ClassicProps {
 
 fn typed_child(shared: Arc<Shared>) -> Behavior<TypedChildMsg> {
   Behaviors::try_receive_message(move |message| match message {
-    | TypedChildMsg::Hello => {
-      shared.handled("typed:carried");
+    | TypedChildMsg::Hello(label) => {
+      shared.handled(label);
       Ok(Behaviors::same())
     },
     | TypedChildMsg::Fail => Err(ActorError::from(TestException::new("typed child fails"))),
@@ -281,10 +281,14 @@ impl Harness {
       | "watch(Typed)" => self.parent.tell(ParentCmd::Watch(Child::Typed)),
       | "armRespawn" => self.parent.tell(ParentCmd::ArmRespawn),
       | "tellClassic" => self.shared.classic().to_typed::<&'static str>().tell("hello"),
-      | "tellTypedCarried" => self.shared.typed().tell(TypedChildMsg::Hello),
+      | "tellTyped(false)" => self.shared.typed().tell(TypedChildMsg::Hello("typed:carried")),
+      | "tellTyped(true)" => {
+        let classic = self.shared.typed().to_classic().expect("the typed child runs in a kernel system");
+        classic.to_typed::<TypedChildMsg>().tell(TypedChildMsg::Hello("typed:raw"));
+      },
       | "failTypedChild(true)" => {
         let classic = self.shared.typed().to_classic().expect("the typed child runs in a kernel system");
-        classic.to_typed::<TypedChildMsg>().tell(TypedChildMsg::Hello);
+        classic.to_typed::<u32>().tell(0);
       },
       | "failTypedChild(false)" => self.shared.typed().tell(TypedChildMsg::Fail),
       | "failClassicThenTell" => {
@@ -402,4 +406,11 @@ fn typed_classic_adapter_rejects_forgetting_typed_children_on_restart() {
   let json = include_str!("typed_classic_adapter_forgets_typed_children_on_restart_traces.json");
   let divergence = replay(json).expect_err("forgets_typed_children_on_restart mutant must diverge from the adapter");
   assert_eq!(divergence.2, "failTypedChild(false)");
+}
+
+#[test]
+fn typed_classic_adapter_rejects_refusing_typed_raw_messages() {
+  let json = include_str!("typed_classic_adapter_rejects_typed_raw_traces.json");
+  let divergence = replay(json).expect_err("rejects_typed_raw mutant must diverge from the adapter");
+  assert_eq!(divergence.2, "tellTyped(true)");
 }

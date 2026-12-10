@@ -367,3 +367,64 @@ impl Actor for Idle {
 fn classic_idle() -> ClassicProps {
   ClassicProps::new(|| Idle)
 }
+
+/// A non-`Clone` message sent through `to_classic().to_typed::<T>()` to a
+/// typed actor started with `context.spawn_anonymous`.
+#[derive(Debug)]
+struct NonClonePing {
+  value: u32,
+}
+
+#[derive(Clone, Debug)]
+enum SpawnNonCloneParent {
+  Spawn,
+}
+
+#[test]
+fn a_spawned_typed_actor_receives_raw_non_clone_messages_through_to_classic_to_typed() {
+  let mut spec = FraktorSpec::new("AdapterRoundTripNonClone");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let reply_ref = probe.ref_handle().to_typed::<&'static str>();
+  let child_slot: Arc<Mutex<Option<ActorRef<NonClonePing>>>> = Arc::new(Mutex::new(None));
+  let child_slot_parent = Arc::clone(&child_slot);
+  let parent = Behaviors::receive(move |context, SpawnNonCloneParent::Spawn| {
+    let reply = reply_ref.clone();
+    let child = context.spawn_anonymous(Behaviors::receive_message(move |message: NonClonePing| {
+      if message.value == 42 {
+        reply.tell("received_42");
+      }
+      Behaviors::same()
+    }));
+    *child_slot_parent.lock().unwrap() = Some(child);
+    Behaviors::same()
+  });
+  let parent_ref = spec.system_mut().spawn_anonymous(parent, &Props::empty());
+  parent_ref.tell(SpawnNonCloneParent::Spawn);
+  spec.system_mut().run_until_idle();
+  let child = child_slot.lock().unwrap().clone().expect("the parent spawned its typed child");
+  let round_tripped = child.to_classic().expect("the child runs in a kernel system").to_typed::<NonClonePing>();
+  round_tripped.tell(NonClonePing { value: 42 });
+  probe.expect_msg("received_42");
+  assert!(!is_terminated(&child), "the spawned typed child stays alive after handling its own raw type");
+  spec.terminate();
+}
+
+#[test]
+fn a_spawned_typed_actor_still_fails_on_a_raw_message_of_another_type() {
+  let mut spec = FraktorSpec::new("AdapterRoundTripWrongType");
+  let child_slot: Arc<Mutex<Option<ActorRef<NonClonePing>>>> = Arc::new(Mutex::new(None));
+  let child_slot_parent = Arc::clone(&child_slot);
+  let parent = Behaviors::receive(move |context, SpawnNonCloneParent::Spawn| {
+    let child = context.spawn_anonymous(Behaviors::receive_message(|_message: NonClonePing| Behaviors::same()));
+    *child_slot_parent.lock().unwrap() = Some(child);
+    Behaviors::same()
+  });
+  let parent_ref = spec.system_mut().spawn_anonymous(parent, &Props::empty());
+  parent_ref.tell(SpawnNonCloneParent::Spawn);
+  spec.system_mut().run_until_idle();
+  let child = child_slot.lock().unwrap().clone().expect("the parent spawned its typed child");
+  child.to_classic().expect("the child runs in a kernel system").to_typed::<u32>().tell(99);
+  spec.system_mut().run_until_idle();
+  assert!(is_terminated(&child), "a raw message of another type fails the spawned typed child");
+  spec.terminate();
+}

@@ -18,9 +18,10 @@
 // Messages:
 // - `adapted` takes its messages both as a classic actor sends them (raw,
 //   through `toClassic`/`toTyped`) and as a typed reference sends them.
-// - `typed`, started by a typed context, takes only what its typed
-//   references send; a raw message fails it, as a message of another class
-//   fails a Pekko behavior.
+// - `typed`, started by a typed context (`spawn`), also takes its own
+//   messages sent raw through `toClassic`/`toTyped` (#2287) as well as those
+//   sent through its typed references; a raw message of another type fails
+//   it, as a message of another class fails a Pekko behavior.
 // - `classic` takes raw messages.
 //
 // Three Rust-specific abnormal transitions are part of the contract:
@@ -61,6 +62,7 @@ module typed_classic_adapter {
   var recorded: Set[str]
   var respawnArmed: bool
   var adaptedCrashed: bool
+  var typedRawCrashed: bool
   var droppedSent: int
   var lastClassicFailure: str
   var lastClassicDirective: str
@@ -101,6 +103,7 @@ module typed_classic_adapter {
     recorded' = Set(),
     respawnArmed' = false,
     adaptedCrashed' = false,
+    typedRawCrashed' = false,
     droppedSent' = 0,
     lastClassicFailure' = NoFailure,
     lastClassicDirective' = NoDirective,
@@ -151,6 +154,7 @@ module typed_classic_adapter {
     handled' = handled,
     respawnArmed' = respawnArmed,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -184,6 +188,7 @@ module typed_classic_adapter {
       handled' = handled,
       respawnArmed' = respawnArmed,
       adaptedCrashed' = adaptedCrashed,
+      typedRawCrashed' = typedRawCrashed,
       droppedSent' = droppedSent,
       lastTypedDirective' = lastTypedDirective,
     }
@@ -200,6 +205,7 @@ module typed_classic_adapter {
     handled' = handled,
     respawnArmed' = respawnArmed,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -221,6 +227,7 @@ module typed_classic_adapter {
     handled' = handled,
     respawnArmed' = respawnArmed,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -241,6 +248,7 @@ module typed_classic_adapter {
     signals' = signals,
     handled' = handled,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -255,6 +263,7 @@ module typed_classic_adapter {
   action tellAdapted(raw: bool): bool = all {
     handled' = handled.append(if (raw) "adapted:raw" else "adapted:carried"),
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     watched' = watched,
     recorded' = recorded,
     classicStatus' = classicStatus,
@@ -277,6 +286,7 @@ module typed_classic_adapter {
     droppedSent' = droppedSent + 1,
     handled' = handled.append("adapted:dropped"),
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     watched' = watched,
     recorded' = recorded,
     classicStatus' = classicStatus,
@@ -296,6 +306,7 @@ module typed_classic_adapter {
     classicStatus == Running,
     handled' = handled.append(classicLabel(classicStarts)),
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     watched' = watched,
     recorded' = recorded,
     classicStatus' = classicStatus,
@@ -312,9 +323,12 @@ module typed_classic_adapter {
     adaptedStarts' = adaptedStarts,
   }
 
-  action tellTypedCarried: bool = all {
+  // A round-tripped `toClassic`/`toTyped` reference tells `typed` (raw), or a
+  // typed reference tells it (carried).
+  action tellTyped(raw: bool): bool = all {
     typedStatus == Running,
-    handled' = handled.append("typed:carried"),
+    handled' = handled.append(if (raw) "typed:raw" else "typed:carried"),
+    typedRawCrashed' = typedRawCrashed,
     adaptedCrashed' = adaptedCrashed,
     watched' = watched,
     recorded' = recorded,
@@ -332,7 +346,7 @@ module typed_classic_adapter {
     adaptedStarts' = adaptedStarts,
   }
 
-  // The typed child fails: on a raw message it cannot read, or by its
+  // The typed child fails: on a raw message of another type, or by its
   // behavior. Its parent stops it.
   action failTypedChild(raw: bool): bool = {
     // The parent tells its typed child by what it remembered of it.
@@ -347,6 +361,7 @@ module typed_classic_adapter {
       typedStatus' = if (directive == Stop) Stopped else Running,
       handled' = handled,
       adaptedCrashed' = adaptedCrashed,
+      typedRawCrashed' = typedRawCrashed,
       classicStatus' = classicStatus,
       classicStarts' = classicStarts,
       respawnArmed' = respawnArmed,
@@ -391,6 +406,7 @@ module typed_classic_adapter {
       typedStatus' = typedStatus,
       respawnArmed' = respawnArmed,
       adaptedCrashed' = adaptedCrashed,
+      typedRawCrashed' = typedRawCrashed,
       droppedSent' = droppedSent,
       lastTypedDirective' = lastTypedDirective,
     }
@@ -414,6 +430,7 @@ module typed_classic_adapter {
     handled' = handled,
     respawnArmed' = respawnArmed,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -428,6 +445,7 @@ module typed_classic_adapter {
     handled' = handled,
     respawnArmed' = respawnArmed,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -442,6 +460,7 @@ module typed_classic_adapter {
     handled' = handled,
     respawnArmed' = respawnArmed,
     adaptedCrashed' = adaptedCrashed,
+    typedRawCrashed' = typedRawCrashed,
     droppedSent' = droppedSent,
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
@@ -462,7 +481,8 @@ module typed_classic_adapter {
     tellAdapted(raw),
     tellThroughDroppedRef,
     tellClassic,
-    tellTypedCarried,
+    nondet raw = Set(false, true).oneOf()
+    tellTyped(raw),
     nondet raw = Set(false, true).oneOf()
     failTypedChild(raw),
     failClassicThenTell,
@@ -479,6 +499,9 @@ module typed_classic_adapter {
     recorded.subseteq(watched),
     // An adapted typed actor takes a raw message of its type.
     not(adaptedCrashed),
+    // A normally spawned typed actor takes a raw message of its own type
+    // through `toClassic`/`toTyped`.
+    not(typedRawCrashed),
     // A typed child is stopped by its typed parent.
     lastTypedDirective != NoDirective implies lastTypedDirective == Stop,
     // A classic child restarts after an exception and stops after a failure
@@ -497,11 +520,12 @@ module typed_classic_adapter {
       .then(tellAdapted(false))
       .then(tellThroughDroppedRef)
       .then(spawnTyped)
-      .then(tellTypedCarried)
+      .then(tellTyped(true))
+      .then(tellTyped(false))
       .then(watch(Typed))
       .then(failTypedChild(true))
       .expect(
-        handled == ["adapted:raw", "adapted:carried", "adapted:dropped", "typed:carried"]
+        handled == ["adapted:raw", "adapted:carried", "adapted:dropped", "typed:raw", "typed:carried"]
           and typedStatus == Stopped
           and signals == ["ChildFailed(typed)"]
       )
