@@ -150,6 +150,7 @@ pub(crate) struct InternalTaskExecutor {
   this: Weak<Self>,
   state: LockCell<InternalTaskState>,
   signals: spin::Once<Arc<dyn WakeSignalFactory>>,
+  settle: spin::Once<Box<dyn Fn() + Send + Sync>>,
   boundary: Arc<dyn ShardBoundary>,
   manual: Weak<ManualExecutor<ActorCell>>,
   failures: Weak<DispatcherTaskExecutor>,
@@ -166,7 +167,15 @@ impl InternalTaskExecutor {
   ) -> Arc<Self> {
     Arc::new_cyclic(|this| {
       let state = LockCell::new(SpinLockFactory.new_lock(), "InternalTaskExecutor::state", InternalTaskState::new());
-      Self { this: this.clone(), state, signals: spin::Once::new(), boundary, manual, failures }
+      Self {
+        this: this.clone(),
+        state,
+        signals: spin::Once::new(),
+        settle: spin::Once::new(),
+        boundary,
+        manual,
+        failures,
+      }
     })
   }
 
@@ -181,6 +190,12 @@ impl InternalTaskExecutor {
   /// workers to finish their popped internal tasks or deferred completions.
   pub(crate) fn set_signals(&self, signals: Arc<dyn WakeSignalFactory>) {
     self.signals.call_once(|| signals);
+  }
+
+  /// Installs what a pool thread does once it has drained the queue: settle
+  /// the system, as it does after each run of an actor (#2317).
+  pub(crate) fn set_settle(&self, settle: Box<dyn Fn() + Send + Sync>) {
+    self.settle.call_once(|| settle);
   }
 
   /// Returns whether at least one queued task awaits draining.
@@ -310,6 +325,13 @@ impl TaskExecutor for InternalTaskExecutor {
         drop(manual);
         if let Some(executor) = this.upgrade() {
           executor.drain();
+          // A task may have requested the end of the system, as the last
+          // phase of a coordinated shutdown does; the pool thread drives it
+          // on from here, as a pool thread does after each run of an actor
+          // (#2317).
+          if let Some(settle) = executor.settle.get() {
+            settle();
+          }
         }
       });
       let dispatched = {
