@@ -151,6 +151,69 @@ class CrateDependenciesTest(unittest.TestCase):
         }
         self.assertEqual(violations(metadata, KERNEL_TEST_ALLOWED), [])
 
+    def test_remote_crates_can_arrive_in_stages(self) -> None:
+        metadata = workspace(package("fraktor-actor-adaptor-std"))
+        kernel = package(
+            "fraktor-remote-kernel",
+            ("fraktor-remote-kernel-domain", None),
+            ("fraktor-remote-port", None),
+            ("fraktor-actor-kernel", None),
+            ("fraktor-actor-port", None),
+        )
+        metadata["packages"].extend([
+            package("fraktor-remote-kernel-domain"),
+            package("fraktor-remote-port"),
+            kernel,
+            package("fraktor-remote-testkit", ("fraktor-remote-kernel", None), ("fraktor-testkit", None)),
+        ])
+        self.assertEqual(violations(metadata), [])
+        kernel["dependencies"].append({"name": "fraktor-stream-kernel", "kind": None})
+        metadata["packages"].extend([
+            package("fraktor-remote-adaptor-std", ("fraktor-remote-port", None), ("tracing", None)),
+            package("fraktor-remote-adaptor-tokio", ("fraktor-remote-port", None), ("tokio", None)),
+            package(
+                "fraktor-remote",
+                ("fraktor-remote-kernel", None),
+                ("fraktor-remote-port", None),
+                ("fraktor-remote-adaptor-std", None),
+                ("fraktor-remote-adaptor-tokio", None),
+                ("fraktor-actor", None),
+                ("fraktor-stream", None),
+            ),
+        ])
+        self.assertEqual(violations(metadata), [])
+
+    def test_remote_forbidden_edges_fail_in_every_kind(self) -> None:
+        edges = (
+            ("fraktor-remote-kernel-domain", "spin"),
+            ("fraktor-remote-port", "spin"),
+            ("fraktor-remote-kernel", "fraktor-remote-adaptor-std"),
+            ("fraktor-remote-kernel", "fraktor-actor"),
+            ("fraktor-remote-kernel", "fraktor-stream"),
+            ("fraktor-remote-adaptor-std", "fraktor-remote-kernel"),
+            ("fraktor-remote-adaptor-tokio", "fraktor-remote-kernel"),
+            ("fraktor-remote-adaptor-std", "parking_lot"),
+            ("fraktor-remote", "fraktor-remote-testkit"),
+            ("fraktor-remote-testkit", "fraktor-remote"),
+            ("fraktor-stream", "fraktor-remote"),
+            ("unlisted-tool", "fraktor-remote-kernel-domain"),
+        )
+        for source, target in edges:
+            for kind in (None, "dev", "build"):
+                with self.subTest(source=source, target=target, kind=kind):
+                    metadata = workspace(package("fraktor-actor-adaptor-std"))
+                    metadata["packages"].append(package(source, (target, kind)))
+                    self.assertEqual(violations(metadata), [f"{source} depends on {target} ({kind or 'normal'})"])
+
+    def test_remote_kernel_cannot_use_a_logging_facade(self) -> None:
+        metadata = workspace(package("fraktor-actor-adaptor-std"))
+        kernel = package("fraktor-remote-kernel", ("tracing", None))
+        kernel["dependencies"][0].update(optional=True, rename="logger", target="cfg(unix)")
+        metadata["packages"].append(kernel)
+        self.assertEqual(
+            violations(metadata), ["fraktor-remote-kernel depends on the logging facade tracing (normal) for cfg(unix)"]
+        )
+
     def test_the_kernel_reaching_the_bundle_or_an_adaptor_fails_in_every_kind(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
         for target in ("fraktor-actor", "fraktor-actor-adaptor-std", "fraktor-actor-adaptor-tokio", "fraktor-testkit"):

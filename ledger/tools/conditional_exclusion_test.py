@@ -19,6 +19,7 @@ if str(TOOLS_DIR) not in sys.path:
 from conditional_exclusion import conditional_exclusion_problems  # noqa: E402
 from ledger_node_check import check_node  # noqa: E402
 import rollup  # noqa: E402
+from stream_inventory_git import STREAM_MODULES  # noqa: E402
 
 LEDGER_PATH = REPO_ROOT / "ledger" / "nodes.yaml"
 EXPECTED_BUNDLES = {
@@ -171,7 +172,8 @@ class StreamLedgerRegistrationTest(unittest.TestCase):
     def test_real_ledger_has_exact_68_entries_respecting_fulfillment_and_excludes_remaining_tls(self) -> None:
         nodes = rollup.load_nodes(str(LEDGER_PATH))
         by_id = {n["id"]: n for n in nodes}
-        ce_nodes = [n for n in nodes if n.get("conditional_exclusion") is not None]
+        ce_nodes = [n for n in nodes if n["pekko"]["module"] in STREAM_MODULES
+                    and n.get("conditional_exclusion") is not None]
 
         counts = collections.Counter(n["conditional_exclusion"]["bundle"] for n in ce_nodes)
         self.assertEqual(len(ce_nodes), 68)
