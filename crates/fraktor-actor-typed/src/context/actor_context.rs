@@ -264,7 +264,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Panics when `name` is the name of another child.
   pub fn spawn<U: Send + 'static>(&mut self, behavior: Behavior<U>, name: &str) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed()
+    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed_child()
   }
 
   /// Spawns a child actor that runs `behavior`, under a name the context
@@ -272,7 +272,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Mirrors `ActorContext.spawnAnonymous`.
   pub fn spawn_anonymous<U: Send + 'static>(&mut self, behavior: Behavior<U>) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), None).typed()
+    self.spawn_child(ChildBehavior::new(behavior), None).typed_child()
   }
 
   /// Stops `child`, a child of this actor.

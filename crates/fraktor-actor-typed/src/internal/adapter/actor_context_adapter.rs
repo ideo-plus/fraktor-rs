@@ -19,6 +19,7 @@
 use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
+  cell::OnceCell,
   convert::Infallible,
   time::Duration,
 };
@@ -66,19 +67,20 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   current: &'a Behavior<T>,
   on_failure: &'a mut Option<Behavior<T>>,
   state: &'a mut ActorAdapterState<T>,
-  logger: &'a mut KernelActorLogger,
+  logger: &'a mut OnceCell<KernelActorLogger>,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
   /// Wraps `classic` for an actor that runs `current`, keeps the behavior of a
   /// failed unstash in `on_failure`, owns the registered message adapters, and
-  /// borrows the actor's logger.
+  /// borrows the slot of the actor's logger, which is made the first time
+  /// the behavior asks for it.
   pub(crate) fn new(
     classic: &'a mut ClassicActorContext<'k>,
     current: &'a Behavior<T>,
     on_failure: &'a mut Option<Behavior<T>>,
     state: &'a mut ActorAdapterState<T>,
-    logger: &'a mut KernelActorLogger,
+    logger: &'a mut OnceCell<KernelActorLogger>,
   ) -> Self {
     Self { classic, current, on_failure, state, logger }
   }
@@ -157,7 +159,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
       | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
       | None => self.classic.actor_of_anonymous(props),
     };
-    ActorRef::new(Arc::new(ErasedClassicRef::new(child, self.classic.dead_letters(), behavior.tell_classic())))
+    ActorRef::new(Arc::new(ErasedClassicRef::spawned(child, self.classic.dead_letters(), behavior.tell_classic())))
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
@@ -218,12 +220,23 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     self.watch_ref_with_eq(other, Box::new(message), eq_typed::<T>);
   }
 
+  /// Mirrors `ActorContextImpl.log`, whose `loggingContext` makes the logger
+  /// the first time it is asked for.
   fn log(&self) -> &dyn ActorLogger {
-    self.logger
+    self.logger.get_or_init(|| KernelActorLogger::from_classic(self.classic))
   }
 
+  /// Mirrors `ActorContextImpl.setLoggerName`, which makes the logger first
+  /// when no one has asked for it yet.
   fn set_logger_name(&mut self, name: &str) {
-    self.logger.set_logger_name(name);
+    match self.logger.get_mut() {
+      | Some(logger) => logger.set_logger_name(name),
+      | None => {
+        let mut logger = KernelActorLogger::from_classic(self.classic);
+        logger.set_logger_name(name);
+        *self.logger = OnceCell::from(logger);
+      },
+    }
   }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<T>) -> bool {
@@ -264,7 +277,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     let no_sender = self.classic.dead_letters();
     let pending = Arc::clone(&self.state.pending_supervisor_signals);
     let task = Arc::new(FnSchedulerTask::new(move || {
-      pending.lock().push(signal);
+      pending.push(signal);
       self_classic.tell(signal, no_sender.clone());
     }));
     let scheduler = self.classic.scheduler();

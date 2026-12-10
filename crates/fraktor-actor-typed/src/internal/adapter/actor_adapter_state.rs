@@ -29,7 +29,7 @@ use crate::{
   actor_ref::ActorRef,
   context::ErasedMessageAdapter,
   internal::{
-    supervision::SupervisorSignal,
+    adapter::PendingSupervisorSignals,
     timer::{ActorTimers, ActorTimersHandle, ErasedTimerPayload},
   },
 };
@@ -45,7 +45,7 @@ pub(crate) struct ActorAdapterState<T: 'static> {
   pub(crate) message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   pub(crate) timers: Option<Arc<ActorTimers<ErasedTimerPayload>>>,
   pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
-  pub(crate) pending_supervisor_signals: Arc<Mutex<Vec<SupervisorSignal>>>,
+  pub(crate) pending_supervisor_signals: Arc<PendingSupervisorSignals>,
   pub(crate) nested_on_failure: Vec<(usize, Box<dyn Any + Send>)>,
   _message: PhantomData<fn(T)>,
 }
@@ -58,7 +58,7 @@ impl<T: 'static> ActorAdapterState<T> {
       message_adapter_ref: None,
       timers: None,
       watched_refs: Arc::new(Mutex::new(Vec::new())),
-      pending_supervisor_signals: Arc::new(Mutex::new(Vec::new())),
+      pending_supervisor_signals: Arc::new(PendingSupervisorSignals::new()),
       nested_on_failure: Vec::new(),
       _message: PhantomData,
     }

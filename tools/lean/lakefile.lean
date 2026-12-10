@@ -70,6 +70,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedInterceptor» {}
 
+@[default_target] lean_lib «TypedBehaviorStep» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where
