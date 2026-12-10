@@ -3,7 +3,6 @@
 """Check the report against Git snapshots and temporary deletions."""
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +22,7 @@ SYSTEM_SPEC = "crates/fraktor-actor/specs/system_termination.qnt"
 PERMIT_SPEC = "crates/fraktor-actor/specs/execution_permit.qnt"
 REPORT_INTRO = "ff5bda26374dea67b5d92ba730678180b1776daf"
 PR_820 = "bcf05a41edf04de4d6a4d07e76f105f3029a6b24"
+PERMIT_SNAPSHOT = "7cd7b2d4ba12de1234ec4db174f1bc31dab84ae6"
 
 
 def git(root, *args):
@@ -123,7 +123,7 @@ class ReportTests(unittest.TestCase):
 
     def test_seeded_replay_needs_reach_evidence_and_bounds(self):
         replay = "execution-permit-publication-second-lend"
-        row = mbt_registry.load_replays(mbt_registry.GitTree(ROOT, "HEAD"))[PERMIT_SPEC][replay]
+        row = mbt_registry.load_replays(mbt_registry.GitTree(ROOT, PERMIT_SNAPSHOT))[PERMIT_SPEC][replay]
         self.edit_json(REPLAYS, lambda rows: rows.update({PERMIT_SPEC: {replay: row}}))
         target = {
             "issue": 688, "behavior": "同じスレッドからの再入", "spec": PERMIT_SPEC,
@@ -139,7 +139,7 @@ class ReportTests(unittest.TestCase):
             },
         }
         self.edit_json(TARGETS, lambda doc: doc.update(targets={"bug-688-lend": target}))
-        self.copy_replay(PERMIT_SPEC, "HEAD")
+        self.copy_replay(PERMIT_SPEC, PERMIT_SNAPSHOT)
         self.assertIn("到達（記録あり）", self.report())
 
         self.edit_json(TARGETS, lambda doc: doc["targets"]["bug-688-lend"]["evidence"]["reach"].pop("steps"))
@@ -151,8 +151,9 @@ class EvidencePolicyTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        target = read_registry(ROOT, TARGETS)["targets"]["bug-430"]
-        entries = read_registry(ROOT, REPLAYS)[PERMIT_SPEC]
+        snapshot = mbt_registry.GitTree(ROOT, PERMIT_SNAPSHOT)
+        target = mbt_registry.load_targets(snapshot)["targets"]["bug-430"]
+        entries = mbt_registry.load_replays(snapshot)[PERMIT_SPEC]
         replay_ids = (target["replay"], target["evidence"]["rust"]["replay"])
         self.replays = {PERMIT_SPEC: {replay_id: entries[replay_id] for replay_id in replay_ids}}
         self.targets = {"bug-688-c8": {
@@ -185,7 +186,7 @@ class EvidencePolicyTests(unittest.TestCase):
     def copy_file(self, path):
         destination = self.root / path
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / path, destination)
+        destination.write_text(git(ROOT, "show", f"{PERMIT_SNAPSHOT}:{path}"), encoding="utf-8")
 
     def snapshot(self):
         git(self.root, "add", ".")
