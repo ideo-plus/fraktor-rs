@@ -143,6 +143,67 @@ inductive buffering.overflow_strategy_kind.OverflowStrategyKind where
 | Backpressure : buffering.overflow_strategy_kind.OverflowStrategyKind
 | Fail : buffering.overflow_strategy_kind.OverflowStrategyKind
 
+/-- [fraktor_stream_kernel_domain::byte_string_parser::parse_recursion_budget::ParseRecursionBudget]
+    Source: 'crates/fraktor-stream-kernel-domain/src/byte_string_parser/parse_recursion_budget.rs', lines 21:0-24:1
+    Visibility: public -/
+structure byte_string_parser.parse_recursion_budget.ParseRecursionBudget where
+  remaining : Std.U32
+
+/-- [fraktor_stream_kernel_domain::converters::read_request::ReadRequest]
+    Source: 'crates/fraktor-stream-kernel-domain/src/converters/read_request.rs', lines 21:0-28:1
+    Visibility: public -/
+structure converters.read_request.ReadRequest where
+  array_length : Std.I32
+  begin : Std.I32
+  length : Std.I32
+
+/-- [fraktor_stream_kernel_domain::converters::sink_pull_gate::SinkPullGate]
+    Source: 'crates/fraktor-stream-kernel-domain/src/converters/sink_pull_gate.rs', lines 21:0-26:1
+    Visibility: public -/
+structure converters.sink_pull_gate.SinkPullGate where
+  queue_remaining : Std.I32
+  already_pulled : Bool
+
+/-- [fraktor_stream_kernel_domain::file_io::chunk_read::ChunkRead]
+    Source: 'crates/fraktor-stream-kernel-domain/src/file_io/chunk_read.rs', lines 21:0-26:1
+    Visibility: public -/
+structure file_io.chunk_read.ChunkRead where
+  read_bytes : Std.I32
+  chunk_size : Std.I32
+
+/-- [fraktor_stream_kernel_domain::file_io::dispatcher_selection::DispatcherSelection]
+    Source: 'crates/fraktor-stream-kernel-domain/src/file_io/dispatcher_selection.rs', lines 21:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive file_io.dispatcher_selection.DispatcherSelection where
+| BlockingIo : file_io.dispatcher_selection.DispatcherSelection
+| Attribute : file_io.dispatcher_selection.DispatcherSelection
+
+/-- [fraktor_stream_kernel_domain::framing::frame_length_limit::FrameLengthLimit]
+    Source: 'crates/fraktor-stream-kernel-domain/src/framing/frame_length_limit.rs', lines 21:0-24:1
+    Visibility: public -/
+structure framing.frame_length_limit.FrameLengthLimit where
+  maximum : Std.I32
+
+/-- [fraktor_stream_kernel_domain::framing::length_field_decision::LengthFieldDecision]
+    Source: 'crates/fraktor-stream-kernel-domain/src/framing/length_field_decision.rs', lines 21:0-30:1
+    Visibility: public -/
+@[discriminant isize]
+inductive framing.length_field_decision.LengthFieldDecision where
+| Accept : framing.length_field_decision.LengthFieldDecision
+| FrameTooLarge : framing.length_field_decision.LengthFieldDecision
+| NegativeLength : framing.length_field_decision.LengthFieldDecision
+| BelowMinimumChunk : framing.length_field_decision.LengthFieldDecision
+
+/-- [fraktor_stream_kernel_domain::framing::outer_byte_class::OuterByteClass]
+    Source: 'crates/fraktor-stream-kernel-domain/src/framing/outer_byte_class.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive framing.outer_byte_class.OuterByteClass where
+| Invalid : framing.outer_byte_class.OuterByteClass
+| Skip : framing.outer_byte_class.OuterByteClass
+| ObjectStart : framing.outer_byte_class.OuterByteClass
+
 /-- [fraktor_stream_kernel_domain::interpreter::chase_budget::ChaseBudget]
     Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/chase_budget.rs', lines 21:0-26:1
     Visibility: public -/
@@ -224,7 +285,7 @@ inductive port.port_phase.PortPhase where
 | Pushing : port.port_phase.PortPhase
 
 /-- [fraktor_stream_kernel_domain::port::port_state::PortState]
-    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 23:0-32:1
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_state.rs', lines 27:0-36:1
     Visibility: public -/
 structure port.port_state.PortState where
   phase : port.port_phase.PortPhase
@@ -233,7 +294,7 @@ structure port.port_state.PortState where
   in_failed : Bool
 
 /-- [fraktor_stream_kernel_domain::port::port_chase_state::PortChaseState]
-    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 24:0-31:1
+    Source: 'crates/fraktor-stream-kernel-domain/src/port/port_chase_state.rs', lines 28:0-35:1
     Visibility: public -/
 structure port.port_chase_state.PortChaseState where
   port : port.port_state.PortState

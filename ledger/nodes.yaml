@@ -29024,10 +29024,10 @@ nodes:
     module: stream-tests
     class: ByteStringParserSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 5 件中 4 件を crates/fraktor-stream/tests/byte_string_parser_spec.rs へ移植・緑化。残り 1 件（respect backpressure）は Source.repeat と throttle（#1893）に依存し、GAP-SFR-003 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -29035,13 +29035,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/byte_string_parser_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CancellationStrategySpec.scala
   name: stream-tests:CancellationStrategySpec
@@ -29442,10 +29442,10 @@ nodes:
     module: stream-tests
     class: FileSinkSpec
     test_cases_approx: 10
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 10 件中 8 件を crates/fraktor-stream/tests/file_sink_spec.rs へ移植・緑化。残り 2 件（blocking-io dispatcher の既定と上書き）は #256 に依存し、specs/requirements/stream_stage10_file_io/links.yaml の GAP-SFI-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg']
     premise_flags: []
@@ -29453,13 +29453,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 10
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/file_sink_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
   name: stream-tests:FileSourceSpec
@@ -29468,10 +29468,10 @@ nodes:
     module: stream-tests
     class: FileSourceSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 12 件中 10 件を crates/fraktor-stream/tests/file_source_spec.rs へ移植・緑化。残り 2 件（blocking-io dispatcher の既定と上書き）は #256 に依存し、GAP-SFI-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'stream-testkit']
     premise_flags: ['random']
@@ -29479,13 +29479,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/file_source_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/FixedBufferSpec.scala
   name: stream-tests:FixedBufferSpec
@@ -32362,10 +32362,10 @@ nodes:
     module: stream-tests
     class: FramingSpec
     test_cases_approx: 16
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 16 件中 15 件を crates/fraktor-stream/tests/framing_spec.rs へ移植・緑化。残り 1 件（support simple framing adapter）は BidiFlow（#1891）に依存し、specs/requirements/stream_stage10_framing/links.yaml の GAP-SFR-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: ['random']
@@ -32373,13 +32373,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 15
+    passing: 15
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/framing_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/FramingTest.java
   name: stream-tests:FramingTest
@@ -33566,10 +33566,10 @@ nodes:
     module: stream-tests
     class: InputStreamSourceSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 9 件中 8 件を crates/fraktor-stream/tests/input_stream_source_spec.rs へ移植・緑化。残り 1 件（emit as soon as read）は段を blocking-io の自分のスレッドで動かす必要があり #256 に依存し、specs/requirements/stream_stage10_stream_converters/links.yaml の GAP-SSC-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
@@ -33577,13 +33577,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/input_stream_source_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterSpec.scala
   name: stream-tests:InterpreterSpec
@@ -33709,7 +33709,7 @@ nodes:
     module: stream-tests
     class: JsonFramingSpec
     test_cases_approx: 36
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -33720,14 +33720,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 37
+    ported: 37
+    passing: 37
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/json_framing_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/JsonFramingTest.java
   name: stream-tests:JsonFramingTest
   kind: test
@@ -34185,7 +34186,7 @@ nodes:
     module: stream-tests
     class: OutputStreamSinkSpec
     test_cases_approx: 8
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -34196,14 +34197,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/output_stream_sink_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/io/OutputStreamSinkTest.java
   name: stream-tests:OutputStreamSinkTest
   kind: test
