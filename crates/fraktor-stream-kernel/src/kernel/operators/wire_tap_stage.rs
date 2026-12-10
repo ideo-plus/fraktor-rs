@@ -32,6 +32,9 @@ use crate::kernel::{
 type TapFn<T> = Box<dyn FnMut(&T) + Send>;
 
 /// Passes each element to a side-effect procedure without letting its failure fail the stream.
+///
+/// Under the inherited supervision strategy, `Resume`/`Restart` keep calling the procedure, while
+/// `Stop` or a panicking decider detaches only the tap; the main flow always continues.
 pub struct WireTapStage<T> {
   f: TapFn<T>,
   attributes: Attributes,
@@ -62,9 +65,15 @@ impl<T: Send + 'static> InHandler for WireTapInHandler<T> {
     let elem = cx.grab::<T>(InletId::new(0))?;
     if let Some(f) = self.f.as_mut() {
       // `wireTap(f)` is `wireTap(Sink.foreach(f))`: `Resume`/`Restart` keep the tap, `Stop`
-      // detaches only the tap branch and the main flow goes on.
+      // detaches only the tap branch and the main flow goes on. A panicking decider fails the tap
+      // branch like `Stop`, so it also only detaches the tap.
       if let Err(error) = StreamError::catching(|| f(&elem)) {
-        if self.decider.resolve_outcome(&error) == SupervisionOutcome::FailStage {
+        let decider = &self.decider;
+        let keep = matches!(
+          StreamError::catching(|| decider.resolve_outcome(&error)),
+          Ok(SupervisionOutcome::DropAndPull | SupervisionOutcome::ResetAndPull)
+        );
+        if !keep {
           self.f = None;
         }
       }

@@ -20,6 +20,7 @@
 extern crate fraktor_actor;
 
 use std::{
+  panic::{catch_unwind, AssertUnwindSafe},
   sync::{Arc, Mutex},
   time::Duration,
 };
@@ -109,4 +110,41 @@ fn after_delay_timers_fire_per_inlet() {
   assert!(probe.expect_cancellation().is_none());
   assert!(probe.upstream_cancelled(), "reading the notice keeps the cancelled state");
   assert_eq!(probe.fire_cancellation_timers(), 0);
+}
+
+#[test]
+fn foreach_sink_reports_a_panicking_decider_as_the_failure() {
+  let outcome: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
+  let done = outcome.clone();
+  let sink = ForeachSink::new(
+    |x: i32| assert_ne!(x, 1, "element"),
+    move |result| *done.lock().unwrap() = Some(result.map_err(|e| e.to_string())),
+  )
+  .with_attributes(Attributes::supervision_strategy(SupervisionDecider::new(|_| panic!("decider"))));
+  let _probe = LinearStreamProbe::<i32, i32>::scripted_to_sink(
+    vec![Ok(1), Ok(2)],
+    Vec::new(),
+    Box::new(sink),
+    &Attributes::none(),
+  );
+  assert_eq!(*outcome.lock().unwrap(), Some(Err(String::from("decider"))));
+}
+
+#[test]
+fn wire_tap_with_a_panicking_decider_only_detaches_the_tap() {
+  let tap = WireTapStage::new(|_: &i32| panic!("tap"))
+    .with_attributes(Attributes::supervision_strategy(SupervisionDecider::new(|_| panic!("decider"))));
+  LinearStreamProbe::<i32, i32>::from_elements(vec![1, 2], vec![Box::new(tap) as Box<dyn FlowStage>])
+    .request(2)
+    .expect_next_n([1, 2])
+    .expect_complete();
+}
+
+#[test]
+fn run_to_seq_after_shutdown_stops_instead_of_looping() {
+  let mut probe = LinearStreamProbe::<i32, i32>::from_elements(vec![0; 300_000], Vec::new());
+  probe.request(1);
+  probe.shutdown();
+  let outcome = catch_unwind(AssertUnwindSafe(|| probe.run_to_seq()));
+  assert!(outcome.is_err(), "a finished interpreter is not executed again");
 }

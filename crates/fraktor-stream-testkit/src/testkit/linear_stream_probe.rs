@@ -328,7 +328,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
         | Some(ProbeSignal::Next(element)) => elements.push(element),
         | Some(ProbeSignal::Complete) => return Ok(elements),
         | Some(ProbeSignal::Error(error)) => return Err(error),
-        | None if self.interpreter.is_suspended() => {
+        | None if !self.interpreter.is_finished() && self.interpreter.is_suspended() => {
           self.interpreter.execute(EVENT_LIMIT);
         },
         | None => panic!("stream neither completed nor failed after {} elements", elements.len()),

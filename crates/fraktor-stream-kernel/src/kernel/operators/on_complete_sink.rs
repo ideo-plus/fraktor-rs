@@ -57,11 +57,18 @@ impl<T: Send + 'static> InHandler for DrainingInHandler<T> {
     let elem = cx.grab::<T>(InletId::new(0))?;
     if let Some(f) = self.on_element.as_mut() {
       // `Sink.foreach` runs `f` through a supervised `map` (`Sink.scala`): `Resume`/`Restart`
-      // drop the element and keep consuming, `Stop` fails the sink.
+      // drop the element and keep consuming, `Stop` fails the sink. A panicking decider fails the
+      // sink with its own panic, reported to the callback as the cause.
       if let Err(error) = StreamError::catching(|| f(elem)) {
-        if self.decider.resolve_outcome(&error) == SupervisionOutcome::FailStage {
-          cx.fail_stage(error.clone());
-          self.callback.complete(Err(error));
+        let decider = &self.decider;
+        let failure = match StreamError::catching(|| decider.resolve_outcome(&error)) {
+          | Ok(SupervisionOutcome::FailStage) => Some(error),
+          | Ok(SupervisionOutcome::DropAndPull | SupervisionOutcome::ResetAndPull) => None,
+          | Err(decider_panic) => Some(decider_panic),
+        };
+        if let Some(failure) = failure {
+          cx.fail_stage(failure.clone());
+          self.callback.complete(Err(failure));
           return Ok(());
         }
       }
