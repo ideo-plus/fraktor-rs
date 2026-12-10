@@ -26,8 +26,9 @@ fn the_sends_of_past_bugs_are_reported() {
   // 5: #1810, 13: #1844, 23: #1927 through `let sender = reply_to.clone()`, 28: `&target`,
   // 47: after shadows that ended, 54: `let sender = sender;`, 64: after another function's parameter,
   // 70: a type annotation, 77: an assignment, 84: `let sender = sender.clone();`,
-  // 91 and 97: the scrutinees of `if let` and `while let`.
-  assert_eq!(lines, vec![5, 13, 23, 28, 47, 54, 64, 70, 77, 84, 91, 97]);
+  // 91 and 97: the scrutinees of `if let` and `while let`, 111: after a closure that assigned,
+  // 122: after an `if` whose both branches assign the recipient.
+  assert_eq!(lines, vec![5, 13, 23, 28, 47, 54, 64, 70, 77, 84, 91, 97, 111, 122]);
   assert!(violations[0].message.contains("recipient.no_sender()"), "{}", violations[0].message);
   assert!(violations[2].message.contains("`send_message`"), "{}", violations[2].message);
 }

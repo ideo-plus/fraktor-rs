@@ -100,3 +100,24 @@ fn scrutinee_reads_the_outer_alias(target: ActorRef, maybe: Option<ActorRef>) {
     drop(sender);
   }
 }
+
+// A closure that is never called does not change the alias (PR #2312 review).
+fn closure_assignment(target: ActorRef, other: ActorRef) {
+  let mut sender = target.clone();
+  let change = || {
+    sender = other.clone();
+  };
+  drop(change);
+  target.tell("after the closure", sender);
+}
+
+// Both branches assign the recipient, so the alias holds after the `if`.
+fn both_branches(target: ActorRef, other: ActorRef, flag: bool) {
+  let mut sender = other.clone();
+  if flag {
+    sender = target.clone();
+  } else {
+    sender = target.clone();
+  }
+  target.tell("after both branches", sender);
+}

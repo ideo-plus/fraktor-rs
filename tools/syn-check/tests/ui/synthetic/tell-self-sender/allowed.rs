@@ -81,3 +81,28 @@ fn fields_of_calls() {
   let second = spawn_holder().actor;
   first.tell("hello", second);
 }
+
+// The then-branch's assignment does not reach the else-branch (PR #2312 review).
+fn else_branch(target: ActorRef, other: ActorRef, flag: bool) {
+  let mut sender = other.clone();
+  if flag {
+    sender = target.clone();
+  } else {
+    target.tell("from other", sender.clone());
+  }
+}
+
+// One branch assigns the recipient, so after the `if` it is not known.
+fn one_branch(target: ActorRef, other: ActorRef, flag: bool) {
+  let mut sender = other.clone();
+  if flag {
+    sender = target.clone();
+  }
+  target.tell("maybe from other", sender);
+}
+
+// Dead letters reached through a call is still noSender.
+fn dead_letters_of_a_call(context: &ActorContext, message: Message) {
+  let no_sender = context.system().dead_letters();
+  no_sender.tell(message, no_sender.clone());
+}

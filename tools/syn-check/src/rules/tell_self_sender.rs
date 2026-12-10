@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 
 use quote::ToTokens;
 use syn::{
-  Arm, Block, Expr, ExprAssign, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprMethodCall, ExprWhile, ImplItemFn,
-  ItemFn, Local, Pat, PatIdent, TraitItemFn,
+  Arm, Block, Expr, ExprAssign, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprLoop, ExprMatch, ExprMethodCall,
+  ExprWhile, ImplItemFn, ItemFn, Local, Pat, PatIdent, TraitItemFn,
   visit::{self, Visit},
 };
 
@@ -114,6 +114,9 @@ impl Visitor<'_> {
   }
 }
 
+/// The identity each name in each open scope refers to.
+type Env = Vec<HashMap<String, String>>;
+
 impl Visitor<'_> {
   /// Runs `visit` in a scope of its own, so that the names a pattern binds
   /// there shadow the outer aliases only until the scope closes.
@@ -121,6 +124,30 @@ impl Visitor<'_> {
     self.scopes.push(HashMap::new());
     visit(self);
     self.scopes.pop();
+  }
+
+  /// Joins the environments two paths reach: a name keeps its identity only
+  /// when both paths agree on it, and refers to something new otherwise.
+  fn join(&mut self, left: Env, right: &Env) -> Env {
+    let mut joined = left;
+    for (index, scope) in joined.iter_mut().enumerate() {
+      for (name, identity) in scope.iter_mut() {
+        if right.get(index).and_then(|other| other.get(name)) != Some(identity) {
+          self.bindings += 1;
+          *identity = format!("{name}#{}", self.bindings);
+        }
+      }
+    }
+    joined
+  }
+
+  /// Runs `visit` as a path that may be skipped (a loop body), then joins
+  /// what it reached with the environment before it.
+  fn maybe(&mut self, visit: impl FnOnce(&mut Self)) {
+    let before = self.scopes.clone();
+    visit(self);
+    let after = mem::take(&mut self.scopes);
+    self.scopes = self.join(after, &before);
   }
 }
 
@@ -142,7 +169,27 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
   }
 
   fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+    // A closure may never run, so what it assigns does not reach the code
+    // after it.
+    let before = self.scopes.clone();
     self.scoped(|this| visit::visit_expr_closure(this, closure));
+    self.scopes = before;
+  }
+
+  fn visit_expr_match(&mut self, expr_match: &'ast ExprMatch) {
+    self.visit_expr(&expr_match.expr);
+    let start = self.scopes.clone();
+    let mut joined: Option<Env> = None;
+    for arm in &expr_match.arms {
+      self.scopes = start.clone();
+      self.visit_arm(arm);
+      let reached = mem::take(&mut self.scopes);
+      joined = Some(match joined {
+        | Some(previous) => self.join(previous, &reached),
+        | None => reached,
+      });
+    }
+    self.scopes = joined.unwrap_or(start);
   }
 
   fn visit_arm(&mut self, arm: &'ast Arm) {
@@ -151,21 +198,33 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
 
   fn visit_expr_for_loop(&mut self, for_loop: &'ast ExprForLoop) {
     self.visit_expr(&for_loop.expr);
-    self.scoped(|this| {
-      this.visit_pat(&for_loop.pat);
-      this.visit_block(&for_loop.body);
+    self.maybe(|this| {
+      this.scoped(|this| {
+        this.visit_pat(&for_loop.pat);
+        this.visit_block(&for_loop.body);
+      });
     });
   }
 
+  fn visit_expr_loop(&mut self, expr_loop: &'ast ExprLoop) {
+    self.maybe(|this| visit::visit_expr_loop(this, expr_loop));
+  }
+
   fn visit_expr_if(&mut self, expr_if: &'ast ExprIf) {
-    // An `if let` binds its names in the condition and the then-branch only.
+    // Each branch starts from the environment before the `if`; after it, only
+    // what both branches agree on holds. An `if let` binds its names in the
+    // condition and the then-branch only.
+    let start = self.scopes.clone();
     self.scoped(|this| {
       this.visit_expr(&expr_if.cond);
       this.visit_block(&expr_if.then_branch);
     });
+    let after_then = mem::replace(&mut self.scopes, start);
     if let Some((_, else_branch)) = &expr_if.else_branch {
       self.visit_expr(else_branch);
     }
+    let after_else = mem::take(&mut self.scopes);
+    self.scopes = self.join(after_then, &after_else);
   }
 
   fn visit_expr_let(&mut self, expr_let: &'ast ExprLet) {
@@ -177,7 +236,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
   }
 
   fn visit_expr_while(&mut self, expr_while: &'ast ExprWhile) {
-    self.scoped(|this| visit::visit_expr_while(this, expr_while));
+    self.maybe(|this| this.scoped(|this| visit::visit_expr_while(this, expr_while)));
   }
 
   fn visit_local(&mut self, local: &'ast Local) {
@@ -245,13 +304,14 @@ fn is_dead_letters_call(call: &ExprMethodCall) -> bool {
 
 /// Whether a `let` or an assignment of `expr` names the same reference: a
 /// name, a field of such a place, or the system's dead letters, which stays
-/// noSender through the binding. A field of a call (`spawn_holder().actor`)
-/// is a new reference each time.
+/// noSender through the binding, however it was reached
+/// (`context.system().dead_letters()`). A field of a call
+/// (`spawn_holder().actor`) is a new reference each time.
 fn is_alias_source(expr: &Expr) -> bool {
   match peel(expr) {
     | Expr::Path(_) => true,
     | Expr::Field(field) => is_alias_source(&field.base),
-    | Expr::MethodCall(call) => is_dead_letters_call(call) && is_alias_source(&call.receiver),
+    | Expr::MethodCall(call) => is_dead_letters_call(call),
     | _ => false,
   }
 }
