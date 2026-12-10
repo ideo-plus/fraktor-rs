@@ -24227,7 +24227,7 @@ nodes:
   pekko:
     module: remote
     class: AckedDeliverySpec
-    test_cases_approx: 12
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -24279,7 +24279,7 @@ nodes:
   pekko:
     module: remote
     class: ActorsLeakSpec
-    test_cases_approx: 1
+    test_cases_approx: 2
   status: unported
   triage:
     kind: pending
@@ -24351,13 +24351,25 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: remote-java-serialization
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: Java 直列化を無効にしたとき、ローカルと受信側の両方で JavaSerializer を使えないことを守る（AllowJavaSerializationOffSpec.scala:118）。
+    alternatives:
+      - kind: rust_test
+        target: RemoteSerializerPort・NestedPayloadDepthSpec の移植
+        description: 登録した ID と manifest の組だけを受理する。未登録 ID、未許可 manifest、ネスト深度超過を単体試験と MBT で拒否することを確かめる。
+        fulfilled: false
 - id: remote/src/test/scala/org/apache/pekko/remote/serialization/ArteryMessageSerializerSpec.scala
   name: remote:ArteryMessageSerializerSpec
   kind: test
   pekko:
     module: remote
     class: ArteryMessageSerializerSpec
-    test_cases_approx: 4
+    test_cases_approx: 9
   status: unported
   triage:
     kind: pending
@@ -24461,7 +24473,7 @@ nodes:
   pekko:
     module: remote
     class: CompressionIntegrationSpec
-    test_cases_approx: 7
+    test_cases_approx: 8
   status: unported
   triage:
     kind: pending
@@ -24533,6 +24545,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: remote-java-serialization
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: リモート生成要求の引数と配備設定の往復を守る。JVM の関数や JavaSerializer による引数の復元は、明示登録した型とシリアライザに置き換える（DaemonMsgCreateSerializerAllowJavaSerializationSpec.scala:94、151）。
+    alternatives:
+      - kind: rust_test
+        target: DaemonMsgCreateSerializerAllowListSpec・NestedPayloadDepthSpec の移植
+        description: 許可リストにある生成引数と配備設定の往復を確かめる。未登録 ID、未許可 manifest、ネスト深度超過は単体試験と MBT で拒否することを確かめる。
+        fulfilled: false
 - id: remote/src/test/scala/org/apache/pekko/remote/DaemonicSpec.scala
   name: remote:DaemonicSpec
   kind: test
@@ -24903,7 +24927,7 @@ nodes:
   pekko:
     module: remote
     class: HeavyHittersSpec
-    test_cases_approx: 11
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -25028,6 +25052,18 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: remote-flight-recorder
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: 観測を有効にしたときに実レコーダを使い、無効化できることを守る。JDK 固有の JFR は RemoteFlightRecorderPort と tracing に置き換える（JFRRemotingFlightRecorderSpec.scala:27）。
+    alternatives:
+      - kind: rust_test
+        target: RemoteFlightRecorderPort の有効・無効とイベント発火
+        description: テスト用レコーダで接続、ハンドシェイク、クォランティン、圧縮テーブル更新のイベントを受け取れることを確かめる。NoOp では記録されないことを確かめる。
+        fulfilled: false
 - id: remote/src/test/scala/org/apache/pekko/remote/artery/LargeMessagesStreamSpec.scala
   name: remote:LargeMessagesStreamSpec
   kind: test
@@ -25216,7 +25252,7 @@ nodes:
   pekko:
     module: remote
     class: MiscMessageSerializerSpec
-    test_cases_approx: 10
+    test_cases_approx: 12
   status: unported
   triage:
     kind: pending
@@ -25268,7 +25304,7 @@ nodes:
   pekko:
     module: remote
     class: NettyTransportSpec
-    test_cases_approx: 5
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
@@ -25476,7 +25512,7 @@ nodes:
   pekko:
     module: remote
     class: PekkoProtocolStressTest
-    test_cases_approx: 0
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending
@@ -25502,7 +25538,7 @@ nodes:
   pekko:
     module: remote
     class: PemManagersProviderSpec
-    test_cases_approx: 2
+    test_cases_approx: 5
   status: unported
   triage:
     kind: pending
@@ -25555,7 +25591,7 @@ nodes:
   pekko:
     module: remote
     class: ProtobufSerializerSpec
-    test_cases_approx: 7
+    test_cases_approx: 13
   status: unported
   triage:
     kind: pending
@@ -25685,7 +25721,7 @@ nodes:
   pekko:
     module: remote
     class: RemoteConnectionSpec
-    test_cases_approx: 2
+    test_cases_approx: 4
   status: unported
   triage:
     kind: pending
@@ -26153,7 +26189,7 @@ nodes:
   pekko:
     module: remote
     class: RemoteWatcherSpec
-    test_cases_approx: 1
+    test_cases_approx: 3
   status: unported
   triage:
     kind: pending
@@ -26179,7 +26215,7 @@ nodes:
   pekko:
     module: remote
     class: RemoteWatcherSpec
-    test_cases_approx: 1
+    test_cases_approx: 3
   status: unported
   triage:
     kind: pending
@@ -26225,13 +26261,25 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  conditional_exclusion:
+    bundle: remote-flight-recorder
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: 観測できるレコーダを実行時に選べることを守る。JFR を既定とする JVM 固有の選択は、既定の NoOp と任意の tracing 配線に置き換える（RemotingFlightRecorderSpec.scala:25）。
+    alternatives:
+      - kind: rust_test
+        target: RemoteFlightRecorderPort と tracing の配線
+        description: レコーダを接続したときにハンドシェイク、クォランティン、圧縮テーブル更新を記録し、既定の NoOp では記録されないことを確かめる。
+        fulfilled: false
 - id: remote/src/test/scala/org/apache/pekko/remote/classic/RemotingSpec.scala
   name: remote:RemotingSpec
   kind: test
   pekko:
     module: remote
     class: RemotingSpec
-    test_cases_approx: 21
+    test_cases_approx: 23
   status: unported
   triage:
     kind: pending
@@ -26335,7 +26383,7 @@ nodes:
   pekko:
     module: remote
     class: SecureRandomFactorySpec
-    test_cases_approx: 2
+    test_cases_approx: 3
   status: unported
   triage:
     kind: pending
@@ -26517,7 +26565,7 @@ nodes:
   pekko:
     module: remote
     class: SystemMessageDeliverySpec
-    test_cases_approx: 9
+    test_cases_approx: 10
   status: unported
   triage:
     kind: pending
@@ -26543,7 +26591,7 @@ nodes:
   pekko:
     module: remote
     class: SystemMessageDeliveryStressTest
-    test_cases_approx: 0
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending
@@ -26569,7 +26617,7 @@ nodes:
   pekko:
     module: remote
     class: SystemMessageSerializationSpec
-    test_cases_approx: 4
+    test_cases_approx: 6
   status: unported
   triage:
     kind: pending
@@ -26595,7 +26643,7 @@ nodes:
   pekko:
     module: remote
     class: TcpFramingSpec
-    test_cases_approx: 17
+    test_cases_approx: 16
   status: unported
   triage:
     kind: pending
@@ -26673,7 +26721,7 @@ nodes:
   pekko:
     module: remote
     class: ThrottlerTransportAdapterSpec
-    test_cases_approx: 0
+    test_cases_approx: 2
   status: unported
   triage:
     kind: pending
@@ -26751,7 +26799,7 @@ nodes:
   pekko:
     module: remote
     class: Ticket1978ConfigSpec
-    test_cases_approx: 1
+    test_cases_approx: 2
   status: unported
   triage:
     kind: pending
@@ -26980,6 +27028,347 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/ConfigSSLEngineProviderSpec.scala
+  name: remote:ConfigSSLEngineProviderSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ConfigSSLEngineProviderSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/InstrumentationPointsSpec.scala
+  name: remote:InstrumentationPointsSpec
+  kind: test
+  pekko:
+    module: remote
+    class: InstrumentationPointsSpec
+    test_cases_approx: 10
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+  conditional_exclusion:
+    bundle: remote-instrumentation
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: OpenTelemetry Java Agent が参照する、リモート送受信と直列化の計装点を守る。JVM バイトコードのメソッドシグネチャは、RemoteInstrument のフックと tracing span
+      に置き換える（InstrumentationPointsSpec.scala:39、75）。
+    alternatives:
+      - kind: rust_test
+        target: RemoteInstrument のフックと tracing span
+        description: エンベロープの初期化と解放、直列化と復元、送受信と配送の境界で、フックの呼び出しと span の発火を確かめる。
+        fulfilled: false
+      - kind: scaladsl_port
+        target: MetadataCarryingSpec・RemoteInstrumentsSpec・RemoteInstrumentsSerializationSpec
+        description: メタデータの伝搬と直列化を原典の 13 ケースで確かめる。
+        fulfilled: false
+- id: remote/src/test/scala/org/apache/pekko/remote/NonTlsWarningSpec.scala
+  name: remote:NonTlsWarningSpec
+  kind: test
+  pekko:
+    module: remote
+    class: NonTlsWarningSpec
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/ReliableDeliverySupervisorSpec.scala
+  name: remote:ReliableDeliverySupervisorSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ReliableDeliverySupervisorSpec
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'test-actor-ref']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/artery/ActorSelectionQueueDistributionSpec.scala
+  name: remote:ActorSelectionQueueDistributionSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ActorSelectionQueueDistributionSpec
+    test_cases_approx: 15
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/artery/ArteryTransportShutdownSpec.scala
+  name: remote:ArteryTransportShutdownSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ArteryTransportShutdownSpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/artery/SystemUidSpec.scala
+  name: remote:SystemUidSpec
+  kind: test
+  pekko:
+    module: remote
+    class: SystemUidSpec
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-kit']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/artery/tcp/ArteryConfigSSLEngineProviderSpec.scala
+  name: remote:ArteryConfigSSLEngineProviderSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ArteryConfigSSLEngineProviderSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/serialization/DaemonMsgCreateSerializerAllowListSpec.scala
+  name: remote:DaemonMsgCreateSerializerAllowListSpec
+  kind: test
+  pekko:
+    module: remote
+    class: DaemonMsgCreateSerializerAllowListSpec
+    test_cases_approx: 6
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/serialization/ScalaPbSerializationSpec.scala
+  name: remote:ScalaPbSerializationSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ScalaPbSerializationSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+  conditional_exclusion:
+    bundle: remote-scalapb
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: 生成メッセージの Protobuf ワイヤ互換と、直列化のバインディングを明示的に上書き・無効化できることを守る（ScalaPbSerializationSpec.scala:56）。
+    alternatives:
+      - kind: rust_test
+        target: ProtobufSerializerSpec の移植
+        description: Rust のエンコーダで原典と同じバイト列を生成し、元の値に戻せることを確かめる。明示登録の優先と登録が無い場合の拒否も確かめる。
+        fulfilled: false
+- id: remote/src/test/scala/org/apache/pekko/remote/transport/ThrottlerHandleSpec.scala
+  name: remote:ThrottlerHandleSpec
+  kind: test
+  pekko:
+    module: remote
+    class: ThrottlerHandleSpec
+    test_cases_approx: 6
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote/src/test/scala/org/apache/pekko/remote/transport/netty/NettySSLSupportSpec.scala
+  name: remote:NettySSLSupportSpec
+  kind: test
+  pekko:
+    module: remote
+    class: NettySSLSupportSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: remote-tests/src/test/scala/org/apache/pekko/remote/artery/ArteryFailedToBindSpec.scala
   name: remote-tests:ArteryFailedToBindSpec
   kind: test
@@ -27012,7 +27401,7 @@ nodes:
   pekko:
     module: remote-tests
     class: BarrierSpec
-    test_cases_approx: 0
+    test_cases_approx: 31
   status: unported
   triage:
     kind: pending
@@ -27038,7 +27427,7 @@ nodes:
   pekko:
     module: remote-tests
     class: ControllerSpec
-    test_cases_approx: 1
+    test_cases_approx: 3
   status: unported
   triage:
     kind: pending
@@ -27091,6 +27480,932 @@ nodes:
     module: remote-tests
     class: STMultiNodeSpec
     test_cases_approx: 0
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/AttemptSysMsgRedeliverySpec.scala
+  name: remote-tests:AttemptSysMsgRedeliverySpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: AttemptSysMsgRedeliverySpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-terminated']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/LookupRemoteActorSpec.scala
+  name: remote-tests:LookupRemoteActorSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: LookupRemoteActorSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/NewRemoteActorSpec.scala
+  name: remote-tests:NewRemoteActorSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: NewRemoteActorSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'within']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/PiercingShouldKeepQuarantineSpec.scala
+  name: remote-tests:PiercingShouldKeepQuarantineSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: PiercingShouldKeepQuarantineSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-no-message']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteDeliverySpec.scala
+  name: remote-tests:RemoteDeliverySpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteDeliverySpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'expect-msg', 'within']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteDeploymentDeathWatchSpec.scala
+  name: remote-tests:RemoteDeploymentDeathWatchSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteDeploymentDeathWatchSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['within']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteFeaturesSpec.scala
+  name: remote-tests:RemoteFeaturesSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteFeaturesSpec
+    test_cases_approx: 8
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-no-message', 'test-probe', 'await-assert', 'receive-while']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteNodeDeathWatchSpec.scala
+  name: remote-tests:RemoteNodeDeathWatchSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteNodeDeathWatchSpec
+    test_cases_approx: 7
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'within', 'await-assert', 'receive-n']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteNodeRestartDeathWatchSpec.scala
+  name: remote-tests:RemoteNodeRestartDeathWatchSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteNodeRestartDeathWatchSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-terminated', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteQuarantinePiercingSpec.scala
+  name: remote-tests:RemoteQuarantinePiercingSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteQuarantinePiercingSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-no-message', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemoteReDeploymentSpec.scala
+  name: remote-tests:RemoteReDeploymentSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteReDeploymentSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/RemotingMultiNodeSpec.scala
+  name: remote-tests:RemotingMultiNodeSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemotingMultiNodeSpec
+    test_cases_approx: 0
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['implicit-sender', 'default-timeout']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/TransportFailSpec.scala
+  name: remote-tests:TransportFailSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: TransportFailSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/DirectMemorySpec.scala
+  name: remote-tests:DirectMemorySpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: DirectMemorySpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'implicit-sender', 'expect-msg', 'within']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+  conditional_exclusion:
+    bundle: remote-direct-memory
+    decision: 12/06 原則に基づく案 1A の条件付き除外（元帥項目 2972 e55443）
+    approved_by: owner (元帥項目 2972 e55443)
+    approved_at: '2026-12-10'
+    inquiry_doc: docs/design/remote-inventory-v2.0.0.md
+    reason: 通常サイズと大容量のメッセージをプール容量を超えて繰り返し送っても、バッファを再利用できることを守る。JVM の direct buffer と起動引数は、所有権と Drop を使ったプールに置き換える（DirectMemorySpec.scala:73、80）。
+    alternatives:
+      - kind: rust_test
+        target: EnvelopeBufferPool の上限・返却・途中 Drop
+        description: 通常サイズと大容量の両プールで、容量を超える繰り返し取得、正常返却、中断時の Drop 後にバッファを再利用できることを確かめる。
+        fulfilled: false
+      - kind: quint_invariant
+        target: EnvelopeBufferPool の異常遷移と MBT
+        description: 未実行 Drop の経路をモデル化して、バッファの所有とプール上限の不変条件を検証する。実経路でトレースを再生する。
+        fulfilled: false
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/FanInThrougputSpec.scala
+  name: remote-tests:FanInThrougputSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: FanInThrougputSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe', 'expect-terminated']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/FanOutThrougputSpec.scala
+  name: remote-tests:FanOutThrougputSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: FanOutThrougputSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe', 'expect-terminated']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/HandshakeRestartReceiverSpec.scala
+  name: remote-tests:HandshakeRestartReceiverSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: HandshakeRestartReceiverSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['implicit-sender', 'expect-msg', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/LatencySpec.scala
+  name: remote-tests:LatencySpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: LatencySpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe', 'expect-terminated', 'receive-message']
+    premise_flags: ['nano-time']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/MaxThroughputSpec.scala
+  name: remote-tests:MaxThroughputSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: MaxThroughputSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe', 'expect-terminated']
+    premise_flags: ['nano-time']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/RemoteRestartedQuarantinedSpec.scala
+  name: remote-tests:RemoteRestartedQuarantinedSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteRestartedQuarantinedSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'expect-msg', 'test-probe', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/SurviveInboundStreamRestartWithCompressionInFlightSpec.scala
+  name: remote-tests:SurviveInboundStreamRestartWithCompressionInFlightSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: SurviveInboundStreamRestartWithCompressionInFlightSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['implicit-sender', 'expect-msg', 'test-probe', 'await-assert']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/SurviveNetworkPartitionSpec.scala
+  name: remote-tests:SurviveNetworkPartitionSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: SurviveNetworkPartitionSpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/aeron/AeronStreamConcistencySpec.scala
+  name: remote-tests:AeronStreamConcistencySpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: AeronStreamConcistencySpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['implicit-sender', 'expect-msg', 'test-probe', 'test-latch', 'within']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/aeron/AeronStreamLatencySpec.scala
+  name: remote-tests:AeronStreamLatencySpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: AeronStreamLatencySpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['implicit-sender', 'expect-msg', 'test-probe', 'within']
+    premise_flags: ['thread-sleep', 'nano-time']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/aeron/AeronStreamMaxThroughputSpec.scala
+  name: remote-tests:AeronStreamMaxThroughputSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: AeronStreamMaxThroughputSpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['implicit-sender', 'test-latch']
+    premise_flags: ['nano-time']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/artery/aeron/AeronStreamMultiNodeSpec.scala
+  name: remote-tests:AeronStreamMultiNodeSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: AeronStreamMultiNodeSpec
+    test_cases_approx: 0
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'expect-msg']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/classic/RemoteGatePiercingSpec.scala
+  name: remote-tests:RemoteGatePiercingSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteGatePiercingSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'event-filter', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/classic/RemoteNodeRestartGateSpec.scala
+  name: remote-tests:RemoteNodeRestartGateSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteNodeRestartGateSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe', 'event-filter', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/classic/RemoteNodeShutdownAndComesBackSpec.scala
+  name: remote-tests:RemoteNodeShutdownAndComesBackSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteNodeShutdownAndComesBackSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'receive-while']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/classic/Ticket15109Spec.scala
+  name: remote-tests:Ticket15109Spec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: Ticket15109Spec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'within', 'await-assert']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/routing/RemoteRandomSpec.scala
+  name: remote-tests:RemoteRandomSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteRandomSpec
+    test_cases_approx: 0
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['default-timeout', 'receive-while']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/routing/RemoteRoundRobinSpec.scala
+  name: remote-tests:RemoteRoundRobinSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteRoundRobinSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['default-timeout', 'expect-msg', 'within', 'receive-while']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/routing/RemoteScatterGatherSpec.scala
+  name: remote-tests:RemoteScatterGatherSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: RemoteScatterGatherSpec
+    test_cases_approx: 0
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['default-timeout', 'event-filter', 'receive-while']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/testconductor/TestConductorSpec.scala
+  name: remote-tests:TestConductorSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: TestConductorSpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['test-actor', 'expect-msg', 'within', 'receive-n']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: remote-tests/src/multi-jvm/scala/org/apache/pekko/remote/testkit/MultiNodeSpecSpec.scala
+  name: remote-tests:MultiNodeSpecSpec
+  kind: test
+  pekko:
+    module: remote-tests
+    class: MultiNodeSpecSpec
+    test_cases_approx: 1
   status: unported
   triage:
     kind: pending
