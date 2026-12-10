@@ -8,18 +8,22 @@ import TypedInterceptor.Generated
 
 Source of specification (Pekko v2.0.0 `InterceptorImpl.scala:90-130, 210-246`
 and `crates/fraktor-actor-typed/specs/typed_behavior_interceptor.qnt`):
-* `decide_message_routing`:
+* `decide_message_routing` (Quint `decideMessageRouting`, action `receiveMessage`,
+  invariant `bypassNeverIntercepted`):
   - Returns `Intercept` iff `accepts_any = true` or `type_matches = true`.
   - Returns `Bypass` iff `accepts_any = false` and `type_matches = false`.
-* `decide_deduplicate`:
+* `decide_deduplicate` (Quint `decideDeduplicate`, action `evaluateDeduplicate`,
+  invariant `deduplicateDecisionComplete`):
   - Returns `WrapNested` iff the started behavior is alive, not `unhandled`,
     not `same`, and no duplicate interceptor exists in the stack.
   - Otherwise returns `ReturnUnwrapped`.
-* `decide_transform_is_same`:
+* `decide_transform_is_same` (Quint `decideTransformIsSame`, action `wrapWithTransform`,
+  invariants `transformStackAtMostOne`, `conflictTerminates`):
   - Non-transform interceptors yield `NotTransform`.
   - Equal matcher IDs yield `SameTransform` (deduplicate).
   - Distinct matcher IDs yield `TransformConflict` (illegal state panic).
-* `decide_transform_match`:
+* `decide_transform_match` (Quint `decideTransformMatch`, action `receiveMessage`,
+  invariant `unmatchedNeverDelivered`):
   - `true` yields `ForwardTransformed`; `false` yields `Unhandled`. -/
 
 namespace TypedInterceptor.Proofs

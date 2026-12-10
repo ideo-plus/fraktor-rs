@@ -17,6 +17,7 @@
 //! `TimerSchedulerImpl` for `StubbedActorContext` / `BehaviorTestKit`.
 
 use std::{
+  any::Any,
   mem,
   sync::{Arc, Mutex, PoisonError},
   time::Duration,
@@ -40,6 +41,8 @@ type ActiveTimerEntry = (TimerKey, Arc<dyn Fn() + Send + Sync>, TimerMode);
 /// started with its message type erased hands its table to its test kit.
 pub(crate) type ActiveTimers = Arc<Mutex<Vec<ActiveTimerEntry>>>;
 
+type RecordTimerMessageFn<M, E> = Arc<dyn Fn(&M) -> Result<E, Arc<dyn Any + Send + Sync>> + Send + Sync>;
+
 /// Records `TimerScheduled` and `TimerCancelled` effects into the owning
 /// `StubbedActorContext`'s shared effect queue.
 ///
@@ -49,7 +52,7 @@ pub(crate) type ActiveTimers = Arc<Mutex<Vec<ActiveTimerEntry>>>;
 /// the message type stored in the actor's effect queue.
 pub(crate) struct StubbedTimerScheduler<M: 'static, E: 'static = M> {
   deliver: Arc<dyn Fn(&M) + Send + Sync>,
-  record_message: Arc<dyn Fn(&M) -> E + Send + Sync>,
+  record_message: RecordTimerMessageFn<M, E>,
   effects: EffectQueue<E>,
   active_timers: ActiveTimers,
 }
@@ -61,7 +64,7 @@ impl<T: Clone + Send + Sync + 'static> StubbedTimerScheduler<T, T> {
   pub(crate) fn new(self_ref: ActorRef<T>, effects: EffectQueue<T>, active_timers: ActiveTimers) -> Self {
     Self::delivering(
       Arc::new(move |message: &T| self_ref.tell(message.clone())),
-      Arc::new(T::clone),
+      Arc::new(|message: &T| Ok(message.clone())),
       effects,
       active_timers,
     )
@@ -74,7 +77,7 @@ impl<M: Clone + Send + Sync + 'static, E: 'static> StubbedTimerScheduler<M, E> {
   /// records into `effects`, over the actor's `active_timers`.
   pub(crate) fn delivering(
     deliver: Arc<dyn Fn(&M) + Send + Sync>,
-    record_message: Arc<dyn Fn(&M) -> E + Send + Sync>,
+    record_message: RecordTimerMessageFn<M, E>,
     effects: EffectQueue<E>,
     active_timers: ActiveTimers,
   ) -> Self {
@@ -124,14 +127,11 @@ impl<M: Clone + Send + Sync + 'static, E: 'static> StubbedTimerScheduler<M, E> {
     };
     drop(previous);
 
-    self.effects.push(Effect::TimerScheduled(TimerScheduled::new(
-      key,
-      recorded_msg,
-      delay,
-      mode,
-      overriding,
-      send_action,
-    )));
+    let effect = match recorded_msg {
+      | Ok(typed) => TimerScheduled::new(key, typed, delay, mode, overriding, send_action),
+      | Err(erased) => TimerScheduled::new_erased(key, erased, delay, mode, overriding, send_action),
+    };
+    self.effects.push(Effect::TimerScheduled(effect));
   }
 }
 

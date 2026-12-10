@@ -13,6 +13,7 @@ FIXTURE = Fixture(
         "deduplicateSameTransformTest",
         "rejectDifferentTransformStackTest",
         "bypassAndSignalPassthroughTest",
+        "wrapSameThenBypassTest",
     ),
     fields=(
         "alive",
@@ -67,8 +68,8 @@ FIXTURE = Fixture(
                     '  pure def decideMessageRouting(anyFlag: bool, typeMatches: bool): str =\n    "Intercept"',
                 ),
                 (
-                    "        assert(transformedCount == 1),\n        assert(bypassedCount == 1),",
-                    "        assert(deliveredCount == 2),",
+                    "        assert(transformedCount == 1),\n        assert(bypassedCount == 1),\n        assert(deliveredCount == 2),\n        assert(signalCount == 1),",
+                    "        assert(deliveredCount == 2),\n        assert(signalCount == 1),",
                 ),
             ),
             runs=("bypassAndSignalPassthroughTest",),

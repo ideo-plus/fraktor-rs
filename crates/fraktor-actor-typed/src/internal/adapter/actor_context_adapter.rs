@@ -210,13 +210,13 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   where
     T: PartialEq,
   {
-    let target = Self::to_classic(other);
-    self.classic.watch_with(&target, CarriedMessage::new(message));
-    let removed = {
-      let mut watched = self.state.watched_refs.lock();
-      watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
-    };
-    drop(removed);
+    fn eq_typed<T: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
+      match (left.downcast_ref::<T>(), right.downcast_ref::<T>()) {
+        | (Some(l), Some(r)) => l == r,
+        | _ => false,
+      }
+    }
+    self.watch_ref_with_eq(other, Box::new(message), eq_typed::<T>);
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -310,7 +310,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
-      Arc::new(move |msg| Box::new(adapt(msg)) as Box<dyn Any + Send>);
+      Arc::new(move |msg| crate::internal::context::ErasedContextView::<T>::erase_message(adapt(msg)));
     ErasedActorContext::spawn_message_adapter_erased(self, erased_adapt, name)
   }
 
@@ -321,12 +321,15 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     adapt: ErasedMessageAdapter<T>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
-      Arc::new(move |msg| Box::new(adapt(msg)) as Box<dyn Any + Send>);
+      Arc::new(move |msg| crate::internal::context::ErasedContextView::<T>::erase_message(adapt(msg)));
     ErasedActorContext::message_adapter_erased(self, message_type, message_type_name, erased_adapt)
   }
 
   fn ask_erased(&mut self, request: AskRequest<T>) {
-    ErasedActorContext::ask_erased(self, request.map_target(|msg| Box::new(msg) as Box<dyn Any + Send>));
+    ErasedActorContext::ask_erased(
+      self,
+      request.map_target(crate::internal::context::ErasedContextView::<T>::erase_message),
+    );
   }
 
   fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
@@ -602,16 +605,20 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
     ActorContext::forget_behavior_on_failure(self);
   }
 
-  fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
+  fn take_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any>> {
+    if expected_type != TypeId::of::<Behavior<T>>() {
+      return None;
+    }
     ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
   }
 
-  fn take_nested_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any + Send>> {
-    let nested = self.state.nested_on_failure.take();
-    if nested.is_some() {
-      *self.on_failure = None;
+  fn take_nested_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
+    let matches = self.state.nested_on_failure.as_ref().is_some_and(|b| (**b).type_id() == expected_type);
+    if !matches {
+      return None;
     }
-    nested
+    *self.on_failure = None;
+    self.state.nested_on_failure.take()
   }
 
   fn publish_dropped(&mut self, reason: &str) {

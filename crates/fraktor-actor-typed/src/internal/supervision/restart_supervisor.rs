@@ -598,6 +598,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
     ctx: &mut dyn ActorContext<T>,
     signal: SupervisorSignal,
     target: &Behavior<T>,
+    rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
     match signal {
       | SupervisorSignal::ScheduledRestart { owner_id } if owner_id == self.owner_id => {
@@ -629,9 +630,17 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
         drop(old_timer);
         Ok(Behaviors::same())
       },
-      | other => match FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, other)) {
-        | Ok(behavior) => Ok(behavior),
-        | Err(error) => self.handle_runtime_failure(ctx, error, Some(target)),
+      | other => {
+        let result = if let Some(erased) = ctx.as_erased_context() {
+          let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap);
+          FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, other))
+        } else {
+          FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, other))
+        };
+        match result {
+          | Ok(behavior) => Ok(behavior),
+          | Err(error) => self.handle_runtime_failure(ctx, error, Some(target)),
+        }
       },
     }
   }

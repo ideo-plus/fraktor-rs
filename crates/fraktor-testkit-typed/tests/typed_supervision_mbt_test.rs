@@ -418,8 +418,11 @@ impl fraktor_actor_typed::internal::context::ErasedActorContext for ReplayContex
     ActorContext::forget_behavior_on_failure(self);
   }
 
-  fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn std::any::Any>> {
-    fraktor_actor_typed::internal::context::ErasedActorContext::take_behavior_on_failure_erased(&mut self.inner)
+  fn take_behavior_on_failure_erased(&mut self, expected_type: std::any::TypeId) -> Option<Box<dyn std::any::Any>> {
+    fraktor_actor_typed::internal::context::ErasedActorContext::take_behavior_on_failure_erased(
+      &mut self.inner,
+      expected_type,
+    )
   }
 
   fn publish_dropped(&mut self, reason: &str) {

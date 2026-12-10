@@ -38,9 +38,23 @@ module typed_behavior_interceptor {
   var lastOutcome: str
   var lastMessageMatchedOuter: bool
   var lastTransformIncremented: bool
+  var lastDedupUnhandled: bool
+  var lastDedupSame: bool
+  var lastDedupAlive: bool
+  var lastDedupDuplicate: bool
+  var lastDedupDecision: str
 
   pure def decideMessageRouting(anyFlag: bool, typeMatches: bool): str =
     if (anyFlag or typeMatches) "Intercept" else "Bypass"
+
+  pure def decideDeduplicate(
+    isUnhandled: bool,
+    isSame: bool,
+    isAlive: bool,
+    duplicateExists: bool
+  ): str =
+    if (not(isUnhandled) and not(isSame) and isAlive and not(duplicateExists)) "WrapNested"
+    else "ReturnUnwrapped"
 
   pure def decideTransformIsSame(selfId: int, otherIsTransform: bool, otherId: int): str =
     if (not(otherIsTransform)) "NotTransform"
@@ -65,6 +79,11 @@ module typed_behavior_interceptor {
     lastOutcome' = "Started",
     lastMessageMatchedOuter' = false,
     lastTransformIncremented' = false,
+    lastDedupUnhandled' = false,
+    lastDedupSame' = false,
+    lastDedupAlive' = true,
+    lastDedupDuplicate' = false,
+    lastDedupDecision' = "WrapNested",
   }
 
   action wrapWithTransform(newMatcherId: int): bool = all {
@@ -86,6 +105,11 @@ module typed_behavior_interceptor {
       lastOutcome' = "Deduplicated",
       lastMessageMatchedOuter' = false,
       lastTransformIncremented' = false,
+      lastDedupUnhandled' = lastDedupUnhandled,
+      lastDedupSame' = lastDedupSame,
+      lastDedupAlive' = lastDedupAlive,
+      lastDedupDuplicate' = lastDedupDuplicate,
+      lastDedupDecision' = lastDedupDecision,
     } else if (decision == "TransformConflict") all {
       alive' = false,
       conflictPanicked' = true,
@@ -101,6 +125,11 @@ module typed_behavior_interceptor {
       lastOutcome' = "ConflictPanic",
       lastMessageMatchedOuter' = false,
       lastTransformIncremented' = false,
+      lastDedupUnhandled' = lastDedupUnhandled,
+      lastDedupSame' = lastDedupSame,
+      lastDedupAlive' = lastDedupAlive,
+      lastDedupDuplicate' = lastDedupDuplicate,
+      lastDedupDecision' = lastDedupDecision,
     } else all {
       alive' = alive,
       conflictPanicked' = false,
@@ -116,6 +145,11 @@ module typed_behavior_interceptor {
       lastOutcome' = "Wrapped",
       lastMessageMatchedOuter' = false,
       lastTransformIncremented' = false,
+      lastDedupUnhandled' = lastDedupUnhandled,
+      lastDedupSame' = lastDedupSame,
+      lastDedupAlive' = lastDedupAlive,
+      lastDedupDuplicate' = lastDedupDuplicate,
+      lastDedupDecision' = lastDedupDecision,
     }
   }
 
@@ -138,6 +172,11 @@ module typed_behavior_interceptor {
       lastOutcome' = "Bypassed",
       lastMessageMatchedOuter' = false,
       lastTransformIncremented' = false,
+      lastDedupUnhandled' = lastDedupUnhandled,
+      lastDedupSame' = lastDedupSame,
+      lastDedupAlive' = lastDedupAlive,
+      lastDedupDuplicate' = lastDedupDuplicate,
+      lastDedupDecision' = lastDedupDecision,
     } else if (decideTransformMatch(pfMatches) == "ForwardTransformed") all {
       alive' = alive,
       conflictPanicked' = false,
@@ -153,6 +192,11 @@ module typed_behavior_interceptor {
       lastOutcome' = "Transformed",
       lastMessageMatchedOuter' = true,
       lastTransformIncremented' = true,
+      lastDedupUnhandled' = lastDedupUnhandled,
+      lastDedupSame' = lastDedupSame,
+      lastDedupAlive' = lastDedupAlive,
+      lastDedupDuplicate' = lastDedupDuplicate,
+      lastDedupDecision' = lastDedupDecision,
     } else all {
       alive' = alive,
       conflictPanicked' = false,
@@ -168,6 +212,11 @@ module typed_behavior_interceptor {
       lastOutcome' = "Unhandled",
       lastMessageMatchedOuter' = true,
       lastTransformIncremented' = false,
+      lastDedupUnhandled' = lastDedupUnhandled,
+      lastDedupSame' = lastDedupSame,
+      lastDedupAlive' = lastDedupAlive,
+      lastDedupDuplicate' = lastDedupDuplicate,
+      lastDedupDecision' = lastDedupDecision,
     }
   }
 
@@ -188,6 +237,11 @@ module typed_behavior_interceptor {
     lastOutcome' = "Signal",
     lastMessageMatchedOuter' = false,
     lastTransformIncremented' = false,
+    lastDedupUnhandled' = lastDedupUnhandled,
+    lastDedupSame' = lastDedupSame,
+    lastDedupAlive' = lastDedupAlive,
+    lastDedupDuplicate' = lastDedupDuplicate,
+    lastDedupDecision' = lastDedupDecision,
   }
 
   action stopActor: bool = all {
@@ -206,6 +260,38 @@ module typed_behavior_interceptor {
     lastOutcome' = "Stopped",
     lastMessageMatchedOuter' = false,
     lastTransformIncremented' = false,
+    lastDedupUnhandled' = lastDedupUnhandled,
+    lastDedupSame' = lastDedupSame,
+    lastDedupAlive' = lastDedupAlive,
+    lastDedupDuplicate' = lastDedupDuplicate,
+    lastDedupDecision' = lastDedupDecision,
+  }
+
+  action evaluateDeduplicate(
+    isUnhandled: bool,
+    isSame: bool,
+    isAlive: bool,
+    duplicateExists: bool
+  ): bool = all {
+    alive' = alive,
+    conflictPanicked' = conflictPanicked,
+    activeMatcherId' = activeMatcherId,
+    transformDepth' = transformDepth,
+    acceptsAny' = acceptsAny,
+    transformedCount' = transformedCount,
+    bypassedCount' = bypassedCount,
+    unhandledCount' = unhandledCount,
+    deliveredCount' = deliveredCount,
+    signalCount' = signalCount,
+    lastAction' = "evaluateDeduplicate",
+    lastOutcome' = decideDeduplicate(isUnhandled, isSame, isAlive, duplicateExists),
+    lastMessageMatchedOuter' = false,
+    lastTransformIncremented' = false,
+    lastDedupUnhandled' = isUnhandled,
+    lastDedupSame' = isSame,
+    lastDedupAlive' = isAlive,
+    lastDedupDuplicate' = duplicateExists,
+    lastDedupDecision' = decideDeduplicate(isUnhandled, isSame, isAlive, duplicateExists),
   }
 
   action step = any {
@@ -216,6 +302,13 @@ module typed_behavior_interceptor {
     receiveMessage(false, true),
     receiveSignal,
     stopActor,
+    {
+      nondet u = oneOf(Set(true, false))
+      nondet s = oneOf(Set(true, false))
+      nondet a = oneOf(Set(true, false))
+      nondet d = oneOf(Set(true, false))
+      evaluateDeduplicate(u, s, a, d)
+    },
   }
 
   val transformStackAtMostOne = not(conflictPanicked) implies transformDepth <= 1
@@ -223,6 +316,11 @@ module typed_behavior_interceptor {
   val bypassNeverIntercepted = (lastOutcome == "Bypassed") implies not(lastMessageMatchedOuter)
   val conflictTerminates = conflictPanicked implies not(alive)
   val signalsNotTransformed = (lastOutcome == "Signal") implies not(lastTransformIncremented)
+  val deduplicateDecisionComplete =
+    (lastAction == "evaluateDeduplicate") implies (
+      (lastDedupDecision == "WrapNested") ==
+        (not(lastDedupUnhandled) and not(lastDedupSame) and lastDedupAlive and not(lastDedupDuplicate))
+    )
 
   val invariant = all {
     transformStackAtMostOne,
@@ -230,6 +328,7 @@ module typed_behavior_interceptor {
     bypassNeverIntercepted,
     conflictTerminates,
     signalsNotTransformed,
+    deduplicateDecisionComplete,
   }
 
   run transformAndFilterTest =
@@ -256,6 +355,11 @@ module typed_behavior_interceptor {
         lastOutcome' = lastOutcome,
         lastMessageMatchedOuter' = lastMessageMatchedOuter,
         lastTransformIncremented' = lastTransformIncremented,
+        lastDedupUnhandled' = lastDedupUnhandled,
+        lastDedupSame' = lastDedupSame,
+        lastDedupAlive' = lastDedupAlive,
+        lastDedupDuplicate' = lastDedupDuplicate,
+        lastDedupDecision' = lastDedupDecision,
       })
 
   run deduplicateSameTransformTest =
@@ -284,6 +388,11 @@ module typed_behavior_interceptor {
         lastOutcome' = lastOutcome,
         lastMessageMatchedOuter' = lastMessageMatchedOuter,
         lastTransformIncremented' = lastTransformIncremented,
+        lastDedupUnhandled' = lastDedupUnhandled,
+        lastDedupSame' = lastDedupSame,
+        lastDedupAlive' = lastDedupAlive,
+        lastDedupDuplicate' = lastDedupDuplicate,
+        lastDedupDecision' = lastDedupDecision,
       })
 
   run rejectDifferentTransformStackTest =
@@ -307,6 +416,11 @@ module typed_behavior_interceptor {
         lastOutcome' = lastOutcome,
         lastMessageMatchedOuter' = lastMessageMatchedOuter,
         lastTransformIncremented' = lastTransformIncremented,
+        lastDedupUnhandled' = lastDedupUnhandled,
+        lastDedupSame' = lastDedupSame,
+        lastDedupAlive' = lastDedupAlive,
+        lastDedupDuplicate' = lastDedupDuplicate,
+        lastDedupDecision' = lastDedupDecision,
       })
 
   run bypassAndSignalPassthroughTest =
@@ -334,5 +448,42 @@ module typed_behavior_interceptor {
         lastOutcome' = lastOutcome,
         lastMessageMatchedOuter' = lastMessageMatchedOuter,
         lastTransformIncremented' = lastTransformIncremented,
+        lastDedupUnhandled' = lastDedupUnhandled,
+        lastDedupSame' = lastDedupSame,
+        lastDedupAlive' = lastDedupAlive,
+        lastDedupDuplicate' = lastDedupDuplicate,
+        lastDedupDecision' = lastDedupDecision,
+      })
+
+  run wrapSameThenBypassTest =
+    init
+      .then(wrapWithTransform(1))
+      .then(receiveMessage(false, true))
+      .then(receiveMessage(true, true))
+      .then(all {
+        assert(transformDepth == 1),
+        assert(transformedCount == 1),
+        assert(bypassedCount == 1),
+        assert(deliveredCount == 2),
+        assert(invariant),
+        alive' = alive,
+        conflictPanicked' = conflictPanicked,
+        activeMatcherId' = activeMatcherId,
+        transformDepth' = transformDepth,
+        acceptsAny' = acceptsAny,
+        transformedCount' = transformedCount,
+        bypassedCount' = bypassedCount,
+        unhandledCount' = unhandledCount,
+        deliveredCount' = deliveredCount,
+        signalCount' = signalCount,
+        lastAction' = lastAction,
+        lastOutcome' = lastOutcome,
+        lastMessageMatchedOuter' = lastMessageMatchedOuter,
+        lastTransformIncremented' = lastTransformIncremented,
+        lastDedupUnhandled' = lastDedupUnhandled,
+        lastDedupSame' = lastDedupSame,
+        lastDedupAlive' = lastDedupAlive,
+        lastDedupDuplicate' = lastDedupDuplicate,
+        lastDedupDecision' = lastDedupDecision,
       })
 }

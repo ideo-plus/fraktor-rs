@@ -16,7 +16,12 @@
 
 //! The effect of registering a message adapter.
 
-use std::{any::TypeId, fmt, sync::Arc};
+use std::{
+  any::{Any, TypeId},
+  fmt,
+  marker::PhantomData,
+  sync::Arc,
+};
 
 use fraktor_actor_typed::context::ErasedMessageAdapter;
 
@@ -26,20 +31,29 @@ use fraktor_actor_typed::context::ErasedMessageAdapter;
 pub struct MessageAdapter<T: 'static> {
   message_type: TypeId,
   message_type_name: &'static str,
-  adapt: ErasedMessageAdapter<T>,
+  adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+  _target: PhantomData<fn() -> T>,
 }
 
 impl<T: 'static> MessageAdapter<T> {
-  /// Creates a recorded `MessageAdapter` effect.
-  pub(crate) fn new(message_type: TypeId, message_type_name: &'static str, adapt: ErasedMessageAdapter<T>) -> Self {
-    Self { message_type, message_type_name, adapt }
+  /// Creates a recorded `MessageAdapter` effect whose output is already erased.
+  pub(crate) fn new_erased(
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+  ) -> Self {
+    Self { message_type, message_type_name, adapt, _target: PhantomData }
   }
 
-  /// Transforms the adapted output message type from `T` to `U`.
-  pub(crate) fn map_target<U: 'static>(self, map: impl Fn(T) -> U + Send + Sync + 'static) -> MessageAdapter<U> {
-    let prev = self.adapt;
-    let adapt: ErasedMessageAdapter<U> = Arc::new(move |msg| map(prev(msg)));
-    MessageAdapter { message_type: self.message_type, message_type_name: self.message_type_name, adapt }
+  /// Retypes the nominal target message type from `T` to `U` while keeping the
+  /// erased adapter intact.
+  pub(crate) fn retype<U: 'static>(self) -> MessageAdapter<U> {
+    MessageAdapter {
+      message_type: self.message_type,
+      message_type_name: self.message_type_name,
+      adapt: self.adapt,
+      _target: PhantomData,
+    }
   }
 
   /// Returns the `TypeId` of the adapted input message type.
@@ -62,8 +76,29 @@ impl<T: 'static> MessageAdapter<T> {
   /// # Panics
   ///
   /// Panics if `U` does not match the input type this adapter was registered
-  /// for.
+  /// for, or if the adapted output is not of type `T`.
   pub fn adapt<U: Send + 'static>(&self, message: U) -> T {
+    let erased = self.adapt_erased(message);
+    match erased.downcast::<T>() {
+      | Ok(typed) => *typed,
+      | Err(erased) if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() => {
+        let wrapped: Box<dyn Any + Send> = Box::new(erased);
+        *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
+      },
+      | Err(_) => {
+        panic!("message adapter produced a message of another type (expected {})", std::any::type_name::<T>(),)
+      },
+    }
+  }
+
+  /// Applies the adapter function to `message` and returns the adapted output
+  /// with its type erased.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `U` does not match the input type this adapter was registered
+  /// for.
+  pub fn adapt_erased<U: Send + 'static>(&self, message: U) -> Box<dyn Any + Send> {
     assert!(
       self.is_for::<U>(),
       "message adapter expects {}, got {}",
@@ -76,7 +111,12 @@ impl<T: 'static> MessageAdapter<T> {
 
 impl<T: 'static> Clone for MessageAdapter<T> {
   fn clone(&self) -> Self {
-    Self { message_type: self.message_type, message_type_name: self.message_type_name, adapt: Arc::clone(&self.adapt) }
+    Self {
+      message_type: self.message_type,
+      message_type_name: self.message_type_name,
+      adapt: Arc::clone(&self.adapt),
+      _target: PhantomData,
+    }
   }
 }
 

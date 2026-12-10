@@ -18,6 +18,7 @@
 //! `crates/fraktor-actor-typed/specs/typed_behavior_interceptor.qnt`.
 
 use std::{
+  any::Any,
   collections::BTreeMap,
   panic::{self, AssertUnwindSafe},
   sync::{
@@ -27,8 +28,9 @@ use std::{
   time::Duration,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
-  behavior::{Behavior, Behaviors, MessageTransformer, Signal},
+  behavior::{Behavior, BehaviorInterceptor, Behaviors, MessageTransformer, ReceiveTarget, Signal},
   context::ActorContext,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
@@ -68,12 +70,39 @@ struct OuterMsg {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InnerMsg {
-  Transformed,
   DirectBypass,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReplayMismatch {
+  trace: String,
+  step: usize,
+  action: String,
+  field: &'static str,
+  actual: String,
+  expected: String,
+}
+
+/// Transparent heterogeneous interceptor bridging `OuterMsg` to
+/// `Box<dyn Any + Send>` so that `OuterMsg` goes through the outer
+/// `transform_messages` while `InnerMsg::DirectBypass` bypasses both
+/// interceptors straight into the inner `Box<dyn Any + Send>` handler.
+struct ForwardToAnyInterceptor;
+
+impl BehaviorInterceptor<OuterMsg, Box<dyn Any + Send>> for ForwardToAnyInterceptor {
+  fn around_receive(
+    &self,
+    ctx: &mut dyn ActorContext<OuterMsg>,
+    message: OuterMsg,
+    target: &ReceiveTarget<'_, Box<dyn Any + Send>>,
+  ) -> Result<Behavior<Box<dyn Any + Send>>, ActorError> {
+    target.apply(ctx, Box::new(message))
+  }
 }
 
 struct ReplayHarness {
   kit: BehaviorTestKit<OuterMsg>,
+  primary_transformer: MessageTransformer<OuterMsg, OuterMsg>,
   transformed_count: Arc<AtomicI64>,
   bypassed_count: Arc<AtomicI64>,
   delivered_count: Arc<AtomicI64>,
@@ -95,18 +124,19 @@ impl ReplayHarness {
     let primary_transformer = MessageTransformer::new(move |msg: OuterMsg| {
       if msg.matched {
         counter.fetch_add(1, Ordering::SeqCst);
-        Some(InnerMsg::Transformed)
+        Some(msg)
       } else {
         None
       }
     });
 
-    let behavior =
-      Self::build_inner(Arc::clone(&delivered_count), Arc::clone(&bypassed_count), Arc::clone(&signal_count))
-        .transform_messages(&primary_transformer);
+    let inner = Self::build_inner(Arc::clone(&delivered_count), Arc::clone(&bypassed_count), Arc::clone(&signal_count));
+    let bridged = Behaviors::intercept(|| ForwardToAnyInterceptor, inner);
+    let behavior = bridged.transform_messages(&primary_transformer);
 
     Self {
       kit: BehaviorTestKit::new(behavior),
+      primary_transformer,
       transformed_count,
       bypassed_count,
       delivered_count,
@@ -122,11 +152,11 @@ impl ReplayHarness {
     delivered_count: Arc<AtomicI64>,
     bypassed_count: Arc<AtomicI64>,
     signal_count: Arc<AtomicI64>,
-  ) -> Behavior<InnerMsg> {
+  ) -> Behavior<Box<dyn Any + Send>> {
     Behaviors::receive_with_signal(
-      move |_ctx, msg: InnerMsg| {
+      move |_ctx, msg: Box<dyn Any + Send>| {
         delivered_count.fetch_add(1, Ordering::SeqCst);
-        if msg == InnerMsg::DirectBypass {
+        if msg.downcast_ref::<InnerMsg>() == Some(&InnerMsg::DirectBypass) {
           bypassed_count.fetch_add(1, Ordering::SeqCst);
         }
         Behaviors::same()
@@ -138,32 +168,15 @@ impl ReplayHarness {
     )
   }
 
+  fn observed_transform_depth(&self) -> i64 {
+    let total_interceptors = format!("{:?}", self.kit.current_behavior()).matches("Interceptor(").count();
+    total_interceptors.saturating_sub(1) as i64
+  }
+
   fn wrap_with_transform(&mut self, matcher_id: i64) {
     if matcher_id == 1 {
-      let t = Arc::clone(&self.transformed_count);
-      let d = Arc::clone(&self.delivered_count);
-      let s = Arc::clone(&self.signal_count);
-      let same_pf = MessageTransformer::new(move |msg: OuterMsg| {
-        if msg.matched {
-          t.fetch_add(1, Ordering::SeqCst);
-          Some(msg)
-        } else {
-          None
-        }
-      });
-      let doubled = Behaviors::receive_with_signal(
-        move |_ctx, _msg: OuterMsg| {
-          d.fetch_add(1, Ordering::SeqCst);
-          Behaviors::same()
-        },
-        move |_ctx, _sig: &Signal| {
-          s.fetch_add(1, Ordering::SeqCst);
-          Behaviors::same()
-        },
-      )
-      .transform_messages(&same_pf)
-      .transform_messages(&same_pf);
-      self.kit = BehaviorTestKit::new(doubled);
+      let wrapped = self.kit.current_behavior().clone().transform_messages(&self.primary_transformer);
+      self.kit = BehaviorTestKit::new(wrapped);
       self.last_outcome = String::from("Deduplicated");
       return;
     }
@@ -218,56 +231,74 @@ impl ReplayHarness {
     }
   }
 
-  fn check(&self, expected: &State) -> Result<(), String> {
+  fn check(&self, trace: &str, step: usize, expected: &State) -> Result<(), ReplayMismatch> {
+    let mismatch = |field: &'static str, actual: String, expected_val: String| ReplayMismatch {
+      trace: trace.to_owned(),
+      step,
+      action: expected.action.clone(),
+      field,
+      actual,
+      expected: expected_val,
+    };
     if self.alive != expected.alive {
-      return Err(format!("alive: got {}, expected {}", self.alive, expected.alive));
+      return Err(mismatch("alive", self.alive.to_string(), expected.alive.to_string()));
     }
     if self.conflict_panicked != expected.conflict_panicked {
-      return Err(format!("conflictPanicked: got {}, expected {}", self.conflict_panicked, expected.conflict_panicked));
+      return Err(mismatch(
+        "conflictPanicked",
+        self.conflict_panicked.to_string(),
+        expected.conflict_panicked.to_string(),
+      ));
     }
-    if expected.transform_depth.as_i64() != 1 {
-      return Err(format!(
-        "transformDepth: Rust always maintains depth <= 1, trace expects {}",
-        expected.transform_depth.as_i64()
+    let observed_depth = self.observed_transform_depth();
+    if observed_depth != expected.transform_depth.as_i64() {
+      return Err(mismatch(
+        "transformDepth",
+        observed_depth.to_string(),
+        expected.transform_depth.as_i64().to_string(),
       ));
     }
     let transformed = self.transformed_count.load(Ordering::SeqCst);
     if transformed != expected.transformed_count.as_i64() {
-      return Err(format!("transformedCount: got {transformed}, expected {}", expected.transformed_count.as_i64()));
+      return Err(mismatch(
+        "transformedCount",
+        transformed.to_string(),
+        expected.transformed_count.as_i64().to_string(),
+      ));
     }
     let bypassed = self.bypassed_count.load(Ordering::SeqCst);
     if bypassed != expected.bypassed_count.as_i64() {
-      return Err(format!("bypassedCount: got {bypassed}, expected {}", expected.bypassed_count.as_i64()));
+      return Err(mismatch("bypassedCount", bypassed.to_string(), expected.bypassed_count.as_i64().to_string()));
     }
     if self.unhandled_count != expected.unhandled_count.as_i64() {
-      return Err(format!(
-        "unhandledCount: got {}, expected {}",
-        self.unhandled_count,
-        expected.unhandled_count.as_i64()
+      return Err(mismatch(
+        "unhandledCount",
+        self.unhandled_count.to_string(),
+        expected.unhandled_count.as_i64().to_string(),
       ));
     }
     let delivered = self.delivered_count.load(Ordering::SeqCst);
     if delivered != expected.delivered_count.as_i64() {
-      return Err(format!("deliveredCount: got {delivered}, expected {}", expected.delivered_count.as_i64()));
+      return Err(mismatch("deliveredCount", delivered.to_string(), expected.delivered_count.as_i64().to_string()));
     }
     let signals = self.signal_count.load(Ordering::SeqCst);
     if signals != expected.signal_count.as_i64() {
-      return Err(format!("signalCount: got {signals}, expected {}", expected.signal_count.as_i64()));
+      return Err(mismatch("signalCount", signals.to_string(), expected.signal_count.as_i64().to_string()));
     }
     if self.last_outcome != expected.last_outcome {
-      return Err(format!("lastOutcome: got {}, expected {}", self.last_outcome, expected.last_outcome));
+      return Err(mismatch("lastOutcome", self.last_outcome.clone(), expected.last_outcome.clone()));
     }
     Ok(())
   }
 }
 
-fn replay_fixture(json: &str) -> Result<(), String> {
+fn replay_fixture(json: &str) -> Result<(), ReplayMismatch> {
   let traces: BTreeMap<String, Vec<State>> = serde_json::from_str(json).expect("valid trace fixture json");
   for (name, states) in traces {
     let mut harness = ReplayHarness::new();
     for (idx, state) in states.iter().enumerate() {
       harness.step(&state.action);
-      harness.check(state).map_err(|err| format!("{name} step {idx} ({}): {err}", state.action))?;
+      harness.check(&name, idx, state)?;
     }
   }
   Ok(())
@@ -277,22 +308,44 @@ fn replay_fixture(json: &str) -> Result<(), String> {
 fn typed_behavior_interceptor_replays_selected_runs() {
   let json = include_str!("typed_behavior_interceptor_traces.json");
   if let Err(err) = replay_fixture(json) {
-    panic!("positive Quint trace replay failed: {err}");
+    panic!("positive Quint trace replay failed: {err:?}");
   }
 }
 
 #[test]
 fn typed_behavior_interceptor_rejects_broken_mutants() {
-  let mutants = [
-    ("different_transform_allowed", include_str!("typed_behavior_interceptor_different_transform_allowed_traces.json")),
-    ("same_transform_duplicates", include_str!("typed_behavior_interceptor_same_transform_duplicates_traces.json")),
+  let cases = [
+    (
+      "different_transform_allowed",
+      include_str!("typed_behavior_interceptor_different_transform_allowed_traces.json"),
+      "wrapWithTransform(2)",
+      "alive",
+      "false",
+      "true",
+    ),
+    (
+      "same_transform_duplicates",
+      include_str!("typed_behavior_interceptor_same_transform_duplicates_traces.json"),
+      "wrapWithTransform(1)",
+      "transformDepth",
+      "1",
+      "2",
+    ),
     (
       "mismatch_intercepted_instead_of_bypassed",
       include_str!("typed_behavior_interceptor_mismatch_intercepted_instead_of_bypassed_traces.json"),
+      "receiveMessage(false, true)",
+      "transformedCount",
+      "1",
+      "2",
     ),
   ];
-  for (name, json) in mutants {
-    assert!(replay_fixture(json).is_err(), "mutant `{name}` must be rejected by Rust replay");
+  for (name, json, expected_action, expected_field, expected_actual, expected_trace_val) in cases {
+    let mismatch = replay_fixture(json).expect_err(&format!("mutant `{name}` must be rejected by Rust replay"));
+    assert_eq!(mismatch.action, expected_action, "mutant `{name}` first diverging action");
+    assert_eq!(mismatch.field, expected_field, "mutant `{name}` first diverging field");
+    assert_eq!(mismatch.actual, expected_actual, "mutant `{name}` observed Rust value");
+    assert_eq!(mismatch.expected, expected_trace_val, "mutant `{name}` broken mutant trace value");
   }
 }
 

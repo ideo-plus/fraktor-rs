@@ -16,6 +16,9 @@
 
 //! The intercepted behavior, seen from `around_start`.
 
+use alloc::boxed::Box;
+use core::any::{Any, TypeId};
+
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
@@ -47,8 +50,16 @@ impl<'a, T: Send + 'static> PreStartTarget<'a, T> {
   ///
   /// Panics when `ctx` does not provide an erased context view.
   pub fn start<O: 'static>(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<T>, ActorError> {
-    let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for interception");
-    let mut view = ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap);
-    self.nested.clone().start(&mut view)
+    if let Some(erased) = ctx.as_erased_context() {
+      let mut view = ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap);
+      return self.nested.clone().start(&mut view);
+    }
+    if TypeId::of::<O>() == TypeId::of::<T>() {
+      let nested: Behavior<O> =
+        *(Box::new(self.nested.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals T");
+      let started = nested.start(ctx)?;
+      return Ok(*(Box::new(started) as Box<dyn Any>).downcast::<Behavior<T>>().expect("O equals T"));
+    }
+    panic!("ActorContext must support erased context view for heterogeneous interception");
   }
 }

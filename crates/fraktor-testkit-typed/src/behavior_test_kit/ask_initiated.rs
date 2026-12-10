@@ -20,6 +20,7 @@ use std::{
   any::{Any, TypeId},
   convert::Infallible,
   fmt,
+  marker::PhantomData,
   sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -46,9 +47,10 @@ pub struct AskInitiated<T: 'static> {
   response_type_name: &'static str,
   request_type_name: &'static str,
   ask_message: Option<Arc<dyn Any + Send + Sync>>,
-  map_response: Option<ErasedAskResponseMapper<T>>,
+  map_response: Option<ErasedAskResponseMapper<Box<dyn Any + Send>>>,
   completed: Arc<AtomicBool>,
   emitted: bool,
+  _target: PhantomData<fn() -> T>,
 }
 
 impl<T: 'static> AskInitiated<T> {
@@ -68,11 +70,30 @@ impl<T: 'static> AskInitiated<T> {
       map_response: None,
       completed: Arc::new(AtomicBool::new(false)),
       emitted: false,
+      _target: PhantomData,
     }
   }
 
   /// Creates a recorded `AskInitiated` effect from a sent [`AskRequest`].
-  pub(crate) fn emitted(request: AskRequest<T>, reply_to: ActorRef<Box<dyn Any + Send>>) -> Self {
+  pub(crate) fn emitted(request: AskRequest<T>, reply_to: ActorRef<Box<dyn Any + Send>>) -> Self
+  where
+    T: Send,
+  {
+    let erased = request.map_target(|msg| {
+      let boxed: Box<dyn Any + Send> = Box::new(msg);
+      match boxed.downcast::<Box<dyn Any + Send>>() {
+        | Ok(inner) => *inner,
+        | Err(boxed) => boxed,
+      }
+    });
+    Self::emitted_erased(erased, reply_to)
+  }
+
+  /// Creates a recorded `AskInitiated` effect from an erased [`AskRequest`].
+  pub(crate) fn emitted_erased(
+    request: AskRequest<Box<dyn Any + Send>>,
+    reply_to: ActorRef<Box<dyn Any + Send>>,
+  ) -> Self {
     let sent = request.send(reply_to);
     Self {
       target: sent.target().clone(),
@@ -84,15 +105,13 @@ impl<T: 'static> AskInitiated<T> {
       map_response: Some(Arc::clone(sent.map_response())),
       completed: Arc::new(AtomicBool::new(false)),
       emitted: true,
+      _target: PhantomData,
     }
   }
 
-  /// Transforms the mapped target message type from `T` to `U`.
-  pub(crate) fn map_target<U: 'static>(self, map: impl Fn(T) -> U + Send + Sync + 'static) -> AskInitiated<U> {
-    let map_response = self.map_response.map(|prev| {
-      let mapper: ErasedAskResponseMapper<U> = Arc::new(move |res| map(prev(res)));
-      mapper
-    });
+  /// Retypes the nominal target message type from `T` to `U` while keeping the
+  /// erased response mapper intact.
+  pub(crate) fn retype<U: 'static>(self) -> AskInitiated<U> {
     AskInitiated {
       target: self.target,
       response_timeout: self.response_timeout,
@@ -100,9 +119,10 @@ impl<T: 'static> AskInitiated<T> {
       response_type_name: self.response_type_name,
       request_type_name: self.request_type_name,
       ask_message: self.ask_message,
-      map_response,
+      map_response: self.map_response,
       completed: self.completed,
       emitted: self.emitted,
+      _target: PhantomData,
     }
   }
 
@@ -141,6 +161,17 @@ impl<T: 'static> AskInitiated<T> {
   /// Panics if this effect was created with [`Self::expected`] or if `Res`
   /// does not match the ask's response type.
   pub fn adapt_response<Res: Send + 'static>(&self, response: Res) -> T {
+    let erased = self.adapt_response_erased(response);
+    Self::downcast_target(erased)
+  }
+
+  /// Maps `response` into an erased behavior message without completing the ask.
+  ///
+  /// # Panics
+  ///
+  /// Panics if this effect was created with [`Self::expected`] or if `Res`
+  /// does not match the ask's response type.
+  pub fn adapt_response_erased<Res: Send + 'static>(&self, response: Res) -> Box<dyn Any + Send> {
     assert_eq!(
       TypeId::of::<Res>(),
       self.response_type,
@@ -174,6 +205,17 @@ impl<T: 'static> AskInitiated<T> {
   ///
   /// Panics if this effect was created with [`Self::expected`].
   pub fn adapt_timeout_with_message(&self, msg: &str) -> T {
+    let erased = self.adapt_timeout_with_message_erased(msg);
+    Self::downcast_target(erased)
+  }
+
+  /// Maps a timeout with `msg` into an erased behavior message without
+  /// completing the ask.
+  ///
+  /// # Panics
+  ///
+  /// Panics if this effect was created with [`Self::expected`].
+  pub fn adapt_timeout_with_message_erased(&self, msg: &str) -> Box<dyn Any + Send> {
     let mapper = self.mapper();
     mapper(Err(TimeoutException::new(msg)))
   }
@@ -192,8 +234,8 @@ impl<T: 'static> AskInitiated<T> {
     T: Send,
   {
     self.mark_completed();
-    let adapted = self.adapt_response(response);
-    testkit.run(adapted);
+    let adapted = self.adapt_response_erased(response);
+    testkit.run_any(adapted);
   }
 
   /// Completes this ask with a timeout and runs the adapted message on
@@ -210,11 +252,23 @@ impl<T: 'static> AskInitiated<T> {
     T: Send,
   {
     self.mark_completed();
-    let adapted = self.adapt_timeout();
-    testkit.run(adapted);
+    let message = self.default_timeout_message();
+    let adapted = self.adapt_timeout_with_message_erased(&message);
+    testkit.run_any(adapted);
   }
 
-  fn mapper(&self) -> &ErasedAskResponseMapper<T> {
+  fn downcast_target(erased: Box<dyn Any + Send>) -> T {
+    match erased.downcast::<T>() {
+      | Ok(typed) => *typed,
+      | Err(erased) if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() => {
+        let wrapped: Box<dyn Any + Send> = Box::new(erased);
+        *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
+      },
+      | Err(_) => panic!("ask produced a message of another type (expected {})", std::any::type_name::<T>()),
+    }
+  }
+
+  fn mapper(&self) -> &ErasedAskResponseMapper<Box<dyn Any + Send>> {
     match &self.map_response {
       | Some(mapper) => mapper,
       | None => panic!("Can only complete and ask from a BehaviorTestKit-emitted effect"),
@@ -249,6 +303,7 @@ impl<T: 'static> Clone for AskInitiated<T> {
       map_response: self.map_response.clone(),
       completed: Arc::clone(&self.completed),
       emitted: self.emitted,
+      _target: PhantomData,
     }
   }
 }

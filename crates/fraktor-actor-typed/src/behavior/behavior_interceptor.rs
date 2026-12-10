@@ -16,6 +16,7 @@
 
 //! A wrapper that sees the inputs of a behavior first.
 
+use alloc::boxed::Box;
 use core::{
   any::{Any, TypeId},
   panic::Location,
@@ -26,7 +27,10 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use crate::{
   behavior::{AnyBehaviorInterceptor, Behavior, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
-  internal::{context::ErasedContextView, supervision::SupervisorSignal},
+  internal::{
+    context::{ErasedContextView, RewrapBehaviorFn},
+    supervision::SupervisorSignal,
+  },
 };
 
 /// Sees the start, the messages and the signals of a behavior before it does.
@@ -102,10 +106,17 @@ pub trait BehaviorInterceptor<O: Send + 'static, I: Send + 'static = O>: Any + S
     ctx: &mut dyn ActorContext<O>,
     signal: SupervisorSignal,
     target: &Behavior<I>,
+    rewrap: Option<RewrapBehaviorFn<'_, I>>,
   ) -> Result<Behavior<I>, ActorError> {
     if let Some(erased) = ctx.as_erased_context() {
-      let mut view = ErasedContextView::<I>::new(erased);
+      let mut view = ErasedContextView::<I>::with_nested(erased, target, rewrap);
       return target.interpret_supervisor_signal(&mut view, signal);
+    }
+    if TypeId::of::<O>() == TypeId::of::<I>() {
+      let nested: Behavior<O> =
+        *(Box::new(target.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals I");
+      let next = nested.interpret_supervisor_signal(ctx, signal)?;
+      return Ok(*(Box::new(next) as Box<dyn Any>).downcast::<Behavior<I>>().expect("O equals I"));
     }
     Ok(Behavior::same())
   }

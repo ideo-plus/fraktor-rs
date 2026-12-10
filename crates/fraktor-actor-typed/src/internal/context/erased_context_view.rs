@@ -36,7 +36,8 @@ use crate::{
 };
 
 /// Re-wraps a nested `Behavior<U>` into an outer intercepted behavior erased as `Box<dyn Any>`.
-pub(crate) type RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any>;
+#[doc(hidden)]
+pub type RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any>;
 
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
 /// [`ActorContext`].
@@ -61,6 +62,16 @@ impl<'a, U: 'static> ErasedContextView<'a, U> {
     rewrap_on_failure: Option<RewrapBehaviorFn<'a, U>>,
   ) -> Self {
     Self { erased, fallback_current: Some(current), rewrap_on_failure, _message: PhantomData }
+  }
+
+  /// Erases `message` into `Box<dyn Any + Send>` without double-boxing when
+  /// `M` is already `Box<dyn Any + Send>`.
+  pub(crate) fn erase_message<M: Send + 'static>(message: M) -> Box<dyn Any + Send> {
+    let boxed: Box<dyn Any + Send> = Box::new(message);
+    match boxed.downcast::<Box<dyn Any + Send>>() {
+      | Ok(inner) => *inner,
+      | Err(boxed) => boxed,
+    }
   }
 }
 
@@ -159,8 +170,7 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     adapt: ErasedMessageAdapter<U>,
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
-      Arc::new(move |msg| Box::new(adapt(msg)) as Box<dyn Any + Send>);
+    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> = Arc::new(move |msg| Self::erase_message(adapt(msg)));
     self.erased.spawn_message_adapter_erased(erased_adapt, name)
   }
 
@@ -170,13 +180,12 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     message_type_name: &'static str,
     adapt: ErasedMessageAdapter<U>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
-      Arc::new(move |msg| Box::new(adapt(msg)) as Box<dyn Any + Send>);
+    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> = Arc::new(move |msg| Self::erase_message(adapt(msg)));
     self.erased.message_adapter_erased(message_type, message_type_name, erased_adapt)
   }
 
   fn ask_erased(&mut self, request: AskRequest<U>) {
-    self.erased.ask_erased(request.map_target(|u| Box::new(u) as Box<dyn Any + Send>));
+    self.erased.ask_erased(request.map_target(Self::erase_message));
   }
 
   fn cancel_all_timers(&mut self) {
@@ -196,14 +205,11 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
-    if self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone())) {
-      return true;
-    }
     if let Some(rewrap) = self.rewrap_on_failure {
       let outer = rewrap(behavior);
       return self.erased.keep_nested_behavior_on_failure_erased(Box::new(behavior.clone()), outer);
     }
-    false
+    self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
   }
 
   fn forget_behavior_on_failure(&mut self) {
@@ -211,12 +217,16 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<U>> {
-    if let Some(boxed) = self.erased.take_nested_behavior_on_failure_erased() {
+    if let Some(boxed) = self.erased.take_nested_behavior_on_failure_erased(TypeId::of::<Behavior<U>>()) {
       if let Ok(nested) = boxed.downcast::<Behavior<U>>() {
         return Some(*nested);
       }
     }
-    self.erased.take_behavior_on_failure_erased().and_then(|boxed| boxed.downcast::<Behavior<U>>().ok()).map(|b| *b)
+    self
+      .erased
+      .take_behavior_on_failure_erased(TypeId::of::<Behavior<U>>())
+      .and_then(|boxed| boxed.downcast::<Behavior<U>>().ok())
+      .map(|b| *b)
   }
 
   fn publish_dropped(&mut self, reason: &str) {
@@ -228,6 +238,165 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   }
 
   fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
-    Some(self.erased)
+    Some(self)
+  }
+}
+
+impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
+  fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.self_ref()
+  }
+
+  fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
+    self.erased.on_unhandled(message);
+  }
+
+  fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
+    self.erased.send_to_dead_letters(message);
+  }
+
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    self.erased.children()
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    self.erased.child(name)
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_child(behavior, name)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    self.erased.stop_child(child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.erased.watch_ref(other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    self.erased.unwatch_ref(other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
+    self.erased.watch_ref_with(other, message);
+  }
+
+  fn watch_ref_with_eq(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+  ) {
+    self.erased.watch_ref_with_eq(other, message, eq_fn);
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    self.erased.log()
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    self.erased.set_logger_name(name);
+  }
+
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn crate::internal::timer::TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    self.erased.timer_scheduler_erased(clone_message)
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    payload: Box<dyn ScheduleOncePayload>,
+  ) -> Arc<dyn Cancellable> {
+    self.erased.schedule_once_erased(delay, target, payload)
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_message_adapter_erased(adapt, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.message_adapter_erased(message_type, message_type_name, adapt)
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
+    self.erased.ask_erased(request);
+  }
+
+  fn cancel_all_timers(&mut self) {
+    self.erased.cancel_all_timers();
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    self.erased.now_monotonic()
+  }
+
+  fn schedule_supervisor_signal(
+    &mut self,
+    delay: Duration,
+    signal: crate::internal::supervision::SupervisorSignal,
+  ) -> Arc<dyn Cancellable> {
+    self.erased.schedule_supervisor_signal(delay, signal)
+  }
+
+  fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
+    if let Some(current) = self.erased.current_behavior_erased() {
+      return Some(current);
+    }
+    self.fallback_current.map(|b| Box::new(b.clone()) as Box<dyn Any>)
+  }
+
+  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn Any>) -> bool {
+    if let Some(rewrap) = self.rewrap_on_failure {
+      if let Ok(typed) = behavior.downcast::<Behavior<U>>() {
+        let outer = rewrap(&typed);
+        return self.erased.keep_nested_behavior_on_failure_erased(typed, outer);
+      }
+      return false;
+    }
+    self.erased.keep_behavior_on_failure_erased(behavior)
+  }
+
+  fn keep_nested_behavior_on_failure_erased(&mut self, nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+    let rewrapped = match (self.rewrap_on_failure, outer.downcast::<Behavior<U>>()) {
+      | (Some(rewrap), Ok(typed)) => rewrap(&typed),
+      | (_, Ok(typed)) => typed,
+      | (_, Err(original)) => original,
+    };
+    self.erased.keep_nested_behavior_on_failure_erased(nested, rewrapped)
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    self.erased.forget_behavior_on_failure();
+  }
+
+  fn take_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any>> {
+    self.erased.take_behavior_on_failure_erased(expected_type)
+  }
+
+  fn take_nested_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
+    self.erased.take_nested_behavior_on_failure_erased(expected_type)
+  }
+
+  fn publish_dropped(&mut self, reason: &str) {
+    self.erased.publish_dropped(reason);
+  }
+
+  fn restart_stash_capacity(&self) -> usize {
+    self.erased.restart_stash_capacity()
   }
 }

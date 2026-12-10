@@ -167,14 +167,16 @@ pub trait ErasedActorContext {
   /// Forgets any behavior kept for failure recovery.
   fn forget_behavior_on_failure(&mut self) {}
 
-  /// Takes and clears the behavior kept for failure recovery.
-  fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
+  /// Takes and clears the behavior kept for failure recovery when its runtime
+  /// type matches `expected_type`.
+  fn take_behavior_on_failure_erased(&mut self, _expected_type: TypeId) -> Option<Box<dyn Any>> {
     None
   }
 
-  /// Takes and clears a nested `Behavior<I>` kept for failure recovery,
-  /// clearing the outer failure behavior slot at the same time.
-  fn take_nested_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any + Send>> {
+  /// Takes and clears a nested `Behavior<I>` kept for failure recovery when its
+  /// runtime type matches `expected_type`, clearing the outer failure behavior
+  /// slot at the same time.
+  fn take_nested_behavior_on_failure_erased(&mut self, _expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
     None
   }
 
