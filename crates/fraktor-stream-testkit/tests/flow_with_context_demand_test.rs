@@ -95,3 +95,17 @@ fn upstream_finish_without_demand_does_not_evaluate_the_chain() {
   probe.request(1).expect_next((1, "zero"));
   assert!(probe.next_signal_within(Duration::ZERO).is_none(), "the finish waits for demand");
 }
+
+#[test]
+fn a_truncation_after_via_completes_without_waiting_for_what_the_earlier_chain_holds() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples()
+    .map_concat(|x| [x, x, x])
+    .via(FlowWithContext::<(i32, &str), i32, &str>::from_tuples().take(1));
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::manual(stage(flow));
+  probe.request(1);
+  probe.send_next((5, "five"));
+  match (probe.next_signal_within(Duration::ZERO), probe.next_signal_within(Duration::ZERO)) {
+    | (Some(AsyncTimeSignal::Next(pair)), Some(AsyncTimeSignal::Complete)) => assert_eq!(pair, (5, "five")),
+    | other => panic!("expected the pair and completion without more demand, got {other:?}"),
+  }
+}

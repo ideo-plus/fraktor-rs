@@ -257,16 +257,18 @@ where
 struct Via<I, O, C, O2, C2> {
   prev: Node<I, O, C>,
   next: Node<(O, C), O2, C2>,
+  // The next chain cancelled this one: what it still holds is never pulled.
+  prev_cancelled: bool,
 }
 
 impl<I: 'static, O: 'static, C: 'static, O2: 'static, C2: 'static> ContextNode<I, O2, C2> for Via<I, O, C, O2, C2> {
   fn pull(&mut self, source: &mut dyn ContextSource<I>) -> ContextPoll<(O2, C2)> {
-    let mut chained = Chained { prev: &mut self.prev, source };
+    let mut chained = Chained { prev: &mut self.prev, source, cancelled: &mut self.prev_cancelled };
     self.next.pull(&mut chained)
   }
 
   fn has_buffered(&mut self) -> bool {
-    self.next.has_buffered() || self.prev.has_buffered()
+    self.next.has_buffered() || (!self.prev_cancelled && self.prev.has_buffered())
   }
 }
 
@@ -274,6 +276,7 @@ impl<I: 'static, O: 'static, C: 'static, O2: 'static, C2: 'static> ContextNode<I
 struct Chained<'a, I, O, C> {
   prev: &'a mut Node<I, O, C>,
   source: &'a mut dyn ContextSource<I>,
+  cancelled: &'a mut bool,
 }
 
 impl<I, O, C> ContextSource<(O, C)> for Chained<'_, I, O, C> {
@@ -286,6 +289,7 @@ impl<I, O, C> ContextSource<(O, C)> for Chained<'_, I, O, C> {
   }
 
   fn cancel(&mut self) {
+    *self.cancelled = true;
     self.source.cancel();
   }
 }
@@ -618,7 +622,7 @@ impl<I: Send + 'static, O: Send + 'static, C: Send + 'static> FlowWithContext<I,
     self,
     next: FlowWithContext<(O, C), O2, C2>,
   ) -> FlowWithContext<I, O2, C2> {
-    FlowWithContext { node: Box::new(Via { prev: self.node, next: next.node }) }
+    FlowWithContext { node: Box::new(Via { prev: self.node, next: next.node, prev_cancelled: false }) }
   }
 
   /// Builds the stage running the chain, wired to `in_conn` and `out_conn`; it emits
