@@ -133,7 +133,10 @@ kernel の中に、抽出で証明済みのターゲットが4つある。Frakto
 
 各 Wave は1本の PR にする。どの Wave も、kernel の公開 API を変えない。各 Wave で共通にする作業は次のとおり。
 
-- 新しい domain のファイルに Apache-2.0 のヘッダを付け、`docs/design/issue-206-file-origin.tsv` の行を移したパスに直す。
+- 新しい domain のファイルに Apache-2.0 のヘッダを付ける。原典の帰属は `docs/design/issue-206-file-origin.tsv` に行を足さず、ヘッダで示す。
+  - `tools/license-headers/check_changed_origins.py:134-143` は、base の一覧に無い path の行を足すと `manifest-row-added` で落とす。domain の新しいパスの行は足さないし、既存の行のパスを domain のパスへ書き換えることもしない（書き換えも、base に無い path の行を足したことになる）。
+  - 同じ台本は、git が移動と判定したファイル（`-M`）について、base のヘッダにあった原典の表示が残っていることを確かめ、新しいファイルについて、分類が求める第三者の表示がヘッダにあることを確かめる。丸ごと移すファイルは、元のヘッダの表示をそのまま持っていく。
+  - 核の切り出しで kernel の元のファイルを残すときは、その既存の行も変えずに残す。
 - 試験（`*_test.rs`）を型と一緒に domain へ移す。kernel の呼び出し側は定義の元のパスで import する。
 - `tools/lean/targets.json` の該当ターゲットの `rust_paths` と `extract`（`crate_dir`・`start_from`・`cargo_args`）を domain に向け、Charon と Aeneas で生成物を作り直す。手元の Lean は `heavy-queue run --kind lean` で包む。
 - RestartHistory のターゲットは `start_from` を持たず、kernel-domain の crate 全体（`rust_paths: crates/fraktor-actor-kernel-domain/*`）を抽出する。domain にファイルを足すと、どの Wave でも `tools/lean/RestartHistory/Types.lean`・`Funs.lean` などの生成物が変わる。そのため Wave は1本ずつ順にマージし、並べて開かない。
