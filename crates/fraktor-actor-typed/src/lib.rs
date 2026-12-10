@@ -27,6 +27,7 @@ extern crate alloc;
 
 pub mod actor_ref;
 pub mod actor_system;
+pub mod adapter;
 pub mod behavior;
 pub mod context;
 pub mod eventstream;

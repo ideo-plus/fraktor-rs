@@ -28,7 +28,7 @@ use fraktor_actor_kernel::kernel::{
     actor_ref::ActorRef as ClassicActorRef,
     scheduler::{Cancellable, FnSchedulerTask},
     supervision::SupervisorStrategy,
-    ActorContext as ClassicActorContext, DeadLetter, Dropped,
+    ActorContext as ClassicActorContext, ActorCreationError, DeadLetter, Dropped, Props as ClassicProps,
   },
   routing::TimeoutException,
 };
@@ -141,7 +141,31 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
       | Some(name) => self.classic.actor_of(props, name).unwrap_or_else(|error| panic!("{error}")),
       | None => self.classic.actor_of_with_strategy(props, SupervisorStrategy::stopping_strategy()),
     };
+    self.state.remember_typed_child(child.clone());
     ActorRef::new(Arc::new(ErasedClassicRef::new(child, self.classic.dead_letters(), behavior.tell_classic())))
+  }
+
+  /// Starts a classic child under `name`, or under the name the kernel
+  /// generates.
+  ///
+  /// A named child takes this actor's strategy through the kernel's
+  /// `actor_of`; an anonymous child is given the same strategy, which this
+  /// actor's state builds.
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    let child = match name {
+      | Some(name) => self.classic.actor_of(props, name),
+      | None => Ok(self.classic.actor_of_with_strategy(props, self.state.supervisor_strategy())),
+    };
+    Some(child)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    use_classic(self.classic);
+    true
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
