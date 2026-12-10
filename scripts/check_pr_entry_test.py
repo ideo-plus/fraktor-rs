@@ -348,6 +348,17 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=20), code)
                 self.assert_removed()
 
+    def test_a_run_that_fails_before_its_first_stage_removes_the_build_outputs(self) -> None:
+        # With --all, the job selection fails before any stage is timed; macOS's
+        # /bin/bash 3.2 must still reach the cleanup with no stage time to report.
+        self.write(self.repo / "scripts" / "select_check_pr_jobs.py", "raise SystemExit(1)\n")
+        result = subprocess.run(
+            ["/bin/bash", str(self.repo / "scripts" / "check_pr.sh"), "--core-only", "--all"], cwd=self.repo,
+            env=self.env(), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_removed()
+
     def test_keep_target_keeps_the_build_outputs(self) -> None:
         out = self.run_core(FRAKTOR_CHECK_PR_KEEP_TARGET="1")
         self.assert_kept()

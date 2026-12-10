@@ -185,7 +185,8 @@ remove_build_outputs() {
 }
 on_exit() {
   local status=$?
-  set +e
+  # Neither a failing report nor bash 3.2's unset empty arrays may skip the cleanup.
+  set +eu
   trap - EXIT INT TERM
   if declare -F report_stages >/dev/null; then
     report_stages "$status"
@@ -343,9 +344,12 @@ report_stages() {
   end_stage
   echo "check_pr: stage times (exit $status, total ${SECONDS}s, log $log_file)"
   local line
-  for line in "${stage_times[@]}"; do
-    echo "  $line"
-  done
+  # bash 3.2 (macOS) treats an empty array as unset under set -u.
+  if [ "${#stage_times[@]}" -gt 0 ]; then
+    for line in "${stage_times[@]}"; do
+      echo "  $line"
+    done
+  fi
   while IFS= read -r line; do
     skipped+=("$line")
   done < "$skipped_report"
