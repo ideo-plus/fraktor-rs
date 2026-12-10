@@ -58,9 +58,8 @@ impl<In: Send + 'static, Out: Send + 'static> ExpandStage<In, Out> {
     I: IntoIterator<Item = Out>,
     I::IntoIter: Send + 'static,
   {
-    let expander = move |elem| {
-      StreamError::catching(|| expander(elem)).map(|iter| Box::new(iter.into_iter().map(Ok)) as ExpandIter<Out>)
-    };
+    let expander =
+      move |elem| StreamError::catching(|| Box::new(expander(elem).into_iter().map(Ok)) as ExpandIter<Out>);
     Self::from_expander(Box::new(IteratorExpander::new(Box::new(expander))), None)
   }
 
@@ -73,8 +72,8 @@ impl<In: Send + 'static, Out: Send + 'static> ExpandStage<In, Out> {
     I::IntoIter: Send + 'static,
     E: Error + Send + Sync + 'static,
   {
-    let expander = move |elem| match StreamError::catching(|| expander(elem)) {
-      | Ok(Ok(iter)) => Ok(Box::new(iter.into_iter().map(caught)) as ExpandIter<Out>),
+    let expander = move |elem| match StreamError::catching(|| expander(elem).map(|iter| iter.into_iter())) {
+      | Ok(Ok(iter)) => Ok(Box::new(iter.map(caught)) as ExpandIter<Out>),
       | Ok(Err(error)) => Err(StreamError::from_error(error)),
       | Err(panic) => Err(panic),
     };
