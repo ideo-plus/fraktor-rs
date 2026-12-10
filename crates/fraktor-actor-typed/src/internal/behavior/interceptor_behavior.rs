@@ -73,8 +73,12 @@ impl<O: Send + 'static, I: Send + 'static> InterceptorBehavior<O, I> {
   fn deduplicate(&self, result: Behavior<I>, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<O>, ActorError> {
     let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let started = if let Some(erased) = ctx.as_erased_context() {
-      let mut view =
-        ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap), TypeId::of::<O>() != TypeId::of::<I>());
+      let mut view = ErasedContextView::<I>::with_nested(
+        erased,
+        &self.nested,
+        Some(&rewrap),
+        TypeId::of::<O>() != TypeId::of::<I>(),
+      );
       result.start(&mut view)?
     } else if TypeId::of::<O>() == TypeId::of::<I>() {
       let same_typed: Behavior<O> = *(Box::new(result) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals I");
@@ -112,8 +116,12 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
   fn start_nested(&self, ctx: &mut dyn ActorContext<O>) -> Result<Option<Behavior<O>>, ActorError> {
     let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let started = if let Some(erased) = ctx.as_erased_context() {
-      let mut view =
-        ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap), TypeId::of::<O>() != TypeId::of::<I>());
+      let mut view = ErasedContextView::<I>::with_nested(
+        erased,
+        &self.nested,
+        Some(&rewrap),
+        TypeId::of::<O>() != TypeId::of::<I>(),
+      );
       self.nested.clone().start(&mut view)?
     } else if TypeId::of::<O>() == TypeId::of::<I>() {
       let same_typed: Behavior<O> =

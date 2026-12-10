@@ -70,13 +70,7 @@ impl<'a, U: 'static> ErasedContextView<'a, U> {
     crossed_heterogeneous: bool,
   ) -> Self {
     let heterogeneous_boundary = erased.has_heterogeneous_boundary() || crossed_heterogeneous;
-    Self {
-      erased,
-      fallback_current: Some(current),
-      rewrap_on_failure,
-      heterogeneous_boundary,
-      _message: PhantomData,
-    }
+    Self { erased, fallback_current: Some(current), rewrap_on_failure, heterogeneous_boundary, _message: PhantomData }
   }
 
   /// Erases `message` into `Box<dyn Any + Send>` without double-boxing when
@@ -229,8 +223,7 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
     if let Some(rewrap) = self.rewrap_on_failure {
       let outer = rewrap(behavior);
-      let mut layers: Vec<Box<dyn Any + Send>> = Vec::new();
-      layers.push(Box::new(behavior.clone()));
+      let layers: Vec<Box<dyn Any + Send>> = alloc::vec![Box::new(behavior.clone())];
       return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
     }
     self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
@@ -397,8 +390,7 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     if let Some(rewrap) = self.rewrap_on_failure {
       if let Ok(typed) = behavior.downcast::<Behavior<U>>() {
         let outer = rewrap(&typed);
-        let mut layers: Vec<Box<dyn Any + Send>> = Vec::new();
-        layers.push(typed);
+        let layers: Vec<Box<dyn Any + Send>> = alloc::vec![typed];
         return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
       }
       return false;
