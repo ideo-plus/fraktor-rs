@@ -7,5 +7,9 @@
   "job": "check",
   "step": "cargo test",
   "fixture": "crates/fraktor-actor/tests/supervisor_strategy_one_for_one_restarts_siblings_traces.json",
-  "generator": "scripts/quint_run_fixtures.py"
+  "generator": "scripts/quint_run_fixtures.py",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor",
+  "role": "negative",
+  "mode": "fixture"
 }
