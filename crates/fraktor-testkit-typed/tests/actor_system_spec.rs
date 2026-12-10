@@ -30,14 +30,15 @@ use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef as ClassicActorRef;
 use fraktor_actor_kernel::kernel::actor::address::Address;
 use fraktor_actor_kernel::kernel::actor::{DeadLetter, InvalidMessageException};
 use fraktor_actor_kernel::kernel::event::EventClass;
-use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   behavior::{Behavior, Behaviors, Signal},
   props::{MailboxSelector, Props},
 };
-use fraktor_testkit_typed::test_probe::TestProbe;
+use fraktor_testkit_typed::{test_probe::TestProbe, TestKitSettings};
 
 const SUITE: &str = "adapter";
 
@@ -138,13 +139,55 @@ fn has_a_name() {
   sys.classic().downgrade().run_until_idle();
 }
 
+struct SteppableClockBoundary {
+  inner: ChannelBoundary,
+  now: Mutex<Duration>,
+}
+
+impl SteppableClockBoundary {
+  fn new(start: Duration) -> Self {
+    Self { inner: ChannelBoundary::new(), now: Mutex::new(start) }
+  }
+
+  fn advance(&self, delta: Duration) {
+    *self.now.lock().expect("lock clock") += delta;
+  }
+}
+
+impl ShardBoundary for SteppableClockBoundary {
+  fn monotonic_time(&self) -> Option<Duration> {
+    Some(*self.now.lock().expect("lock clock"))
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.inner.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.inner.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.inner.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.inner.has_pending()
+  }
+
+  fn close(&self) {
+    self.inner.close();
+  }
+}
+
 // internal/ActorSystemSpec.scala L147-153:
 // "report its uptime"
 #[test]
 fn reports_its_uptime() {
-  let mut sys = new_system("uptime", Behaviors::empty::<String>());
+  let boundary = Arc::new(SteppableClockBoundary::new(Duration::from_secs(10)));
+  let mut sys = ActorSystem::new(Behaviors::empty::<String>(), &format!("{SUITE}-uptime"), boundary.clone());
   assert!(sys.uptime() < 1, "uptime right after the start: {}", sys.uptime());
-  thread::sleep(Duration::from_millis(1000));
+  boundary.advance(Duration::from_millis(1000));
   assert!(sys.uptime() >= 1, "uptime after a second: {}", sys.uptime());
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
@@ -158,10 +201,11 @@ fn reports_its_uptime() {
 #[test]
 fn has_a_working_thread_factory() {
   let mut sys = new_system("thread", Behaviors::empty::<String>());
+  let timeout = TestKitSettings::new().dilated(Duration::from_secs(3));
   let (sender, receiver) = mpsc::channel();
   let factory = sys.thread_factory().expect("the standard boundary has threads");
   factory.spawn(Box::new(move || sender.send(42).expect("the test waits for the value")));
-  assert_eq!(receiver.recv_timeout(Duration::from_secs(3)), Ok(42));
+  assert_eq!(receiver.recv_timeout(timeout), Ok(42));
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
 }
@@ -174,6 +218,7 @@ fn has_a_working_thread_factory() {
 #[test]
 fn is_able_to_run_futures() {
   let mut sys = new_system("futures", Behaviors::empty::<String>());
+  let timeout = TestKitSettings::new().dilated(Duration::from_secs(3));
   let caller_thread = thread::current().id();
   let (started_tx, started_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -182,17 +227,17 @@ fn is_able_to_run_futures() {
     let worker_thread = thread::current().id();
     let worker_name = thread::current().name().unwrap_or("").to_string();
     started_tx.send((worker_thread, worker_name)).expect("send worker info");
-    release_rx.recv_timeout(Duration::from_secs(3)).expect("caller releases gate");
+    release_rx.recv_timeout(timeout).expect("caller releases gate");
     sender.send(42).expect("the test waits for the value");
   }));
-  let (worker_thread, worker_name) = started_rx.recv_timeout(Duration::from_secs(3)).expect("task ran off-thread");
+  let (worker_thread, worker_name) = started_rx.recv_timeout(timeout).expect("task ran off-thread");
   assert_ne!(worker_thread, caller_thread, "execution_context must not run on the caller thread");
   assert!(
     worker_name.starts_with("adapter-futures-pekko.actor.default-dispatcher-"),
     "unexpected worker thread name: {worker_name:?}"
   );
   release_tx.send(()).expect("release worker");
-  assert_eq!(receiver.recv_timeout(Duration::from_secs(3)), Ok(42));
+  assert_eq!(receiver.recv_timeout(timeout), Ok(42));
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
 }
