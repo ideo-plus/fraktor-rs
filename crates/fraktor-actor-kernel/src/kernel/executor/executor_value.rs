@@ -1326,6 +1326,7 @@ impl Executor {
     manual
       .install_calling_thread(CallingThreadRunner::new(move |run| SharedTables::run_on_calling_thread(&runner, run)));
     let prerequisites = setup.get::<crate::kernel::dispatch::DispatcherPrerequisites>();
+    let waits = prerequisites.is_some();
     if let Some(prerequisites) = prerequisites {
       internal_task_executor.set_signals(Arc::clone(prerequisites.signals()));
     }
@@ -6520,7 +6521,7 @@ impl SharedTables {
   /// sleep on the one arrival signal at once, and one that wakes takes the
   /// signal from the others; each sleep is kept short so that the others look
   /// again for work (#256, #1224).
-  fn arrival_sleep(&self, wait: Duration) -> Duration {
+  fn arrival_sleep(wait: Duration) -> Duration {
     wait.min(SHARED_ARRIVAL_SLICE)
   }
 
@@ -6879,7 +6880,7 @@ impl SharedTables {
     let first_timer = self.earliest_timer_deadline();
     let timers_moved = |shared: &Self| shared.earliest_timer_deadline() != first_timer;
     let Some(start) = wait_clock(self) else {
-      while arrivals.wait(self.arrival_sleep(wait_cap)) {
+      while arrivals.wait(Self::arrival_sleep(wait_cap)) {
         if has_work(self) || timers_moved(self) {
           return has_work(self);
         }
@@ -6902,7 +6903,7 @@ impl SharedTables {
         self.fire_due_timers();
         return has_work(self);
       }
-      let signaled = arrivals.wait(self.arrival_sleep(deadline - now));
+      let signaled = arrivals.wait(Self::arrival_sleep(deadline - now));
       self.fire_due_timers();
       if has_work(self) {
         return true;
