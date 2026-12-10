@@ -227,6 +227,21 @@ module io_tcp {
       .then(closedEvent)
       .expect(and { invariant, st.completed, st.sentClose == 2 })
 
+  // TcpStages.scala:426-441, 373-388 — in full-close a cancel during a write sends nothing and the
+  // WriteAck does not close either; the Close is sent when upstream finishes
+  run fullCloseCancelDuringWriteDefersCloseTest =
+    init
+      .then(selectFullClose)
+      .then(connected)
+      .then(pushBytes)
+      .then(downstreamCancel)
+      .then(writeAck)
+      .then(pushBytes)
+      .then(writeAck)
+      .then(upstreamFinish)
+      .then(closedEvent)
+      .expect(and { invariant, st.completed, st.sentClose == 2 })
+
   run fullCloseTest =
     init
       .then(selectFullClose)

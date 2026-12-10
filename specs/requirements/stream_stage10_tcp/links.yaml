@@ -21,6 +21,7 @@ scenarios:
     - halfCloseAfterWriteAckTest
     - downstreamCancelThenUpstreamFinishTest
     - peerClosedDuringPendingCloseTest
+    - fullCloseCancelDuringWriteDefersCloseTest
     quint_invariants:
     - singleWriteInFlight
     - closeOnlyAfterWritesDrained

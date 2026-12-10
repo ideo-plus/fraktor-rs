@@ -243,217 +243,217 @@ source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse json array
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse json array with object size smaller than maximumObjectLength
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse multiple arrays
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: emit single json element from string
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse line delimited
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse comma delimited
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse chunks successfully
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: emit all elements after input completes
   scenarios:
-  - SCN-SFR-001
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: return nothing
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse empty object
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having string value
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having string value containing space
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having string value containing single quote
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having string value containing curly brace
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having string value containing curly brace and escape character
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having integer value
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having decimal value
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having nested object
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse single field having multiple level of nested object
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse an escaped backslash followed by a double quote
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse a string that contains an escaped quote
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse a string that contains escape sequence
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: successfully parse
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse successfully
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: parse successfully despite valid whitespaces around json
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: pops the right object as buffer is filled
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: returns none until valid json is encountered
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: fail if it's broken from the start
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: fail if it's broken at the end
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: maximumObjectLength is near Int.MaxValue
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: fail on too large initial object
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: fail when 2nd object is too large
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: fail when completing inside an object
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: complete when completing inside an empty chars
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: complete when completing with an empty byte string
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/JsonFramingSpec.scala
   case: fail when pushing and inside an object
   scenarios:
-  - SCN-SFR-002
+  - SCN-SFR-003
   gaps:
   - GAP-SFR-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/ByteStringParserSpec.scala

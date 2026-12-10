@@ -126,7 +126,7 @@
 | `io_compression.qnt` | 13 passing | `[ok]` 4.14s（壁時計 4.94s） | `[violation]` 3.88s（壁時計 4.73s） | `bugCompleteTruncatedMember` → State 2 で `decoderCompletesOnMemberBoundary` が破れる |
 | `io_file.qnt` | 17 passing | `[ok]` 5.32s（壁時計 6.26s） | `[violation]` 4.66s（壁時計 5.58s） | `bugCompleteBeforeChunksDelivered` → State 5 で `sourceCompletesAfterAllChunks` が破れる |
 | `io_stream_converters.qnt` | 19 passing | `[ok]` 7.54s（壁時計 8.41s） | `[violation]` 4.84s（壁時計 5.79s） | `bugAckPartialChunk` → State 4 で `ackOnlyAfterChunkConsumed` が破れる |
-| `io_tcp.qnt` | 13 passing | `[ok]` 3.82s（壁時計 4.57s） | `[violation]` 3.48s（壁時計 4.23s） | `bugCloseWithWriteInFlight` → State 3 で `closeOnlyAfterWritesDrained` が破れる |
+| `io_tcp.qnt` | 14 passing | `[ok]` 3.82s（壁時計 4.57s） | `[violation]` 3.48s（壁時計 4.23s） | `bugCloseWithWriteInFlight` → State 3 で `closeOnlyAfterWritesDrained` が破れる |
 | `io_tls.qnt` | 16 passing | `[ok]` 4.29s（壁時計 5.07s） | `[violation]` 3.79s（壁時計 4.59s） | `bugCloseOutboundDroppingAccepted` → State 3 で `acceptedPlaintextDrainedBeforeClose` が破れる |
 
 - 最も遅い `io_stream_converters.qnt` でも 8.41s で、CI の目安 60 秒の 80%（48 秒）を大きく下回る。`quint-verify/io_*.json` の `timeout_sec` は段 6A と同じ 48。
