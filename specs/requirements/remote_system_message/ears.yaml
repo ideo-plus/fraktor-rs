@@ -71,7 +71,8 @@ requirements:
 - id: EARS-RSM-008
   parent: SRS-RSM-003
   pattern: unwanted
-  text: もし未確認分を残して配信ステージが停止するか、空きのあるバッファへの追加送信や再送 tick の時点で無応答期限を超過していた場合、送信側は未確認分を dead letters へ送り、相手の検疫を要求しなければならない。
+  text: >-
+    もし未確認分を残して配信ステージが強制停止するか、空きのあるバッファへの追加送信や再送 tick で無応答期限の超過を検出した場合、送信側はステージを終了し、未確認分を dead letters へ送って相手の検疫を要求しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:131-138
@@ -82,7 +83,7 @@ requirements:
 - id: EARS-RSM-009
   parent: SRS-RSM-003
   pattern: event_driven
-  text: 上流の正常終了またはアイドルによる制御接続の停止を処理するとき、送信側は未確認分を保持し、上流の正常終了時は累積応答を待ってから配信ステージを終了しなければならない。
+  text: 上流が正常終了するかアイドルによって制御接続が停止したとき、送信側は未確認分を保持し、上流の終了時に未確認分があれば最後の未確認封筒を累積応答で解放してから配信ステージを正常終了しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:140-145
@@ -110,3 +111,22 @@ requirements:
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:278-283
   - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-308
   - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:584-606
+- id: EARS-RSM-012
+  parent: SRS-RSM-002
+  pattern: event_driven
+  text: 稼働中の送信ステージで既知の相手から ACK または NACK を受け取ったとき、送信側は先に受理した応答が適用待ちまたは適用中でも、新しい応答を待ち行列に加えなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:114-118
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:162-169
+  - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1506-1523
+  - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala:695-703
+- id: EARS-RSM-013
+  parent: SRS-RSM-003
+  pattern: state_driven
+  text: 配信ステージが停止済みの間、送信側は保留応答を破棄し、相手が世代交代してもそのステージの停止状態を維持しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:131-138
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:295-320
+  - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:582-607

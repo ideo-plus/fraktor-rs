@@ -23,6 +23,7 @@ scenarios:
     - retainsUnacknowledged
     - replyReleasesOnlyPrefix
     - receiptIsInOrder
+    - checksUidAtReceipt
     quint_actions:
     - offer
     - receive
@@ -33,11 +34,13 @@ scenarios:
     rust_tests: []
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:162-169
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:195-213
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-267
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:373-390
     - remote/src/test/scala/org/apache/pekko/remote/artery/SystemMessageAckerSpec.scala:54-65
     - remote/src/test/scala/org/apache/pekko/remote/artery/SystemMessageDeliverySpec.scala:259-287
+    - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1506-1523
   SCN-RSM-002:
     quint_runs:
     - duplicateGapAndSenderIsolationTest
@@ -135,6 +138,7 @@ scenarios:
   SCN-RSM-007:
     quint_runs:
     - abruptStopAndGiveUpTest
+    - stoppedStageDoesNotReopenTest
     quint_invariants:
     - stoppedStageClean
     - retainsUnacknowledged
@@ -144,6 +148,8 @@ scenarios:
     - stopStage
     - offer
     - resendTick
+    - requestClear
+    - newIncarnation
     mbt_replays: []
     rust_tests: []
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
@@ -152,7 +158,9 @@ scenarios:
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:295-315
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:295-320
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1034-1048
+    - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:582-607
   SCN-RSM-008:
     quint_runs:
     - idleOnlyStopsTransportTest
@@ -181,6 +189,8 @@ scenarios:
     - acceptReply
     - newIncarnation
     - offer
+    - resendTick
+    - resend
     - beginReply
     - completeReply
     mbt_replays: []
@@ -188,17 +198,21 @@ scenarios:
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:114-118
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:147-156
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:162-199
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:215-235
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-261
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-309
+    - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1506-1523
   SCN-RSM-010:
     quint_runs:
-    - overflowQuarantinesAndClearsTest
+    - stageChecksAnnouncedIncarnationTest
     quint_invariants:
     - withinCapacity
     - retainsUnacknowledged
     quint_actions:
     - offer
+    - requestClear
     - clearDelivery
     - newIncarnation
     mbt_replays: []
@@ -207,6 +221,41 @@ scenarios:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:584-606
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:243-283
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-309
+  SCN-RSM-011:
+    quint_runs:
+    - stageChecksAnnouncedIncarnationTest
+    quint_invariants:
+    - retainsUnacknowledged
+    quint_actions:
+    - requestClear
+    - clearDelivery
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:554-594
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:278-283
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-309
+  SCN-RSM-012:
+    quint_runs:
+    - noOpAckLeavesStageDrainingTest
+    quint_invariants:
+    - replyReleasesOnlyPrefix
+    quint_actions:
+    - acceptReply
+    - upstreamFinished
+    - resendTick
+    - newIncarnation
+    - resend
+    - beginReply
+    - completeReply
+    mbt_replays: []
+    rust_tests: []
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:140-156
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:179-235
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:302-309
 negative_control_runs:
   bugForgetSentBeforeAckTest:
@@ -261,6 +310,14 @@ negative_control_runs:
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:179-213
+  bugSkipAckThreeTest:
+    ears_ids:
+    - EARS-RSM-004
+    breaks:
+    - replyReleasesOnlyPrefix
+    mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/SystemMessageDelivery.scala:195-213
   bugRetryInsideAckCallbackTest:
     ears_ids:
     - EARS-RSM-006
@@ -273,6 +330,7 @@ negative_control_runs:
   bugKeepUnexecutedOnStopTest:
     ears_ids:
     - EARS-RSM-008
+    - EARS-RSM-013
     breaks:
     - stoppedStageClean
     mbt_excluded_reason: GAP-RSM-001 で製品の実経路 MBT を追跡する（#179）。
@@ -407,6 +465,8 @@ gaps:
   - EARS-RSM-009
   - EARS-RSM-010
   - EARS-RSM-011
+  - EARS-RSM-012
+  - EARS-RSM-013
 - id: GAP-RSM-002
   issue: '#179'
   reason: クラスタ外で DeathWatch を許す設定の差は RemoteWatcher の配線を移植するときに検証する。制御レーンに入った封筒の信頼配信から独立している。

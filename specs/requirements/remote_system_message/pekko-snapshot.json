@@ -76,6 +76,15 @@
         }
       ],
       "lines": 403
+    },
+    "stream/src/main/scala/org/apache/pekko/stream/impl/fusing/ActorGraphInterpreter.scala": {
+      "lines": 1082
+    },
+    "stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala": {
+      "lines": 985
+    },
+    "stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala": {
+      "lines": 2176
     }
   },
   "ref": "v2.0.0"

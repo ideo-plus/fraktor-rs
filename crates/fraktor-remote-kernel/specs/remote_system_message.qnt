@@ -2,19 +2,21 @@
 module remote_system_message {
   // SystemMessageDelivery.scala:51-76,96-326,351-412 and Association.scala:584-594,709-735.
   // One sending stage and one receiving stage with two sender UIDs. The wire is a lossy,
-  // unordered set of copies; copies may arrive more than once. The buffer holds two entries
-  // and sequence numbers 1..3 suffice for a missing prefix, a hole, and overflow.
+  // unordered set of copies; copies may arrive more than once. The send buffer and the
+  // waiting-reply queue each hold two entries. Sequence numbers 1..3 exercise holes and overflow.
   type Phase = Open | Draining | Quarantined | Stopped
   type ReplyKind = Ack | Nack
   type Reply = { kind: ReplyKind, uid: int, seq: int }
   type AdmittedReply = { reply: Reply, peerAtReceipt: int }
-  type Callback = NoReply | Deferred(AdmittedReply) | Applying({ admitted: AdmittedReply, retryHead: int })
+  type Callback = NoCallback | Applying({ admitted: AdmittedReply, retryHead: int })
+  type ReplyRule = Cumulative | TrustFuture | SkipAckThree
   type Decision = NoDecision | AppliedReply({ before: int, highest: int, seq: int }) | Expired
   type Reception =
     | NoReception | Received({ from: int, seq: int, before: int, kind: ReplyKind, reply: int, delivered: bool })
   type Delivery = {
     peer: int, incarnation: int, phase: Phase, highest: int, acked: int, pending: Set[int], retryHead: int,
-    idle: bool, ackAge: int, deadLetters: int, quarantineOnStop: bool, callback: Callback, decision: Decision,
+    idle: bool, ackAge: int, deadLetters: int, quarantineOnStop: bool, decision: Decision,
+    waitingReplies: List[AdmittedReply], callback: Callback, clearNotices: Set[int],
     firstSender: int, otherSender: int, reception: Reception,
   }
 
@@ -23,19 +25,18 @@ module remote_system_message {
 
   pure val sequenceNumbers = Set(1, 2, 3)
   pure val capacity = 2
+  pure val replyCapacity = 2
   pure val giveUpAge = 2
 
   pure def fresh(peer: int): Delivery = {
     peer: peer, incarnation: peer, phase: Open, highest: 0, acked: 0, pending: Set(), retryHead: 0, idle: false,
-    ackAge: 0, deadLetters: 0, quarantineOnStop: false, callback: NoReply, decision: NoDecision,
+    ackAge: 0, deadLetters: 0, quarantineOnStop: false, decision: NoDecision,
+    waitingReplies: List(), callback: NoCallback, clearNotices: Set(),
     firstSender: 0, otherSender: 0, reception: NoReception,
   }
 
   pure def running(d: Delivery): bool = d.phase == Open or d.phase == Draining
-  pure def inCallback(d: Delivery): bool = match d.callback {
-    | Applying(_) => true
-    | _ => false
-  }
+  pure def inCallback(d: Delivery): bool = d.callback != NoCallback
 
   action init = all { delivery' = fresh(1), wire' = Set() }
 
@@ -47,8 +48,18 @@ module remote_system_message {
   pure def deadlineExpired(d: Delivery): bool =
     d.pending != Set() and d.ackAge == giveUpAge
 
-  pure def endExpired(d: Delivery): Delivery = {
-    ...clearQueues(d), phase: Quarantined, callback: NoReply, decision: Expired,
+  pure def stoppedStage(d: Delivery): Delivery = {
+    ...d, phase: Stopped, retryHead: 0, waitingReplies: List(), callback: NoCallback, clearNotices: Set(),
+  }
+
+  pure def discardAndStop(d: Delivery): Delivery = {
+    ...stoppedStage(clearQueues(d)), quarantineOnStop: d.pending != Set(),
+  }
+
+  pure def endExpired(d: Delivery): Delivery = { ...discardAndStop(d), decision: Expired }
+
+  pure def queueClear(d: Delivery, incarnation: int): Delivery = {
+    ...d, clearNotices: d.clearNotices.union(Set(incarnation)),
   }
 
   action offerWith(enforceCapacity: bool, retainOnSend: bool, checkDeadline: bool): bool = {
@@ -60,7 +71,7 @@ module remote_system_message {
     val sendNow = not(d.idle) and d.retryHead == 0
     all {
       d.phase == Open and not(inCallback(d)) and (full or ends or sequenceNumbers.contains(seq)),
-      delivery' = if (full) { ...d, phase: Quarantined, deadLetters: d.deadLetters + 1 }
+      delivery' = if (full) { ...queueClear(d, d.peer), phase: Quarantined, deadLetters: d.deadLetters + 1 }
       else if (ends) endExpired(d)
       else {
         ...d, highest: seq,
@@ -104,9 +115,9 @@ module remote_system_message {
   action receive(from: int, seq: int): bool = receiveWith(from, seq, true, true)
 
   action deferReplyWith(reply: Reply, checkUid: bool): bool = all {
-    running(delivery) and delivery.callback == NoReply,
+    delivery.phase != Stopped and delivery.waitingReplies.length() < replyCapacity,
     delivery' = if (reply.uid == delivery.peer or not(checkUid))
-      { ...delivery, callback: Deferred({ reply: reply, peerAtReceipt: delivery.peer }) }
+      { ...delivery, waitingReplies: delivery.waitingReplies.append({ reply: reply, peerAtReceipt: delivery.peer }) }
       else delivery,
     wire' = wire,
   }
@@ -126,40 +137,41 @@ module remote_system_message {
     deferReply(reply),
   }
 
-  action beginReply = match delivery.callback {
-    | Deferred(admitted) => all {
-      delivery.phase != Stopped,
-      delivery' = { ...delivery, callback: Applying({ admitted: admitted, retryHead: delivery.retryHead }) },
-      wire' = wire,
-    }
-    | _ => all { false, delivery' = delivery, wire' = wire }
+  action beginReply = all {
+    delivery.phase != Stopped and not(inCallback(delivery)) and delivery.waitingReplies != List(),
+    delivery' = {
+      ...delivery, waitingReplies: delivery.waitingReplies.tail(),
+      callback: Applying({ admitted: delivery.waitingReplies.head(), retryHead: delivery.retryHead }),
+    },
+    wire' = wire,
   }
 
   pure def prefix(acked: int, highest: int, seq: int): int =
     if (seq <= highest and seq > acked) seq else acked
 
   // notify checks the UID before queuing the callback. The stage applies its sequence number.
-  action completeReplyWith(trustFutureSeq: bool): bool = match delivery.callback {
+  action completeReplyWith(rule: ReplyRule): bool = match delivery.callback {
     | Applying(entry) => {
       val d = delivery
       val reply = entry.admitted.reply
-      val acked = if (trustFutureSeq and reply.seq > d.highest) d.highest
+      val acked = if (rule == TrustFuture and reply.seq > d.highest) d.highest
+        else if (rule == SkipAckThree and reply.kind == Ack and reply.seq == 3) d.acked
         else prefix(d.acked, d.highest, reply.seq)
-      val done = d.phase == Draining and acked == d.highest
+      val done = d.phase == Draining and acked > d.acked and acked == d.highest
+      val updated = {
+        ...d, acked: acked, pending: d.pending.filter(seq => seq > acked),
+        ackAge: if (reply.kind == Ack or reply.seq <= d.highest) 0 else d.ackAge,
+        callback: NoCallback, decision: AppliedReply({ before: d.acked, highest: d.highest, seq: reply.seq }),
+      }
       all {
-        delivery' = {
-          ...d, acked: acked, pending: d.pending.filter(seq => seq > acked),
-          phase: if (done) Stopped else d.phase, retryHead: if (done) 0 else d.retryHead,
-          ackAge: if (reply.kind == Ack or reply.seq <= d.highest) 0 else d.ackAge,
-          callback: NoReply, decision: AppliedReply({ before: d.acked, highest: d.highest, seq: reply.seq }),
-        },
+        delivery' = if (done) stoppedStage(updated) else updated,
         wire' = wire,
       }
     }
     | _ => all { false, delivery' = delivery, wire' = wire }
   }
 
-  action completeReply = completeReplyWith(false)
+  action completeReply = completeReplyWith(Cumulative)
 
   action resendTickWith(checkDeadline: bool): bool = {
     val d = delivery
@@ -212,7 +224,7 @@ module remote_system_message {
   action upstreamFinished = all {
     delivery.phase == Open and not(inCallback(delivery)),
     delivery' = if (delivery.pending == Set())
-      { ...delivery, phase: Stopped, retryHead: 0, callback: NoReply }
+      stoppedStage(delivery)
       else { ...delivery, phase: Draining },
     wire' = wire,
   }
@@ -224,31 +236,38 @@ module remote_system_message {
   }
 
   action stopWith(clean: bool): bool = all {
-    running(delivery),
-    delivery' =
-      if (clean) {
-        ...clearQueues(delivery), phase: Stopped, quarantineOnStop: delivery.pending != Set(), callback: NoReply,
-      }
-      else { ...delivery, phase: Stopped },
+    delivery.phase != Stopped,
+    delivery' = if (clean) discardAndStop(delivery) else { ...delivery, phase: Stopped },
     wire' = Set(),
   }
 
   action stopStage = stopWith(true)
 
   // Association.scala:584-606 sends a clear for quarantine or a prior incarnation.
-  // SystemMessageDelivery.scala:278-283 compares it with the stage's last observed incarnation.
-  action clearDelivery(incarnation: int): bool = all {
-    delivery.phase != Stopped and not(inCallback(delivery)),
-    delivery.phase == Quarantined or incarnation < delivery.peer,
-    delivery' = if (incarnation <= delivery.incarnation) clearQueues(delivery) else delivery,
+  action requestClear(incarnation: int): bool = all {
+    delivery.phase != Stopped,
+    incarnation == delivery.peer or incarnation == delivery.peer - 1,
+    not(delivery.clearNotices.contains(incarnation)),
+    delivery' = queueClear(delivery, incarnation),
     wire' = wire,
   }
 
-  // The stage notices the new association on send or resend. A queued callback stays on the stage.
+  // SystemMessageDelivery.scala:278-283 compares it with the stage's last observed incarnation.
+  action clearDelivery(incarnation: int): bool = {
+    val d = { ...delivery, clearNotices: delivery.clearNotices.exclude(Set(incarnation)) }
+    all {
+      delivery.phase != Stopped and not(inCallback(delivery)),
+      delivery.clearNotices.contains(incarnation),
+      delivery' = if (incarnation <= delivery.incarnation) clearQueues(d) else d,
+      wire' = wire,
+    }
+  }
+
+  // The stage notices the new association on send or resend. Queued replies stay on the stage.
   action newIncarnation = all {
-    delivery.peer == 1,
+    delivery.phase != Stopped and delivery.peer == 1,
     delivery' = {
-      ...delivery, peer: 2, idle: false, quarantineOnStop: false,
+      ...delivery, peer: 2, idle: false,
       phase: if (delivery.phase == Draining) Draining else Open,
       reception: NoReception, firstSender: 0, otherSender: 0, decision: NoDecision,
     },
@@ -263,7 +282,7 @@ module remote_system_message {
       offer, loseCopy(seq), receive(uid, seq), acceptReply,
       untrustedReply({ kind: kind, uid: uid, seq: seq }), beginReply, completeReply,
       resendTick, resend, reentrantResend, idleTransport, resumeTransport, upstreamFinished,
-      waitWithoutAck, stopStage, clearDelivery(uid), newIncarnation,
+      waitWithoutAck, stopStage, requestClear(uid), clearDelivery(uid), newIncarnation,
     }
   }
 
@@ -286,17 +305,21 @@ module remote_system_message {
   }
 
   val replyReleasesOnlyPrefix = match delivery.decision {
-    | AppliedReply(a) => delivery.acked == prefix(a.before, a.highest, a.seq)
+    | AppliedReply(a) =>
+      if (a.before < a.seq and a.seq <= a.highest) delivery.acked == a.seq
+      else delivery.acked == a.before
     | _ => true
   }
 
   pure def admittedFromPeer(admitted: AdmittedReply): bool =
     admitted.reply.uid == admitted.peerAtReceipt
 
-  val checksUidAtReceipt = match delivery.callback {
-    | Deferred(admitted) => admittedFromPeer(admitted)
-    | Applying(entry) => admittedFromPeer(entry.admitted)
-    | NoReply => true
+  val checksUidAtReceipt = and {
+    delivery.waitingReplies.indices().forall(i => admittedFromPeer(delivery.waitingReplies[i])),
+    match delivery.callback {
+      | Applying(entry) => admittedFromPeer(entry.admitted)
+      | NoCallback => true
+    },
   }
 
   val retryWaitsForCallback = match delivery.callback {
@@ -305,10 +328,11 @@ module remote_system_message {
   }
 
   val stoppedStageClean = delivery.phase == Stopped implies
-    delivery.pending == Set() and delivery.retryHead == 0 and delivery.callback == NoReply
+    delivery.pending == Set() and delivery.retryHead == 0 and delivery.callback == NoCallback and
+      delivery.waitingReplies == List() and delivery.clearNotices == Set()
 
   val expiredEventEndsDelivery = delivery.decision == Expired implies
-    delivery.phase == Quarantined and delivery.pending == Set() and delivery.retryHead == 0 and delivery.callback == NoReply
+    delivery.phase == Stopped and delivery.quarantineOnStop
 
   val safetyProperties = and {
     retainsUnacknowledged, withinCapacity, receiptIsInOrder, replyReleasesOnlyPrefix,
@@ -323,7 +347,8 @@ module remote_system_message {
   action mutantDuplicateStep = any { step, receiveWith(2, 1, false, true) }
   action mutantSharedSequenceStep = any { step, receiveWith(2, 1, true, false) }
   action mutantStaleReplyStep = any { step, deferReplyWith({ kind: Ack, uid: 2, seq: 1 }, false) }
-  action mutantFutureReplyStep = any { step, completeReplyWith(true) }
+  action mutantFutureReplyStep = any { step, completeReplyWith(TrustFuture) }
+  action mutantSkipAckThreeStep = any { step, completeReplyWith(SkipAckThree) }
   action mutantResendInAckStep = any { step, resendWith(true) }
   action mutantKeepOnStopStep = any { step, stopWith(false) }
   action mutantSkipOfferDeadlineStep = any { step, offerWith(true, true, false) }
@@ -334,11 +359,30 @@ module remote_system_message {
   action offerTwo = init.then(offer).then(offer)
   action applyReply = beginReply.then(completeReply)
   action pastDeadline = init.then(offer).then(waitWithoutAck).then(waitWithoutAck)
+  action twoWaitingReplies = offerTwo.then(receive(1, 1)).then(acceptReply).then(receive(1, 2)).then(acceptReply)
+
+  action readyToApplyAckThree =
+    offerTwo.then(receive(1, 1)).then(acceptReply).then(applyReply).then(offer)
+      .then(receive(1, 2)).then(receive(1, 3)).then(acceptReply).then(beginReply)
+
+  pure val ackThreeInFlight = {
+    ...fresh(1), highest: 3, acked: 1, pending: Set(2, 3), firstSender: 3,
+    callback: Applying({ admitted: { reply: reply(Ack, 1, 3), peerAtReceipt: 1 }, retryHead: 0 }),
+    decision: AppliedReply({ before: 0, highest: 2, seq: 1 }),
+    reception: Received({ from: 1, seq: 3, before: 2, kind: Ack, reply: 3, delivered: true }),
+  }
+
+  // bugSkipAckThreeTest reaches this state through the ordinary actions before applying the mutation.
+  action initForAckThree = all { delivery' = ackThreeInFlight, wire' = sequenceNumbers }
 
   run inFlightAndCumulativeAckTest =
     offerTwo.expect(delivery.pending == Set(1, 2) and wire == Set(1, 2))
-      .then(receive(1, 1)).then(acceptReply).then(applyReply).expect(delivery.pending == Set(2))
-      .then(receive(1, 2)).then(acceptReply).then(applyReply).expect(delivery.pending == Set())
+      .then(receive(1, 1)).then(acceptReply).then(beginReply)
+      .then(receive(1, 2)).then(acceptReply).expect(delivery.waitingReplies.length() == 1)
+      .then(completeReply).expect(delivery.pending == Set(2))
+      .then(applyReply).expect(delivery.pending == Set())
+      .then(readyToApplyAckThree).expect(delivery.acked == 1 and delivery.highest == 3)
+      .then(completeReply).expect(delivery.acked == 3 and delivery.pending == Set())
 
   run duplicateGapAndSenderIsolationTest =
     offerTwo.then(receive(1, 2))
@@ -362,17 +406,24 @@ module remote_system_message {
   run staleAndFutureRepliesCannotReleaseTest =
     init.then(offer).then(newIncarnation).then(offer)
       .then(untrustedReply(reply(Ack, 1, 1)))
-      .expect(delivery.callback == NoReply and delivery.pending == Set(1))
+      .expect(delivery.waitingReplies == List() and delivery.pending == Set(1))
       .then(untrustedReply(reply(Nack, 2, 3))).then(applyReply).expect(delivery.pending == Set(1))
       .then(untrustedReply(reply(Ack, 2, 3))).then(applyReply).expect(delivery.pending == Set(1))
       .then(receive(1, 1)).then(acceptReply).then(applyReply).expect(delivery.pending == Set())
 
   run admittedReplySurvivesIncarnationTest =
-    init.then(offer).then(receive(1, 1)).then(acceptReply).then(newIncarnation)
-      .expect(delivery.peer == 2 and delivery.incarnation == 1 and delivery.pending == Set(1))
-      .then(offer)
-      .expect(delivery.incarnation == 2 and delivery.pending == Set(1) and delivery.deadLetters == 1)
-      .then(applyReply).expect(delivery.pending == Set() and delivery.acked == 1)
+    twoWaitingReplies.then(resendTick).then(newIncarnation)
+      .expect(delivery.peer == 2 and delivery.incarnation == 1 and delivery.waitingReplies.length() == 2)
+      .then(resend).then(offer).then(offer)
+      .expect(delivery.incarnation == 2 and delivery.pending == Set(1, 2) and delivery.deadLetters == 2)
+      .then(applyReply).expect(delivery.pending == Set(2) and delivery.waitingReplies.length() == 1)
+      .then(applyReply).expect(delivery.pending == Set() and delivery.acked == 2)
+
+  run noOpAckLeavesStageDrainingTest =
+    init.then(offer).then(receive(1, 1)).then(acceptReply)
+      .then(upstreamFinished).then(resendTick).then(newIncarnation).then(resend)
+      .expect(delivery.phase == Draining and delivery.pending == Set())
+      .then(applyReply).expect(delivery.phase == Draining and delivery.acked == 0)
 
   run retryWaitsDuringAckCallbackTest =
     offerTwo.then(resendTick).then(receive(1, 1)).then(acceptReply).then(beginReply)
@@ -383,26 +434,34 @@ module remote_system_message {
   run overflowQuarantinesAndClearsTest =
     offerTwo.then(offer)
       .expect(delivery.phase == Quarantined and delivery.pending == Set(1, 2) and delivery.deadLetters == 1)
-      .then(clearDelivery(2)).expect(delivery.pending == Set(1, 2))
+      .expect(delivery.clearNotices == Set(1))
       .then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.deadLetters == 3)
-      .then(clearDelivery(1)).expect(delivery.deadLetters == 3)
+
+  run stageChecksAnnouncedIncarnationTest =
+    init.then(offer).then(requestClear(1))
+      .expect(delivery.phase == Open and delivery.pending == Set(1) and delivery.clearNotices == Set(1))
+      .then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.deadLetters == 1)
       .then(offerTwo).then(newIncarnation).then(offer)
       .expect(delivery.phase == Quarantined and delivery.incarnation == 1 and delivery.peer == 2)
       .then(clearDelivery(2)).expect(delivery.pending == Set(1, 2) and delivery.incarnation == 1)
-      .then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.incarnation == 2)
-      .then(init).then(newIncarnation).then(offer).then(clearDelivery(1))
+      .then(requestClear(1)).then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.incarnation == 2)
+      .then(requestClear(1)).then(clearDelivery(1)).expect(delivery.deadLetters == 3)
+      .then(init).then(offer).then(requestClear(1)).then(newIncarnation).then(offer).then(clearDelivery(1))
       .expect(delivery.pending == Set() and delivery.incarnation == 2)
 
   run abruptStopAndGiveUpTest =
-    offerTwo.then(resendTick).then(receive(1, 1)).then(acceptReply).then(stopStage)
+    twoWaitingReplies.then(resendTick).then(requestClear(1)).then(stopStage)
       .expect(stoppedStageClean and delivery.phase == Stopped and delivery.deadLetters == 2 and delivery.quarantineOnStop)
-      .then(pastDeadline).then(offer)
-      .expect(expiredEventEndsDelivery and delivery.decision == Expired and delivery.deadLetters == 1)
+      .then(pastDeadline).then(requestClear(1)).then(offer)
+      .expect(expiredEventEndsDelivery and stoppedStageClean and delivery.decision == Expired and delivery.deadLetters == 1)
       .then(init).then(offer).then(resendTick).then(waitWithoutAck).then(waitWithoutAck).then(resendTick)
-      .expect(expiredEventEndsDelivery and delivery.decision == Expired and delivery.deadLetters == 1)
+      .expect(expiredEventEndsDelivery and stoppedStageClean and delivery.decision == Expired and delivery.deadLetters == 1)
       .then(offerTwo).then(waitWithoutAck).then(receive(1, 1)).then(acceptReply).then(applyReply)
       .expect(delivery.ackAge == 0 and delivery.pending == Set(2))
       .then(waitWithoutAck).then(resendTick).expect(delivery.phase == Open and delivery.retryHead == 2)
+
+  run stoppedStageDoesNotReopenTest =
+    init.then(offer).then(stopStage).expect(delivery.quarantineOnStop).then(newIncarnation).fail()
 
   run idleOnlyStopsTransportTest =
     offerTwo.then(idleTransport).expect(wire == Set() and delivery.pending == Set(1, 2))
@@ -430,13 +489,17 @@ module remote_system_message {
 
   run bugAcceptFutureReplyTest =
     init.then(offer).then(untrustedReply(reply(Ack, 1, 2))).then(beginReply)
-      .then(completeReplyWith(true)).expect(not(replyReleasesOnlyPrefix))
+      .then(completeReplyWith(TrustFuture)).expect(not(replyReleasesOnlyPrefix))
+
+  run bugSkipAckThreeTest =
+    readyToApplyAckThree.expect(delivery == ackThreeInFlight and wire == sequenceNumbers)
+      .then(completeReplyWith(SkipAckThree)).expect(not(replyReleasesOnlyPrefix))
 
   run bugRetryInsideAckCallbackTest =
     offerTwo.then(resendTick).then(receive(1, 1)).then(acceptReply).then(beginReply)
       .then(resendWith(true)).expect(not(retryWaitsForCallback))
 
-  run bugKeepUnexecutedOnStopTest = offerTwo.then(stopWith(false)).expect(not(stoppedStageClean))
+  run bugKeepUnexecutedOnStopTest = twoWaitingReplies.then(stopWith(false)).expect(not(stoppedStageClean))
 
   run bugOfferAfterDeadlineTest =
     pastDeadline.then(offerWith(true, true, false)).expect(not(expiredEventEndsDelivery))
