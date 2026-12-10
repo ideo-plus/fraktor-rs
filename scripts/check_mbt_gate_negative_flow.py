@@ -1,27 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Track the Rust values used to judge a negative MBT replay."""
+"""Follow replay results through the Rust code executed by a negative control."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from enum import Enum, auto
 
-from bug_pr_mbt_routes import CLOSERS, OPENERS, closing_index
+from bug_pr_mbt_routes import CLOSERS, OPENERS, closing_index, rust_identifier
+from check_mbt_gate_negative_assertions import ReplayIds, compared_replays
 from check_mbt_gate_negative_syntax import (
     ASSERT_ARGUMENTS,
     Binding,
+    ClosureSpan,
     RustPath,
     argument_spans,
-    assertion_operands,
     call_name_index,
     call_path,
-    inner_return_end,
+    closure_span,
+    deferred_item_end,
+    if_branches,
     let_binding,
     match_arms,
     next_symbol,
     reassignment,
+    ungroup,
 )
 
 STATUS_METHODS = {"is_err", "is_ok"}
@@ -29,20 +32,27 @@ PRESENCE_METHODS = STATUS_METHODS | {"is_some", "is_none"}
 ERROR_METHODS = {"err", "expect_err", "unwrap_err"}
 BORROW_METHODS = {"as_ref", "as_mut", "as_deref", "as_deref_mut", "clone"}
 RESULT_METHODS = {"inspect", "inspect_err", "map", "map_err"}
-
-
-class Origin(Enum):
-    REPLAY = auto()
-    ERROR = auto()
+CALLBACK_METHODS = {"any", "all", "find", "find_map", "for_each", "position", "is_some_and", "is_ok_and", "is_err_and"}
 
 
 def is_named_replay(name: str) -> bool:
     return name == "replay" or name.startswith("replay_")
 
 
+def immediate_tokens(body: list[str]) -> Iterator[tuple[int, str]]:
+    index = 0
+    while index < len(body):
+        token = body[index]
+        closure = closure_span(body, index) if token == "|" else None
+        end = closure.end if closure else deferred_item_end(body, index)
+        if end is None:
+            yield index, token
+        index = end if end is not None and end > index else index + 1
+
+
 def checked_trace_loop(body: list[str]) -> bool:
     """Find replay code that reads each recorded action and checks its effect."""
-    for index, token in enumerate(body):
+    for index, token in immediate_tokens(body):
         if token not in {"for", "while"}:
             continue
         opening = next_symbol(body, index + 1, {"{", ";", "}"})
@@ -51,200 +61,257 @@ def checked_trace_loop(body: list[str]) -> bool:
         end = closing_index(body, opening)
         if end is None:
             continue
-        loop = body[opening + 1:end]
+        loop = [piece for _, piece in immediate_tokens(body[opening + 1:end])]
         reads_action = any(left == "." and right in {"action", "action_taken", "input"} for left, right in zip(loop, loop[1:]))
         if reads_action and not {"Err", "panic", "?", *ASSERT_ARGUMENTS}.isdisjoint(loop):
             return True
     return False
 
 
-def expected_error(tokens: list[str]) -> bool:
-    """Recognize an expected Err with a payload beyond a wildcard or unit."""
-    opening = next_symbol(tokens, 0, {"("})
-    if not opening or opening == len(tokens) or tokens[opening - 1] != "Err":
-        return False
-    if closing_index(tokens, opening) != len(tokens) - 1:
-        return False
-    payload = tokens[opening + 1:-1]
-    return bool(payload) and payload not in (["_"], [".", "."], ["(", ")"])
+@dataclass(frozen=True)
+class Closure:
+    parameters: tuple[tuple[str, ...], ...]
+    body: tuple[str, ...]
+    captures: tuple[tuple[str, Value], ...]
 
 
-def equality_operands(body: list[str], operand: range) -> Iterator[tuple[range, range]]:
-    """Yield each top-level equality in a boolean assertion, splitting && and ||."""
-    start = cursor = operand.start
-    comparison = None
-    while (cursor := min(next_symbol(body, cursor, {"=", "!", "&", "|"}), operand.stop)) < operand.stop:
-        operation = body[cursor:cursor + 2]
-        if operation in (["=", "="], ["!", "="]):
-            comparison = cursor
-            cursor += 2
-        elif operation in (["&", "&"], ["|", "|"]):
-            if comparison is not None:
-                yield range(start, comparison), range(comparison + 2, cursor)
-            start = cursor = cursor + 2
-            comparison = None
-        else:
-            cursor += 1
-    if comparison is not None:
-        yield range(start, comparison), range(comparison + 2, operand.stop)
+@dataclass(frozen=True)
+class Value:
+    results: ReplayIds = frozenset()
+    errors: ReplayIds = frozenset()
+    closures: frozenset[Closure] = frozenset()
+
+    def join(self, other: Value) -> Value:
+        return Value(self.results | other.results, self.errors | other.errors, self.closures | other.closures)
+
+
+UNKNOWN = Value()
 
 
 @dataclass(frozen=True)
 class Observation:
-    returned: Origin | None = None
-    checks_status: bool = False
-    checks_error: bool = False
-    drives_replay: bool = False
+    returned: Value = UNKNOWN
+    statuses: ReplayIds = frozenset()
+    comparisons: ReplayIds = frozenset()
+    driven: ReplayIds = frozenset()
+
+    @classmethod
+    def replay(cls, source: int) -> Observation:
+        ids = frozenset({source})
+        return cls(returned=Value(results=ids), driven=ids)
+
+
+def parameter_values(
+    parameters: tuple[tuple[str, ...], ...], arguments: tuple[Value, ...],
+) -> dict[str, Value]:
+    return {
+        name: arguments[index] if index < len(arguments) else UNKNOWN
+        for index, group in enumerate(parameters) for name in group
+    }
 
 
 class ReplayValues:
-    """Track origins through lets, replay calls, and their error accessors."""
+    """Track values separately from the observations made about them."""
 
     def __init__(
         self,
         body: list[str],
-        parameters: dict[str, Origin | None],
-        result_of: Callable[[RustPath, tuple[Origin | None, ...]], Observation],
+        parameters: dict[str, Value],
+        result_of: Callable[[RustPath, tuple[Value, ...]], Observation],
+        new_replay: Callable[[], int],
     ) -> None:
         self.body = body
         self.result_of = result_of
-        self.origins: list[Origin | None] = [None] * len(body)
-        self.payload_reads: set[int] = set()
-        self.scopes: list[tuple[int, dict[str, Origin | None]]] = [(len(body), parameters)]
+        self.new_replay = new_replay
+        self.values = [UNKNOWN] * len(body)
+        self.payload_reads: dict[int, ReplayIds] = {}
+        self.call_comparisons: dict[int, ReplayIds] = {}
+        self.scopes: list[tuple[int, dict[str, Value]]] = [(len(body), parameters)]
         self.groups: list[int] = []
         self.bindings: dict[int, list[Binding]] = defaultdict(list)
         self.matches: dict[int, list[tuple[int, int, tuple[str, ...]]]] = defaultdict(list)
-        self.inner_returns: list[int] = []
-        self.manual_replay = checked_trace_loop(body)
-        self.replay_calls: set[int] = set()
-        self.checks_status = False
+        self.returns: list[range] = []
+        self.manual = Observation.replay(new_replay()) if checked_trace_loop(body) else Observation()
+        self.driven = set(self.manual.driven)
+        self.statuses: set[int] = set()
 
-    def mark(self, index: int, value: Origin | None) -> None:
-        self.origins[index] = value
-        if value is Origin.ERROR:
-            self.payload_reads.add(index)
+    def mark(self, index: int, value: Value) -> None:
+        self.values[index] = value
+        if value.errors:
+            self.payload_reads[index] = value.errors
 
     def forward(self, index: int, receiver: int) -> None:
-        self.payload_reads.discard(receiver)
-        self.mark(index, self.origins[receiver])
+        self.payload_reads.pop(receiver, None)
+        self.mark(index, self.values[receiver])
 
-    def method_result(self, index: int, name: str, receiver: int) -> None:
-        value = self.origins[receiver]
+    def observe_call(self, index: int, called: Observation) -> None:
+        self.statuses.update(called.statuses)
+        self.driven.update(called.driven)
+        if called.comparisons:
+            previous = self.call_comparisons.get(index, frozenset())
+            self.call_comparisons[index] = previous | called.comparisons
+
+    def invoke(self, index: int, function: Value, arguments: tuple[Value, ...] = ()) -> tuple[Value, ReplayIds]:
+        returned = UNKNOWN
+        driven = set()
+        for closure in function.closures:
+            scope = dict(closure.captures)
+            scope.update(parameter_values(closure.parameters, arguments))
+            invoked = ReplayValues(list(closure.body), scope, self.result_of, self.new_replay).scan()
+            self.observe_call(index, invoked)
+            returned = returned.join(invoked.returned)
+            driven.update(invoked.driven)
+        return returned, frozenset(driven)
+
+    def method_result(self, index: int, name: str, receiver: int, arguments: tuple[Value, ...]) -> None:
+        value = self.values[receiver]
+        if name in CALLBACK_METHODS or (value.results and name in RESULT_METHODS):
+            for callback in arguments:
+                parameter = (Value(errors=value.results | value.errors),) if name in {"is_err_and", "map_err", "inspect_err"} else ()
+                self.invoke(index, callback, parameter)
         if name in PRESENCE_METHODS:
-            self.payload_reads.discard(receiver)
-            if name in STATUS_METHODS and value is Origin.REPLAY:
-                self.checks_status = True
-        elif name in BORROW_METHODS or (value is Origin.ERROR and name in {"expect", "unwrap"}):
+            self.payload_reads.pop(receiver, None)
+            if name in STATUS_METHODS:
+                self.statuses.update(value.results)
+        elif name in BORROW_METHODS or (value.errors and name in {"expect", "unwrap"}):
             self.forward(index, receiver)
-        elif value is Origin.REPLAY and name in RESULT_METHODS:
+        elif value.results and name in RESULT_METHODS:
             self.forward(index, receiver)
-        elif value is Origin.REPLAY and name in ERROR_METHODS:
-            self.mark(index, Origin.ERROR)
+        elif value.results and name in ERROR_METHODS:
+            self.mark(index, Value(errors=value.results))
         elif is_named_replay(name):
-            self.mark(index, Origin.REPLAY)
-            self.replay_calls.add(index)
+            called = Observation.replay(self.new_replay())
+            self.observe_call(index, called)
+            self.mark(index, called.returned)
 
     def finish_call(self, index: int, opening: int) -> None:
         name_index = call_name_index(self.body, opening)
         before = self.body[opening - 1] if opening else ""
-        name = self.body[name_index].removeprefix("r#") if name_index >= 0 else ""
-        if name.isidentifier() and name not in {"if", "in", "match", "return", "while"}:
-            if name_index >= 2 and self.body[name_index - 1] == ".":
-                self.method_result(index, name, name_index - 2)
-            elif name == "catch_unwind":
-                if not self.replay_calls.isdisjoint(range(opening + 1, index)):
-                    self.mark(index, Origin.REPLAY)
-                    self.replay_calls.add(index)
-            elif self.manual_replay and name in {"Ok", "Err"}:
-                self.mark(index, Origin.REPLAY)
-            else:
-                arguments = tuple(self.value(span) for span in argument_spans(self.body, opening + 1, index))
-                called = self.result_of(call_path(self.body, name_index), arguments)
-                self.mark(index, called.returned)
-                if called.drives_replay:
-                    self.replay_calls.add(index)
-        elif before == ")":
-            self.forward(index, opening - 1)
-        elif before != "!" and opening + 1 < index:
-            self.forward(index, index - 1)
+        name = rust_identifier(self.body[name_index]) if name_index >= 0 else ""
+        arguments = tuple(self.value(span) for span in argument_spans(self.body, opening + 1, index))
+        if not name.isidentifier() or name in {"if", "in", "match", "return", "while"}:
+            if before == ")":
+                value, _ = self.invoke(index, self.values[opening - 1], arguments)
+                self.mark(index, value)
+            elif before != "!" and opening + 1 < index:
+                self.forward(index, index - 1)
+        elif name_index >= 2 and self.body[name_index - 1] == ".":
+            self.method_result(index, name, name_index - 2, arguments)
+        elif (scope := self.owner(name)) is not None and call_path(self.body, name_index) == (name,):
+            value, _ = self.invoke(index, scope[name], arguments)
+            self.mark(index, value)
+        elif name == "catch_unwind" and arguments:
+            _, driven = self.invoke(index, arguments[0])
+            self.mark(index, Value(results=driven))
+        elif name == "AssertUnwindSafe" and arguments:
+            self.mark(index, arguments[0])
+        elif self.manual.driven and name in {"Ok", "Err"}:
+            self.mark(index, self.manual.returned)
+        else:
+            called = self.result_of(call_path(self.body, name_index), arguments)
+            self.observe_call(index, called)
+            self.mark(index, called.returned)
 
     def assign(self, index: int) -> None:
         for binding in self.bindings.get(index, ()):
-            value = self.origins[binding.value_end - 1] if binding.value_end is not None else None
+            value = self.values[binding.value_end - 1] if binding.value_end is not None else UNKNOWN
             if binding.error_pattern:
-                value = Origin.ERROR if value is Origin.REPLAY else None
+                value = Value(errors=value.results)
             for name in binding.names:
                 target = self.owner(name) if binding.reassign else self.scopes[-1][1]
                 if target is not None:
                     target[name] = value
 
-    def owner(self, name: str) -> dict[str, Origin | None] | None:
+    def owner(self, name: str) -> dict[str, Value] | None:
         return next((scope for _, scope in reversed(self.scopes) if name in scope), None)
 
     def read_name(self, index: int, token: str) -> None:
-        name = token.removeprefix("r#")
+        name = rust_identifier(token)
         previous = self.body[index - 1] if index else ""
         if not name.isidentifier() or previous in {".", ":"}:
             return
         if (scope := self.owner(name)) is not None:
             self.mark(index, scope[name])
 
-    def value(self, span: range) -> Origin | None:
-        return self.origins[span.stop - 1] if span else None
+    def value(self, span: range) -> Value:
+        span = ungroup(self.body, span)
+        return self.values[span.stop - 1] if span else UNKNOWN
 
-    def compares_error(self) -> bool:
-        for macro, operands in assertion_operands(self.body):
-            if any(not self.payload_reads.isdisjoint(span) for span in operands):
-                return True
-            if macro in {"assert_eq", "assert_ne"} and len(operands) == 2:
-                pairs = [(operands[0], operands[1])]
-            elif macro == "assert" and operands:
-                pairs = equality_operands(self.body, operands[0])
-            else:
-                continue
-            for left, right in pairs:
-                if self.value(left) is Origin.REPLAY and expected_error(self.body[right.start:right.stop]):
-                    return True
-                if self.value(right) is Origin.REPLAY and expected_error(self.body[left.start:left.stop]):
-                    return True
-        return False
+    def defer_closure(self, closure: ClosureSpan) -> None:
+        captures: dict[str, Value] = {}
+        for _, scope in self.scopes:
+            captures.update(scope)
+        deferred = Closure(closure.parameters, tuple(self.body[closure.body.start:closure.body.stop]), tuple(captures.items()))
+        self.mark(closure.end - 1, Value(closures=frozenset({deferred})))
 
-    def scan(self) -> Observation:
-        returns = []
-        for index, token in enumerate(self.body):
+    def visit_if(self, start: int, then: range, otherwise: range | None) -> int:
+        self.visit(range(start + 1, then.start))
+        original = [(scope, scope.copy()) for _, scope in self.scopes]
+        self.visit(then)
+        then_scopes = [scope.copy() for scope, _ in original]
+        for scope, before in original:
+            scope.update(before)
+        if otherwise is not None:
+            self.visit(otherwise)
+        for (scope, before), after_then in zip(original, then_scopes):
+            for name in before:
+                scope[name] = scope[name].join(after_then[name])
+        last = (otherwise or then).stop - 1
+        self.mark(last, self.value(then).join(self.value(otherwise) if otherwise is not None else UNKNOWN))
+        return last + 1
+
+    def visit_token(self, index: int, token: str) -> None:
+        for end, scrutinee, names in self.matches.get(index, ()):
+            value = Value(errors=self.values[scrutinee].results)
+            self.scopes.append((end, dict.fromkeys(names, value)))
+        if token in OPENERS:
+            self.groups.append(index)
+            if token == "{":
+                close = closing_index(self.body, index)
+                self.scopes.append((close + 1 if close is not None else len(self.body), {}))
+        self.assign(index)
+        binding = let_binding(self.body, index) if token == "let" else reassignment(self.body, index)
+        if binding:
+            end, assignment = binding
+            self.bindings[end].append(assignment)
+        elif token == "match":
+            opening = next_symbol(self.body, index + 1, {"{"})
+            for start, end, names in match_arms(self.body, opening):
+                self.matches[start].append((end, opening - 1, names))
+        elif token == "return":
+            end = next_symbol(self.body, index + 1, {";", "}"})
+            self.returns.append(range(index + 1, end))
+        elif token in CLOSERS and self.groups:
+            opening = self.groups.pop()
+            if token == ")":
+                self.finish_call(index, opening)
+            elif token == "}" and opening + 1 < index:
+                self.forward(index, index - 1)
+        else:
+            self.read_name(index, token)
+
+    def visit(self, span: range) -> None:
+        index = span.start
+        while index < span.stop:
             while index >= self.scopes[-1][0]:
                 self.scopes.pop()
-            for end, scrutinee, names in self.matches.get(index, ()):
-                value = Origin.ERROR if self.origins[scrutinee] is Origin.REPLAY else None
-                self.scopes.append((end, dict.fromkeys(names, value)))
-            while self.inner_returns and index >= self.inner_returns[-1]:
-                self.inner_returns.pop()
-            if (end := inner_return_end(self.body, index)) is not None:
-                self.inner_returns.append(end)
-            if token in OPENERS:
-                self.groups.append(index)
-                if token == "{":
-                    close = closing_index(self.body, index)
-                    self.scopes.append((close + 1 if close is not None else len(self.body), {}))
-            self.assign(index)
-            binding = let_binding(self.body, index) if token == "let" else reassignment(self.body, index)
-            if binding:
-                end, assignment = binding
-                self.bindings[end].append(assignment)
-            elif token == "match":
-                opening = next_symbol(self.body, index + 1, {"{"})
-                for start, end, names in match_arms(self.body, opening):
-                    self.matches[start].append((end, opening - 1, names))
-            elif token == "return" and not self.inner_returns:
-                returns.append(next_symbol(self.body, index + 1, {";", "}"}) - 1)
-            elif token in CLOSERS and self.groups:
-                opening = self.groups.pop()
-                if token == ")":
-                    self.finish_call(index, opening)
-                elif token == "}":
-                    if opening + 1 < index:
-                        self.forward(index, index - 1)
+            token = self.body[index]
+            if token == "if" and (branches := if_branches(self.body, index)):
+                index = self.visit_if(index, *branches)
+            elif token == "|" and (closure := closure_span(self.body, index)) and closure.end > index:
+                self.defer_closure(closure)
+                index = closure.end
+            elif (end := deferred_item_end(self.body, index)) is not None:
+                index = end
             else:
-                self.read_name(index, token)
-        returned = next((self.origins[index] for index in [len(self.body) - 1, *returns] if index >= 0 and self.origins[index] is not None), None)
-        return Observation(returned, self.checks_status, self.compares_error(), self.manual_replay or bool(self.replay_calls))
+                self.visit_token(index, token)
+                index += 1
+
+    def scan(self) -> Observation:
+        span = range(len(self.body))
+        self.visit(span)
+        returned = self.value(span)
+        for value in self.returns:
+            returned = returned.join(self.value(value))
+        comparisons = compared_replays(self.body, self.payload_reads, self.call_comparisons, lambda operand: self.value(operand).results)
+        return Observation(returned, frozenset(self.statuses), comparisons, frozenset(self.driven))

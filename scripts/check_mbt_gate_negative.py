@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
+from itertools import count
+from pathlib import Path, PurePosixPath
+from posixpath import normpath
 
-from bug_pr_mbt_routes import closing_index, rust_module_items, rust_test_path, rust_tokens
-from check_mbt_gate_negative_flow import Observation, Origin, ReplayValues, is_named_replay
+from bug_pr_mbt_routes import OPENERS, closing_index, rust_identifier, rust_module_items, rust_test_path, rust_tokens
+from check_mbt_gate_negative_flow import Observation, ReplayValues, Value, is_named_replay, parameter_values
 from check_mbt_gate_negative_syntax import RustPath, argument_spans, next_symbol, pattern_names, type_annotation
 from check_mbt_gate_scan import ReplayEntry, Violation, fail
 
@@ -44,11 +46,12 @@ def rust_references(tokens: list[str]) -> Iterator[tuple[RustPath, bool]]:
     while index < len(tokens):
         start = index
         index += 1
-        if not tokens[start].removeprefix("r#").isidentifier() or (start and tokens[start - 1] in {".", ":"}):
+        name = rust_identifier(tokens[start])
+        if not name.isidentifier() or (start and tokens[start - 1] in {".", ":"}):
             continue
-        path = [tokens[start].removeprefix("r#")]
+        path = [name]
         while tokens[index:index + 2] == [":", ":"] and index + 2 < len(tokens):
-            segment = tokens[index + 2].removeprefix("r#")
+            segment = rust_identifier(tokens[index + 2])
             if not segment.isidentifier():
                 break
             path.append(segment)
@@ -106,24 +109,25 @@ class ReplaySource:
         tokens = list(rust_tokens(source))
         parsed = cls({}, {}, {}, {})
         for scope, index in rust_module_items(tokens, {"fn", "const", "static", "use"}):
-            scope = tuple(part.removeprefix("r#") for part in scope)
+            scope = tuple(map(rust_identifier, scope))
+            name = rust_identifier(tokens[index + 1])
             kind = tokens[index]
             if kind == "use":
                 end = next_symbol(tokens, index + 1, {";"})
-                for name, path in use_paths(tokens[index + 1:end]):
-                    path = tuple(part.removeprefix("r#") for part in path)
-                    if name == "*":
+                for alias, path in use_paths(tokens[index + 1:end]):
+                    path = tuple(map(rust_identifier, path))
+                    if alias == "*":
                         parsed.globs.setdefault(scope, []).append(relative_path(scope, path[:-1]))
                     else:
-                        parsed.imports[(*scope, name.removeprefix("r#"))] = path
+                        parsed.imports[(*scope, rust_identifier(alias))] = path
             elif kind == "fn":
                 if function := rust_function(tokens, index + 2):
-                    parsed.functions.setdefault((*scope, tokens[index + 1].removeprefix("r#")), function)
+                    parsed.functions.setdefault((*scope, name), function)
             elif tokens[index + 2:index + 3] == [":"]:
                 start = next_symbol(tokens, index + 3, {"=", ";"})
                 if tokens[start:start + 1] == ["="]:
                     end = next_symbol(tokens, start + 1, {";"})
-                    parsed.constants[(*scope, tokens[index + 1].removeprefix("r#"))] = tokens[start + 1:end]
+                    parsed.constants[(*scope, name)] = tokens[start + 1:end]
         return parsed
 
     def test_path(self, test: str) -> RustPath | None:
@@ -176,50 +180,65 @@ class ReplaySource:
         return bodies, calls_quint
 
 
-def checks_only_replay_status(source: ReplaySource, test: RustPath, bodies: dict[RustPath, list[str]]) -> bool:
-    observations: dict[tuple[RustPath, tuple[Origin | None, ...]], Observation] = {}
-    active: set[tuple[RustPath, tuple[Origin | None, ...]]] = set()
-    seen_functions: set[RustPath] = set()
+def checks_only_replay_status(source: ReplaySource, test: RustPath) -> bool:
+    ids = count()
+    active: set[RustPath] = set()
 
-    def observe(path: RustPath, arguments: tuple[Origin | None, ...]) -> Observation:
-        function = source.functions[path]
-        origins = tuple(arguments[i] if i < len(arguments) else None for i in range(len(function.parameters)))
-        context = (path, origins)
-        if context in active:
+    def new_replay() -> int:
+        return next(ids)
+
+    def observe(path: RustPath, arguments: tuple[Value, ...]) -> Observation:
+        if path in active:
             return Observation()
-        if context in observations:
-            return observations[context]
+        function = source.functions[path]
 
-        def result_of(reference: RustPath, arguments: tuple[Origin | None, ...]) -> Observation:
+        def result_of(reference: RustPath, arguments: tuple[Value, ...]) -> Observation:
             target = source.resolve(path[:-1], reference)
             if target in source.functions:
                 return observe(target, arguments)
             if is_quint_runner(target) or (target and is_named_replay(target[-1])):
-                return Observation(returned=Origin.REPLAY, drives_replay=True)
+                return Observation.replay(new_replay())
             return Observation()
 
-        initial = {name: origin for names, origin in zip(function.parameters, origins) for name in names}
-        active.add(context)
-        seen_functions.add(path)
+        initial = parameter_values(function.parameters, arguments)
+        active.add(path)
         try:
-            observations[context] = ReplayValues(function.body, initial, result_of).scan()
+            return ReplayValues(function.body, initial, result_of, new_replay).scan()
         finally:
-            active.remove(context)
-        return observations[context]
+            active.remove(path)
 
-    observe(test, ())
-    for path in bodies:
-        if path in source.functions and path not in seen_functions:
-            observe(path, ())
-    return any(item.checks_status for item in observations.values()) and not any(
-        item.checks_error for item in observations.values()
-    )
+    run = observe(test, ())
+    return bool(run.statuses - run.comparisons)
 
 
-def fixture_names(entry: ReplayEntry) -> set[str]:
+def fixture_paths(entry: ReplayEntry) -> set[PurePosixPath]:
     listed = entry.data.get("fixtures")
     paths = [entry.data.get("fixture"), *(listed if isinstance(listed, list) else [])]
-    return {Path(path).name for path in paths if isinstance(path, str) and path}
+    return {PurePosixPath(normpath(path)) for path in paths if isinstance(path, str) and path}
+
+
+def fixture_references(entry: ReplayEntry, bodies: dict[RustPath, list[str]]) -> set[PurePosixPath]:
+    expected = fixture_paths(entry)
+    directory = PurePosixPath(entry.data["source"]).parent
+    referenced: set[PurePosixPath] = set()
+    for body in bodies.values():
+        for index, token in enumerate(body):
+            if '"' not in token:
+                continue
+            value = PurePosixPath(token.split('"', 1)[1].rsplit('"', 1)[0])
+            source_relative = PurePosixPath(normpath((directory / value).as_posix()))
+            if (
+                index >= 3 and body[index - 3] in {"include_str", "include_bytes"}
+                and body[index - 2] == "!" and body[index - 1] in OPENERS
+            ):
+                referenced.add(source_relative)
+                continue
+            candidates = expected.intersection({PurePosixPath(normpath(value.as_posix())), source_relative})
+            if not candidates and len(value.parts) == 1:
+                candidates = {path for path in expected if path.name == value.name}
+            if len(candidates) == 1:
+                referenced.update(candidates)
+    return referenced
 
 
 def trace_guidance(entry: ReplayEntry, bodies: dict[RustPath, list[str]], calls_quint: bool) -> str:
@@ -227,8 +246,7 @@ def trace_guidance(entry: ReplayEntry, bodies: dict[RustPath, list[str]], calls_
         runner = "::".join(QUINT_RUNNER)
         return f"call `{runner}` or a Quint replay helper"
     if entry.data.get("mode") == "fixture":
-        literals = (token.split('"', 1)[1].rsplit('"', 1)[0] for body in bodies.values() for token in body if '"' in token)
-        missing = fixture_names(entry) - {Path(value).name for value in literals}
+        missing = fixture_paths(entry) - fixture_references(entry, bodies)
         if missing:
             files = ", ".join(f"`{name}`" for name in sorted(missing))
             return f"read {files} in the test or a called helper"
@@ -245,7 +263,7 @@ def check_negative_replay(entry: ReplayEntry, source: ReplaySource, violations: 
     if guidance := trace_guidance(entry, bodies, calls_quint):
         fail(violations, "NEGATIVE_CONTROL_MISSING_TRACE", entry.path, f"{location} must {guidance}")
         return
-    if checks_only_replay_status(source, path, bodies):
+    if checks_only_replay_status(source, path):
         fail(
             violations, "NEGATIVE_CONTROL_STATUS_ONLY", entry.path,
             f"{location} checks only `.is_err()` or `.is_ok()`. "

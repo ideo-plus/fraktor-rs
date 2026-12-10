@@ -14,9 +14,11 @@ import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
+from unicodedata import normalize
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from bug_pr_mbt_routes import rust_test_path  # noqa: E402
 from check_mbt_gate_negative import check_negative_replays  # noqa: E402
 from check_mbt_gate_scan import (  # noqa: E402
     ReplayEntry,
@@ -137,9 +139,9 @@ def check_replay_files_exist(entry: ReplayEntry, root: Path, violations: list[Vi
     else:
         test_name = data.get("test")
         if isinstance(test_name, str) and test_name:
-            leaf = test_name.rsplit("::", 1)[-1]
-            src_text = source_path.read_text(encoding="utf-8")
-            if not re.search(rf"\bfn\s+{re.escape(leaf)}\s*\(", src_text):
+            leaf = rust_test_path(test_name)[-1]
+            src_text = normalize("NFC", source_path.read_text(encoding="utf-8"))
+            if not re.search(rf"\bfn\s+(?:r#)?{re.escape(leaf)}\s*\(", src_text):
                 fail(violations, "DEAD_REGISTRATION", entry.path, f"test function `{leaf}` not found in `{source}`")
     check_fixture_and_targets(entry, root, violations)
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from bug_pr_mbt_routes import CLOSERS, OPENERS, closing_index
+from bug_pr_mbt_routes import CLOSERS, OPENERS, closing_index, rust_identifier
 
 RustPath = tuple[str, ...]
 ASSERT_ARGUMENTS = {"assert": 1, "assert_eq": 2, "assert_ne": 2, "assert_matches": 2}
@@ -66,7 +66,18 @@ def argument_spans(body: list[str], start: int, stop: int, *, types: bool = Fals
         start = end + 1
 
 
-def assertion_operands(body: list[str]) -> Iterator[tuple[str, list[range]]]:
+def ungroup(body: list[str], span: range) -> range:
+    """Remove grouping parentheses while preserving tuple parentheses."""
+    start, end = span.start, span.stop
+    while body[start:start + 1] == ["("] and closing_index(body, start) == end - 1:
+        inner = range(start + 1, end - 1)
+        if not inner or next_symbol(body, inner.start, {",", ")"}) != inner.stop:
+            break
+        start, end = inner.start, inner.stop
+    return range(start, end)
+
+
+def assertion_operands(body: list[str]) -> Iterator[tuple[str, range, list[range]]]:
     for index, token in enumerate(body):
         macro = token.removeprefix("debug_")
         arguments = ASSERT_ARGUMENTS.get(macro)
@@ -74,7 +85,7 @@ def assertion_operands(body: list[str]) -> Iterator[tuple[str, list[range]]]:
             continue
         if (end := closing_index(body, index + 2)) is not None:
             operands = argument_spans(body, index + 3, end)
-            yield macro, [operand for _, operand in zip(range(arguments), operands)]
+            yield macro, range(index + 3, end), [operand for _, operand in zip(range(arguments), operands)]
 
 
 def type_annotation(tokens: list[str]) -> int:
@@ -92,7 +103,7 @@ def pattern_names(pattern: list[str]) -> tuple[str, ...]:
         return ()
     if pattern[0] in {"&", "ref", "mut"}:
         return pattern_names(pattern[1:])
-    name = pattern[0].removeprefix("r#")
+    name = rust_identifier(pattern[0])
     if len(pattern) == 1 and name.isidentifier() and name != "_":
         return (name,)
     opening = next_symbol(pattern, 0, set(OPENERS))
@@ -108,6 +119,8 @@ def pattern_names(pattern: list[str]) -> tuple[str, ...]:
 
 
 def error_pattern_names(pattern: list[str]) -> tuple[str, ...]:
+    span = ungroup(pattern, range(len(pattern)))
+    pattern = pattern[span.start:span.stop]
     opening = next_symbol(pattern, 0, {"("})
     if opening and pattern[opening - 1] == "Err" and closing_index(pattern, opening) == len(pattern) - 1:
         return pattern_names(pattern[opening + 1:-1])
@@ -128,10 +141,10 @@ def call_name_index(body: list[str], opening: int) -> int:
 
 
 def call_path(body: list[str], index: int) -> RustPath:
-    path = [body[index].removeprefix("r#")]
-    while index >= 3 and body[index - 2:index] == [":", ":"] and body[index - 3].removeprefix("r#").isidentifier():
+    path = [rust_identifier(body[index])]
+    while index >= 3 and body[index - 2:index] == [":", ":"] and rust_identifier(body[index - 3]).isidentifier():
         index -= 3
-        path.append(body[index].removeprefix("r#"))
+        path.append(rust_identifier(body[index]))
     return tuple(reversed(path))
 
 
@@ -165,7 +178,7 @@ def let_binding(body: list[str], start: int) -> tuple[int, Binding] | None:
 
 
 def reassignment(body: list[str], index: int) -> tuple[int, Binding] | None:
-    name = body[index].removeprefix("r#")
+    name = rust_identifier(body[index])
     if not name.isidentifier() or (index and body[index - 1] not in {"{", ";", "}"}):
         return None
     if body[index + 1:index + 2] != ["="] or body[index + 2:index + 3] in (["="], [">"]):
@@ -198,21 +211,55 @@ def match_arms(body: list[str], opening: int) -> Iterator[tuple[int, int, tuple[
         current = end + (body[end:end + 1] == [","])
 
 
-def inner_return_end(body: list[str], start: int) -> int | None:
-    """Locate the end of a closure, async block, or nested function."""
+@dataclass(frozen=True)
+class ClosureSpan:
+    parameters: tuple[tuple[str, ...], ...]
+    body: range
+    end: int
+
+
+def closure_span(body: list[str], start: int) -> ClosureSpan | None:
+    if (params_end := closure_parameters_end(body, start)) is None:
+        return None
+    opening = params_end + 1
+    if body[opening:opening + 2] == ["-", ">"]:
+        opening = next_symbol(body, opening + 2, {"{", ",", ";", *CLOSERS}, types=True)
+    parts = (body[span.start:span.stop] for span in argument_spans(body, start + 1, params_end, types=True))
+    parameters = tuple(pattern_names(part[:type_annotation(part)]) for part in parts)
+    if body[opening:opening + 1] == ["{"] and (end := closing_index(body, opening)) is not None:
+        return ClosureSpan(parameters, range(opening + 1, end), end + 1)
+    end = next_symbol(body, opening, {",", ";", *CLOSERS})
+    return ClosureSpan(parameters, range(opening, end), end)
+
+
+def deferred_item_end(body: list[str], start: int) -> int | None:
+    """Locate async blocks and nested functions, which do not run on declaration."""
     token = body[start]
     if token == "fn" and body[start + 1:start + 2] != ["("]:
         opening = next_symbol(body, start + 1, {"{", ";", "}"}, types=True)
     elif token == "async" and body[start + 1:start + 2] in (["{"], ["move"]):
         opening = start + (2 if body[start + 1] == "move" else 1)
-    elif token == "|" and (params_end := closure_parameters_end(body, start)) is not None:
-        opening = params_end + 1
-        if body[opening:opening + 2] == ["-", ">"]:
-            opening = next_symbol(body, opening + 2, {"{", ",", ";", *CLOSERS}, types=True)
-        if body[opening:opening + 1] != ["{"]:
-            return next_symbol(body, opening, {",", ";", *CLOSERS})
     else:
         return None
     if body[opening:opening + 1] == ["{"] and (end := closing_index(body, opening)) is not None:
         return end + 1
     return None
+
+
+def if_branches(body: list[str], start: int) -> tuple[range, range | None] | None:
+    opening = next_symbol(body, start + 1, {"{", ";", *CLOSERS})
+    if body[opening:opening + 1] != ["{"] or (end := closing_index(body, opening)) is None:
+        return None
+    if opening == start + 1 and body[end + 1:end + 2] == ["{"]:
+        opening = end + 1
+        if (end := closing_index(body, opening)) is None:
+            return None
+    then = range(opening, end + 1)
+    if body[then.stop:then.stop + 1] != ["else"]:
+        return then, None
+    other = then.stop + 1
+    if body[other:other + 1] == ["{"] and (close := closing_index(body, other)) is not None:
+        return then, range(other, close + 1)
+    if body[other:other + 1] == ["if"] and (nested := if_branches(body, other)) is not None:
+        return then, range(other, (nested[1] or nested[0]).stop)
+    return then, None

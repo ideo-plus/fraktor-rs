@@ -131,9 +131,13 @@ def rust_test_functions(tokens):
         yield scope, tokens[index + 1], index + 2
 
 
+def rust_identifier(spelling):
+    return normalize("NFC", spelling.removeprefix("r#"))
+
+
 def rust_test_path(test):
     """Return the test's path components with Rust identifier spelling normalized."""
-    return tuple(normalize("NFC", part.removeprefix("r#")) for part in test.split("::"))
+    return tuple(map(rust_identifier, test.split("::")))
 
 
 @dataclass(frozen=True)
