@@ -327,26 +327,73 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
         self.run_core(code=1)
         self.assert_removed()
 
+    @staticmethod
+    def bash_binaries() -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for candidate in ("/bin/bash", shutil.which("bash")):
+            if not candidate or not os.path.exists(candidate):
+                continue
+            real = os.path.realpath(candidate)
+            if real not in seen:
+                seen.add(real)
+                result.append(candidate)
+        return result or ["bash"]
+
+    def _run_interrupted(
+        self,
+        bash_bin: str,
+        signal_number: signal.Signals,
+        code: int,
+        *,
+        close_pipes: bool = False,
+    ) -> None:
+        self.setUp()
+        started = self.root / "started"
+        # The stub becomes the sleep, so the signal ends a child, not a stub between commands.
+        self.fast_gates(0, then=f'touch "{started}"\nexec sleep 20\n')
+        stream = subprocess.PIPE if close_pipes else subprocess.DEVNULL
+        process = subprocess.Popen(
+            [bash_bin, str(self.repo / "scripts" / "check_pr.sh"), "--core-only"], cwd=self.repo,
+            env=self.env(), stdout=stream, stderr=stream, start_new_session=True,
+            # A shell started as a background job ignores SIGINT, and bash cannot trap what it inherits ignored.
+            preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in (signal.SIGINT, signal.SIGTERM)],
+        )
+        deadline = time.monotonic() + 20
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if close_pipes:
+            assert process.stdout is not None and process.stderr is not None
+            process.stdout.close()
+            process.stderr.close()
+        time.sleep(0.2)
+        os.killpg(process.pid, signal_number)
+        self.assertEqual(process.wait(timeout=20), code)
+        self.assert_removed()
+        self.assertEqual([path for path in self.runs_dir().rglob("*") if path.is_file()], [])
+        if not close_pipes:
+            logs = list((self.root / "logs").glob("*.log"))
+            self.assertEqual(len(logs), 1)
+            log_deadline = time.monotonic() + 5
+            log_text = ""
+            while time.monotonic() < log_deadline:
+                log_text = logs[0].read_text(encoding="utf-8")
+                if "check_pr: removed target/" in log_text:
+                    break
+                time.sleep(0.05)
+            self.assertIn("check_pr: removed target/", log_text)
+
     def test_an_interrupted_run_removes_the_build_outputs(self) -> None:
-        for signal_number, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
-            with self.subTest(signal=signal_number.name):
-                self.setUp()
-                started = self.root / "started"
-                # The stub becomes the sleep, so the signal ends a child, not a stub between commands.
-                self.fast_gates(0, then=f'touch "{started}"\nexec sleep 20\n')
-                process = subprocess.Popen(
-                    ["bash", str(self.repo / "scripts" / "check_pr.sh"), "--core-only"], cwd=self.repo,
-                    env=self.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                    # A shell started as a background job ignores SIGINT, and bash cannot trap what it inherits ignored.
-                    preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL) for n in (signal.SIGINT, signal.SIGTERM)],
-                )
-                deadline = time.monotonic() + 20
-                while not started.exists() and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                time.sleep(0.5)
-                os.killpg(process.pid, signal_number)
-                self.assertEqual(process.wait(timeout=20), code)
-                self.assert_removed()
+        for bash_bin in self.bash_binaries():
+            for signal_number, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+                with self.subTest(bash=bash_bin, signal=signal_number.name):
+                    self._run_interrupted(bash_bin, signal_number, code)
+
+    def test_an_interrupted_run_with_closed_pipes_still_cleans_up_without_sigpipe(self) -> None:
+        for bash_bin in self.bash_binaries():
+            for signal_number, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+                with self.subTest(bash=bash_bin, signal=signal_number.name):
+                    self._run_interrupted(bash_bin, signal_number, code, close_pipes=True)
 
     def test_a_run_that_fails_before_its_first_stage_removes_the_build_outputs(self) -> None:
         # With --all, the job selection fails before any stage is timed; macOS's

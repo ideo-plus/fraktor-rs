@@ -219,6 +219,8 @@ on_exit() {
   # Neither a failing report nor bash 3.2's unset empty arrays may skip the cleanup.
   set +eu
   trap - EXIT
+  # A closed stdout/stderr pipe must not abort cleanup or replace the exit status with SIGPIPE (#2307).
+  trap '' PIPE
   # A run stopped while it held the lock (registering) lets it go first.
   if $holds_runs_lock; then
     release_runs_lock
@@ -343,9 +345,14 @@ mkdir -p "$log_dir"
 log_file="$log_dir/$(date +%Y%m%d-%H%M%S)-$(basename "$repo_root")-$$.log"
 # On a Mac the tee ignores Ctrl-C and SIGTERM to the group and ends when this
 # shell does, so the cleanup on the way out still writes to the log instead of
-# dying of SIGPIPE (#2270).
+# dying of SIGPIPE (#2270). Ignore INT/TERM before forking `>(...)` rather than
+# calling `trap '' INT` inside `>(...)` (Bash 5.x resets SIGINT to SIG_DFL on
+# `trap '' INT` in an async subshell, #2307), and pass `-i` to `tee`.
 if $clean_build_outputs; then
-  exec > >(trap '' INT TERM; exec tee -a "$log_file") 2>&1
+  trap '' INT TERM
+  exec > >(exec tee -i -a "$log_file") 2>&1
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 else
   exec > >(tee -a "$log_file") 2>&1
 fi
