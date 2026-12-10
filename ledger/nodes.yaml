@@ -28284,7 +28284,7 @@ nodes:
     module: stream-tests
     class: FlowBatchSpec
     test_cases_approx: 16
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28295,14 +28295,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_batch_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowBatchWeightedSpec.scala
   name: stream-tests:FlowBatchWeightedSpec
   kind: test
@@ -28310,7 +28311,7 @@ nodes:
     module: stream-tests
     class: FlowBatchWeightedSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28321,14 +28322,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_batch_weighted_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowBufferSpec.scala
   name: stream-tests:FlowBufferSpec
   kind: test
@@ -28336,7 +28338,7 @@ nodes:
     module: stream-tests
     class: FlowBufferSpec
     test_cases_approx: 9
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28347,14 +28349,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_buffer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowCollectFirstSpec.scala
   name: stream-tests:FlowCollectFirstSpec
   kind: test
@@ -28570,7 +28573,7 @@ nodes:
     module: stream-tests
     class: FlowConflateSpec
     test_cases_approx: 11
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28581,14 +28584,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_conflate_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDelaySpec.scala
   name: stream-tests:FlowDelaySpec
   kind: test
@@ -28833,7 +28837,7 @@ nodes:
     module: stream-tests
     class: FlowExpandSpec
     test_cases_approx: 16
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28844,14 +28848,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_expand_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowExtrapolateSpec.scala
   name: stream-tests:FlowExtrapolateSpec
   kind: test
@@ -28859,7 +28864,7 @@ nodes:
     module: stream-tests
     class: FlowExtrapolateSpec
     test_cases_approx: 11
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28870,14 +28875,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_extrapolate_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFilterSpec.scala
   name: stream-tests:FlowFilterSpec
   kind: test

@@ -375,6 +375,14 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     self
   }
 
+  /// `TestPublisher.expectNoMessage()`: upstream has received no request or cancellation that
+  /// has not been read yet.
+  pub fn expect_no_upstream_message(&mut self) -> &mut Self {
+    let pending = lock(&self.upstream_log).pop_front();
+    assert!(pending.is_none(), "expected no upstream message, got {pending:?}");
+    self
+  }
+
   /// `TestPublisher.expectCancellation()`: skips requests and returns the cancel cause.
   pub fn expect_cancellation(&mut self) -> Option<StreamError> {
     let mut log = lock(&self.upstream_log);
