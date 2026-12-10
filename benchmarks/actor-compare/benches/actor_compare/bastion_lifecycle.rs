@@ -2,10 +2,10 @@
 
 use std::{
   env::current_exe,
-  io::{stdout, Write},
+  io::{stdin, stdout, Read, Write},
   path::Path,
-  process::{Command, Stdio},
-  thread::sleep,
+  process::{exit, Command, Stdio},
+  thread::{sleep, spawn},
   time::{Duration, Instant},
 };
 
@@ -28,7 +28,7 @@ pub(super) fn benchmark(bencher: &mut Bencher<'_>) {
 fn measure_child(binary: &Path) -> Duration {
   let mut child = Command::new(binary)
     .arg(BATCH_ARG)
-    .stdin(Stdio::null())
+    .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .spawn()
     .expect("start Bastion lifecycle child");
@@ -49,6 +49,11 @@ fn measure_child(binary: &Path) -> Duration {
 }
 
 pub(super) fn measure_batch() {
+  // The parent holds the write end until it exits or the batch finishes.
+  drop(spawn(|| {
+    drop(stdin().lock().read_exact(&mut [0]));
+    exit(1);
+  }));
   let mut backend = BastionBench::new();
   spawn_lifecycle_batch(&mut backend, 1);
   let start = Instant::now();
