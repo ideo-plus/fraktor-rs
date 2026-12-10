@@ -2,13 +2,12 @@
 # Checks every crates/*/specs/*.qnt with the quint pinned in package-lock.json:
 # typecheck, every `run` as a test, and a short simulation of `invariant`.
 # Run from the repository root. CI runs it in the `quint` job of ci.yml.
+# QUINT_CHECK_JOBS defaults to 4 and is capped at the number of CPUs.
 # Design: docs/design/quint-in-ci.md.
 set -uo pipefail
 shopt -s nullglob
 
 quint=./node_modules/.bin/quint
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "::error file=$1::$2"
@@ -28,10 +27,10 @@ main_module() {
 }
 
 check_spec() {
-  local spec=$1 base ir main out runs=() bad=() name passing max
+  local spec=$1 dir=$2 base ir main out runs=() bad=() name passing max
   base=$(basename "$spec" .qnt)
-  ir=$work/$base.ir.json
-  out=$work/$base.out
+  ir=$dir/ir.json
+  out=$dir/out
 
   "$quint" typecheck "$spec" || return 1
   "$quint" parse --out="$ir" "$spec" >/dev/null || return 1
@@ -54,11 +53,20 @@ check_spec() {
   # `invariant` is required: a spec without it fails with QNT404. 20 steps and
   # 10000 traces (quint's default) cost about one second for three specs. The
   # seed is random on each run; a violation prints the seed that reproduces it.
-  "$quint" run --invariant=invariant --max-steps=20 --max-samples=10000 --verbosity=2 "$spec" | tee "$out" || return 1
+  # The worker pool shares CPUs across specs. Each simulation uses one thread.
+  "$quint" run --invariant=invariant --max-steps=20 --max-samples=10000 --verbosity=2 --n-threads=1 "$spec" \
+    | tee "$out" || return 1
   # max=1 means no trace took a step, so `invariant` was checked on initial states only.
   max=$(sed -nE 's/^Trace length statistics: max=([0-9]+),.*/\1/p' "$out")
   [ -n "$max" ] || fail "$spec" "quint run printed no trace length statistics" || return 1
   [ "$max" -gt 1 ] || fail "$spec" "no trace took a step (max trace length $max): step is never enabled" || return 1
+}
+
+check_job() {
+  local spec=$1 dir=$2 status=0
+  mkdir "$dir" || return 1
+  check_spec "$spec" "$dir" >"$dir/log" 2>&1 || status=$?
+  printf '%s\n' "$status" >"$dir/status"
 }
 
 specs=(crates/*/specs/*.qnt)
@@ -67,11 +75,72 @@ if [ ${#specs[@]} -eq 0 ]; then
   exit 1
 fi
 
+cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null) || cpus=1
+[[ "$cpus" =~ ^[1-9][0-9]*$ ]] || cpus=1
+jobs=${QUINT_CHECK_JOBS-4}
+if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+  echo '::error::QUINT_CHECK_JOBS must be a positive integer'
+  exit 1
+fi
+if [ "${#jobs}" -gt "${#cpus}" ] || [ "$jobs" -gt "$cpus" ]; then
+  jobs=$cpus
+fi
+
+work=$(mktemp -d) || exit 1
+pool_done=false
+cleanup() {
+  set +u
+  if ! $pool_done && [ -n "$!" ]; then
+    kill -TERM -- "-$!" 2>/dev/null || true
+    wait "$!" 2>/dev/null || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export quint
+export -f check_job check_spec fail main_module
+
+# Give the pool and all its children one process group for signal cleanup.
+set -m
+(
+  set +m
+  # Quint's first test or run downloads the evaluator into a shared cache.
+  if [ "$jobs" -gt 1 ]; then
+    printf '%s\n' 'module evaluator { run readyTest = true }' >"$work/evaluator.qnt" || exit 1
+    if ! "$quint" test "$work/evaluator.qnt" >"$work/evaluator.log" 2>&1; then
+      echo '::warning::Quint evaluator setup failed. Retrying with serial spec checks.'
+      cat "$work/evaluator.log"
+      jobs=1
+    fi
+  fi
+  # Give the largest specs a head start. Logs are still printed in path order.
+  # shellcheck disable=SC2016
+  for i in "${!specs[@]}"; do
+    size=$(wc -c 2>/dev/null <"${specs[i]}") || size=0
+    printf '%s %s\n' "$size" "$i"
+  done | sort -k1,1nr -k2,2n | while read -r _ i; do
+    printf '%s\0' "${specs[i]}" "$work/$i"
+  done | xargs -0 -n 2 -P "$jobs" "$BASH" -uo pipefail -c 'check_job "$1" "$2"' _
+) &
+if wait "$!"; then
+  pool_done=true
+else
+  echo '::error::Quint worker pool failed'
+fi
+set +m
+
 failed=()
-for spec in "${specs[@]}"; do
+for i in "${!specs[@]}"; do
+  spec=${specs[i]} dir=$work/$i
   echo "::group::$spec"
-  check_spec "$spec" || failed+=("$spec")
-  echo '::endgroup::'
+  if ! cat "$dir/log" 2>&1 || [ "$(cat "$dir/status" 2>/dev/null)" != 0 ]; then
+    failed+=("$spec")
+  fi
+  printf '\n::endgroup::\n'
 done
 
 if [ ${#failed[@]} -gt 0 ]; then
@@ -80,3 +149,5 @@ if [ ${#failed[@]} -gt 0 ]; then
   done
   exit 1
 fi
+
+$pool_done || exit 1
