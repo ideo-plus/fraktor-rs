@@ -1,0 +1,7 @@
+category: 環境の違い（呼んだ側が系を回す実行器）
+topic: '`ActorSystem::terminate()` のあとの終了の進み方'
+pekko_source: '`ActorSystem.scala:1120-1148`、`ActorRefProvider.scala:322-380`・`:450-490`'
+current_behavior: 原典の `terminate()` は終了を始めるだけで、`/user` の停止・`/system` の終了フック・root の停止は dispatcher のスレッドが進める。fraktor の `terminate()` も始めるだけである（項目2226 の S4）。ただし fraktor の実行器は、呼んだ側が `run_one`・`run_until_idle`・待ちで系を回して初めて進むので、`terminate()` のあとに誰も系を回さないと終了は進まない。std の `close()`・`drive_async`・`ActorSystem` の `Drop`・testkit の `shutdown` は自分で回す。同期で終わりまで回したい利用者と試験のために、拡張の `terminate_and_run()` を足した。`terminate()` が終了を始めるだけである点は原典と同じである。ただし、協調終了を無効にして自分で系を駆動する利用者には変わる点がある。前の `terminate()` は、その場でアクターの停止と系を閉じるまでを進めていたが、今は停止を求めて戻る。終了の完了を前提に次の処理へ進む呼び出し側は、`terminate()` のあとに系を駆動して `when_terminated()` の完了を確かめるか、`terminate_and_run()` を使う
+issue: 項目2226
+resolution_plan: 環境の違いとして確定
+status: —

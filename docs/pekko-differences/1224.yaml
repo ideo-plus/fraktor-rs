@@ -1,0 +1,7 @@
+category: 一時的（原典どおりに戻す）
+topic: 別のスレッドから系を呼ぶときの実行許可の待ち（#234 段5a）
+pekko_source: '`dispatch/Dispatcher.scala:146-172`、`ActorCell.scala:568-585`'
+current_behavior: 系は実行許可を1つ持ち、mailbox の実行を1本ずつ回す。`DispatcherPrerequisites` を setup に入れた系では、別のスレッドからの呼び出しは即座の `already borrowed` ではなく、許可が返るのを先着順に待つ。どの系の許可も持たないスレッドだけが待ち、持つスレッドは今のとおり断られる（W1）。`await_envelope` などライブラリ自身の眠りは、許可を取った呼び出しの中（使い回しの中ではない）で、ほかの待つ系の許可を持たないときに限り、許可を返してから眠る。それ以外の眠りは許可を持ったまま眠る。利用者のコードが `receive` の中で入る待ち（別のスレッドが系を呼んで初めて解けるラッチ、同じ系への blocking の ask）は許可を持ったままになり、相手のスレッドも待つので止まる。また CallingThread の run が実行中（#2224 でアクター単位 `ctdLock` へ移行後も含む）に別スレッドが手動駆動すると、原典がそのアクターだけを待つのに対し fraktor は系全体で run 終了を待つ。原典は別々のアクターを並べて走らせるので止まらない（[設計 §11.14.4](../design/issue-234-multithread-executor.md)）
+issue: '#1224'
+resolution_plan: '#234 段5c（#1224）で許可をなくして戻す'
+status: open

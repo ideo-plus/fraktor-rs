@@ -1,0 +1,7 @@
+category: 一時的（原典どおりに戻す）
+topic: tracing の logger の `sourceThread`・`pekkoTimestamp`
+pekko_source: '`slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:146-147`（`withMdc`）'
+current_behavior: 原典の `Slf4jLogger` は、事象のスレッド名と時刻を MDC の `sourceThread`・`pekkoTimestamp` に入れる。fraktor の `LogEvent` はまだスレッド名と時刻を持たない（#304 の壁時計とスレッド名の口の前）ので、`TracingLogger` はこの2つのフィールドを出さない。`Slf4jLoggerSpec` の3件はこの照合を待つ
+issue: '#1219'
+resolution_plan: '#1219 の最後の PR（#304 の後）'
+status: open

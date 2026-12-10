@@ -48,7 +48,7 @@ GATE_INPUTS = {
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
-        "ledger/*", "docs/pekko-differences.md", "docs/baseline/v2.0.0-*",
+        "ledger/*", "docs/pekko-differences.md", "docs/pekko-differences/*", "docs/baseline/v2.0.0-*",
         "tools/pekko-source/*", "scripts/check_pekko_differences.py",
         ".takt/*", ".github/workflows/*", ".gitignore",
     ),
@@ -110,7 +110,7 @@ PYTHON_TESTS = (
     PythonTest("ledger/tools/verify_green_test_crate.py", yaml=True),
     PythonTest("ledger/tools/pekko_baseline_test.py", yaml=True, inputs=(
         "ledger/*", ".takt/*", ".github/workflows/*", ".gitignore", "crates/*",
-        "docs/pekko-differences.md", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
+        "docs/pekko-differences.md", "docs/pekko-differences/*", "docs/baseline/*", "tools/pekko-source/*", "scripts/local_rust_pause_guard.py",
     )),
     PythonTest("ledger/tools/ledger_scala_cases_test.py", yaml=True),
     PythonTest("ledger/tools/ledger_ignored_cases_test.py", yaml=True),
