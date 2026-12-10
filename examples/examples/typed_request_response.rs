@@ -38,11 +38,11 @@ mod printer {
 
   use super::{record, Transcript};
 
-  pub struct PrintMe {
-    pub message: String,
+  pub(super) struct PrintMe {
+    pub(super) message: String,
   }
 
-  pub fn behavior(transcript: Transcript) -> Behavior<PrintMe> {
+  pub(super) fn behavior(transcript: Transcript) -> Behavior<PrintMe> {
     Behaviors::receive_message(move |PrintMe { message }| {
       record(&transcript, format!("fire-and-forget: {message}"));
       Behaviors::same()
@@ -56,16 +56,16 @@ mod cookie_fabric {
     behavior::{Behavior, Behaviors},
   };
 
-  pub struct Request {
-    pub query: String,
-    pub reply_to: ActorRef<Response>,
+  pub(super) struct Request {
+    pub(super) query: String,
+    pub(super) reply_to: ActorRef<Response>,
   }
 
-  pub struct Response {
-    pub result: String,
+  pub(super) struct Response {
+    pub(super) result: String,
   }
 
-  pub fn behavior() -> Behavior<Request> {
+  pub(super) fn behavior() -> Behavior<Request> {
     Behaviors::receive_message(|Request { query, reply_to }| {
       reply_to.tell(Response { result: format!("Here are the cookies for [{query}]!") });
       Behaviors::same()
@@ -78,12 +78,12 @@ mod requester {
 
   use super::{cookie_fabric, record, Transcript};
 
-  pub enum Command {
+  pub(super) enum Command {
     AskCookies(String),
     GotCookies(cookie_fabric::Response),
   }
 
-  pub fn behavior(transcript: Transcript) -> Behavior<Command> {
+  pub(super) fn behavior(transcript: Transcript) -> Behavior<Command> {
     Behaviors::setup(move |ctx| {
       let fabric = ctx.spawn(cookie_fabric::behavior(), "cookie-fabric");
       let reply_adapter = ctx.message_adapter(Command::GotCookies);

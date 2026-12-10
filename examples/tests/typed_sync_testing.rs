@@ -40,18 +40,18 @@ mod hello {
   };
 
   #[derive(Clone, Debug, PartialEq, Eq)]
-  pub struct Question {
-    pub q: String,
-    pub reply_to: ActorRef<Answer>,
+  pub(super) struct Question {
+    pub(super) q: String,
+    pub(super) reply_to: ActorRef<Answer>,
   }
 
   #[derive(Clone, Debug, PartialEq, Eq)]
-  pub struct Answer {
-    pub a: String,
+  pub(super) struct Answer {
+    pub(super) a: String,
   }
 
   #[derive(Debug, PartialEq, Eq)]
-  pub enum Command {
+  pub(super) enum Command {
     CreateAnonymousChild,
     CreateChild(String),
     SayHelloToChild(String),
@@ -63,7 +63,7 @@ mod hello {
     NoAnswerFrom(ActorRef<Question>),
   }
 
-  pub fn behavior(child: Behavior<String>) -> Behavior<Command> {
+  pub(super) fn behavior(child: Behavior<String>) -> Behavior<Command> {
     Behaviors::receive(move |ctx, command: Command| match command {
       | Command::CreateChild(name) => {
         let _spawned = ctx.spawn(child.clone(), &name);

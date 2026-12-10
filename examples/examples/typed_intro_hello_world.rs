@@ -40,17 +40,17 @@ mod hello_world {
 
   use super::{record, Transcript};
 
-  pub struct Greet {
-    pub whom: String,
-    pub reply_to: ActorRef<Greeted>,
+  pub(super) struct Greet {
+    pub(super) whom: String,
+    pub(super) reply_to: ActorRef<Greeted>,
   }
 
-  pub struct Greeted {
-    pub whom: String,
-    pub from: ActorRef<Greet>,
+  pub(super) struct Greeted {
+    pub(super) whom: String,
+    pub(super) from: ActorRef<Greet>,
   }
 
-  pub fn behavior(transcript: Transcript) -> Behavior<Greet> {
+  pub(super) fn behavior(transcript: Transcript) -> Behavior<Greet> {
     Behaviors::receive(move |ctx, message: Greet| {
       record(&transcript, format!("Hello {}!", message.whom));
       message.reply_to.tell(Greeted { whom: message.whom, from: ctx.self_ref() });
@@ -64,7 +64,7 @@ mod hello_world_bot {
 
   use super::{hello_world, record, Transcript};
 
-  pub fn behavior(max: usize, transcript: Transcript) -> Behavior<hello_world::Greeted> {
+  pub(super) fn behavior(max: usize, transcript: Transcript) -> Behavior<hello_world::Greeted> {
     bot(0, max, transcript)
   }
 
@@ -87,11 +87,11 @@ mod hello_world_main {
 
   use super::{hello_world, hello_world_bot, Transcript};
 
-  pub struct SayHello {
-    pub name: String,
+  pub(super) struct SayHello {
+    pub(super) name: String,
   }
 
-  pub fn behavior(transcript: Transcript) -> Behavior<SayHello> {
+  pub(super) fn behavior(transcript: Transcript) -> Behavior<SayHello> {
     Behaviors::setup(move |ctx| {
       let greeter = ctx.spawn(hello_world::behavior(transcript.clone()), "greeter");
       let bot_transcript = transcript.clone();

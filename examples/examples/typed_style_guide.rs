@@ -40,22 +40,22 @@ mod counter {
     behavior::{Behavior, Behaviors},
   };
 
-  pub enum Command {
+  pub(super) enum Command {
     Increment { delta: i32, reply_to: ActorRef<OperationResult> },
     Decrement { delta: i32, reply_to: ActorRef<OperationResult> },
     GetValue { reply_to: ActorRef<Value> },
   }
 
   #[derive(Debug)]
-  pub enum OperationResult {
+  pub(super) enum OperationResult {
     Confirmed,
     Rejected(String),
   }
 
   #[derive(Debug)]
-  pub struct Value(pub i32);
+  pub(super) struct Value(pub(super) i32);
 
-  pub fn behavior() -> Behavior<Command> {
+  pub(super) fn behavior() -> Behavior<Command> {
     counter_state(0)
   }
 
@@ -93,7 +93,7 @@ mod background_counter {
   };
 
   /// Opaque public command type: external callers can only construct public variants via constructors.
-  pub struct Command(CommandKind);
+  pub(super) struct Command(CommandKind);
 
   enum CommandKind {
     Increment,
@@ -103,14 +103,14 @@ mod background_counter {
   }
 
   #[derive(Debug)]
-  pub struct Value(pub u32);
+  pub(super) struct Value(pub(super) u32);
 
   impl Command {
-    pub fn increment() -> Self {
+    pub(super) fn increment() -> Self {
       Self(CommandKind::Increment)
     }
 
-    pub fn get_value(reply_to: ActorRef<Value>) -> Self {
+    pub(super) fn get_value(reply_to: ActorRef<Value>) -> Self {
       Self(CommandKind::GetValue(reply_to))
     }
 
@@ -119,7 +119,7 @@ mod background_counter {
     }
   }
 
-  pub fn behavior() -> Behavior<Command> {
+  pub(super) fn behavior() -> Behavior<Command> {
     Behaviors::setup(|ctx| {
       // Simulate an internal background tick sent only from inside this module.
       ctx.self_ref().tell(Command::tick());
@@ -145,13 +145,13 @@ mod count_down {
     behavior::{Behavior, Behaviors},
   };
 
-  pub enum Command {
+  pub(super) enum Command {
     Down,
   }
 
-  pub struct Done;
+  pub(super) struct Done;
 
-  pub fn behavior(count_down_from: u32, notify_when_zero: ActorRef<Done>) -> Behavior<Command> {
+  pub(super) fn behavior(count_down_from: u32, notify_when_zero: ActorRef<Done>) -> Behavior<Command> {
     CountDown { notify_when_zero }.counter(count_down_from)
   }
 
@@ -180,7 +180,7 @@ mod demo_guardian {
 
   use super::{background_counter, count_down, counter, record, Transcript};
 
-  pub enum Command {
+  pub(super) enum Command {
     RunCounter,
     RunBackgroundCounter,
     RunCountDown,
@@ -190,7 +190,7 @@ mod demo_guardian {
     CountDownDone(count_down::Done),
   }
 
-  pub fn behavior(transcript: Transcript) -> Behavior<Command> {
+  pub(super) fn behavior(transcript: Transcript) -> Behavior<Command> {
     Behaviors::setup(move |ctx| {
       let counter_ref = ctx.spawn(counter::behavior(), "counter");
       let bg_ref = ctx.spawn(background_counter::behavior(), "background-counter");

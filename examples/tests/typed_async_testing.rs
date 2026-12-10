@@ -33,17 +33,17 @@ mod echo {
   };
 
   #[derive(Debug, PartialEq, Eq)]
-  pub struct Ping {
-    pub message: String,
-    pub response: ActorRef<Pong>,
+  pub(super) struct Ping {
+    pub(super) message: String,
+    pub(super) response: ActorRef<Pong>,
   }
 
   #[derive(Debug, PartialEq, Eq)]
-  pub struct Pong {
-    pub message: String,
+  pub(super) struct Pong {
+    pub(super) message: String,
   }
 
-  pub fn behavior() -> Behavior<Ping> {
+  pub(super) fn behavior() -> Behavior<Ping> {
     Behaviors::receive_message(|Ping { message, response }| {
       response.tell(Pong { message });
       Behaviors::same()
