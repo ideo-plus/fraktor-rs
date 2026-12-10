@@ -10,6 +10,9 @@ FIXTURE = Fixture(
     runs=(
         "fanoutPartialCancelAndLateSubscriberTest",
         "fanoutBothCursorsDrainAndLateSubWhileNonEmptyTest",
+        "fanoutLateSubscriberReusesFirstCursorTest",
+        "fanoutLateSubscriberReusesSecondCursorTest",
+        "fanoutUpstreamCompletionReleasesCaughtUpCursorTest",
         "fanoutLastSubscriberCancelShutsDownTest",
         "fanoutTimeoutWarnTest",
         "fanoutTimeoutCancelTest",

@@ -231,7 +231,8 @@ impl Subscriber<u32> for RecordingSubscriber {
 
 struct PublisherHarness {
   bridge: Arc<FanoutPublisherBridge<u32>>,
-  subscribers: Vec<Arc<RecordingSubscriber>>,
+  subscribers: [Option<Arc<RecordingSubscriber>>; 2],
+  upstream_completed: bool,
   late_sub_outcome: i32,
   timeout_event: i32,
   during_subscribe_deliveries: usize,
@@ -240,7 +241,14 @@ struct PublisherHarness {
 impl PublisherHarness {
   fn new(mode: SubscriptionTimeoutMode) -> Self {
     let bridge = FanoutPublisherBridge::new(2, 4, mode).unwrap();
-    Self { bridge, subscribers: Vec::new(), late_sub_outcome: 0, timeout_event: 0, during_subscribe_deliveries: 0 }
+    Self {
+      bridge,
+      subscribers: [None, None],
+      upstream_completed: false,
+      late_sub_outcome: 0,
+      timeout_event: 0,
+      during_subscribe_deliveries: 0,
+    }
   }
 
   fn apply(&mut self, action: PublisherAction) -> PublisherState {
@@ -250,10 +258,13 @@ impl PublisherHarness {
       | PublisherAction::FanoutSubscribe => self.subscribe(false),
       | PublisherAction::FanoutSubscribeWithDemand => self.subscribe(true),
       | PublisherAction::FanoutCancelSub => {
-        self.subscribers.pop().expect("subscriber to cancel").subscription().cancel();
+        self.subscribers.iter_mut().rev().find_map(Option::take).expect("subscriber to cancel").subscription().cancel();
       },
       | PublisherAction::BufWrite => assert!(self.bridge.push_upstream(7)),
-      | PublisherAction::FanoutUpstreamComplete => self.bridge.complete_upstream(),
+      | PublisherAction::FanoutUpstreamComplete => {
+        self.bridge.complete_upstream();
+        self.upstream_completed = true;
+      },
       | PublisherAction::BufReadCursor1 => self.request_one(0),
       | PublisherAction::BufReadCursor2 => self.request_one(1),
       | PublisherAction::FanoutUpstreamFail => self.bridge.fail_upstream(StreamError::from_message("upstream-boom")),
@@ -261,6 +272,11 @@ impl PublisherHarness {
         self.bridge.on_subscription_timeout();
         self.timeout_event = if self.bridge.warn_count() == 1 { 2 } else { i32::from(self.bridge.is_stage_failed()) };
       },
+    }
+    for slot in &mut self.subscribers {
+      if slot.as_ref().is_some_and(|subscriber| subscriber.terminal() != 0) {
+        *slot = None;
+      }
     }
     PublisherState {
       expected_used: self.bridge.buffered_len(),
@@ -285,14 +301,17 @@ impl PublisherHarness {
       let error = subscriber.error.lock().unwrap();
       assert!(error.as_ref().and_then(|error| error.downcast_ref::<SubscriptionTimeoutError>()).is_some());
     }
-    self.subscribers.push(subscriber);
+    if self.late_sub_outcome == 0 {
+      let slot = self.subscribers.iter_mut().find(|slot| slot.is_none()).expect("vacant subscriber slot");
+      *slot = Some(subscriber);
+    }
   }
 
   fn request_one(&self, index: usize) {
-    let subscriber = &self.subscribers[index];
+    let subscriber = self.subscribers[index].as_ref().expect("active subscriber");
     subscriber.subscription().request(1);
     assert_eq!(*subscriber.items.lock().unwrap(), [7]);
-    assert_eq!(subscriber.terminal(), 1, "completed upstream has no further items for this subscriber");
+    assert_eq!(subscriber.terminal(), i32::from(self.upstream_completed));
   }
 }
 
