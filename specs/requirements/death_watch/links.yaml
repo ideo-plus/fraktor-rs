@@ -247,6 +247,18 @@ negative_control_runs:
     ears_ids: [EARS-DW-017]
     breaks: [stoppedWatcherReceivesTerminated]
     mbt_excluded_reason: 壊れたモード（通常キュー消費後の受信記録省略による義務破綻）。quint test が破れを見る
+  doubleDeliverAfterUnwatchRewatchDwnTest:
+    ears_ids: [EARS-DW-015, EARS-DW-016]
+    breaks: [noTerminatedWithoutWatch, noDuplicateNotice]
+    mbt_excluded_reason: 壊れたモード（配送済み seq の unwatch・再 watch・DWN 後の再配送）。quint test が破れを見る
+  externalWatcherDwnBeforeParentTest:
+    ears_ids: [EARS-DW-007]
+    breaks: [parentBeforeWatchers]
+    mbt_excluded_reason: 壊れたモード（親非監視時に外部監視者宛て DWN を親宛てより先に送信）。quint test が破れを見る
+  closedWatchWrongDwnTest:
+    ears_ids: [EARS-DW-010]
+    breaks: [closedWatchAnswered]
+    mbt_excluded_reason: 壊れたモード（閉鎖先への Watch に UID 不一致の DWN を応答）。quint test が破れを見る
 
 # 原典のケース。台帳のノードの id とケースの名前で名指しする（台帳を2つに割らない）。
 source_cases:
