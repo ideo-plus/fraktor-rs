@@ -338,7 +338,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     f: impl Fn(U) -> T + Send + Sync + 'static,
   ) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.spawn_message_adapter_erased(adapt, None).typed()
@@ -354,7 +359,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     name: &str,
   ) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.spawn_message_adapter_erased(adapt, Some(name)).typed()
@@ -366,7 +376,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   /// Mirrors `ActorContext.messageAdapter`.
   pub fn message_adapter<U: Send + 'static>(&mut self, f: impl Fn(U) -> T + Send + Sync + 'static) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.message_adapter_erased(TypeId::of::<U>(), core::any::type_name::<U>(), adapt).typed()

@@ -319,7 +319,12 @@ impl<T: Send + 'static> StubbedActorContext<T> {
   /// Adapts a message delivered through the shared `message_adapter` reference
   /// using the most recently registered adapter for `message_type`.
   pub(crate) fn adapt_registered(&self, message_type: TypeId, payload: Box<dyn Any + Send>) -> Box<dyn Any + Send> {
-    match self.message_adapters.iter().find(|(ty, _)| *ty == message_type) {
+    let found = self
+      .message_adapters
+      .iter()
+      .find(|(ty, _)| *ty == message_type)
+      .or_else(|| self.message_adapters.iter().find(|(ty, _)| *ty == TypeId::of::<Box<dyn Any + Send>>()));
+    match found {
       | Some((_, adapt)) => adapt(payload),
       | None => panic!("can't find a message adaptor for {message_type:?}"),
     }

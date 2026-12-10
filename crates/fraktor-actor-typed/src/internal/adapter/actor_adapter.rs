@@ -135,7 +135,15 @@ impl<T: Send + 'static> ActorAdapter<T> {
     payload: Box<dyn Any + Send>,
   ) -> Result<(), ActorError> {
     let message_type = (*payload).type_id();
-    let adapter = self.state.message_adapters.iter().find(|(ty, _)| *ty == message_type).map(|(_, f)| Arc::clone(f));
+    let adapter = self
+      .state
+      .message_adapters
+      .iter()
+      .find(|(ty, _)| *ty == message_type)
+      .or_else(|| {
+        self.state.message_adapters.iter().find(|(ty, _)| *ty == core::any::TypeId::of::<Box<dyn Any + Send>>())
+      })
+      .map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
       let adapted = adapt(payload);
       self.handle_any_message(classic, adapted)?;
