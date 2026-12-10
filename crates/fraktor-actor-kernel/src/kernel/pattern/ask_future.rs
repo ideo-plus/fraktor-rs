@@ -27,7 +27,9 @@ use core::time::Duration;
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError};
+use crate::kernel::pattern::{
+  AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError, StopOnUnwind,
+};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::Arc;
 use crate::kernel::timing::timeout::Timeout;
@@ -146,14 +148,50 @@ impl ActorRef {
   /// [`ask`](Self::ask) does.
   pub fn ask_with_timeout<M: Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
     let message = Message::new(message);
-    if self.is_terminated() {
-      return self.ask_terminated(message);
-    }
     let message_type = message.payload_type_name();
-    if timeout.duration().is_zero() {
-      return AskFuture::new(AskHandle::not_sent(Arc::new(NonPositiveAskTimeoutError::new(self, message_type))));
+    self.ask_question(timeout, message_type, |_| message)
+  }
+
+  /// Asks with the question `build` makes from the address the reply goes
+  /// to, and is the one place that decides how an ask with a deadline starts.
+  ///
+  /// Mirrors `AskableActorRef.internalAsk` and
+  /// `ExplicitlyAskableActorRef.internalAsk` (`AskSupport.scala` L369-381,
+  /// L401-417): a recipient that has already been terminated gets the
+  /// question built for dead letters, from no sender, and the ask fails at
+  /// once; a zero `timeout` builds the question for dead letters, sends
+  /// nothing and fails with [`NonPositiveAskTimeoutError`]; otherwise the
+  /// question is built for the temporary reply address and sent from it. The
+  /// deadline's failure names `deadline_type` until the question is built,
+  /// then the question's type, as Pekko sets `messageClassName` after
+  /// `messageFactory`.
+  pub(crate) fn ask_question(
+    &self,
+    timeout: Timeout,
+    deadline_type: &str,
+    build: impl FnOnce(ActorRef) -> Message,
+  ) -> AskFuture {
+    if self.is_terminated() {
+      return self.ask_terminated(build(self.no_sender()));
     }
-    self.start_ask(message, AskDeadline::from_timeout(timeout, self, message_type))
+    if timeout.duration().is_zero() {
+      let message = build(self.no_sender());
+      let cause = NonPositiveAskTimeoutError::new(self, message.payload_type_name());
+      return AskFuture::new(AskHandle::not_sent(Arc::new(cause)));
+    }
+    let prefix = self.path().name().replace('/', "_");
+    let deadline = AskDeadline::from_timeout(timeout, self, deadline_type);
+    let (handle, built) =
+      self.start_ask_returning(&prefix, deadline, AskTimer::LINKED, |replier| (build(replier.clone()), replier));
+    if let Some((message, replier)) = built {
+      let unwind = StopOnUnwind::new(replier.clone());
+      if message.payload_type_name() != deadline_type {
+        handle.name_question(self, timeout, message.payload_type_name());
+      }
+      self.tell(message, replier);
+      unwind.disarm();
+    }
+    AskFuture::new(handle)
   }
 
   /// Sends the question to this recipient, which has already been terminated,
@@ -204,15 +242,45 @@ impl ActorSelection {
   pub fn ask_with_timeout<M: Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
     let message = Message::new(message);
     let message_type = message.payload_type_name();
+    self.ask_question(timeout, message_type, |_| message)
+  }
+
+  /// Asks this selection with the question `build` makes from the address
+  /// the reply goes to, and is the one place that decides how a selection's
+  /// ask with a deadline starts.
+  ///
+  /// Mirrors `AskableActorSelection.internalAsk` and
+  /// `ExplicitlyAskableActorSelection.internalAsk` (`AskSupport.scala`
+  /// L452-463, L483-497): a zero `timeout` builds the question for the
+  /// anchor's dead letters, sends nothing and fails with
+  /// [`NonPositiveAskTimeoutError`]; otherwise the question is built for the
+  /// temporary reply address and sent from it. A refused deadline builds
+  /// nothing, as `PromiseActorRef.apply` throws before `messageFactory` runs.
+  pub(crate) fn ask_question(
+    &self,
+    timeout: Timeout,
+    deadline_type: &str,
+    build: impl FnOnce(ActorRef) -> Message,
+  ) -> AskFuture {
     if timeout.duration().is_zero() {
-      return AskFuture::new(AskHandle::not_sent(Arc::new(NonPositiveAskTimeoutError::new(self, message_type))));
+      let message = build(self.anchor().no_sender());
+      let cause = NonPositiveAskTimeoutError::new(self, message.payload_type_name());
+      return AskFuture::new(AskHandle::not_sent(Arc::new(cause)));
     }
-    let deadline = AskDeadline::from_timeout(timeout, self, message_type);
-    AskFuture::new(
-      self
-        .anchor()
-        .start_ask_with(&self.temp_name_prefix(), deadline, AskTimer::LINKED, |replier| self.tell(message, replier)),
-    )
+    let deadline = AskDeadline::from_timeout(timeout, self, deadline_type);
+    let (handle, built) =
+      self.anchor().start_ask_returning(&self.temp_name_prefix(), deadline, AskTimer::LINKED, |replier| {
+        (build(replier.clone()), replier)
+      });
+    if let Some((message, replier)) = built {
+      let unwind = StopOnUnwind::new(replier.clone());
+      if message.payload_type_name() != deadline_type {
+        handle.name_question(self, timeout, message.payload_type_name());
+      }
+      self.tell(message, replier);
+      unwind.disarm();
+    }
+    AskFuture::new(handle)
   }
 
   /// The name prefix of an ask's temporary handle: the selection's path with

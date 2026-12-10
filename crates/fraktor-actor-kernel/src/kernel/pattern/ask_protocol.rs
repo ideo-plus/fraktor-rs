@@ -46,7 +46,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
 use crate::kernel::executor::{FunctionBoundary, ShardBoundary, SystemBoundDeadline, TempActorRegistration};
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
+use crate::kernel::pattern::{ReplyOutcome, ReplySink, StopOnUnwind, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use crate::kernel::timing::timeout::Timeout;
@@ -602,6 +602,26 @@ impl AskHandle {
     }
   }
 
+  /// Names `message_type` as the question's type in the failure the ask
+  /// expires with, once the question has been built from the reply address,
+  /// as Pekko sets `PromiseActorRef.messageClassName` after `messageFactory`
+  /// (`AskSupport.scala` L412-413). A deadline that passed while the question
+  /// was built keeps its unnamed failure, as Pekko's timeout reads the class
+  /// name when it fires (L728-735).
+  pub(crate) fn name_question(&self, target: &dyn fmt::Display, timeout: Timeout, message_type: &str) {
+    let named = AskTimeoutException::timed_out(target, timeout.duration(), message_type);
+    let replaced = self.slot.with(|state| {
+      let now = state.now();
+      match &mut state.deadline {
+        | AskDeadline::At(deadline, cause) if now < *deadline => Some(mem::replace(cause, named)),
+        | AskDeadline::At(..) | AskDeadline::Unspecified | AskDeadline::BeyondClockRange | AskDeadline::Discarded => {
+          None
+        },
+      }
+    });
+    drop(replaced);
+  }
+
   /// Returns whether the ask has completed with a reply, a failure, or a
   /// timeout.
   pub(crate) fn is_completed(&self) -> bool {
@@ -801,7 +821,9 @@ impl ActorRef {
     }
     let wait_drivers = self.wait_drivers();
     let address = replier.clone();
+    let unwind = StopOnUnwind::new(replier.clone());
     let sent = send(replier);
+    unwind.disarm();
     (AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }, Some(sent))
   }
 }

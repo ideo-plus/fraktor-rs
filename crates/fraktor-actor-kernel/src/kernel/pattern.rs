@@ -31,6 +31,8 @@ mod ask_future;
 mod ask_protocol;
 mod error_message;
 #[cfg(feature = "blocking-api")]
+mod explicit_ask;
+#[cfg(feature = "blocking-api")]
 mod graceful_stop;
 #[cfg(feature = "blocking-api")]
 mod graceful_stop_future;
@@ -47,6 +49,8 @@ mod status_ask_future;
 #[cfg(feature = "blocking-api")]
 mod status_reply;
 mod status_reply_ack;
+#[cfg(feature = "blocking-api")]
+mod stop_on_unwind;
 mod temporary_reply;
 mod timeout;
 
@@ -75,5 +79,7 @@ pub use status_ask_future::StatusAskFuture;
 #[cfg(feature = "blocking-api")]
 pub use status_reply::StatusReply;
 pub use status_reply_ack::StatusReplyAck;
+#[cfg(feature = "blocking-api")]
+pub(crate) use stop_on_unwind::StopOnUnwind;
 pub(crate) use temporary_reply::TemporaryReply;
 pub use timeout::timeout;

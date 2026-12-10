@@ -3444,7 +3444,7 @@ nodes:
     module: actor-tests
     class: ExplicitAskSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -3455,14 +3455,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/explicit_ask_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala
   name: actor-tests:ExtensionSpec
   kind: test
@@ -5007,12 +5008,10 @@ nodes:
     module: actor-tests
     class: PatternsTest
     test_cases_approx: 34
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: 'classic Java API 53件監査（元帥項目 2339・項目 2830）。35件中 Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち
-      testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。残り 24件（未移植 18件＋askWithReplyTo
-      未実装 6件 #1776）は継続追跡'
+    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を patterns_test.rs へ移植・通過済み、#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。残る18件は未移植のまま red を維持する。'
   needs:
     testkit:
     - pekko-spec
@@ -5025,9 +5024,9 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 35
+    ported: 6
+    passing: 6
     excluded:
     - name: testCSAsk
       reason: v2.0.0 PatternsTest.java:104-112。目的：ActorRef への ask が返信値を返すこと（Java CompletionStage オーバーロード）。Rust
@@ -5097,8 +5096,8 @@ nodes:
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/patterns_test.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/PekkoExceptionSpec.scala
   name: actor-tests:PekkoExceptionSpec
