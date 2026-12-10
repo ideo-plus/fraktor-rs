@@ -63,3 +63,23 @@ fn after_another_function(target: ActorRef) {
   let sender = target.clone();
   target.tell("after another function", sender);
 }
+
+// A type annotation does not hide the alias (PR #2312 review).
+fn annotated(target: ActorRef) {
+  let sender: ActorRef = target.clone();
+  target.tell("annotated", sender);
+}
+
+// An assignment points the name at the new reference.
+fn assigned(target: ActorRef, other: ActorRef) {
+  let mut sender = other.clone();
+  sender = target.clone();
+  target.tell("assigned", sender);
+}
+
+// `let sender = sender.clone();` keeps the old binding's reference.
+fn cloned_from_itself(target: ActorRef) {
+  let sender = target.clone();
+  let sender = sender.clone();
+  target.tell("cloned from itself", sender);
+}

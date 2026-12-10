@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use quote::ToTokens;
 use syn::{
-  Arm, Block, Expr, ExprClosure, ExprForLoop, ExprIf, ExprMethodCall, ExprWhile, ImplItemFn, ItemFn, Local, Pat,
-  PatIdent, TraitItemFn,
+  Arm, Block, Expr, ExprAssign, ExprClosure, ExprForLoop, ExprIf, ExprMethodCall, ExprWhile, ImplItemFn, ItemFn, Local,
+  Pat, PatIdent, TraitItemFn,
   visit::{self, Visit},
 };
 
@@ -20,10 +20,13 @@ use crate::{ast, check_context::CheckContext, paths, rule::Rule, sink::Sink, sou
 ///
 /// The sender counts as the recipient when it is the same expression, with or
 /// without `.clone()` or `&`, or a local bound earlier in the function to that
-/// expression (`let sender = reply_to.clone();`). Only a place (a name or a
-/// field, with or without `&` and `.clone()`) makes an alias: two locals bound
-/// to two calls such as `spawn(props)` are two actors. A name bound again by a
-/// pattern (`for`, a closure parameter, `match`) is no longer an alias. A recipient that is dead
+/// expression (`let sender = reply_to.clone();`, or `sender = reply_to;`).
+/// Each binding has an identity of its own, so a name bound again refers to
+/// something new while an alias of the old binding keeps the old one. Only a
+/// place (a name, or a field of a place, with or without `&` and `.clone()`)
+/// makes an alias: two locals bound to two calls such as `spawn(props)` are two
+/// actors. A pattern binds its names only in its own body (`for`, an arm,
+/// `if let`, `while let`, a closure, a function's parameters). A recipient that is dead
 /// letters (a `dead_letters` field or a `dead_letters()` call) is exempt: in
 /// fraktor noSender is the system's dead letters (`ActorRef::no_sender`), so
 /// dead letters sending to itself is noSender, as Pekko's
@@ -46,21 +49,50 @@ impl Rule for TellSelfSender {
     let Some(ast) = file.ast() else {
       return;
     };
-    let mut visitor = Visitor { sink, scopes: vec![HashMap::new()] };
+    let mut visitor = Visitor { sink, scopes: vec![HashMap::new()], bindings: 0 };
     visitor.visit_file(ast);
   }
 }
 
 struct Visitor<'a> {
   sink: &'a mut Sink,
-  /// For each open block, the locals bound to another expression, by name.
+  /// For each open scope, the identity each name bound there refers to.
   scopes: Vec<HashMap<String, String>>,
+  /// How many bindings have been made, to give each a fresh identity.
+  bindings: usize,
 }
 
 impl Visitor<'_> {
+  /// What `expr` refers to: a name resolves to its binding's identity, a field
+  /// or a `dead_letters()` call to the one of its base; anything else to its
+  /// tokens.
   fn resolve(&self, expr: &Expr) -> String {
-    let rendered = render(expr);
-    self.scopes.iter().rev().find_map(|scope| scope.get(&rendered).cloned()).unwrap_or(rendered)
+    match peel(expr) {
+      | Expr::Path(path) if path.qself.is_none() => match path.path.get_ident() {
+        | Some(ident) => self.lookup(&ident.to_string()).unwrap_or_else(|| ident.to_string()),
+        | None => path.to_token_stream().to_string(),
+      },
+      | Expr::Field(field) => format!("{} . {}", self.resolve(&field.base), field.member.to_token_stream()),
+      | Expr::MethodCall(call) if is_dead_letters_call(call) => {
+        format!("{} . dead_letters ()", self.resolve(&call.receiver))
+      },
+      | other => other.to_token_stream().to_string(),
+    }
+  }
+
+  fn lookup(&self, name: &str) -> Option<String> {
+    self.scopes.iter().rev().find_map(|scope| scope.get(name).cloned())
+  }
+
+  fn fresh(&mut self, name: &str) -> String {
+    self.bindings += 1;
+    format!("{name}#{}", self.bindings)
+  }
+
+  /// Points `name` at `identity` in the scope that bound it, or the innermost.
+  fn rebind(&mut self, name: String, identity: String) {
+    let index = self.scopes.iter().rposition(|scope| scope.contains_key(&name)).unwrap_or(self.scopes.len() - 1);
+    self.scopes[index].insert(name, identity);
   }
 
   fn check_call(&mut self, call: &ExprMethodCall) {
@@ -154,17 +186,32 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
       }
     }
     self.visit_pat(&local.pat);
-    if let (Pat::Ident(name), Some(bound), Some(scope)) = (&local.pat, alias, self.scopes.last_mut()) {
-      scope.insert(name.ident.to_string(), bound);
+    if let (Some(name), Some(identity)) = (bound_name(&local.pat), alias) {
+      self.rebind(name, identity);
     }
   }
 
   fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
     let name = pat.ident.to_string();
+    let identity = self.fresh(&name);
     if let Some(scope) = self.scopes.last_mut() {
-      scope.insert(name.clone(), name);
+      scope.insert(name, identity);
     }
     visit::visit_pat_ident(self, pat);
+  }
+
+  fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
+    self.visit_expr(&assign.right);
+    self.visit_expr(&assign.left);
+    let Expr::Path(path) = &*assign.left else {
+      return;
+    };
+    let Some(ident) = path.path.get_ident() else {
+      return;
+    };
+    let name = ident.to_string();
+    let identity = if is_alias_source(&assign.right) { self.resolve(&assign.right) } else { self.fresh(&name) };
+    self.rebind(name, identity);
   }
 
   fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
@@ -173,36 +220,66 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
   }
 }
 
-/// The expression as tokens, after peeling `&`, parentheses and a trailing
-/// `.clone()`, so that `x`, `&x` and `x.clone()` render alike.
-fn render(expr: &Expr) -> String {
+/// `expr` without `&`, parentheses and a trailing `.clone()`, so that `x`, `&x`
+/// and `x.clone()` refer alike.
+fn peel(expr: &Expr) -> &Expr {
   match expr {
-    | Expr::Reference(reference) => render(&reference.expr),
-    | Expr::Paren(paren) => render(&paren.expr),
-    | Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => render(&call.receiver),
-    | _ => expr.to_token_stream().to_string(),
+    | Expr::Reference(reference) => peel(&reference.expr),
+    | Expr::Paren(paren) => peel(&paren.expr),
+    | Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => peel(&call.receiver),
+    | _ => expr,
   }
 }
 
-/// Whether a `let` of `expr` names the same reference: a place, or the
-/// system's dead letters, which stays noSender through the binding.
+fn is_dead_letters_call(call: &ExprMethodCall) -> bool {
+  call.method == "dead_letters" && call.args.is_empty()
+}
+
+/// Whether a `let` or an assignment of `expr` names the same reference: a
+/// name, a field of such a place, or the system's dead letters, which stays
+/// noSender through the binding. A field of a call (`spawn_holder().actor`)
+/// is a new reference each time.
 fn is_alias_source(expr: &Expr) -> bool {
-  match expr {
-    | Expr::Path(_) | Expr::Field(_) => true,
-    | Expr::Reference(reference) => is_alias_source(&reference.expr),
-    | Expr::Paren(paren) => is_alias_source(&paren.expr),
-    | Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => is_alias_source(&call.receiver),
-    | Expr::MethodCall(call) => call.method == "dead_letters" && call.args.is_empty(),
+  match peel(expr) {
+    | Expr::Path(_) => true,
+    | Expr::Field(field) => is_alias_source(&field.base),
+    | Expr::MethodCall(call) => is_dead_letters_call(call) && is_alias_source(&call.receiver),
     | _ => false,
   }
 }
 
+/// The name a `let` binds, with or without a type annotation.
+fn bound_name(pat: &Pat) -> Option<String> {
+  match pat {
+    | Pat::Ident(ident) => Some(ident.ident.to_string()),
+    | Pat::Type(typed) => bound_name(&typed.pat),
+    | _ => None,
+  }
+}
+
+/// `identity` without the binding numbers (`sender#3` reads `sender`).
+fn strip_bindings(identity: &str) -> String {
+  let mut out = String::with_capacity(identity.len());
+  let mut chars = identity.chars().peekable();
+  while let Some(ch) = chars.next() {
+    if ch == '#' && chars.peek().is_some_and(char::is_ascii_digit) {
+      while chars.peek().is_some_and(char::is_ascii_digit) {
+        chars.next();
+      }
+    } else {
+      out.push(ch);
+    }
+  }
+  out
+}
+
 /// Whether the rendered expression ends in a `dead_letters` field or call.
-fn is_dead_letters(rendered: &str) -> bool {
+fn is_dead_letters(identity: &str) -> bool {
+  let rendered = strip_bindings(identity);
   rendered.ends_with(". dead_letters") || rendered.ends_with(". dead_letters ()") || rendered == "dead_letters"
 }
 
 /// The rendered tokens without the spaces `to_string` puts around `.` and `(`.
-fn display(rendered: &str) -> String {
-  rendered.replace(" . ", ".").replace(" (", "(").replace("( ", "(").replace(" )", ")")
+fn display(identity: &str) -> String {
+  strip_bindings(identity).replace(" . ", ".").replace(" (", "(").replace("( ", "(").replace(" )", ")")
 }

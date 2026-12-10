@@ -58,3 +58,26 @@ fn rebound(target: ActorRef, others: Vec<ActorRef>) {
   let send = |sender: ActorRef| target.tell("from the parameter", sender);
   send(target.clone());
 }
+
+// An alias keeps the binding it was made from when the name is bound again
+// (PR #2312 review).
+fn shadowed_recipient() {
+  let recipient = make_ref();
+  let sender = recipient.clone();
+  let recipient = make_ref();
+  recipient.tell("to the new one", sender);
+}
+
+// An assignment of another reference ends the alias.
+fn reassigned(target: ActorRef, other: ActorRef) {
+  let mut sender = target.clone();
+  sender = other;
+  target.tell("reassigned", sender);
+}
+
+// A field of a call is a new reference each time.
+fn fields_of_calls() {
+  let first = spawn_holder().actor;
+  let second = spawn_holder().actor;
+  first.tell("hello", second);
+}
