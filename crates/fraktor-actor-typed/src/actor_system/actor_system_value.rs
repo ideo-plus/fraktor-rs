@@ -25,7 +25,7 @@ use fraktor_actor_kernel::kernel::{
   actor::actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
   actor::scheduler::TaskExecutor,
   actor::setup::ActorSystemSetup,
-  actor::{ActorCreationError, InvalidMessageException},
+  actor::{ActorCreationError, ClassicActorSystemProvider, InvalidMessageException},
   executor::ShardBoundary,
 };
 use fraktor_actor_port::ThreadFactory;
@@ -262,5 +262,19 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Drives the underlying kernel system until no pending deliveries remain.
   pub fn run_until_idle(&mut self) {
     self.classic.run_until_idle();
+  }
+}
+
+impl<T: 'static> ClassicActorSystemProvider for ActorSystem<T> {
+  /// Returns the kernel system this typed system was created around.
+  ///
+  /// Mirrors `ActorSystemAdapter.classicSystem`, which answers the adapted
+  /// classic system.
+  fn classic_system(&self) -> &ClassicActorSystem {
+    &self.classic
+  }
+
+  fn classic_system_mut(&mut self) -> &mut ClassicActorSystem {
+    &mut self.classic
   }
 }
