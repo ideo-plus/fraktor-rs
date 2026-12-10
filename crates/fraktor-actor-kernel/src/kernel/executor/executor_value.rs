@@ -5700,12 +5700,10 @@ impl SharedTables {
         s.termination_callback_queue.push_back((target.clone(), callbacks));
       }
     });
-    if let Some((payload, catcher)) = self.drive_termination_callbacks() {
-      self.keep_termination_callback_failure(payload, catcher.as_ref());
-    }
+    self.drive_termination_callbacks();
   }
 
-  fn drive_termination_callbacks(&self) -> Option<(Box<dyn Any + Send>, Arc<dyn FailureCatcher>)> {
+  fn drive_termination_callbacks(&self) {
     let context = self.effective_context_id();
     let owns_queue = self.inner.with(|s| {
       if s.driving_termination_callbacks || s.termination_callback_queue.is_empty() {
@@ -5716,7 +5714,7 @@ impl SharedTables {
       true
     });
     if !owns_queue {
-      return None;
+      return;
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
@@ -5754,13 +5752,17 @@ impl SharedTables {
       }
     }
     driver.armed = false;
+    // Keep the first caught callback failure before resettling, so a nested
+    // callback failure during the re-settle never takes the slot first.
+    if let Some((payload, catcher)) = first_failure.0.take().zip(catcher) {
+      self.keep_termination_callback_failure(payload, catcher.as_ref());
+    }
     // A settle another context gave up while the callbacks ran may follow
     // the change that lets the end move on; nobody else settles for it
     // (#2336).
     if owed {
       self.settle_after_run();
     }
-    first_failure.0.take().zip(catcher)
   }
 
   /// Returns the effective execution context ID, preferring the execution host
@@ -6564,7 +6566,11 @@ impl SharedTables {
     if !ending {
       return;
     }
-    while self.boundary.has_pending() && self.take_one_from_boundary() {}
+    while self.boundary.has_pending() {
+      if !self.take_one_from_boundary() {
+        hint::spin_loop();
+      }
+    }
   }
 
   /// Runs one piece of work and returns whether it handed a normal message to
@@ -9445,12 +9451,24 @@ struct TerminationCallbackDriver<'a> {
 impl Drop for TerminationCallbackDriver<'_> {
   fn drop(&mut self) {
     if self.armed {
-      self.shared.inner.with(|s| {
+      let owed = self.shared.inner.with(|s| {
         s.driving_termination_callbacks = false;
-        // The unwinding context does not settle; a drive of the end still
-        // takes the debt.
-        s.lifecycle.finish_callbacks();
+        s.lifecycle.finish_callbacks()
       });
+      if owed {
+        // Settle an owed end even when a callback unwinds, so another
+        // context's turned-away settle is not lost (#2336). Guard with the
+        // catcher when present so a panic inside the settle cannot abort
+        // the unwind.
+        if let Some(catcher) = self.shared.inner.with(|s| s.catcher.clone()) {
+          if let RunOutcome::Failed { payload: Some(thrown), .. } = catcher.run(&mut || self.shared.settle_after_run())
+          {
+            SharedTables::drop_caught(thrown, catcher.as_ref());
+          }
+        } else {
+          self.shared.settle_after_run();
+        }
+      }
     }
   }
 }

@@ -10464,6 +10464,12 @@ mod parallel_isolation_c1_to_c4_tests {
 
 mod active_runs_termination_c7_tests {
   use super::*;
+  use crate::kernel::actor::setup::ActorSystemSetup;
+  use crate::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
+  use fraktor_actor_port::{
+    DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
+  };
+  use std::panic::{catch_unwind, AssertUnwindSafe};
 
   fn new_executor(name: &str) -> Executor {
     let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
@@ -10655,6 +10661,170 @@ mod active_runs_termination_c7_tests {
       assert!(!s.lifecycle.finish_callbacks(), "the callbacks' driver leaves the settle to the drive");
       assert!(s.lifecycle.finish_drive(), "the drive settles once more");
     });
+  }
+
+  /// #2337: `hand_boundary_to_pool` retries while `has_pending` is true even
+  /// when `poll` returns `None` once before the posted envelope becomes
+  /// visible, so a `TerminationHookDone` is never stranded at the boundary.
+  #[test]
+  fn hand_boundary_to_pool_retries_when_has_pending_precedes_poll_visibility() {
+    struct NoOpPoolExecutor;
+    impl DispatcherExecutor for NoOpPoolExecutor {
+      fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+        drop(task);
+        Ok(())
+      }
+
+      fn shutdown(&self) {}
+    }
+
+    struct NoOpPoolFactory;
+    impl DispatcherExecutorFactory for NoOpPoolFactory {
+      fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+        Box::new(NoOpPoolExecutor)
+      }
+
+      fn create_pinned(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+        Box::new(NoOpPoolExecutor)
+      }
+    }
+
+    struct DelayedVisibleBoundary {
+      channel: ChannelBoundary,
+      empty_polls_left: AtomicUsize,
+    }
+
+    impl ShardBoundary for DelayedVisibleBoundary {
+      fn post(&self, envelope: Envelope) {
+        self.channel.post(envelope);
+      }
+
+      fn poll(&self) -> Option<Envelope> {
+        if self.empty_polls_left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+          return None;
+        }
+        self.channel.poll()
+      }
+
+      fn poll_within(&self, max: Duration) -> Option<Envelope> {
+        self.channel.poll_within(max)
+      }
+
+      fn has_pending(&self) -> bool {
+        self.empty_polls_left.load(Ordering::SeqCst) > 0 || self.channel.has_pending()
+      }
+
+      fn close(&self) {
+        self.channel.close();
+      }
+    }
+
+    struct NoOpSignal;
+    impl WakeSignal for NoOpSignal {
+      fn notify(&self) {}
+
+      fn wait(&self, _timeout: Duration) -> bool {
+        false
+      }
+    }
+
+    struct NoOpSignalFactory;
+    impl WakeSignalFactory for NoOpSignalFactory {
+      fn new_signal(&self) -> Box<dyn WakeSignal> {
+        Box::new(NoOpSignal)
+      }
+    }
+
+    let boundary =
+      Arc::new(DelayedVisibleBoundary { channel: ChannelBoundary::new(), empty_polls_left: AtomicUsize::new(1) });
+    let dispatchers =
+      Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, Arc::new(NoOpPoolFactory), Throughput::new(1));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(NoOpSignalFactory)))
+      .with_setup(dispatchers);
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "DelayedBoundary")));
+    let executor = Executor::new_for_system(
+      root,
+      Arc::clone(&boundary) as Arc<dyn ShardBoundary>,
+      SchedulerSettings::defaults(),
+      None,
+      FatalErrorSettings::defaults(),
+      &setup,
+      None,
+      Weak::new(),
+    );
+    let target = executor.system_guardian.clone();
+    boundary.post(Envelope::new(target.clone(), Message::new("hook-done"), target));
+    executor.inner.with(|s| s.lifecycle.request_end());
+
+    executor.hand_boundary_to_pool();
+
+    assert_eq!(boundary.empty_polls_left.load(Ordering::SeqCst), 0, "the transient empty poll was observed");
+    assert!(!boundary.has_pending(), "the envelope was drained from the boundary after retrying");
+    assert!(!executor.manual.is_empty(), "the drained envelope was submitted to the pool");
+  }
+
+  /// #2336: when a termination callback unwinds without a catcher while no end
+  /// drive is active, `TerminationCallbackDriver::drop` still settles an owed
+  /// settle from another context instead of dropping it.
+  #[test]
+  fn an_unwinding_termination_callback_still_settles_an_owed_end() {
+    let executor = new_executor("CallbacksUnwindSettleOwed");
+    let other = executor.effective_context_id().map(|own| own.wrapping_add(1));
+    executor.inner.with(|s| s.lifecycle.request_end());
+    let tables = Arc::downgrade(&executor.shared);
+    let first = AtomicBool::new(true);
+    executor.on_termination(move |_| {
+      if first.swap(false, Ordering::SeqCst) {
+        if let Some(tables) = tables.upgrade() {
+          let decision = tables.inner.with(|s| s.settle_decision_from(other, false, true));
+          assert!(decision == TerminationSettleDecision::Idle, "the other context's settle is turned away");
+        }
+        panic!("callback unwind");
+      }
+    });
+    let target = executor.user_guardian().clone();
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| executor.run_termination_callbacks(&target)));
+
+    assert!(unwound.is_err(), "the callback unwound without a catcher");
+    assert!(executor.inner.with(|s| s.lifecycle.end().is_some()), "the unwinding callback driver settled the owed end");
+  }
+
+  /// #2336: the first caught callback panic `P1` is stored in the context's
+  /// failure slot before the owed re-settle runs, so a nested callback panic
+  /// `P2` during re-settle never overwrites `P1`.
+  #[test]
+  fn owed_resettle_preserves_first_callback_panic_when_nested_callback_panics() {
+    let executor = new_executor("CallbacksResettlePreservesFirstPanic");
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
+    let other = executor.effective_context_id().map(|own| own.wrapping_add(1));
+    let first_target = executor.function_ref("first-target", |_, _| {});
+    let _nested_target = executor.function_ref("nested-target", |_, _| {});
+    executor.inner.with(|s| s.lifecycle.request_end());
+    let tables = Arc::downgrade(&executor.shared);
+    let calls = AtomicUsize::new(0);
+    executor.on_termination(move |_| {
+      let step = calls.fetch_add(1, Ordering::SeqCst);
+      if step == 0 {
+        if let Some(tables) = tables.upgrade() {
+          let decision = tables.inner.with(|s| s.settle_decision_from(other, false, true));
+          assert!(decision == TerminationSettleDecision::Idle, "the other context's settle is turned away");
+        }
+        panic!("panic-p1");
+      }
+      assert!(step != 1, "panic-p2");
+    });
+
+    executor.run_termination_callbacks(&first_target);
+
+    let context = executor.effective_context_key();
+    let kept = executor.inner.with(|s| s.termination_callback_failures.remove(&context));
+    assert_eq!(
+      kept.and_then(|p| p.downcast::<&str>().ok()).map(|b| *b),
+      Some("panic-p1"),
+      "the first callback panic P1 must be preserved over nested re-settle panic P2"
+    );
   }
 
   /// C7 (#1224, #2209): `finish_if_ready` uses `TerminationSettleDecision` and
