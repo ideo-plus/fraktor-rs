@@ -6,9 +6,10 @@
 // Written from Pekko v2.0.0 alone: `Slf4jLogger.withMdc`
 // (slf4j/src/main/scala/org/apache/pekko/event/slf4j/Slf4jLogger.scala:137-152)
 // puts the properties of the event's `LogMarker` in the MDC first, then
-// `pekkoSource`, `sourceActorSystem`, `pekkoAddress` and `pekkoUid`, then the event's
-// own MDC; each later put of a name replaces the earlier one. The marker's
-// name goes to SLF4J as the marker (`markerIfPresent`), apart from the MDC.
+// `pekkoSource`, `sourceThread`, `pekkoTimestamp`, `sourceActorSystem`,
+// `pekkoAddress` and `pekkoUid`, then the event's own MDC; each later put of a
+// name replaces the earlier one. The marker's name goes to SLF4J as the marker
+// (`markerIfPresent`), apart from the MDC.
 // `LogMarker(name, properties)` is in actor/src/main/scala/org/apache/pekko/
 // event/Logging.scala:1700-1721, and the case "log info with marker and
 // properties" is Slf4jLoggerSpec.scala:143-152.
@@ -20,6 +21,8 @@ module tracing_logger_marker {
   type Emitted = { marker: str, mdc: str -> str }
 
   pure val SOURCE = "replay"
+  pure val THREAD = "thread"
+  pure val TIMESTAMP = "timestamp"
   pure val SYSTEM = "TracingLoggerMarkerReplay"
   pure val ADDRESS = "pekko://TracingLoggerMarkerReplay"
   // The system's uid is drawn at random when the system starts
@@ -29,14 +32,19 @@ module tracing_logger_marker {
 
   var emitted: List[Emitted]
 
-  // `withMdc`: the marker's properties, then the logger's four names, then
+  // `withMdc`: the marker's properties, then the logger's six names, then
   // the event's MDC, a later put of a name replacing an earlier one.
   pure def overlay(base: str -> str, top: str -> str): str -> str =
     top.keys().fold(base, (acc, name) => acc.put(name, top.get(name)))
 
   pure def withMdc(properties: str -> str, context: str -> str): str -> str =
     val first = properties
-    val named = first.put("pekkoSource", SOURCE).put("sourceActorSystem", SYSTEM).put("pekkoAddress", ADDRESS)
+    val withOrigin = first.put("pekkoSource", SOURCE)
+      .put("sourceThread", THREAD)
+      .put("pekkoTimestamp", TIMESTAMP)
+    val named = withOrigin
+      .put("sourceActorSystem", SYSTEM)
+      .put("pekkoAddress", ADDRESS)
       .put("pekkoUid", UID)
     overlay(named, context)
 
@@ -52,7 +60,16 @@ module tracing_logger_marker {
   action logSecurity = log("SECURITY", NONE, NONE)
 
   // A property named like one of the logger's names is replaced by it.
-  action logOverlappingProperty = log("overlap", Map("pekkoSource" -> "fromMarker", "p3" -> "C"), NONE)
+  action logOverlappingProperty = log(
+    "overlap",
+    Map(
+      "pekkoSource" -> "fromMarker",
+      "sourceThread" -> "fromMarker",
+      "pekkoTimestamp" -> "fromMarker",
+      "p3" -> "C",
+    ),
+    NONE,
+  )
 
   // An event without a marker, with its own MDC.
   action logPlainWithContext = log("", NONE, Map("ticket" -> "T-1"))
@@ -62,10 +79,12 @@ module tracing_logger_marker {
   // `mdc` has `name` with `text`.
   pure def carries(mdc: str -> str, name: str, text: str): bool = mdc.keys().contains(name) and mdc.get(name) == text
 
-  // The logger's four names always carry the logger's values, and every
+  // The logger's six names always carry the logger's values, and every
   // property of a marker that is not one of those names is a field.
   val invariant = emitted.indices().forall(i => all {
     carries(emitted[i].mdc, "pekkoSource", SOURCE),
+    carries(emitted[i].mdc, "sourceThread", THREAD),
+    carries(emitted[i].mdc, "pekkoTimestamp", TIMESTAMP),
     carries(emitted[i].mdc, "sourceActorSystem", SYSTEM),
     carries(emitted[i].mdc, "pekkoAddress", ADDRESS),
     carries(emitted[i].mdc, "pekkoUid", UID),
@@ -73,7 +92,14 @@ module tracing_logger_marker {
     emitted[i].marker == "overlap" implies carries(emitted[i].mdc, "p3", "C"),
   })
 
-  val logged = Map("pekkoSource" -> SOURCE, "sourceActorSystem" -> SYSTEM, "pekkoAddress" -> ADDRESS, "pekkoUid" -> UID)
+  val logged = Map(
+    "pekkoSource" -> SOURCE,
+    "sourceThread" -> THREAD,
+    "pekkoTimestamp" -> TIMESTAMP,
+    "sourceActorSystem" -> SYSTEM,
+    "pekkoAddress" -> ADDRESS,
+    "pekkoUid" -> UID,
+  )
 
   run markerPropertiesTest = init.then(logWithProperties).then(logSecurity).then(logOverlappingProperty)
     .then(logPlainWithContext)

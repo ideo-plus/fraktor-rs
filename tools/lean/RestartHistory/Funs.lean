@@ -547,6 +547,150 @@ def event.logger_init_verdict.LoggerInitVerdict.should_warn
   | event.logger_init_verdict.LoggerInitVerdict.FailUnexpected => ok false
   | event.logger_init_verdict.LoggerInitVerdict.FailAsk => ok false
 
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:9-33:14
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone.clone
+  (self : event.utc_time_of_day.UtcTimeOfDay) :
+  Result event.utc_time_of_day.UtcTimeOfDay
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:9-33:14 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone : core.clone.Clone
+  event.utc_time_of_day.UtcTimeOfDay := {
+  clone := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::marker::Copy for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:16-33:20 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreMarkerCopy : core.marker.Copy
+  event.utc_time_of_day.UtcTimeOfDay := {
+  cloneInst := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::fmt::Debug for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:22-33:27
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug.fmt
+  (self : event.utc_time_of_day.UtcTimeOfDay) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugI64 self.hours
+  let dyn1 := Dyn.mk _ core.fmt.DebugI64 self.minutes
+  let dyn2 := Dyn.mk _ core.fmt.DebugI64 self.seconds
+  let dyn3 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugI64) self.millis
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr
+    "UtcTimeOfDay hours minutes seconds millis") dyn dyn1 dyn2 dyn3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::fmt::Debug for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:22-33:27 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug : core.fmt.Debug
+  event.utc_time_of_day.UtcTimeOfDay := {
+  fmt := event.utc_time_of_day.UtcTimeOfDay.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay> for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay.eq
+  (self : event.utc_time_of_day.UtcTimeOfDay)
+  (other : event.utc_time_of_day.UtcTimeOfDay) :
+  Result Bool
+  := do
+  if self.hours = other.hours
+  then
+    if self.minutes = other.minutes
+    then
+      if self.seconds = other.seconds
+      then ok (self.millis = other.millis)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay> for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38 -/
+@[reducible]
+impl_def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+  : core.cmp.PartialEq event.utc_time_of_day.UtcTimeOfDay
+  event.utc_time_of_day.UtcTimeOfDay := {
+  eq :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:29-33:38 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq event.utc_time_of_day.UtcTimeOfDay := {
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::Eq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:40-33:42
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::event::utc_time_of_day::{impl core::cmp::Eq for fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 33:40-33:42 -/
+@[reducible]
+def event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq : core.cmp.Eq
+  event.utc_time_of_day.UtcTimeOfDay := {
+  partialEqInst :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpPartialEqUtcTimeOfDay
+  assert_fields_are_eq :=
+    event.utc_time_of_day.UtcTimeOfDay.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::from_epoch_millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 44:2-51:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.from_epoch_millis
+  (timestamp : Std.I64) : Result event.utc_time_of_day.UtcTimeOfDay := do
+  let time_of_day ← timestamp % 86400000#i64
+  let hours ← time_of_day / 3600000#i64
+  let i ← time_of_day / 60000#i64
+  let minutes ← i % 60#i64
+  let i1 ← time_of_day / 1000#i64
+  let seconds ← i1 % 60#i64
+  let millis ← time_of_day % 1000#i64
+  ok { hours, minutes, seconds, millis }
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::hours]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 54:2-56:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.hours
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.hours
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::minutes]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 59:2-61:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.minutes
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.minutes
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::seconds]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 64:2-66:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.seconds
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.seconds
+
+/-- [fraktor_actor_kernel_domain::event::utc_time_of_day::{fraktor_actor_kernel_domain::event::utc_time_of_day::UtcTimeOfDay}::millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/event/utc_time_of_day.rs', lines 69:2-71:3
+    Visibility: public -/
+def event.utc_time_of_day.UtcTimeOfDay.impl.millis
+  (self : event.utc_time_of_day.UtcTimeOfDay) : Result Std.I64 := do
+  ok self.millis
+
 /-- [fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::calling_thread_lock_decision::CallingThreadLockDecision}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/executor/calling_thread_lock_decision.rs', lines 25:9-25:14
     Visibility: public -/

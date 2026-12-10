@@ -29,5 +29,9 @@ FIXTURE = actor_fixture("tracing_logger_marker",
         Mutant("drops_properties", (("val first = properties", "val first = NONE"),)),
         # Putting the properties after the logger's names lets a property replace them.
         Mutant("properties_last", (("overlay(named, context)", "overlay(overlay(named, properties), context)"),)),
+        # Before #1219 completion the logger omitted sourceThread.
+        Mutant("drops_source_thread", (('.put("sourceThread", THREAD)', ""),)),
+        # Before #1219 completion the logger omitted pekkoTimestamp.
+        Mutant("drops_pekko_timestamp", (('.put("pekkoTimestamp", TIMESTAMP)', ""),)),
     ),
 )
