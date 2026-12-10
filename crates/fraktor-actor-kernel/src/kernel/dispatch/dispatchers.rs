@@ -16,17 +16,19 @@
 
 //! The table of dispatcher definitions a system verifies against.
 
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
+use alloc::{
+  string::{String, ToString},
+  vec::Vec,
+};
 
+use fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy;
 use fraktor_actor_port::DispatcherExecutorFactory;
 
-use crate::kernel::actor::setup::Setup;
-use crate::kernel::dispatch::DispatcherConfig;
-use crate::kernel::dispatch::DispatcherExecutorRegistration;
-use crate::kernel::dispatch::DispatcherKind;
-use crate::kernel::dispatch::Throughput;
-use crate::kernel::sync::Arc;
+use crate::kernel::{
+  actor::setup::Setup,
+  dispatch::{DispatcherConfig, DispatcherExecutorRegistration, DispatcherKind, Throughput},
+  sync::Arc,
+};
 
 /// The id of the dispatcher Pekko uses when none is named.
 ///
@@ -50,10 +52,10 @@ pub const DEFAULT_BLOCKING_IO_DISPATCHER_ID: &str = "pekko.actor.default-blockin
 /// `Setup`, and stage 5 of #234 extends this same type with aliases
 /// and execution instead of replacing it.
 ///
-/// A dispatcher that a [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings)
-/// defines also counts as configured for verification, because the
-/// ported tests define their dispatchers that way; its kind reads as
-/// not balancing, as only this table records kinds.
+/// A dispatcher that a
+/// [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings) defines also
+/// counts as configured for verification, because the ported tests define their dispatchers that
+/// way; its kind reads as not balancing, as only this table records kinds.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Dispatchers {
   configs: Vec<DispatcherConfig>,
@@ -88,36 +90,36 @@ impl Dispatchers {
   /// actors runs on an executor of its own, which `factory` makes with one
   /// thread, and a run takes every message it finds.
   ///
-  /// Mirrors Pekko's `PinnedDispatcher`, whose throughput is
-  /// `Int.MaxValue`.
+  /// Mirrors Pekko's `PinnedDispatcherConfigurator` (`Dispatchers.scala:270`),
+  /// which accepts any dispatcher id including `default-dispatcher`, with
+  /// throughput `Int.MaxValue`.
   ///
   /// # Panics
   ///
-  /// Panics when `id` is the default dispatcher's: the system's own actors
-  /// run on it and do not run pinned yet (#256). Panics when `id` is empty,
-  /// as [`with_executor`](Self::with_executor) does.
+  /// Panics when `id` is empty, as [`with_executor`](Self::with_executor) does.
   #[must_use]
   pub fn with_pinned(self, id: &str, factory: Arc<dyn DispatcherExecutorFactory>) -> Self {
-    assert!(id != self.default_id, "the default dispatcher [{id}] cannot be pinned");
     let throughput = Throughput::new(u32::MAX);
     self.with_registration(DispatcherExecutorRegistration { id: id.to_string(), factory, throughput, pinned: true })
   }
 
   fn with_registration(mut self, registration: DispatcherExecutorRegistration) -> Self {
     assert!(!registration.id.is_empty(), "a dispatcher's executor needs a non-empty dispatcher id");
-    if registration.id != self.default_id {
-      match self.configs.iter_mut().find(|config| config.id == registration.id) {
-        // The kind follows the registration: a pinned one makes the
-        // dispatcher pinned, and a shared one turns a pinned dispatcher into
-        // a pool. Any other kind it had stays, as a balancing one.
-        | Some(config) if registration.pinned => config.kind = DispatcherKind::Pinned,
-        | Some(config) if config.kind == DispatcherKind::Pinned => config.kind = DispatcherKind::ForkJoin,
-        | Some(_) => {},
-        | None => {
-          let kind = if registration.pinned { DispatcherKind::Pinned } else { DispatcherKind::ForkJoin };
-          self.configs.push(DispatcherConfig { id: registration.id.clone(), kind });
-        },
-      }
+    let is_default = registration.id == self.default_id;
+    match self.configs.iter_mut().find(|config| config.id == registration.id) {
+      | Some(config) => {
+        let next =
+          DefaultDispatcherPolicy::kind_after_registration(is_default, Some(config.kind.to_tag()), registration.pinned);
+        config.kind = DispatcherKind::from_tag(next);
+      },
+      | None => {
+        let kind = DispatcherKind::from_tag(DefaultDispatcherPolicy::kind_after_registration(
+          is_default,
+          None,
+          registration.pinned,
+        ));
+        self.configs.push(DispatcherConfig { id: registration.id.clone(), kind });
+      },
     }
     self.executors.retain(|existing| existing.id != registration.id);
     self.executors.push(registration);
@@ -149,16 +151,10 @@ impl Dispatchers {
 
   /// Returns the kind of the dispatcher `id` names, when known.
   pub fn kind_of(&self, id: &str) -> Option<DispatcherKind> {
-    if id == self.default_id {
-      return Some(DispatcherKind::Default);
-    }
-    if let Some(config) = self.configs.iter().find(|config| config.id == id) {
-      return Some(config.kind);
-    }
-    if id == INTERNAL_DISPATCHER_ID || id == DEFAULT_BLOCKING_IO_DISPATCHER_ID {
-      return Some(DispatcherKind::ForkJoin);
-    }
-    None
+    let configured = self.configs.iter().find(|config| config.id == id).map(|config| config.kind.to_tag());
+    let is_builtin_non_default = id == INTERNAL_DISPATCHER_ID || id == DEFAULT_BLOCKING_IO_DISPATCHER_ID;
+    DefaultDispatcherPolicy::resolve_kind(id == self.default_id, is_builtin_non_default, configured)
+      .map(DispatcherKind::from_tag)
   }
 
   /// Returns the id of the default dispatcher.
