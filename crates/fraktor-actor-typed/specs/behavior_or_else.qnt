@@ -55,19 +55,17 @@ module behavior_or_else {
     alive,
     c1 < 4,
     val nextC1 = c1 + 1
-    val nextC2AfterPing1 = c2
-    val invokedPing1 = 1
     all {
       alive' = true,
       c1' = nextC1,
-      c2' = nextC2AfterPing1,
+      c2' = c2,
       c3' = c3,
       prevC1' = c1,
       prevC2' = c2,
       prevC3' = c3,
       lastMsg' = "Ping1",
       lastMatched' = 1,
-      lastInvokedCount' = invokedPing1,
+      lastInvokedCount' = 1,
       lastReply' = nextC1,
       unhandledCount' = unhandledCount,
       inFlightErr' = false,
@@ -76,16 +74,18 @@ module behavior_or_else {
   }
 
   // Overlapping message accepted by both handler 1 and handler 2:
-  // first-matching priority must select handler 1 only.
+  // first-matching priority must select handler 1 only without falling through to handler 2.
   action sendPingShared = all {
     alive,
-    c1 < 4,
-    c2 < 4,
     val sharedMatched = 1
+    val sharedContinueToSecond = false
     val nextC1AfterShared = if (sharedMatched == 1) c1 + 1 else c1
-    val nextC2AfterShared = if (sharedMatched == 2) c2 + 1 else c2
+    val nextC2AfterShared = if (sharedMatched == 2 or sharedContinueToSecond) c2 + 1 else c2
+    val invokedShared = if (sharedContinueToSecond) 2 else 1
     val replyShared = if (sharedMatched == 1) nextC1AfterShared else nextC2AfterShared
     all {
+      if (sharedMatched == 1) c1 < 4 else c2 < 4,
+      if (sharedContinueToSecond) c2 < 4 else true,
       alive' = true,
       c1' = nextC1AfterShared,
       c2' = nextC2AfterShared,
@@ -95,7 +95,7 @@ module behavior_or_else {
       prevC3' = c3,
       lastMsg' = "PingShared",
       lastMatched' = sharedMatched,
-      lastInvokedCount' = 1,
+      lastInvokedCount' = invokedShared,
       lastReply' = replyShared,
       unhandledCount' = unhandledCount,
       inFlightErr' = false,

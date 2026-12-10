@@ -368,7 +368,10 @@ fn drain_all_replies(inbox: &TestInbox<Pong>) -> Vec<Pong> {
 fn single_reply_or_zero(replies: &[Pong]) -> i32 {
   match replies {
     | [] => 0,
-    | [Pong(value)] => *value,
+    | [Pong(value)] => {
+      assert!(*value > 0, "unexpected Pong(0) reply; no-reply must be empty inbox");
+      *value
+    },
     | many => panic!("expected at most 1 reply per step, got {many:?}"),
   }
 }
@@ -520,6 +523,7 @@ fn replay_list_composition(behavior: Behavior<Ping>, rows: &[Row]) {
       | "sendPingOther" => {
         testkit.run(Ping::Other);
         assert!(drain_all_replies(&inbox).is_empty());
+        assert!(testkit.returned_behavior().is_unhandled(), "unmatched Ping::Other must return unhandled");
       },
       | "stopHandler1" | "sendErr2" | "deliverPostStop" => {},
       | other => panic!("unexpected Quint action: {other}"),
@@ -549,7 +553,7 @@ fn behavior_or_else_rejects_mutant_controls() {
     (
       "continue_after_first_match",
       include_str!("behavior_or_else_continue_after_first_match_traces.json"),
-      "sendPing1",
+      "sendPingShared",
     ),
     (
       "reverse_handler_priority",

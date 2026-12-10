@@ -37,20 +37,16 @@ FIXTURE = Fixture(
     ),
     project=project,
     mutants=(
-        # Bug: continues invoking handler 2 after handler 1 already matched.
+        # Bug: continues invoking handler 2 on overlapping PingShared after handler 1 already matched.
         Mutant(
             "continue_after_first_match",
             (
                 (
-                    "    val nextC2AfterPing1 = c2",
-                    "    val nextC2AfterPing1 = c2 + 1",
-                ),
-                (
-                    "    val invokedPing1 = 1",
-                    "    val invokedPing1 = 2",
+                    "    val sharedContinueToSecond = false",
+                    "    val sharedContinueToSecond = true",
                 ),
             ),
-            runs=("firstMatchingSequenceTest",),
+            runs=("overlappingFirstMatchPriorityTest",),
         ),
         # Bug: reverses priority on overlapping PingShared so handler 2 runs instead of handler 1.
         Mutant(
