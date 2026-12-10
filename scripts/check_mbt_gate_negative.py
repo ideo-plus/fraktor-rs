@@ -261,18 +261,25 @@ def fixture_literal(tokens: list[str]) -> str | None:
 
 
 def file_argument(source: ReplaySource, scope: RustPath, tokens: list[str]) -> str | None:
-    span = ungroup(tokens, range(len(tokens)))
-    tokens = tokens[span.start:span.stop]
-    if tokens[:1] == ["&"]:
-        tokens = tokens[1:]
-    if not tokens:
-        return None
-    if value := fixture_literal(tokens):
-        return value
-    path = call_path(tokens, len(tokens) - 1)
-    if path[-1].isidentifier() and len(tokens) == 3 * len(path) - 2:
-        return fixture_literal(source.constants.get(source.resolve(scope, path), []))
-    return None
+    """Follow constant references in their definition scopes to a fixture path."""
+    visited: set[RustPath] = set()
+    while True:
+        span = ungroup(tokens, range(len(tokens)))
+        tokens = tokens[span.start:span.stop]
+        if tokens[:1] == ["&"]:
+            tokens = tokens[1:]
+        if not tokens:
+            return None
+        if (value := fixture_literal(tokens)) is not None:
+            return value
+        reference = call_path(tokens, len(tokens) - 1)
+        if not reference[-1].isidentifier() or len(tokens) != 3 * len(reference) - 2:
+            return None
+        path = source.resolve(scope, reference)
+        if path in visited or path not in source.constants:
+            return None
+        visited.add(path)
+        scope, tokens = path[:-1], source.constants[path]
 
 
 def is_file_reader(source: ReplaySource, scope: RustPath, body: list[str], opening: int) -> bool:

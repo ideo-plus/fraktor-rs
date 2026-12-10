@@ -1003,6 +1003,52 @@ fn sample_rejects_mutant() {
         self.write_negative_control(rust, test="outside_file::actual::sample_rejects_mutant")
         self.assertEqual(run_cli(self.root), (0, ""))
 
+    def test_fixture_file_read_follows_constants_from_their_definition_scope(self) -> None:
+        for definition in (
+            """\
+const BASE: &str = "crates/fraktor-actor/tests/sample_traces.json";
+const TRACE: &str = BASE;
+""",
+            """\
+use self::fixtures::TRACE;
+const BASE: &str = "unrelated.json";
+
+mod fixtures {
+  pub(super) const TRACE: &str = (BASE);
+  const BASE: &str = paths::BASE;
+
+  mod paths {
+    pub(super) const BASE: &str = "crates/fraktor-actor/tests/sample_traces.json";
+  }
+}
+""",
+        ):
+            with self.subTest(definition=definition):
+                self.write_negative_control(definition + """\
+#[test]
+fn sample_rejects_mutant() {
+  let json = std::fs::read_to_string(TRACE).unwrap();
+  assert_eq!(replay_fixture(&json).unwrap_err().step, 2);
+}
+""")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_fixture_file_read_reports_a_cyclic_constant_as_missing(self) -> None:
+        self.write_negative_control("""\
+const TRACE: &str = fixtures::BASE;
+
+mod fixtures {
+  pub(super) const BASE: &str = super::TRACE;
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  let json = std::fs::read_to_string(TRACE).unwrap();
+  assert_eq!(replay_fixture(&json).unwrap_err().step, 2);
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
+
     def test_raw_identifier_helper_returns_the_replay_result(self) -> None:
         for helper in ("check_result", "r#match"):
             with self.subTest(helper=helper):
