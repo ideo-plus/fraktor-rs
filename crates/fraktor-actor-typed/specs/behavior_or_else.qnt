@@ -4,8 +4,9 @@
 //
 // Verifies six invariants:
 //   1. `countersNonNegative`: per-handler counters never become negative.
-//   2. `firstMatchOnlyUpdatesMatchedHandler`: a matching message dispatches
-//      to the first matching handler only, increments only that handler's
+//   2. `firstMatchOnlyUpdatesMatchedHandler`: a matching message (including
+//      `PingShared`, which both handler 1 and handler 2 accept) dispatches to
+//      the first matching handler only, increments only that handler's
 //      counter, preserves all other handlers' counters, and emits Pong(n).
 //   3. `unmatchedFallsThroughWithoutMutation`: a message that returns
 //      `unhandled` from every handler falls through to the fallback target
@@ -74,11 +75,40 @@ module behavior_or_else {
     },
   }
 
+  // Overlapping message accepted by both handler 1 and handler 2:
+  // first-matching priority must select handler 1 only.
+  action sendPingShared = all {
+    alive,
+    c1 < 4,
+    c2 < 4,
+    val sharedMatched = 1
+    val nextC1AfterShared = if (sharedMatched == 1) c1 + 1 else c1
+    val nextC2AfterShared = if (sharedMatched == 2) c2 + 1 else c2
+    val replyShared = if (sharedMatched == 1) nextC1AfterShared else nextC2AfterShared
+    all {
+      alive' = true,
+      c1' = nextC1AfterShared,
+      c2' = nextC2AfterShared,
+      c3' = c3,
+      prevC1' = c1,
+      prevC2' = c2,
+      prevC3' = c3,
+      lastMsg' = "PingShared",
+      lastMatched' = sharedMatched,
+      lastInvokedCount' = 1,
+      lastReply' = replyShared,
+      unhandledCount' = unhandledCount,
+      inFlightErr' = false,
+      postStopDelivered' = postStopDelivered,
+    },
+  }
+
   action sendPing2 = all {
     alive,
     c2 < 4,
     val nextC1AfterPing2 = c1
-    val nextC2 = c2 + 1
+    val replyC2 = c2 + 1
+    val nextC2 = replyC2
     all {
       alive' = true,
       c1' = nextC1AfterPing2,
@@ -90,7 +120,7 @@ module behavior_or_else {
       lastMsg' = "Ping2",
       lastMatched' = 2,
       lastInvokedCount' = 1,
-      lastReply' = nextC2,
+      lastReply' = replyC2,
       unhandledCount' = unhandledCount,
       inFlightErr' = false,
       postStopDelivered' = postStopDelivered,
@@ -202,14 +232,35 @@ module behavior_or_else {
     },
   }
 
+  // Terminal stutter step so Apalache does not report a deadlock once PostStop completes.
+  action terminated = all {
+    postStopDelivered,
+    alive' = alive,
+    c1' = c1,
+    c2' = c2,
+    c3' = c3,
+    prevC1' = prevC1,
+    prevC2' = prevC2,
+    prevC3' = prevC3,
+    lastMsg' = lastMsg,
+    lastMatched' = lastMatched,
+    lastInvokedCount' = lastInvokedCount,
+    lastReply' = lastReply,
+    unhandledCount' = unhandledCount,
+    inFlightErr' = inFlightErr,
+    postStopDelivered' = postStopDelivered,
+  }
+
   action step = any {
     sendPing1,
+    sendPingShared,
     sendPing2,
     sendPing3,
     sendPingOther,
     stopHandler1,
     sendErr2,
     deliverPostStop,
+    terminated,
   }
 
   val countersNonNegative = c1 >= 0 and c2 >= 0 and c3 >= 0
@@ -224,6 +275,15 @@ module behavior_or_else {
         and lastReply == c1
         and alive
     ))
+      and (lastMsg != "PingShared" or (
+        lastMatched == 1
+          and lastInvokedCount == 1
+          and c1 == prevC1 + 1
+          and c2 == prevC2
+          and c3 == prevC3
+          and lastReply == c1
+          and alive
+      ))
       and (lastMsg != "Ping2" or (
         lastMatched == 2
           and lastInvokedCount == 1
@@ -303,7 +363,17 @@ module behavior_or_else {
       .then(sendPing1)
       .expect(c1 == 3 and c2 == 2 and c3 == 2 and lastReply == 3 and alive and invariant)
 
-  // Unhandled message falls through all handlers without mutating state,
+  // Overlapping PingShared matches both handler 1 and handler 2;
+  // first-matching priority selects handler 1 only, while Ping2 still falls through to handler 2.
+  run overlappingFirstMatchPriorityTest =
+    init
+      .then(sendPingShared)
+      .then(sendPing2)
+      .then(sendPingShared)
+      .then(sendPing2)
+      .expect(c1 == 2 and c2 == 2 and c3 == 0 and lastMatched == 2 and lastReply == 2 and alive and invariant)
+
+  // Unhandled message falls through all handlers to fallback target without mutating state,
   // and subsequent matching messages still see intact per-handler counters.
   run unhandledFallthroughPreservesStateTest =
     init
@@ -324,13 +394,14 @@ module behavior_or_else {
       .then(deliverPostStop)
       .expect(not(alive) and postStopDelivered and c1 == 1 and c2 == 1 and c3 == 0 and invariant)
 
-  // An in-flight ActorError during handler 2 leaves counters intact, and
-  // subsequent messages still observe preserved state before PostStop.
+  // An in-flight ActorError during handler 2 leaves updated handler 2 state (c2 == 1) intact,
+  // so a subsequent Ping2 produces Pong(2) before PostStop.
   run inFlightErrorPreservesStateTest =
     init
       .then(sendPing1)
+      .then(sendPing2)
       .then(sendErr2)
       .then(sendPing2)
       .then(deliverPostStop)
-      .expect(not(alive) and postStopDelivered and c1 == 1 and c2 == 1 and c3 == 0 and invariant)
+      .expect(not(alive) and postStopDelivered and c1 == 1 and c2 == 2 and c3 == 0 and invariant)
 }

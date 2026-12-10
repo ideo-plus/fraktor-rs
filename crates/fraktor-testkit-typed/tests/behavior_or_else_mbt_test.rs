@@ -40,6 +40,7 @@ use serde_json::{from_str, from_value, Map, Value};
 #[derive(Clone, Debug)]
 enum Ping {
   Ping1(ActorRef<Pong>),
+  Shared(ActorRef<Pong>),
   Ping2(ActorRef<Pong>),
   Ping3(ActorRef<Pong>),
   Other,
@@ -86,6 +87,7 @@ struct ProbeCounters {
   c3: AtomicI32,
   last_matched: AtomicI32,
   last_invoked: AtomicUsize,
+  fallback_calls: AtomicUsize,
   post_stop_seen: AtomicUsize,
 }
 
@@ -97,6 +99,7 @@ impl ProbeCounters {
       c3: AtomicI32::new(0),
       last_matched: AtomicI32::new(0),
       last_invoked: AtomicUsize::new(0),
+      fallback_calls: AtomicUsize::new(0),
       post_stop_seen: AtomicUsize::new(0),
     }
   }
@@ -104,6 +107,7 @@ impl ProbeCounters {
   fn reset_step(&self) {
     self.last_matched.store(0, Ordering::SeqCst);
     self.last_invoked.store(0, Ordering::SeqCst);
+    self.fallback_calls.store(0, Ordering::SeqCst);
   }
 }
 
@@ -165,7 +169,7 @@ impl BehaviorInterceptor<Ping> for OrElseInterceptor {
 
 fn handler1(count: i32, probes: Arc<ProbeCounters>) -> Behavior<Ping> {
   Behaviors::receive_message_partial(move |message| match message {
-    | Ping::Ping1(reply_to) => {
+    | Ping::Ping1(reply_to) | Ping::Shared(reply_to) => {
       let next_count = count + 1;
       probes.c1.store(next_count, Ordering::SeqCst);
       probes.last_matched.store(1, Ordering::SeqCst);
@@ -184,7 +188,7 @@ fn handler1(count: i32, probes: Arc<ProbeCounters>) -> Behavior<Ping> {
 
 fn handler2(count: i32, probes: Arc<ProbeCounters>) -> Behavior<Ping> {
   Behaviors::try_receive_message(move |message| match message {
-    | Ping::Ping2(reply_to) => {
+    | Ping::Ping2(reply_to) | Ping::Shared(reply_to) => {
       let next_count = count + 1;
       probes.c2.store(next_count, Ordering::SeqCst);
       probes.last_matched.store(2, Ordering::SeqCst);
@@ -215,39 +219,121 @@ fn handler3(count: i32, probes: Arc<ProbeCounters>) -> Behavior<Ping> {
   })
 }
 
+fn fallback_target(probes: Arc<ProbeCounters>) -> Behavior<Ping> {
+  Behaviors::receive_with_signal(
+    move |_ctx, _message| {
+      probes.fallback_calls.fetch_add(1, Ordering::SeqCst);
+      Behaviors::unhandled()
+    },
+    |_ctx, signal| match signal {
+      | Signal::PostStop => Behaviors::stopped(),
+      | _ => Behaviors::unhandled(),
+    },
+  )
+}
+
 fn intercepted_or_else(probes: Arc<ProbeCounters>) -> Behavior<Ping> {
   let handlers =
     vec![handler1(0, Arc::clone(&probes)), handler2(0, Arc::clone(&probes)), handler3(0, Arc::clone(&probes))];
-  Behaviors::intercept(move || OrElseInterceptor::new(handlers.clone(), Arc::clone(&probes)), Behaviors::empty())
+  let fallback = fallback_target(Arc::clone(&probes));
+  Behaviors::intercept(move || OrElseInterceptor::new(handlers.clone(), Arc::clone(&probes)), fallback)
+}
+
+type FnHandler = Box<dyn Fn(&Ping) -> Behavior<Ping> + Send + Sync>;
+type PartialFnHandler = Box<dyn Fn(&Ping) -> Option<Behavior<Ping>> + Send + Sync>;
+
+fn updated_counter(counters: &BTreeMap<&'static str, i32>, key: &'static str) -> (BTreeMap<&'static str, i32>, i32) {
+  let mut next = counters.clone();
+  let count = next.get(key).copied().unwrap_or(0) + 1;
+  next.insert(key, count);
+  (next, count)
+}
+
+fn fn_handler(
+  counters: &BTreeMap<&'static str, i32>,
+  key: &'static str,
+  select: fn(&Ping) -> Option<&ActorRef<Pong>>,
+) -> FnHandler {
+  let counters = counters.clone();
+  Box::new(move |command| match select(command) {
+    | Some(reply_to) => {
+      let (next, count) = updated_counter(&counters, key);
+      reply_to.tell(Pong(count));
+      function_or_else(next)
+    },
+    | None => Behaviors::unhandled(),
+  })
+}
+
+fn handle_fn_list(command: &Ping, handlers: &[FnHandler]) -> Behavior<Ping> {
+  match handlers.split_first() {
+    | None => Behaviors::unhandled(),
+    | Some((head, tail)) => {
+      let next = head(command);
+      if next.is_unhandled() {
+        handle_fn_list(command, tail)
+      } else {
+        next
+      }
+    },
+  }
 }
 
 fn function_or_else(counters: BTreeMap<&'static str, i32>) -> Behavior<Ping> {
-  Behaviors::receive_message(move |message| {
-    let mut next = counters.clone();
-    match message {
-      | Ping::Ping1(reply_to) => {
-        let count = next.get("ping1").copied().unwrap_or(0) + 1;
-        next.insert("ping1", count);
-        reply_to.tell(Pong(count));
-        function_or_else(next)
-      },
-      | Ping::Ping2(reply_to) => {
-        let count = next.get("ping2").copied().unwrap_or(0) + 1;
-        next.insert("ping2", count);
-        reply_to.tell(Pong(count));
-        function_or_else(next)
-      },
-      | Ping::Ping3(reply_to) => {
-        let count = next.get("ping3").copied().unwrap_or(0) + 1;
-        next.insert("ping3", count);
-        reply_to.tell(Pong(count));
-        function_or_else(next)
-      },
-      | Ping::Other => Behaviors::unhandled(),
-      | Ping::Stop1 => Behaviors::stopped(),
-      | Ping::Err2 => Behaviors::unhandled(),
-    }
+  let handlers = vec![
+    fn_handler(&counters, "ping1", |command| match command {
+      | Ping::Ping1(reply_to) | Ping::Shared(reply_to) => Some(reply_to),
+      | _ => None,
+    }),
+    fn_handler(&counters, "ping2", |command| match command {
+      | Ping::Ping2(reply_to) | Ping::Shared(reply_to) => Some(reply_to),
+      | _ => None,
+    }),
+    fn_handler(&counters, "ping3", |command| match command {
+      | Ping::Ping3(reply_to) => Some(reply_to),
+      | _ => None,
+    }),
+  ];
+  Behaviors::receive_message(move |command| handle_fn_list(&command, &handlers))
+}
+
+fn partial_fn_handler(
+  counters: &BTreeMap<&'static str, i32>,
+  key: &'static str,
+  select: fn(&Ping) -> Option<&ActorRef<Pong>>,
+) -> PartialFnHandler {
+  let counters = counters.clone();
+  Box::new(move |command| {
+    let reply_to = select(command)?;
+    let (next, count) = updated_counter(&counters, key);
+    reply_to.tell(Pong(count));
+    Some(partial_function_or_else(next))
   })
+}
+
+fn handle_partial_list(command: &Ping, handlers: &[PartialFnHandler]) -> Behavior<Ping> {
+  match handlers.split_first() {
+    | None => Behaviors::unhandled(),
+    | Some((head, tail)) => head(command).unwrap_or_else(|| handle_partial_list(command, tail)),
+  }
+}
+
+fn partial_function_or_else(counters: BTreeMap<&'static str, i32>) -> Behavior<Ping> {
+  let handlers = vec![
+    partial_fn_handler(&counters, "ping1", |command| match command {
+      | Ping::Ping1(reply_to) | Ping::Shared(reply_to) => Some(reply_to),
+      | _ => None,
+    }),
+    partial_fn_handler(&counters, "ping2", |command| match command {
+      | Ping::Ping2(reply_to) | Ping::Shared(reply_to) => Some(reply_to),
+      | _ => None,
+    }),
+    partial_fn_handler(&counters, "ping3", |command| match command {
+      | Ping::Ping3(reply_to) => Some(reply_to),
+      | _ => None,
+    }),
+  ];
+  Behaviors::receive_message(move |command| handle_partial_list(&command, &handlers))
 }
 
 fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
@@ -271,12 +357,31 @@ fn initial_observed() -> Observed {
   }
 }
 
-fn drain_reply(inbox: &TestInbox<Pong>) -> i32 {
-  if inbox.has_messages() {
-    inbox.receive_message().0
-  } else {
-    0
+fn drain_all_replies(inbox: &TestInbox<Pong>) -> Vec<Pong> {
+  let mut replies = Vec::new();
+  while inbox.has_messages() {
+    replies.push(inbox.receive_message());
   }
+  replies
+}
+
+fn single_reply_or_zero(replies: &[Pong]) -> i32 {
+  match replies {
+    | [] => 0,
+    | [Pong(value)] => *value,
+    | many => panic!("expected at most 1 reply per step, got {many:?}"),
+  }
+}
+
+fn record_probes(probes: &ProbeCounters, inbox: &TestInbox<Pong>, label: &str, state: &mut Observed) {
+  let replies = drain_all_replies(inbox);
+  state.c1 = probes.c1.load(Ordering::SeqCst);
+  state.c2 = probes.c2.load(Ordering::SeqCst);
+  state.c3 = probes.c3.load(Ordering::SeqCst);
+  state.last_msg = String::from(label);
+  state.last_matched = probes.last_matched.load(Ordering::SeqCst);
+  state.last_invoked_count = probes.last_invoked.load(Ordering::SeqCst) as i32;
+  state.last_reply = single_reply_or_zero(&replies);
 }
 
 fn apply_message_step(
@@ -289,6 +394,7 @@ fn apply_message_step(
   state: &mut Observed,
 ) {
   probes.reset_step();
+  let expect_fallback = matches!(message, Ping::Other);
   match behavior.interpret_message(ctx, message) {
     | Ok(next) => {
       if next.is_unhandled() {
@@ -303,13 +409,13 @@ fn apply_message_step(
       state.in_flight_err = true;
     },
   }
-  state.c1 = probes.c1.load(Ordering::SeqCst);
-  state.c2 = probes.c2.load(Ordering::SeqCst);
-  state.c3 = probes.c3.load(Ordering::SeqCst);
-  state.last_msg = String::from(label);
-  state.last_matched = probes.last_matched.load(Ordering::SeqCst);
-  state.last_invoked_count = probes.last_invoked.load(Ordering::SeqCst) as i32;
-  state.last_reply = drain_reply(inbox);
+  let expected_fallback_calls = usize::from(expect_fallback);
+  assert_eq!(
+    probes.fallback_calls.load(Ordering::SeqCst),
+    expected_fallback_calls,
+    "fallback target call count mismatch on {label}"
+  );
+  record_probes(probes, inbox, label, state);
 }
 
 fn replay_interceptor(rows: &[Row]) -> Result<(), Box<Diverged>> {
@@ -328,6 +434,15 @@ fn replay_interceptor(rows: &[Row]) -> Result<(), Box<Diverged>> {
         stub.context_mut(),
         Ping::Ping1(inbox.actor_ref().clone()),
         "Ping1",
+        &inbox,
+        &probes,
+        &mut state,
+      ),
+      | "sendPingShared" => apply_message_step(
+        &mut behavior,
+        stub.context_mut(),
+        Ping::Shared(inbox.actor_ref().clone()),
+        "PingShared",
         &inbox,
         &probes,
         &mut state,
@@ -362,18 +477,14 @@ fn replay_interceptor(rows: &[Row]) -> Result<(), Box<Diverged>> {
       | "deliverPostStop" => {
         probes.reset_step();
         let was_alive = behavior.is_alive();
-        let signal_result = behavior.interpret_signal(stub.context_mut(), &Signal::PostStop);
-        assert!(signal_result.is_ok(), "PostStop must succeed");
+        let next = behavior.interpret_signal(stub.context_mut(), &Signal::PostStop).expect("PostStop succeeds");
+        behavior = next.canonicalize(&behavior, stub.context_mut()).expect("PostStop canonicalize succeeds");
         if was_alive {
           assert_eq!(probes.post_stop_seen.load(Ordering::SeqCst), 1, "interceptor must see PostStop");
         }
-        behavior = Behaviors::stopped();
         state.alive = behavior.is_alive();
-        state.last_msg = String::from("PostStop");
-        state.last_matched = 0;
-        state.last_invoked_count = 0;
-        state.last_reply = 0;
         state.post_stop_delivered = true;
+        record_probes(&probes, &inbox, "PostStop", &mut state);
       },
       | other => panic!("unexpected Quint action: {other}"),
     }
@@ -384,33 +495,33 @@ fn replay_interceptor(rows: &[Row]) -> Result<(), Box<Diverged>> {
   Ok(())
 }
 
-fn replay_function_composition(rows: &[Row]) {
-  let inbox = TestInbox::<Pong>::named("fn-reply");
-  let mut testkit = BehaviorTestKit::new(function_or_else(BTreeMap::new()));
+fn replay_list_composition(behavior: Behavior<Ping>, rows: &[Row]) {
+  let inbox = TestInbox::<Pong>::named("list-reply");
+  let mut testkit = BehaviorTestKit::new(behavior);
   for row in rows {
     match row.action.as_str() {
       | "init" => {},
       | "sendPing1" => {
         testkit.run(Ping::Ping1(inbox.actor_ref().clone()));
-        assert_eq!(inbox.receive_message(), Pong(row.state.last_reply));
+        assert_eq!(drain_all_replies(&inbox), vec![Pong(row.state.last_reply)]);
+      },
+      | "sendPingShared" => {
+        testkit.run(Ping::Shared(inbox.actor_ref().clone()));
+        assert_eq!(drain_all_replies(&inbox), vec![Pong(row.state.last_reply)]);
       },
       | "sendPing2" => {
         testkit.run(Ping::Ping2(inbox.actor_ref().clone()));
-        assert_eq!(inbox.receive_message(), Pong(row.state.last_reply));
+        assert_eq!(drain_all_replies(&inbox), vec![Pong(row.state.last_reply)]);
       },
       | "sendPing3" => {
         testkit.run(Ping::Ping3(inbox.actor_ref().clone()));
-        assert_eq!(inbox.receive_message(), Pong(row.state.last_reply));
+        assert_eq!(drain_all_replies(&inbox), vec![Pong(row.state.last_reply)]);
       },
       | "sendPingOther" => {
         testkit.run(Ping::Other);
-        assert!(!inbox.has_messages());
+        assert!(drain_all_replies(&inbox).is_empty());
       },
-      | "stopHandler1" => {
-        testkit.run(Ping::Stop1);
-        assert!(!testkit.is_alive());
-      },
-      | "sendErr2" | "deliverPostStop" => {},
+      | "stopHandler1" | "sendErr2" | "deliverPostStop" => {},
       | other => panic!("unexpected Quint action: {other}"),
     }
   }
@@ -419,22 +530,31 @@ fn replay_function_composition(rows: &[Row]) {
 #[test]
 fn behavior_or_else_replays_positive_runs() {
   let traces = runs(include_str!("behavior_or_else_traces.json"));
-  assert_eq!(traces.len(), 4);
+  assert_eq!(traces.len(), 5);
   for (name, rows) in &traces {
     replay_interceptor(rows).unwrap_or_else(|div| panic!("run `{name}` diverged: {div:?}"));
-    if name == "firstMatchingSequenceTest" || name == "unhandledFallthroughPreservesStateTest" {
-      replay_function_composition(rows);
+    if matches!(
+      name.as_str(),
+      "firstMatchingSequenceTest" | "overlappingFirstMatchPriorityTest" | "unhandledFallthroughPreservesStateTest"
+    ) {
+      replay_list_composition(function_or_else(BTreeMap::new()), rows);
+      replay_list_composition(partial_function_or_else(BTreeMap::new()), rows);
     }
   }
 }
 
 #[test]
 fn behavior_or_else_rejects_mutant_controls() {
-  let mutants: [(&str, &str, &str); 5] = [
+  let mutants: [(&str, &str, &str); 6] = [
     (
       "continue_after_first_match",
       include_str!("behavior_or_else_continue_after_first_match_traces.json"),
       "sendPing1",
+    ),
+    (
+      "reverse_handler_priority",
+      include_str!("behavior_or_else_reverse_handler_priority_traces.json"),
+      "sendPingShared",
     ),
     (
       "discard_matched_next_state",

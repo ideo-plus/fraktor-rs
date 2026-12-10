@@ -17,6 +17,7 @@ FIXTURE = Fixture(
     out="crates/fraktor-testkit-typed/tests/behavior_or_else_traces.json",
     runs=(
         "firstMatchingSequenceTest",
+        "overlappingFirstMatchPriorityTest",
         "unhandledFallthroughPreservesStateTest",
         "stopHandlerHaltsBehaviorTest",
         "inFlightErrorPreservesStateTest",
@@ -51,12 +52,23 @@ FIXTURE = Fixture(
             ),
             runs=("firstMatchingSequenceTest",),
         ),
-        # Bug: discards matched handler's next state back to initial 0 after fallthrough.
+        # Bug: reverses priority on overlapping PingShared so handler 2 runs instead of handler 1.
+        Mutant(
+            "reverse_handler_priority",
+            (
+                (
+                    "    val sharedMatched = 1",
+                    "    val sharedMatched = 2",
+                ),
+            ),
+            runs=("overlappingFirstMatchPriorityTest",),
+        ),
+        # Bug: replies Pong(1) on first Ping2 but discards matched handler's next state back to 0.
         Mutant(
             "discard_matched_next_state",
             (
                 (
-                    "    val nextC2 = c2 + 1",
+                    "    val nextC2 = replyC2",
                     "    val nextC2 = 0",
                 ),
             ),

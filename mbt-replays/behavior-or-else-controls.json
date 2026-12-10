@@ -17,6 +17,7 @@
   "step": "cargo test",
   "fixtures": [
     "crates/fraktor-testkit-typed/tests/behavior_or_else_continue_after_first_match_traces.json",
+    "crates/fraktor-testkit-typed/tests/behavior_or_else_reverse_handler_priority_traces.json",
     "crates/fraktor-testkit-typed/tests/behavior_or_else_discard_matched_next_state_traces.json",
     "crates/fraktor-testkit-typed/tests/behavior_or_else_rewind_other_handler_state_traces.json",
     "crates/fraktor-testkit-typed/tests/behavior_or_else_ignore_stop_from_handler_traces.json",
