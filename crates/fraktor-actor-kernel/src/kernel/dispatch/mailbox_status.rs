@@ -179,7 +179,15 @@ impl MailboxStatus {
   }
 
   /// Sets the closed bit and returns whether this call closed the mailbox.
+  /// The change is sequentially consistent, so that a sender that announced
+  /// itself before reads it ([`SenderAdmissions`](super::SenderAdmissions)).
   pub(crate) fn become_closed(&self) -> bool {
-    self.0.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED == 0
+    self.0.fetch_or(CLOSED, Ordering::SeqCst) & CLOSED == 0
+  }
+
+  /// Returns whether the mailbox is closed, read in the sequentially
+  /// consistent order that a sender's announcement and a close share.
+  pub(crate) fn is_closed_for_senders(&self) -> bool {
+    self.0.load(Ordering::SeqCst) & CLOSED != 0
   }
 }

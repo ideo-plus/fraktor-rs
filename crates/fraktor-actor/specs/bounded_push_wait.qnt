@@ -12,6 +12,12 @@
 // looks at both "closed" and "room" (section 11.8 L2). Closing drains the queue
 // inside the gate and wakes every waiting sender.
 //
+// Since #2325 a sender of a mailbox with a settled queue of its own offers
+// without the gate: it announces itself, looks at the closed bit, pushes and
+// retires, and the close waits for every announced sender before it drains
+// (mailbox_send_admission.qnt). An offer is still one step against a close,
+// as this model takes it.
+//
 // `epoch` counts the wake-ups: a dequeue and a close each wake every blocked
 // sender. A blocked sender remembers the epoch it blocked at. Woken, or at the
 // end of one sleep, it goes back to the gate and offers again; if the room it

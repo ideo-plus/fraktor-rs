@@ -39,8 +39,9 @@ mod tests;
 /// inside a lock (invariant I16): [`classify`](Self::classify) runs outside
 /// every lock and may call a function the user gave the queue;
 /// [`enqueue_classified`](Self::enqueue_classified) runs inside the queue's
-/// lock, and also inside the gate of a mailbox with a queue of its own, so it
-/// only moves the envelope in and never drops one there.
+/// lock, and for a mailbox with a queue of its own also while the close
+/// waits for its sender or inside the mailbox's gate, so it only moves the
+/// envelope in and never drops one there.
 pub trait MessageQueue: Send + Sync {
   /// Gives `envelope` its place before it is queued. The default gives every
   /// envelope the same priority, for a queue that keeps arrival order.
@@ -81,8 +82,8 @@ pub trait MessageQueue: Send + Sync {
   /// time-out is used up, or the queue cannot wait at all (a host without a
   /// wait clock or signal, or a queue that can never have room), and the
   /// mailbox sends the envelope to dead letters. `true` does not promise
-  /// room: it means the sender offers again inside the gate, where it may
-  /// find the queue full again and wait once more. A queue
+  /// room: it means the sender offers again, looks again at whether the
+  /// mailbox closed, and may find the queue full again and wait once more. A queue
   /// that waits returns after a `dequeue` made room, and after
   /// [`wake_waiting_senders`](Self::wake_waiting_senders).
   ///

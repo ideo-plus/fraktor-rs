@@ -47,6 +47,10 @@ use crate::kernel::sync::SpinLockFactory;
 // specs/bounded_push_wait.qnt (#1223).
 mod bounded_push_wait_mbt_test;
 
+// A normal send without the gate and the close that waits for it, and the
+// replay of specs/mailbox_send_admission.qnt (#2325).
+mod mailbox_send_admission_mbt_test;
+
 // A cell that keeps the numbers of the messages it handled.
 use crate::kernel::dispatch;
 use crate::kernel::dispatch::BoundedQueue;
@@ -61,9 +65,11 @@ use std::boxed;
 use std::io;
 use std::panic as std_panic;
 use std::sync::atomic;
+use std::sync::Barrier;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::TryLockError;
+use std::thread;
 use std::vec;
 #[derive(Default)]
 struct Keeper {
@@ -252,6 +258,45 @@ fn mailboxes_with_their_own_queues_turn_away_what_comes_after_closing() {
 #[test]
 fn a_team_keeps_its_shared_queue_when_a_member_closes() {
   sequences(5, |ops| check(ops, true));
+}
+
+// Senders put messages on a mailbox without its gate while another thread
+// closes it (#2325): each message is either turned away by the send, or taken
+// by the close's drain, never both and never neither, and nothing reaches the
+// queue after the drain.
+#[test]
+fn a_close_racing_senders_without_the_gate_loses_no_message() {
+  const SENDERS: u32 = 4;
+  const PER_SENDER: u32 = 2_000;
+  for _ in 0..20 {
+    let mailbox = Arc::new(mailbox(unbounded(), false));
+    let start = Arc::new(Barrier::new(SENDERS as usize + 1));
+    let senders: Vec<_> = (0..SENDERS)
+      .map(|sender| {
+        let mailbox = Arc::clone(&mailbox);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+          start.wait();
+          let mut refused = Vec::new();
+          for value in 0..PER_SENDER {
+            if let Err(back) = mailbox.enqueue(envelope(sender * PER_SENDER + value)) {
+              refused.push(number(&back));
+            }
+          }
+          refused
+        })
+      })
+      .collect();
+    start.wait();
+    let drain = mailbox.close();
+    let mut seen: Vec<u32> = drain.messages.iter().map(number).collect();
+    for sender in senders {
+      seen.extend(sender.join().expect("a sender"));
+    }
+    assert_eq!(mailbox.number_of_messages(), 0, "a message reached the queue after the drain");
+    seen.sort_unstable();
+    assert_eq!(seen, (0..SENDERS * PER_SENDER).collect::<Vec<_>>(), "every message is drained or refused once");
+  }
 }
 
 #[test]
@@ -547,6 +592,7 @@ mod routed_startup_mbt_test {
         Mailbox::<Keeper>::recording_refused_route(),
       )
       .with_deferred_start(true);
+      head.mark_routing_head();
       head.put_back_cell(Box::new(Keeper::default()));
       Self {
         dispatcher,

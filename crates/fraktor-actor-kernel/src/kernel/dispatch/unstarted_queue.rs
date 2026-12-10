@@ -70,6 +70,15 @@ impl UnstartedQueue {
     self.real.is_completed()
   }
 
+  /// Returns whether the real queue has taken over and the move of what was
+  /// kept has ended: a send then goes straight to the real queue and needs
+  /// the mailbox's gate no more. The move is marked before the real queue is
+  /// set, so a real queue seen here comes with a mark that only the end of
+  /// the move clears.
+  pub(crate) fn is_settled(&self) -> bool {
+    self.has_real() && !self.moving.load(Ordering::Acquire)
+  }
+
   /// Returns whether the factory threw when the guardian built the queue.
   pub(crate) fn has_failed(&self) -> bool {
     self.failed.load(Ordering::Acquire)

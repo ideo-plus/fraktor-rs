@@ -25,48 +25,71 @@ use crate::kernel::message::Envelope;
 use crate::kernel::sync::LockCell;
 use fraktor_actor_port::sync::LockFactory;
 
-/// A first-in, first-out queue without a limit, guarded by a lock.
+/// A first-in, first-out queue without a limit, guarded by locks.
 ///
 /// Mirrors `org.apache.pekko.dispatch.UnboundedMailbox`.
+///
+/// Senders put envelopes on `incoming`. The consumer takes them from
+/// `outgoing`, and only once `outgoing` is empty does it take everything
+/// `incoming` holds in one swap, so the consumer meets the senders' lock once
+/// per batch, not once per envelope (#2325). Every envelope in `outgoing` came
+/// before every envelope in `incoming`, so the order is the order of arrival.
+/// A lock taken on both takes `outgoing` first.
 use core::mem;
 pub struct UnboundedQueue {
-  envelopes: LockCell<VecDeque<Envelope>>,
+  incoming: LockCell<VecDeque<Envelope>>,
+  outgoing: LockCell<VecDeque<Envelope>>,
 }
 
 impl UnboundedQueue {
-  /// Creates an empty queue guarded by a lock from `locks`.
+  /// Creates an empty queue guarded by locks from `locks`.
   pub fn new(locks: &dyn LockFactory) -> Self {
-    Self { envelopes: LockCell::new(locks.new_lock(), "UnboundedQueue::envelopes", VecDeque::new()) }
+    Self {
+      incoming: LockCell::new(locks.new_lock(), "UnboundedQueue::incoming", VecDeque::new()),
+      outgoing: LockCell::new(locks.new_lock(), "UnboundedQueue::outgoing", VecDeque::new()),
+    }
   }
 }
 
 impl MessageQueue for UnboundedQueue {
   fn enqueue_classified(&self, envelope: ClassifiedEnvelope) -> Result<(), Envelope> {
     let envelope = envelope.into_envelope();
-    self.envelopes.with(|queue| queue.push_back(envelope));
+    self.incoming.with(|queue| queue.push_back(envelope));
     Ok(())
   }
 
   fn dequeue(&self) -> Option<Envelope> {
-    self.envelopes.with(VecDeque::pop_front)
+    self.outgoing.with(|outgoing| {
+      if outgoing.is_empty() {
+        // `outgoing` is empty, so the swap hands its spare capacity to the
+        // senders and drops nothing inside the locks.
+        self.incoming.with(|incoming| mem::swap(outgoing, incoming));
+      }
+      outgoing.pop_front()
+    })
   }
 
+  // Envelopes move only from `incoming` to `outgoing`, so reading `incoming`
+  // first misses no envelope that stays in the queue across both reads.
   fn has_messages(&self) -> bool {
-    self.envelopes.with(|queue| !queue.is_empty())
+    self.incoming.with(|queue| !queue.is_empty()) || self.outgoing.with(|queue| !queue.is_empty())
   }
 
   fn number_of_messages(&self) -> usize {
-    self.envelopes.with(|queue| queue.len())
+    self.outgoing.with(|outgoing| outgoing.len() + self.incoming.with(|incoming| incoming.len()))
   }
 
   fn drain(&self) -> Vec<Envelope> {
-    // The queue is swapped out whole, so a closed mailbox keeps no buffer
-    // and no envelope is dropped inside the lock.
-    Vec::from(self.envelopes.with(mem::take))
+    // Both buffers are swapped out whole, so a closed mailbox keeps no buffer
+    // and no envelope is dropped inside the locks.
+    let (older, newer) = self.outgoing.with(|outgoing| (mem::take(outgoing), self.incoming.with(mem::take)));
+    let mut drained = Vec::from(older);
+    drained.extend(newer);
+    drained
   }
 
   fn enqueue_first(&self, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {
-    self.envelopes.with(|queue| {
+    self.outgoing.with(|queue| {
       for envelope in envelopes.into_iter().rev() {
         queue.push_front(envelope);
       }

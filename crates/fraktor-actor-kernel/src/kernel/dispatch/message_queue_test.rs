@@ -245,6 +245,32 @@ fn unbounded_queue_is_first_in_first_out() {
   );
 }
 
+// The consumer takes a batch of the senders' envelopes at once (#2325):
+// envelopes put first, counted, and drained keep the order of arrival across
+// the envelopes already taken and the ones that came after.
+#[test]
+fn unbounded_queue_keeps_the_order_across_a_taken_batch() {
+  let item = |id| Item { id, class: 0 };
+  let ids = |envelopes: Vec<Envelope>| envelopes.iter().map(|e| item_of(e).id).collect::<Vec<_>>();
+  let queue = UnboundedQueue::new(&SpinLockFactory);
+  for id in 1..=3 {
+    assert!(queue.enqueue(envelope(item(id))).is_ok(), "an unbounded queue takes every envelope");
+  }
+  assert_eq!(queue.dequeue().map(|e| item_of(&e).id), Some(1), "the first envelope comes first");
+  assert!(queue.enqueue(envelope(item(4))).is_ok(), "an unbounded queue takes every envelope");
+  assert_eq!(queue.number_of_messages(), 3);
+  assert!(queue.has_messages());
+  assert!(
+    queue.enqueue_first(vec![envelope(item(10)), envelope(item(11))]).is_ok(),
+    "an unbounded queue puts envelopes first"
+  );
+  assert_eq!(queue.dequeue().map(|e| item_of(&e).id), Some(10), "an envelope put first comes before the rest");
+  assert_eq!(ids(queue.drain()), [11, 2, 3, 4], "the drain keeps the order across both buffers");
+  assert!(!queue.has_messages());
+  assert_eq!(queue.number_of_messages(), 0);
+  assert!(queue.dequeue().is_none());
+}
+
 // Capacities 0 to 3, with sequences long enough to go two past each.
 #[test]
 fn bounded_queue_is_first_in_first_out_and_never_exceeds_its_capacity() {

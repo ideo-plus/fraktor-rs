@@ -19,13 +19,14 @@
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::{mem, time::Duration};
 
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::{fence, AtomicBool, Ordering};
 
 use crate::kernel::{
   actor::actor_ref::{ActorRef, CreatorKey},
   dispatch::{
-    AcquireCell, ClassifiedEnvelope, CloseDrain, MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask,
-    MessageQueue, Next, ReservationTracker, RunLimits, SystemBatch, SystemMessage, Throughput, UnstartedQueue,
+    AcquireCell, CellSlot, ClassifiedEnvelope, CloseDrain, MailboxCell, MailboxGate, MailboxRun, MailboxStatus,
+    ManualExecutor, ManualTask, MessageQueue, Next, Offer, ReservationTracker, RunLimits, SenderAdmissions,
+    SystemBatch, SystemMessage, Throughput, UnstartedQueue,
   },
   executor::{ActorCell, TerminatedNotice, WatchKey},
   message::{Envelope, Message},
@@ -42,60 +43,6 @@ use fraktor_actor_port::PanicPayload;
 #[cfg(test)]
 #[path = "mailbox_test.rs"]
 mod tests;
-
-/// The state of an actor cell slot guarded by the mailbox gate.
-enum CellSlot<C> {
-  /// The mailbox is open and no cell is currently parked in the slot.
-  Empty,
-  /// The mailbox is open and the cell is parked in the slot.
-  Present(Box<C>),
-  /// The mailbox is closed; no cell may ever be acquired or reinserted.
-  Closed,
-}
-
-/// What one offer of a normal message inside the gate came to.
-enum Offer {
-  /// The queue took the envelope.
-  Accepted,
-  /// The mailbox is closed; the envelope goes to dead letters.
-  Closed(Envelope),
-  /// The queue is full; the sender may wait for room and offer again.
-  Full(Envelope),
-  /// An attached actor's real queue took over after the envelope was classified.
-  Repointed(Envelope),
-}
-
-/// The state guarded by the mailbox's single gate lock: queued system messages
-/// and the actor cell slot.
-struct MailboxGate<C> {
-  system: VecDeque<SystemMessage>,
-  cell: CellSlot<C>,
-  startup_enqueues: Option<u64>,
-}
-
-impl<C> MailboxGate<C> {
-  /// The actor in the slot, or `None` when it is out or closed.
-  fn cell(&self) -> Option<&C> {
-    match &self.cell {
-      | CellSlot::Present(cell) => Some(cell),
-      | CellSlot::Empty | CellSlot::Closed => None,
-    }
-  }
-
-  /// The actor in the slot to change, or `None` when it is out or closed.
-  fn cell_mut(&mut self) -> Option<&mut C> {
-    match &mut self.cell {
-      | CellSlot::Present(cell) => Some(cell),
-      | CellSlot::Empty | CellSlot::Closed => None,
-    }
-  }
-
-  fn note_normal_enqueue(&mut self) {
-    if let Some(enqueues) = &mut self.startup_enqueues {
-      *enqueues = enqueues.wrapping_add(1);
-    }
-  }
-}
 
 /// The mailbox of one actor: its status, the gate, its queue of normal
 /// messages, its queue of system messages, and the actor itself.
@@ -122,18 +69,25 @@ impl<C> MailboxGate<C> {
 // The gate keeps a closed mailbox from accepting new messages while allowing a
 // shared queue to outlive one mailbox.
 // It is a choice inside what Pekko allows, not a promise to users, so it is
-// written here and not in the rustdoc (docs/decisions/pekko-semantics-first.md):
-// a sender looks at the closed bit and enqueues inside the gate's lock, and
-// `close` closes and drains inside the same lock. A mailbox with a queue of
-// its own takes the gate and then the queue's lock; nothing takes them the
-// other way round. Nothing that runs inside the gate is user code: queues
-// classify an envelope before the gate is taken (invariant I16).
+// written here and not in the rustdoc (docs/decisions/pekko-semantics-first.md).
+// A normal send to a mailbox with a settled queue of its own takes no gate,
+// as Pekko's `Mailbox.enqueue` takes no lock: `admissions` lets it on to the
+// queue while the mailbox is open, and `close` waits for it before draining
+// (#2325). A router's head and a queue still being built send inside it. A
+// mailbox with a queue of its own takes the gate and then the queue's lock;
+// nothing takes them the other way round. Nothing that runs inside the gate
+// is user code: queues classify an envelope before the gate is taken
+// (invariant I16).
 pub(crate) struct Mailbox<C> {
   status: MailboxStatus,
   processing: AtomicBool,
   started: AtomicBool,
   pub(crate) ctd_lock: super::CallingThreadLock,
   gate: LockCell<MailboxGate<C>>,
+  admissions: SenderAdmissions,
+  /// Whether the gate's system queue holds a message, copied for senders.
+  system_queued: AtomicBool,
+  routing_head: AtomicBool,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
   is_logger_queue: bool,
@@ -209,6 +163,9 @@ impl<C: MailboxCell> Mailbox<C> {
         "Mailbox::gate",
         MailboxGate { system: VecDeque::new(), cell: slot, startup_enqueues: None },
       ),
+      admissions: SenderAdmissions::new(),
+      system_queued: AtomicBool::new(false),
+      routing_head: AtomicBool::new(false),
       queue,
       shares_queue,
       is_logger_queue: false,
@@ -248,6 +205,17 @@ impl<C: MailboxCell> Mailbox<C> {
       })
     };
     self.unstarted.as_ref()?.build_and_move(|work| self.gate.with(|_| work()), offer, refused)
+  }
+
+  /// Marks a router's head before any sender reaches it: its normal sends
+  /// stay inside the gate, which counts the enqueues of its startup.
+  pub(crate) fn mark_routing_head(&self) {
+    self.routing_head.store(true, Ordering::Release);
+  }
+
+  /// Returns whether a normal send may skip the gate.
+  fn sends_without_gate(&self) -> bool {
+    !self.routing_head.load(Ordering::Acquire) && self.unstarted.as_ref().is_none_or(|unstarted| unstarted.is_settled())
   }
 
   /// Returns whether an attached actor's real queue has been built.
@@ -451,14 +419,24 @@ impl<C: MailboxCell> Mailbox<C> {
     }
   }
 
-  /// Offers a normal message once, inside the gate: a closed mailbox turns it
-  /// away, and an open one hands it to the queue.
+  /// Offers a normal message once: a closed mailbox turns it away, and an
+  /// open one hands it to the queue, without the gate when it may.
   fn offer(&self, envelope: Envelope) -> Offer {
+    // Read before the queue classifies the envelope, so that the queue that
+    // classified it is the one that takes it.
+    let without_gate = self.sends_without_gate();
+    let pointed_before = self.is_pointed();
     // The queue may run a function the user gave it; it runs here, before
     // the gate is taken, and a panic in it drops the envelope outside every
     // lock (invariant I16).
-    let pointed_before = self.is_pointed();
     let envelope = self.queue.classify(envelope);
+    if without_gate {
+      return match self.admissions.admit(&self.status, envelope, |envelope| self.queue.enqueue_classified(envelope)) {
+        | Ok(Ok(())) => Offer::Accepted,
+        | Ok(Err(refused)) => Offer::Full(refused),
+        | Err(closed) => Offer::Closed(closed.into_envelope()),
+      };
+    }
     let status = &self.status;
     let queue = &self.queue;
     self.gate.with(|gate| {
@@ -497,6 +475,7 @@ impl<C: MailboxCell> Mailbox<C> {
           executor.inc_pending_dwms();
         }
         gate.system.push_back(message);
+        gate.mirror_system_queue(&self.system_queued);
         status.raise_system_flag();
         Ok(())
       }
@@ -538,8 +517,13 @@ impl<C: MailboxCell> Mailbox<C> {
   // The status is read once, and a queue is read only when the status leaves
   // it a say: never for a closed mailbox, and only the system queue for a
   // suspended one.
+  // A set scheduled bit settles the reservation as the `fetch_or` would, as
+  // Pekko's `setAsScheduled` reads before its CAS (#2325). The fence puts a
+  // sender's enqueue-then-read and a run's clear-then-read in one order.
   fn can_be_scheduled(&self) -> bool {
+    fence(Ordering::SeqCst);
     self.is_started()
+      && !self.status.is_scheduled()
       && self.status.can_be_scheduled(|| self.queue.has_messages(), || self.has_queued_system_messages())
   }
 
@@ -613,14 +597,16 @@ impl<C: MailboxCell> Mailbox<C> {
         return false;
       }
       gate.system.push_front(SystemMessage::Create);
+      gate.mirror_system_queue(&self.system_queued);
       self.status.raise_system_flag();
       self.started.store(true, Ordering::Release);
       true
     })
   }
 
+  // A system message that arrives after the read schedules the mailbox itself.
   fn has_queued_system_messages(&self) -> bool {
-    self.gate.with(|gate| !gate.system.is_empty())
+    self.system_queued.load(Ordering::Acquire)
   }
 
   /// Adds one to the suspend count and returns whether the mailbox was not
@@ -694,8 +680,10 @@ impl<C: MailboxCell> Mailbox<C> {
     let shares_queue = self.shares_queue;
     let held = self.gate.with(|gate| {
       if status.become_closed() {
+        self.admissions.await_retired();
         let messages = if shares_queue { Vec::new() } else { queue.drain() };
         let system = mem::take(&mut gate.system);
+        gate.mirror_system_queue(&self.system_queued);
         let cell = match mem::replace(&mut gate.cell, CellSlot::Closed) {
           | CellSlot::Present(cell) => Some(cell),
           | CellSlot::Empty | CellSlot::Closed => None,
@@ -843,11 +831,13 @@ impl<C: MailboxCell> Mailbox<C> {
         SystemBatch::Empty
       } else {
         status.clear_system_flag();
-        match gate.system.len() {
+        let batch = match gate.system.len() {
           | 0 => SystemBatch::Empty,
           | 1 if gate.system.capacity() <= MAX_REUSED_CAPACITY => SystemBatch::Single(gate.system.pop_front()),
           | _ => SystemBatch::Batch(mem::take(&mut gate.system)),
-        }
+        };
+        gate.mirror_system_queue(&self.system_queued);
+        batch
       }
     })
   }
@@ -870,6 +860,7 @@ impl<C: MailboxCell> Mailbox<C> {
         let mut queued = mem::take(&mut gate.system);
         restored.append(&mut queued);
         gate.system = restored;
+        gate.mirror_system_queue(&self.system_queued);
         status.raise_system_flag();
         None
       }

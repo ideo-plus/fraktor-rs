@@ -46,7 +46,11 @@
 //
 // The gate is the one lock of the kernel's mailbox (Mailbox.gate, #1281). A
 // send, a system send, and each step a run takes on the system queue or on
-// the actor's slot take it and let it go within one action. A close holds it
+// the actor's slot take it and let it go within one action. Since #2325 a
+// normal send to a mailbox with a settled queue of its own takes no gate: it
+// is admitted, and the close waits for every admitted sender before it
+// drains (mailbox_send_admission.qnt), so a send is still one action against
+// a close, as this model takes it. A close holds it
 // across two: it takes the gate, closes the mailbox and moves out what it held
 // (closeOutside, or processSystem with Terminate), and releaseGate lets the
 // gate go. What the close moved out is let go of after releaseGate, outside
@@ -251,6 +255,11 @@ module mailbox_scheduling {
   pure def canBeScheduled(s: State): bool =
     not(s.closed) and (if (s.suspendCount == 0) s.queue > 0 or s.sys.length() > 0 else s.sys.length() > 0)
 
+  // Whether a reservation goes on to its fetch_or: a set scheduled bit makes
+  // the fetch_or lose, so the reservation reads it first and stops there, as
+  // Pekko's setAsScheduled reads the status before its compare-and-set (#2325).
+  pure def mayReserve(s: State): bool = canBeScheduled(s) and not(s.scheduled)
+
   // What a run may do. Kept apart from canBeScheduled, so that a wrong
   // scheduling rule cannot also weaken the checks of itself.
   pure def hasWorkIn(s: State): bool = (s.suspendCount == 0 and s.queue > 0) or s.sys.length() > 0
@@ -431,7 +440,7 @@ module mailbox_scheduling {
     senders.get(s).phase == SRegistering,
     if (mode == CheckThenAct)
       setSender(s, if (canBeScheduled(st) and not(st.scheduled)) SChecked else SReady, senders.get(s).left, false, st)
-    else if (canBeScheduled(st)) setSender(s, SFetching, senders.get(s).left, hasWork, st)
+    else if (mayReserve(st)) setSender(s, SFetching, senders.get(s).left, hasWork, st)
     else setSender(s, SReady, senders.get(s).left, false, st),
   }
 
@@ -507,7 +516,7 @@ module mailbox_scheduling {
 
   action regRead(r: str): bool = all {
     regs.get(r).phase == RReading,
-    if (canBeScheduled(st)) setReg(r, RFetching, hasWork, st) else setReg(r, RIdle, false, st),
+    if (mayReserve(st)) setReg(r, RFetching, hasWork, st) else setReg(r, RIdle, false, st),
   }
 
   action regFetchOr(r: str): bool = all {
@@ -673,7 +682,7 @@ module mailbox_scheduling {
   // step: canBeScheduledForExecution.
   action finishRegister(w: str): bool = all {
     phaseOf(w) == Rescheduling,
-    if (canBeScheduled(st)) setWorkerTo(w, { ...workers.get(w), phase: Refetching, sawWork: hasWork }, st)
+    if (mayReserve(st)) setWorkerTo(w, { ...workers.get(w), phase: Refetching, sawWork: hasWork }, st)
     else setWorkerTo(w, { ...workers.get(w), phase: Free, sawWork: false }, st),
   }
 
@@ -891,7 +900,7 @@ module mailbox_scheduling {
   run lateMessageIsRescheduledTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(take("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1")).then(decideFinish("w1"))
-      .then(send("s2")).then(register("s2")).then(fetchOr("s2"))
+      .then(send("s2")).then(register("s2"))
       .then(finishIdle("w1")).then(finishRegister("w1")).then(finishFetchOr("w1"))
       .expect(st.scheduled and st.submitted == 1 and noStrandedMessage)
 
@@ -908,9 +917,11 @@ module mailbox_scheduling {
   // A sender reads work, the running actor handles it, and the sender's
   // fetch_or then submits a run with nothing to do. Pekko allows this; the
   // I13 of the first version of this model did not (design section 3.10).
+  // Both senders read before either sets the bit, as a sender that reads the
+  // bit set stops there (#2325).
   run staleReadSubmitsARunTest =
-    initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(take("w1"))
-      .then(send("s2")).then(register("s2"))
+    initWith(Fixed).then(send("s1")).then(send("s2")).then(register("s1")).then(register("s2"))
+      .then(fetchOr("s1")).then(take("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1"))
       .then(decideFinish("w1")).then(finishIdle("w1")).then(finishRegister("w1"))
@@ -921,15 +932,15 @@ module mailbox_scheduling {
   // After THROUGHPUT messages the run must hand the thread back.
   run throughputYieldsTheThreadTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s2")).then(register("s2")).then(fetchOr("s2")).then(take("w1"))
+      .then(send("s1")).then(register("s1"))
+      .then(send("s2")).then(register("s2")).then(take("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).fail()
 
   run throughputReschedulesTheRestTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s2")).then(register("s2")).then(fetchOr("s2")).then(take("w1"))
+      .then(send("s1")).then(register("s1"))
+      .then(send("s2")).then(register("s2")).then(take("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1"))
       .then(decideFinish("w1")).then(finishIdle("w1")).then(finishRegister("w1")).then(finishFetchOr("w1"))
       .then(take("w2")).then(drainDone("w2")).then(startInvoke("w2")).then(endInvoke("w2"))
@@ -949,14 +960,14 @@ module mailbox_scheduling {
   // A failure suspends the actor until the parent's Resume arrives.
   run failureWaitsForTheParentTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(failInvoke("w1"))
       .then(decideFinish("w1")).then(finishIdle("w1")).then(finishRegister("w1"))
       .expect(not(st.scheduled) and st.queue == 1 and noStrandedMessage)
 
   run resumeAfterFailureHandlesTheRestTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(failInvoke("w1"))
       .then(decideFinish("w1")).then(finishIdle("w1")).then(finishRegister("w1"))
       .then(decide).then(regRead(PARENT)).then(regFetchOr(PARENT))
@@ -995,7 +1006,7 @@ module mailbox_scheduling {
   // normal message: its flag stops the run from taking one.
   run systemMessageGoesBeforeTheNextMessageTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(control("c1", Resume)).then(drainDone("w1")).fail()
 
   // A system message that arrives while the run empties the queue, after the
@@ -1031,7 +1042,7 @@ module mailbox_scheduling {
   // A run that ends early after a message is reserved again for the rest.
   run yieldedRunReschedulesTheRestTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1"))
       .then(yieldRun("w1")).then(finishIdle("w1")).then(finishRegister("w1")).then(finishFetchOr("w1"))
       .expect(st.submitted == 1 and st.scheduled and st.queue == 1 and invariant)
@@ -1040,7 +1051,7 @@ module mailbox_scheduling {
   // mailbox reserved for what is left, and the system owes its termination.
   run panicInReceiveReschedulesTheRestTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(panicInvoke("w1"))
       .then(finishRegister("w1")).then(finishFetchOr("w1"))
       .expect(st.submitted == 1 and st.scheduled and st.lostToFatal == 1 and st.queue == 1 and st.fatal and invariant)
@@ -1058,7 +1069,7 @@ module mailbox_scheduling {
   // it (design review High 1).
   run fatalPanicOwesTheTerminationTest =
     initWith(Fixed).then(control("c1", Suspend)).then(control("c2", Resume))
-      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2")).then(regFetchOr("c2"))
+      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2"))
       .then(take("w1")).then(clearSysFlag("w1")).then(processSystem("w1")).then(panicSystem("w1"))
       .then(finishRegister("w1"))
       .expect(st.fatal and st.suspendCount == 1 and st.sysLostToFatal == 1 and not(settled) and invariant)
@@ -1069,7 +1080,7 @@ module mailbox_scheduling {
   // suspends the actor and asks the parent, whose Resume lets it go on.
   run failedSystemMessageAsksTheParentTest =
     initWith(Fixed).then(control("c1", Suspend)).then(control("c2", Resume))
-      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2")).then(regFetchOr("c2"))
+      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2"))
       .then(take("w1")).then(clearSysFlag("w1")).then(processSystem("w1")).then(failSystem("w1"))
       .then(drainDone("w1")).then(decideFinish("w1")).then(finishIdle("w1")).then(finishRegister("w1"))
       .expect(st.suspendCount == 1 and st.pendingDecision == 1 and not(settled) and invariant)
@@ -1136,7 +1147,7 @@ module mailbox_scheduling {
 
   run panicKeepsTheBitAndStrandsTheMailboxTest =
     initWith(PanicKeepsScheduled).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(drainDone("w1")).then(startInvoke("w1")).then(panicInvoke("w1"))
       .expect(not(scheduledMatchesTheRun))
 
@@ -1147,21 +1158,21 @@ module mailbox_scheduling {
 
   run panicAsRecoverableLosesAResumeTest =
     initWith(PanicAsRecoverable).then(control("c1", Suspend)).then(control("c2", Resume))
-      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2")).then(regFetchOr("c2"))
+      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2"))
       .then(take("w1")).then(clearSysFlag("w1")).then(processSystem("w1")).then(panicSystem("w1"))
       .then(finishRegister("w1"))
       .expect(settled and st.suspendCount == 1 and not(settledMeansIdle) and not(lossOnlyWhenFatal))
 
   run silentSystemFailureLeavesTheActorSuspendedTest =
     initWith(SilentSystemFailure).then(control("c1", Suspend)).then(control("c2", Resume))
-      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2")).then(regFetchOr("c2"))
+      .then(regRead("c1")).then(regFetchOr("c1")).then(regRead("c2"))
       .then(take("w1")).then(clearSysFlag("w1")).then(processSystem("w1")).then(failSystem("w1"))
       .then(drainDone("w1")).then(decideFinish("w1")).then(finishIdle("w1")).then(finishRegister("w1"))
       .expect(settled and st.suspendCount == 1 and not(settledMeansIdle))
 
   run clearFlagAfterDrainHidesASystemMessageTest =
     initWith(ClearFlagAfterDrain).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(take("w1"))
+      .then(send("s1")).then(register("s1")).then(take("w1"))
       .then(control("c1", Resume)).then(beginDrain("w1")).then(processSystem("w1")).then(drainDone("w1"))
       .then(control("c2", Resume)).then(clearSysFlag("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1"))
@@ -1176,7 +1187,7 @@ module mailbox_scheduling {
 
   run messagesBeforeSystemOvertakesTest =
     initWith(MessagesBeforeSystem).then(send("s1")).then(register("s1")).then(fetchOr("s1"))
-      .then(send("s1")).then(register("s1")).then(fetchOr("s1"))
+      .then(send("s1")).then(register("s1"))
       .then(take("w1")).then(control("c1", Resume)).then(startInvoke("w1")).then(endInvoke("w1"))
       .then(startInvoke("w1"))
       .expect(not(systemBeforeNormal))
@@ -1189,7 +1200,7 @@ module mailbox_scheduling {
   run lostWakeupStrandsAMessageTest =
     initWith(LostWakeup).then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(take("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1")).then(decideFinish("w1"))
-      .then(send("s2")).then(register("s2")).then(fetchOr("s2")).then(finishIdle("w1"))
+      .then(send("s2")).then(register("s2")).then(finishIdle("w1"))
       .expect(not(noStrandedMessage))
 
   run checkThenActRunsTheActorTwiceTest =
@@ -1224,7 +1235,7 @@ module mailbox_scheduling {
   run theRunsOwnReservationIsRefusedTest =
     initWith(Fixed).then(send("s1")).then(register("s1")).then(fetchOr("s1")).then(shutdownPool).then(take("w1"))
       .then(drainDone("w1")).then(startInvoke("w1")).then(endInvoke("w1")).then(decideFinish("w1"))
-      .then(send("s2")).then(register("s2")).then(fetchOr("s2"))
+      .then(send("s2")).then(register("s2"))
       .then(finishIdle("w1")).then(finishRegister("w1")).then(finishFetchOr("w1"))
       .expect(not(st.scheduled) and st.rejected == 1 and st.queue == 1 and st.processed == 1 and invariant)
 
