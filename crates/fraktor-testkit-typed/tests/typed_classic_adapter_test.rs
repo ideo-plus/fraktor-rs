@@ -318,3 +318,52 @@ fn a_watch_made_before_a_panicking_classic_callback_is_still_recorded() {
   probe.expect_msg("child_failed");
   spec.terminate();
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchWithMsg {
+  Start,
+  ChildGone,
+}
+
+#[test]
+fn lending_the_classic_context_keeps_a_watch_with_custom_message() {
+  let mut spec = FraktorSpec::new("AdapterLendKeepsWatchWith");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let reports = probe.ref_handle().to_typed::<&'static str>();
+  let parent = Behaviors::receive_with_signal(
+    move |context, message: WatchWithMsg| {
+      match message {
+        | WatchWithMsg::Start => {
+          let child = context.actor_of(classic_idle()).expect("a kernel actor runs the behavior");
+          context.watch_with(&child.to_typed::<()>(), WatchWithMsg::ChildGone);
+          let self_ref = context.to_classic(|classic| classic.self_ref()).expect("a kernel actor runs the behavior");
+          assert!(!self_ref.is_terminated());
+          context.stop(&child.to_typed::<()>());
+        },
+        | WatchWithMsg::ChildGone => reports.tell("child_gone"),
+      }
+      Behaviors::same()
+    },
+    |_context, signal| match signal {
+      | Signal::Terminated(_) | Signal::ChildFailed(_) => panic!("a child watched with a message is not signalled"),
+      | _ => Behaviors::unhandled(),
+    },
+  );
+  let parent_ref = spec.system_mut().spawn_anonymous(parent, &Props::empty());
+  parent_ref.tell(WatchWithMsg::Start);
+  probe.expect_msg("child_gone");
+  spec.terminate();
+}
+
+/// A classic actor that handles nothing.
+struct Idle;
+
+impl Actor for Idle {
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
+}
+
+fn classic_idle() -> ClassicProps {
+  ClassicProps::new(|| Idle)
+}
