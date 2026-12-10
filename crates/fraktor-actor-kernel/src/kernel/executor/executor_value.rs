@@ -5716,52 +5716,68 @@ impl SharedTables {
     if !owns_queue {
       return;
     }
-    let mut driver = TerminationCallbackDriver { shared: self, armed: true };
-    let catcher = self.inner.with(|s| s.catcher.clone());
-    let mut first_failure = ForgetFailureOnUnwind(None);
     let mut owed = false;
-    while let Some((target, callbacks)) = self.inner.with(|s| {
-      let next = s.termination_callback_queue.pop_front();
-      if next.is_none() {
-        s.driving_termination_callbacks = false;
-        owed = s.lifecycle.finish_callbacks();
-      }
-      next
-    }) {
-      for callback in &callbacks {
-        let Some(function) = callback.with(Option::take) else {
-          continue;
-        };
-        let loan = TerminationCallbackLoan { slot: callback, function: Some(function) };
-        let Some(function) = loan.function.as_ref() else {
-          continue;
-        };
-        match catcher.as_deref() {
-          | Some(catcher) => {
-            if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
-              let failure = payload.unwrap_or_else(|| Box::new(message));
-              if first_failure.0.is_none() {
-                first_failure.0 = Some(failure);
-              } else {
-                Self::drop_caught(failure, catcher);
+    let outcome = execution_host::catch_unwind(|| {
+      let mut driver = TerminationCallbackDriver { shared: self, owed: &mut owed, armed: true };
+      let catcher = self.inner.with(|s| s.catcher.clone());
+      let mut first_failure = ForgetFailureOnUnwind(None);
+      while let Some((target, callbacks)) = self.inner.with(|s| {
+        let next = s.termination_callback_queue.pop_front();
+        if next.is_none() {
+          s.driving_termination_callbacks = false;
+          *driver.owed |= s.lifecycle.finish_callbacks();
+        }
+        next
+      }) {
+        for callback in &callbacks {
+          let Some(function) = callback.with(Option::take) else {
+            continue;
+          };
+          let loan = TerminationCallbackLoan { slot: callback, function: Some(function) };
+          let Some(function) = loan.function.as_ref() else {
+            continue;
+          };
+          match catcher.as_deref() {
+            | Some(catcher) => {
+              if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
+                let failure = payload.unwrap_or_else(|| Box::new(message));
+                if first_failure.0.is_none() {
+                  first_failure.0 = Some(failure);
+                } else {
+                  Self::drop_caught(failure, catcher);
+                }
               }
-            }
-          },
-          | None => function(&target),
+            },
+            | None => function(&target),
+          }
         }
       }
-    }
-    driver.armed = false;
-    // Keep the first caught callback failure before resettling, so a nested
-    // callback failure during the re-settle never takes the slot first.
-    if let Some((payload, catcher)) = first_failure.0.take().zip(catcher) {
-      self.keep_termination_callback_failure(payload, catcher.as_ref());
-    }
-    // A settle another context gave up while the callbacks ran may follow
-    // the change that lets the end move on; nobody else settles for it
-    // (#2336).
-    if owed {
-      self.settle_after_run();
+      driver.armed = false;
+      // Keep the first caught callback failure before resettling, so a nested
+      // callback failure during the re-settle never takes the slot first.
+      if let Some((payload, catcher)) = first_failure.0.take().zip(catcher) {
+        self.keep_termination_callback_failure(payload, catcher.as_ref());
+      }
+    });
+    match outcome {
+      | Ok(()) => {
+        // A settle another context gave up while the callbacks ran may follow
+        // the change that lets the end move on; nobody else settles for it
+        // (#2336).
+        if owed {
+          self.settle_after_run();
+        }
+      },
+      | Err(payload) => {
+        // The first unwind has been caught by the execution host; settle any
+        // owed end outside `Drop` and suppress any panic it throws so the
+        // caller still receives the first panic without a double-panic abort
+        // (#2336).
+        if owed {
+          execution_host::ignore_unwind(|| self.settle_after_run());
+        }
+        execution_host::resume_panic(payload);
+      },
     }
   }
 
@@ -6566,10 +6582,22 @@ impl SharedTables {
     if !ending {
       return;
     }
-    while self.boundary.has_pending() {
-      if !self.take_one_from_boundary() {
+    const BOUNDARY_HANDOFF_BATCH: usize = 64;
+    let mut handed = 0usize;
+    let mut empty_polls = 0usize;
+    while handed < BOUNDARY_HANDOFF_BATCH && empty_polls < BOUNDARY_HANDOFF_BATCH && self.boundary.has_pending() {
+      if self.take_one_from_boundary() {
+        handed += 1;
+        empty_polls = 0;
+      } else {
+        empty_polls += 1;
         hint::spin_loop();
       }
+    }
+    // Yield the worker after one finite batch so a 1-worker pool can run the
+    // submitted tickets, scheduling a follow-up ticket if more envelopes wait.
+    if self.boundary.has_pending() {
+      self.internal_task_executor.execute(Box::new(|| {}));
     }
   }
 
@@ -9445,30 +9473,17 @@ impl Executor {
 /// later notice drives it again.
 struct TerminationCallbackDriver<'a> {
   shared: &'a SharedTables,
+  owed: &'a mut bool,
   armed: bool,
 }
 
 impl Drop for TerminationCallbackDriver<'_> {
   fn drop(&mut self) {
     if self.armed {
-      let owed = self.shared.inner.with(|s| {
+      self.shared.inner.with(|s| {
         s.driving_termination_callbacks = false;
-        s.lifecycle.finish_callbacks()
+        *self.owed |= s.lifecycle.finish_callbacks();
       });
-      if owed {
-        // Settle an owed end even when a callback unwinds, so another
-        // context's turned-away settle is not lost (#2336). Guard with the
-        // catcher when present so a panic inside the settle cannot abort
-        // the unwind.
-        if let Some(catcher) = self.shared.inner.with(|s| s.catcher.clone()) {
-          if let RunOutcome::Failed { payload: Some(thrown), .. } = catcher.run(&mut || self.shared.settle_after_run())
-          {
-            SharedTables::drop_caught(thrown, catcher.as_ref());
-          }
-        } else {
-          self.shared.settle_after_run();
-        }
-      }
     }
   }
 }

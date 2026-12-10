@@ -10827,6 +10827,141 @@ mod active_runs_termination_c7_tests {
     );
   }
 
+  /// #2337: `hand_boundary_to_pool` yields after one finite batch and schedules
+  /// a follow-up internal task when more envelopes wait, so a 1-worker pool
+  /// never starves while another thread keeps posting to the boundary.
+  #[test]
+  fn hand_boundary_to_pool_yields_after_one_batch_and_schedules_follow_up() {
+    struct NoOpPoolExecutor;
+    impl DispatcherExecutor for NoOpPoolExecutor {
+      fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+        drop(task);
+        Ok(())
+      }
+
+      fn shutdown(&self) {}
+    }
+
+    struct NoOpPoolFactory;
+    impl DispatcherExecutorFactory for NoOpPoolFactory {
+      fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+        Box::new(NoOpPoolExecutor)
+      }
+
+      fn create_pinned(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+        Box::new(NoOpPoolExecutor)
+      }
+    }
+
+    struct NoOpSignal;
+    impl WakeSignal for NoOpSignal {
+      fn notify(&self) {}
+
+      fn wait(&self, _timeout: Duration) -> bool {
+        false
+      }
+    }
+
+    struct NoOpSignalFactory;
+    impl WakeSignalFactory for NoOpSignalFactory {
+      fn new_signal(&self) -> Box<dyn WakeSignal> {
+        Box::new(NoOpSignal)
+      }
+    }
+
+    struct ContinuousBoundary {
+      remaining: AtomicUsize,
+      target: Mutex<Option<ActorRef>>,
+    }
+
+    impl ShardBoundary for ContinuousBoundary {
+      fn post(&self, _envelope: Envelope) {}
+
+      fn poll(&self) -> Option<Envelope> {
+        if self.remaining.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err() {
+          return None;
+        }
+        let target = self.target.lock().unwrap().clone()?;
+        Some(Envelope::new(target.clone(), Message::new("stream"), target))
+      }
+
+      fn poll_within(&self, _max: Duration) -> Option<Envelope> {
+        self.poll()
+      }
+
+      fn has_pending(&self) -> bool {
+        self.remaining.load(Ordering::SeqCst) > 0
+      }
+
+      fn close(&self) {}
+    }
+
+    let boundary = Arc::new(ContinuousBoundary { remaining: AtomicUsize::new(200), target: Mutex::new(None) });
+    let dispatchers =
+      Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, Arc::new(NoOpPoolFactory), Throughput::new(1));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(NoOpSignalFactory)))
+      .with_setup(dispatchers);
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "BoundedBatch")));
+    let executor = Executor::new_for_system(
+      root,
+      Arc::clone(&boundary) as Arc<dyn ShardBoundary>,
+      SchedulerSettings::defaults(),
+      None,
+      FatalErrorSettings::defaults(),
+      &setup,
+      None,
+      Weak::new(),
+    );
+    *boundary.target.lock().unwrap() = Some(executor.system_guardian.clone());
+    executor.inner.with(|s| s.lifecycle.request_end());
+
+    executor.hand_boundary_to_pool();
+
+    let left = boundary.remaining.load(Ordering::SeqCst);
+    assert!(left > 0 && left < 200, "hand_boundary_to_pool must yield after one finite batch (remaining={left})");
+    assert!(executor.has_internal_tasks(), "a follow-up ticket must be scheduled while boundary envelopes remain");
+    assert!(!executor.manual.is_empty(), "the first batch of envelopes was handed to the pool");
+  }
+
+  /// #2336: when a termination callback unwinds without a catcher and the owed
+  /// re-settle triggers another callback panic, the second panic is suppressed
+  /// outside `Drop` (no double-panic abort) and the caller receives the first
+  /// panic.
+  #[test]
+  fn an_unwinding_callback_preserves_first_panic_when_owed_resettle_also_panics() {
+    let executor = new_executor("CallbacksUnwindDoublePanic");
+    let other = executor.effective_context_id().map(|own| own.wrapping_add(1));
+    let first_target = executor.function_ref("first-unwind-target", |_, _| {});
+    let _nested_target = executor.function_ref("nested-unwind-target", |_, _| {});
+    executor.inner.with(|s| s.lifecycle.request_end());
+    let tables = Arc::downgrade(&executor.shared);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed_calls = Arc::clone(&calls);
+    executor.on_termination(move |_| {
+      let step = observed_calls.fetch_add(1, Ordering::SeqCst);
+      if step == 0 {
+        if let Some(tables) = tables.upgrade() {
+          let decision = tables.inner.with(|s| s.settle_decision_from(other, false, true));
+          assert!(decision == TerminationSettleDecision::Idle, "the other context's settle is turned away");
+        }
+        panic!("first-unwind-p1");
+      }
+      assert!(step != 1, "second-unwind-p2");
+    });
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| executor.run_termination_callbacks(&first_target)));
+
+    let payload = unwound.expect_err("the first callback panic must reach the caller");
+    assert_eq!(
+      payload.downcast_ref::<&str>().copied(),
+      Some("first-unwind-p1"),
+      "the caller must receive the first panic even when owed re-settle also panics"
+    );
+    assert!(calls.load(Ordering::SeqCst) >= 2, "the owed re-settle ran and triggered the nested callback");
+    assert!(executor.inner.with(|s| s.lifecycle.end().is_some()), "the owed end was settled");
+  }
+
   /// C7 (#1224, #2209): `finish_if_ready` uses `TerminationSettleDecision` and
   /// `active_runs`, so it never finishes the system while any run is active.
   #[test]
