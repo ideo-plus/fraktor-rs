@@ -44,32 +44,15 @@ impl Attribute for MissingMandatoryAttr {
 fn attributes_resolution_runs_replay() {
   // Witness 1 (SCN-SAR-001, SCN-SAR-002, SCN-SAR-003): nestedScopePushPopAndFromMaterializerTest
   let defaults = Attributes::defaults();
-  assert_eq!(defaults.get::<DispatcherAttribute>().unwrap().dispatcher(), DispatcherAttribute::DEFAULT_DISPATCHER);
-  assert_eq!(
-    defaults.get_first::<DispatcherAttribute>().unwrap().dispatcher(),
-    DispatcherAttribute::DEFAULT_DISPATCHER
-  );
   assert!(!Attributes::none().is_async());
-
-  // pushGraphAttributes
   let graph_attrs =
     Attributes::dispatcher("graph-disp").and(&Attributes::input_buffer(8, 32).unwrap()).and(&Attributes::name("outer"));
   assert!(graph_attrs.is_async());
   let scope1 = defaults.and(&graph_attrs);
-  assert_eq!(scope1.get::<DispatcherAttribute>().unwrap().dispatcher(), "graph-disp");
-  assert_eq!(scope1.get_first::<DispatcherAttribute>().unwrap().dispatcher(), DispatcherAttribute::DEFAULT_DISPATCHER);
-  assert_eq!(scope1.mandatory_attribute::<InputBufferAttribute>().unwrap().max(), 32);
-  assert_eq!(scope1.name_lifted().as_deref(), Some("outer"));
-
-  // pushStageAttributes
   let stage_attrs = Attributes::dispatcher("stage-disp")
     .and(&Attributes::input_buffer(16, 64).unwrap())
     .and(&Attributes::name("inner"));
   let scope2 = scope1.and(&stage_attrs);
-  assert_eq!(scope2.get::<DispatcherAttribute>().unwrap().dispatcher(), "stage-disp");
-  assert_eq!(scope2.get_first::<DispatcherAttribute>().unwrap().dispatcher(), DispatcherAttribute::DEFAULT_DISPATCHER);
-  assert_eq!(scope2.mandatory_attribute::<InputBufferAttribute>().unwrap().max(), 64);
-  assert_eq!(scope2.name_lifted().as_deref(), Some("outer-inner"));
 
   // fromMaterializerMerge: inner explicit overrides outer inherited
   let mat = StreamMaterializer::from_attributes(Attributes::none());
@@ -80,8 +63,18 @@ fn attributes_resolution_runs_replay() {
   let (_f, seen_outer) = flow.materialize_with_attrs(&mat, &scope2).expect("materialize");
   assert_eq!(seen_outer, "stage-disp");
   let scope3 = scope2.and(&Attributes::dispatcher("inner-from-mat"));
-  assert_eq!(scope3.get::<DispatcherAttribute>().unwrap().dispatcher(), "inner-from-mat");
-  assert_eq!(scope3.get_first::<DispatcherAttribute>().unwrap().dispatcher(), DispatcherAttribute::DEFAULT_DISPATCHER);
+
+  for (scope, expected_disp, expected_max, expected_name) in [
+    (&defaults, DispatcherAttribute::DEFAULT_DISPATCHER, 16, None),
+    (&scope1, "graph-disp", 32, Some("outer")),
+    (&scope2, "stage-disp", 64, Some("outer-inner")),
+    (&scope3, "inner-from-mat", 64, Some("outer-inner")),
+  ] {
+    assert_eq!(scope.get::<DispatcherAttribute>().unwrap().dispatcher(), expected_disp);
+    assert_eq!(scope.get_first::<DispatcherAttribute>().unwrap().dispatcher(), DispatcherAttribute::DEFAULT_DISPATCHER);
+    assert_eq!(scope.mandatory_attribute::<InputBufferAttribute>().unwrap().max(), expected_max);
+    assert_eq!(scope.name_lifted().as_deref(), expected_name);
+  }
 
   // Witness 2 (SCN-SAR-002): asyncBoundaryOnlyAndMandatoryQueryTest
   let async_only = Attributes::async_boundary();
