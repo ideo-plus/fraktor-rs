@@ -193,6 +193,23 @@ impl SharedTables {
     }
   }
 
+  /// Applies the deployment for `path` (when present) and resolves `..`
+  /// (`DispatcherSameAsParent`) against an explicit `parent_dispatcher` when
+  /// the parent cell is not yet registered (such as pool routees prepared
+  /// before their router head is installed).
+  pub(super) fn resolve_deployed_props_with_parent_dispatcher(
+    &self,
+    props: Props,
+    path: &ActorPath,
+    parent_dispatcher: Option<&str>,
+  ) -> Props {
+    let deploy = self.inner.with(|s| s.deployer.deployment_for(path));
+    match deploy {
+      | Some(deploy) => deploy.applied_props_with_parent(props, parent_dispatcher),
+      | None => Self::apply_parent_inheritance(props, parent_dispatcher),
+    }
+  }
+
   /// Resolves `..` (`DispatcherSameAsParent`) in `props` against `parent`'s
   /// recorded dispatcher without looking up a deployment section.
   #[cfg(feature = "test-support")]
@@ -204,6 +221,9 @@ impl SharedTables {
   }
 
   fn apply_parent_inheritance(props: Props, parent_dispatcher: Option<&str>) -> Props {
+    if props.has_router() {
+      return props;
+    }
     match DispatcherSelection::resolve_for_actor(
       false,
       DispatcherRef::NotGiven,
@@ -509,16 +529,20 @@ impl SharedTables {
   /// taken from a deployment that names none.
   pub(super) fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     self.inner.with(|s| {
-      let routee = props.dispatcher();
-      let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
-      let mailbox = props.mailbox();
-      let mailbox_name = Self::effective_mailbox(mailbox);
       let head = props
         .router()
         .map(|router| router.router_dispatcher.as_deref())
         .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()))
         .or_else(|| props.router_from_config().map(|from_config| from_config.router_dispatcher.as_deref()))
         .or_else(|| props.custom_router().map(|_| None));
+      let routee = if head.is_some() && classify_dispatcher_ref(props.dispatcher()) == DispatcherRef::SameAsParent {
+        head.flatten().or(Some(DEFAULT_DISPATCHER_ID))
+      } else {
+        props.dispatcher()
+      };
+      let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
+      let mailbox = props.mailbox();
+      let mailbox_name = Self::effective_mailbox(mailbox);
       if props.group_router().is_none() {
         match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},

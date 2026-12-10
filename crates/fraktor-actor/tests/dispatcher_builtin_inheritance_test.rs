@@ -30,7 +30,9 @@ use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, D
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::DispatchSettings;
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorCreationError, ConfigurationException, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, ConfigurationException, PoolKind, Props, RouterConfig,
+};
 use fraktor_actor_kernel::kernel::dispatch::{
   DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_BLOCKING_IO_DISPATCHER_ID, DEFAULT_DISPATCHER_ID,
   INTERNAL_DISPATCHER_ID,
@@ -189,4 +191,21 @@ fn user_guardian_with_same_as_parent_falls_back_to_default_dispatcher() {
   let guardian = system.guardian().clone();
   let guardian_thread = thread_name_of(&system, &guardian);
   assert!(guardian_thread.starts_with(&format!("{SYSTEM_NAME}-{DEFAULT_DISPATCHER_ID}-")), "{guardian_thread:?}");
+}
+
+#[test]
+fn pool_routee_with_same_as_parent_inherits_router_head_dispatcher() {
+  let mut system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), pooled_setup(Vec::new()));
+  let router = RouterConfig::new(PoolKind::RoundRobin, 1).with_router_dispatcher(INTERNAL_DISPATCHER_ID);
+  let pool = system
+    .try_actor_of(
+      Props::new(|| TestNode).with_dispatcher(DISPATCHER_SAME_AS_PARENT).with_router(router),
+      Some("routed-pool"),
+    )
+    .expect("pool with '..' routee inherits router dispatcher");
+  let routee_thread = thread_name_of(&system, &pool);
+  assert!(
+    routee_thread.starts_with(&format!("{SYSTEM_NAME}-{INTERNAL_DISPATCHER_ID}-")),
+    "expected routee to run on router head dispatcher {INTERNAL_DISPATCHER_ID}, got {routee_thread:?}"
+  );
 }
