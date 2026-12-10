@@ -31,10 +31,12 @@ use fraktor_actor_port::sync::LockFactory;
 
 mod lock_owner_mbt_test;
 
+use core::any::Any;
+use core::mem;
 const PATIENCE: Duration = Duration::from_secs(10);
 const WINDOW: Duration = Duration::from_millis(300);
 
-fn panic_text(payload: &(dyn core::any::Any + Send)) -> String {
+fn panic_text(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()
@@ -46,7 +48,7 @@ fn panic_text(payload: &(dyn core::any::Any + Send)) -> String {
 fn with_returns_what_the_closure_returns_and_keeps_the_change() {
   let cell = LockCell::new(SpinLockFactory.new_lock(), "test", 1);
 
-  let before = cell.with(|value| core::mem::replace(value, 2));
+  let before = cell.with(|value| mem::replace(value, 2));
 
   assert_eq!(before, 1);
   assert_eq!(cell.with(|value| *value), 2);
@@ -174,7 +176,7 @@ fn a_section_that_unwinds_clears_the_record() {
 fn try_with_runs_on_a_free_cell_and_refuses_a_held_one() {
   let cell = LockCell::new(SpinLockFactory.new_lock(), "Test::value", 1);
 
-  let free = cell.try_with(|value| core::mem::replace(value, 2));
+  let free = cell.try_with(|value| mem::replace(value, 2));
   let nested = cell.with(|_| cell.try_with(|value| *value));
 
   assert_eq!(free, Some(1));

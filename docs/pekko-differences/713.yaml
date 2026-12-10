@@ -1,0 +1,7 @@
+category: 一時的（原典どおりに戻す）
+topic: 親の監督判断中に子のメールボックスが suspend 状態にあることの観測（SupervisorHierarchySpec）
+pekko_source: '`actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorHierarchySpec.scala:834-861`'
+current_behavior: '`SupervisorHierarchySpec` の `suspend_children_while_failing` は、親の監督判断中に子のメールボックスが `isSuspended` であることを観測する経路が未接続のため `#[ignore]` で保留している（#1224 の実行許可は #2230 で撤廃済み）'
+issue: '#713'
+resolution_plan: '#713 で子のメールボックス suspend 状態の観測経路を接続し `#[ignore]` を外す'
+status: open

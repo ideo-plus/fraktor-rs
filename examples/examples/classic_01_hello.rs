@@ -29,6 +29,8 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_examples::run_example;
 struct MyActor {
   events: Arc<Mutex<mpsc::Sender<String>>>,
 }
@@ -46,11 +48,7 @@ impl MyActor {
 }
 
 impl Actor for MyActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let name = ctx.self_ref().path().name().to_string();
     match message.downcast_ref::<String>().map(String::as_str) {
       | Some("test") => self.emit(format!("{name}: received test")),
@@ -71,11 +69,7 @@ impl DemoActor {
 }
 
 impl Actor for DemoActor {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&value) = message.downcast_ref::<i32>() {
       ctx.sender().tell(value + self.magic_number, ctx.self_ref());
     };
@@ -102,10 +96,7 @@ impl FirstActor {
 }
 
 impl Actor for FirstActor {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Ok(child) = ctx.actor_of(MyActor::props(Arc::clone(&self.events)), "myChild") {
       self.child = Some(child);
     }
@@ -115,11 +106,7 @@ impl Actor for FirstActor {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       if let Some(child) = &self.child {
         child.tell(text.clone(), ctx.self_ref());
@@ -184,5 +171,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

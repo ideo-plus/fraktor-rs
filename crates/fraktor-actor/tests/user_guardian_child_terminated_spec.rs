@@ -36,6 +36,12 @@ use fraktor_actor_kernel::kernel::actor::supervision::{Directive, GuardianSuperv
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoisonPill, Props, Terminated};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use core::any::TypeId;
+use fraktor_actor_kernel::kernel::actor::logging;
+use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::LoggingSettings;
+use std::panic;
 const SYSTEM_NAME: &str = "UserGuardianHook";
 const HOOK_FAILED_CAUSE: &str = "IllegalStateException";
 const HOOK_FAILED_MESSAGE: &str = "handleChildTerminated failed";
@@ -55,7 +61,7 @@ type HookLog = Arc<Mutex<Vec<HookCall>>>;
 struct ErrorRecord {
   source: String,
   cause: String,
-  cause_type_id: Option<core::any::TypeId>,
+  cause_type_id: Option<TypeId>,
   message: String,
 }
 
@@ -92,11 +98,7 @@ struct Worker {
 }
 
 impl Actor for Worker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<&'static str>() {
       match *cmd {
         | "stop-self" => context.stop(&context.self_ref()),
@@ -124,18 +126,11 @@ fn counting_worker_props(pings: &Arc<AtomicUsize>) -> Props {
 struct FailingStartWorker;
 
 impl Actor for FailingStartWorker {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     panic!("pre_start boom");
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -150,11 +145,7 @@ impl Actor for ParentActor {
     self.strategy.clone()
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(name) = message.downcast_ref::<&'static str>() {
       let child = context.actor_of(worker_props(), name).expect("parent spawns child");
       self.spawned.lock().unwrap().push(child);
@@ -169,12 +160,9 @@ where
 {
   let setup = ActorSystemSetup::empty()
     .with_setup(GuardianSupervisorStrategy::new(create))
+    .with_setup(LoggingSettings::defaults().with_stdout_log_level(logging::LogLevel::Off))
     .with_setup(
-      fraktor_actor_kernel::kernel::actor::LoggingSettings::defaults()
-        .with_stdout_log_level(fraktor_actor_kernel::kernel::actor::logging::LogLevel::Off),
-    )
-    .with_setup(
-      fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+      LoggersSetup::defaults()
         .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
     );
   ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup)
@@ -830,21 +818,14 @@ fn assert_overlapping_stop_senders(public_stop: bool) {
   struct HoldingChild(u8);
 
   impl Actor for HoldingChild {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       if let Some(depth) = self.0.checked_sub(1) {
         context.actor_of(Props::new(move || HoldingChild(depth)), "held").unwrap();
       };
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -852,19 +833,12 @@ fn assert_overlapping_stop_senders(public_stop: bool) {
   struct FailingParent;
 
   impl Actor for FailingParent {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.actor_of(Props::new(|| HoldingChild(3)), "holds-a-open").expect("A starts its child");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       panic!("A fails");
     }
   }
@@ -1044,8 +1018,7 @@ fn guardian_delivery_replay_m1() {
 // scripts/guardian_delivery_traces.py. The real guardian must not replay it.
 #[test]
 fn guardian_delivery_replay_m1_rejects_a_direct_kill_that_leaves_user_running() {
-  let replayed =
-    std::panic::catch_unwind(|| replay_direct_user(include_str!("guardian_delivery_no_user_stop_traces.json")));
+  let replayed = panic::catch_unwind(|| replay_direct_user(include_str!("guardian_delivery_no_user_stop_traces.json")));
   assert!(replayed.is_err(), "the guardian replays the mutant's direct-user run");
 }
 

@@ -28,6 +28,7 @@ use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::routing::{AddRoutee, Routee};
 use fraktor_actor_port::Clock;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Copy)]
 enum StopVia {
   System,
@@ -45,11 +46,7 @@ struct Observed {
 struct WatchingResponder(Arc<Mutex<Observed>>);
 
 impl Actor for WatchingResponder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(StopReply(replier)) = message.downcast_ref::<StopReply>() {
       context.stop(replier);
     } else if let Some(notice) = message.downcast_ref::<Terminated>() {

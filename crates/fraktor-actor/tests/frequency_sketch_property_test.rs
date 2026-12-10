@@ -56,6 +56,7 @@ use fraktor_actor_kernel::kernel::collections::frequency_sketch::{
   StringHashCode, StringHasher,
 };
 
+use std::panic;
 struct SplitMix64 {
   state: u64,
 }
@@ -393,6 +394,6 @@ fn constructors_accept_exactly_the_valid_settings() {
 
 /// Returns the text of the panic `body` raises, or `None` when it returns.
 fn refusal<R>(body: impl FnOnce() -> R) -> Option<String> {
-  let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).err()?;
+  let payload = panic::catch_unwind(panic::AssertUnwindSafe(body)).err()?;
   payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
 }

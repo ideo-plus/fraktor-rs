@@ -42,6 +42,7 @@ use fraktor_actor_port::Clock;
 #[path = "light_array_revolver_scheduler_test.rs"]
 mod tests;
 
+use alloc::format;
 const SHUTDOWN_MESSAGE: &str = "cannot enqueue after timer shutdown";
 
 #[derive(Clone, Copy)]
@@ -179,7 +180,7 @@ impl SchedulerInner {
 
   fn check_period(period: Duration) -> Result<(), ScheduleError> {
     if period.is_zero() {
-      return Err(ScheduleError::InvalidPeriod(alloc::format!(
+      return Err(ScheduleError::InvalidPeriod(format!(
         "Task scheduled with [{}] seconds delay, which means creating an infinite loop. \
          The expected delay must be greater than 0.",
         period.as_secs()

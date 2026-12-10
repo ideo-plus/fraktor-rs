@@ -32,6 +32,7 @@ use crate::kernel::actor::{
 };
 use crate::kernel::tests::ChannelBoundary;
 
+use std::panic;
 fn new_system() -> ActorSystem {
   ActorSystem::new("extension-unit", Arc::new(ChannelBoundary::new()))
 }
@@ -95,7 +96,7 @@ fn panicked_creation_propagates_and_later_requests_get_in_progress() {
   let mut system = new_system();
   let id = PanickingId;
 
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.register_extension(&id)));
+  let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| system.register_extension(&id)));
   assert!(outcome.is_err(), "the panic propagates out of register_extension");
 
   // The marker stays: later requests return the in-progress error, whose

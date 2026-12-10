@@ -51,6 +51,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::FsmView;
 const SPEC_SYSTEM_NAME: &str = "AbstractFSMActorTest";
 
 // Original: `public static class MyFSM extends AbstractFSM<String, String>`.
@@ -65,20 +66,14 @@ fn my_fsm(probe: ActorRef) -> Fsm<String, String> {
   fsm.start_with(String::from("start"), String::from("data"));
   fsm.when(
     String::from("start"),
-    |_context: &mut ActorContext<'_>,
-     _view: &fraktor_actor_kernel::kernel::actor::FsmView<String>,
-     event: &Message,
-     _data: &String| {
+    |_context: &mut ActorContext<'_>, _view: &FsmView<String>, event: &Message, _data: &String| {
       let new_state = event.downcast_ref::<&'static str>().filter(|event| **event == "next")?;
       Some(FsmState::goto(String::from(*new_state)))
     },
   );
   fsm.when(
     String::from("next"),
-    |_context: &mut ActorContext<'_>,
-     _view: &fraktor_actor_kernel::kernel::actor::FsmView<String>,
-     _event: &Message,
-     _data: &String| None,
+    |_context: &mut ActorContext<'_>, _view: &FsmView<String>, _event: &Message, _data: &String| None,
   );
   fsm.initialize();
   fsm

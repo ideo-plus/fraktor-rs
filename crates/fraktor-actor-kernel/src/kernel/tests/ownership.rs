@@ -41,8 +41,11 @@ use crate::kernel::{
   tests::ChannelBoundary,
 };
 
+use crate::kernel::actor::supervision::ActorError;
 /// The number of messages a test sends; the coverage run sets it to two
 /// values and reads the difference.
+use core::mem;
+use std::eprintln;
 fn messages() -> usize {
   env::var("FRAKTOR_CONDITION_ONE_MESSAGES").map_or(1000, |count| count.parse().expect("a message count"))
 }
@@ -54,11 +57,7 @@ fn system(name: &str) -> ActorSystem {
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -86,11 +85,7 @@ impl MailboxProbe {
 }
 
 impl Actor for MailboxProbe {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     if let Some(mailbox) = self.mailbox.lock().unwrap().as_ref() {
       self.most.fetch_max(Weak::strong_count(mailbox), Ordering::SeqCst);
     };
@@ -137,7 +132,7 @@ fn s1_queued_messages_hold_only_their_sender() {
   system.run_until_idle();
   let after = Held::of(&target, &sender);
 
-  std::eprintln!("condition 1, S1 ({n} messages): idle {idle:?}, queued {queued:?}, most in receive {}", probe.most());
+  eprintln!("condition 1, S1 ({n} messages): idle {idle:?}, queued {queued:?}, most in receive {}", probe.most());
   assert_eq!(
     queued,
     Held {
@@ -158,11 +153,7 @@ struct SelfSender {
 }
 
 impl Actor for SelfSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     if self.left > 0 {
       self.left -= 1;
       let me = self.me.lock().unwrap();
@@ -221,11 +212,7 @@ struct Bouncer {
 }
 
 impl Actor for Bouncer {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     if self.left.load(Ordering::SeqCst) > 0 {
       self.left.fetch_sub(1, Ordering::SeqCst);
       let peer = self.peer.lock().unwrap();
@@ -298,5 +285,5 @@ fn refused_with_the_default_listener_queues_its_dead_letters() {
     target.tell(1_u32, sender.clone());
   }
 
-  core::mem::forget(system);
+  mem::forget(system);
 }

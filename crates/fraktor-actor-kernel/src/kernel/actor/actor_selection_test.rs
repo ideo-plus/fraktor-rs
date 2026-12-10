@@ -48,14 +48,19 @@ mod selection_cellless_anchor_mbt_test;
 mod selection_incarnation_mbt_test;
 mod temp_container_mbt_test;
 
+use crate::kernel::actor::actor_ref::SystemRoute;
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::actor::DeadLetter;
+use crate::kernel::executor;
+use crate::kernel::executor::Executor;
+use crate::kernel::executor::NoOpBoundary;
+use alloc::boxed::Box;
+#[cfg(feature = "blocking-api")]
+use core::time::Duration;
 struct NoOp;
 
 impl Actor for NoOp {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -63,19 +68,12 @@ impl Actor for NoOp {
 struct Parent;
 
 impl Actor for Parent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.actor_of(Props::new(|| NoOp), "c21").expect("c21 starts");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -85,11 +83,7 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.selection.forward(message, context);
     Ok(())
   }
@@ -100,11 +94,7 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.senders.lock().push(context.sender());
     Ok(())
   }
@@ -229,12 +219,8 @@ struct DeadLetterRecorder {
 }
 
 impl Actor for DeadLetterRecorder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
-    if let Some(letter) = message.downcast_ref::<crate::kernel::actor::DeadLetter>() {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
       self.recipients.lock().push(letter.recipient().path().to_string_without_address());
     };
     Ok(())
@@ -362,11 +348,7 @@ struct Selector {
 }
 
 impl Actor for Selector {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.selections.lock().push(context.actor_selection_from_string("child"));
     Ok(())
   }
@@ -377,19 +359,12 @@ struct ParentOf {
 }
 
 impl Actor for ParentOf {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.actor_of(self.child.clone(), "child").expect("child starts");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -450,19 +425,12 @@ struct SelectorParent {
 }
 
 impl Actor for SelectorParent {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.actor_of(self.child.clone(), "child").expect("child starts");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.selections.lock().push(context.actor_selection_from_string("child"));
     Ok(())
   }
@@ -560,21 +528,14 @@ struct SelfRecorder {
 }
 
 impl Actor for SelfRecorder {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(child) = self.child.clone() {
       context.actor_of(child, "c").expect("the child starts");
     };
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.seen.lock().push(context.self_ref());
     Ok(())
   }
@@ -703,7 +664,7 @@ fn a_selection_from_an_ask_reply_address_completes_the_ask_with_the_selection_of
 
   generations.send(&ActorSelection::from_path(reply_address.clone(), "x/y"), &askee);
 
-  let reply = answer.try_await_result(core::time::Duration::ZERO).expect("the selection completed the ask");
+  let reply = answer.try_await_result(Duration::ZERO).expect("the selection completed the ask");
   let selection = reply.downcast_ref::<super::ActorSelectionMessage>().expect("the ask completed with the selection");
   assert_eq!(selection.unresolved_path(), reply_address.path().with_child("x").with_child("y"));
   assert_eq!(selection.message().downcast_ref::<&str>(), Some(&"ping"));
@@ -718,7 +679,7 @@ fn a_function_reference_on_the_path_gets_the_selection_of_the_remaining_path() {
   let (parent, _child) = spawn_family(&mut generations, &seen);
   let got = Arc::new(spin::Mutex::new(Vec::new()));
   let recorded = Arc::clone(&got);
-  let function = crate::kernel::executor::Executor::lend(generations.system.executor_for_test(), |executor| {
+  let function = Executor::lend(generations.system.executor_for_test(), |executor| {
     executor.add_function_ref(&parent, move |_, message: Message| {
       if let Some(selection) = message.downcast_ref::<super::ActorSelectionMessage>() {
         recorded.lock().push(selection.unresolved_path());
@@ -754,16 +715,15 @@ fn parent_of_a_stopped_child_does_not_return_a_later_parent_incarnation_with_an_
   let user_path = system.dead_letters().path().root().with_child("user");
   let p_path = user_path.with_child("p");
   let c_path = p_path.with_child("c");
-  let boundary: Arc<dyn crate::kernel::executor::ShardBoundary> =
-    Arc::from(alloc::boxed::Box::new(crate::kernel::executor::NoOpBoundary)
-      as alloc::boxed::Box<dyn crate::kernel::executor::ShardBoundary>);
+  let boundary: Arc<dyn executor::ShardBoundary> =
+    Arc::from(Box::new(NoOpBoundary) as Box<dyn executor::ShardBoundary>);
 
   let p1 = ActorRef::new(100, 1, Arc::new(p_path.clone()), Arc::clone(&boundary));
   tree.try_insert_cell(&user_path, String::from("p"), p1.clone()).expect("p1 reserves /user/p");
 
   // p2 draws its identifier (101) on another thread before p1 creates c (102).
   let p2 = ActorRef::new(101, 2, Arc::new(p_path.clone()), Arc::clone(&boundary));
-  let route: crate::kernel::actor::actor_ref::SystemRoute = Arc::new(|_, _| {});
+  let route: SystemRoute = Arc::new(|_, _| {});
   let c = ActorRef::new(102, 3, Arc::new(c_path), boundary).with_system_route(route).with_parent(&p1);
   tree.try_insert_cell(&p_path, String::from("c"), c.clone()).expect("c reserves /user/p/c");
   assert_eq!(tree.parent_of(&c), Some(p1.clone()), "c names p1 while p1 is recorded");
@@ -788,7 +748,7 @@ fn a_selection_from_a_stopped_child_does_not_reach_a_later_parent_that_drew_its_
   let first = generations.system.actor_of_named(family.clone(), "p").expect("the first parent starts");
   // The second incarnation draws its identifier before the first one
   // creates its child, as a creation on another thread does.
-  crate::kernel::executor::Executor::lend(generations.system.executor_for_test(), |executor| {
+  Executor::lend(generations.system.executor_for_test(), |executor| {
     executor.draw_actor_id_ahead(first.path());
   });
   generations.system.run_until_idle();
@@ -823,10 +783,8 @@ fn every_kind_of_created_actor_records_the_actor_that_created_it() {
   let system_guardian = system.resolve_actor_ref(&root.with_child("system"));
   let tree = system.dead_letters().system_tables().expect("the system is alive").actor_tree();
   let routees = tree.children_of(&router.path());
-  let function = crate::kernel::executor::Executor::lend(system.executor_for_test(), |executor| {
-    executor.add_function_ref(&parent, |_, _| {})
-  })
-  .as_actor_ref();
+  let function =
+    Executor::lend(system.executor_for_test(), |executor| executor.add_function_ref(&parent, |_, _| {})).as_actor_ref();
   let system_function = system.function_ref("probe", |_, _| {});
 
   assert_eq!(parent.parent_key(), Some(user.key()), "a top-level actor");

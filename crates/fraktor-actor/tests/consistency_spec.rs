@@ -35,6 +35,7 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatcher
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const MIN_THREADS: usize = 1;
 const MAX_THREADS: usize = 2000;
 const FACTOR: f64 = 1.5;
@@ -57,11 +58,7 @@ struct ConsistencyCheckingActor {
 }
 
 impl Actor for ConsistencyCheckingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(step) = message.downcast_ref::<i64>().copied() {
       if self.last_step != step - 1 {
         let failure = format!("Test failed: Last step {}, this step {step}", self.last_step);

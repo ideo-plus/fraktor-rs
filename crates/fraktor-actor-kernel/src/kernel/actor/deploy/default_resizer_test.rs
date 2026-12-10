@@ -24,14 +24,12 @@ use crate::kernel::routing::{Resizer, Routee};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
+use crate::kernel::actor::supervision::ActorError;
+use alloc::vec::Vec;
 struct NoOpActor;
 
 impl Actor for NoOpActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -43,11 +41,7 @@ struct SelfPressure {
 }
 
 impl Actor for SelfPressure {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let resizer = with_threshold(0);
     *self.seen.lock() = Some(resizer.pressure(&[Routee::ActorRef(context.self_ref())]));
     Ok(())
@@ -71,7 +65,7 @@ fn bounds_that_an_int_cannot_hold_are_refused() {
 #[test]
 fn is_time_for_resize_every_messages_per_resize_from_the_initial_resize() {
   let resizer = DefaultResizer::new(1, 10, 1, 0.2, 0.3, 0.1, 3).unwrap();
-  let times: alloc::vec::Vec<u64> = (0..10).filter(|counter| resizer.is_time_for_resize(*counter)).collect();
+  let times: Vec<u64> = (0..10).filter(|counter| resizer.is_time_for_resize(*counter)).collect();
   assert_eq!(times, [0, 3, 6, 9]);
 }
 
@@ -133,8 +127,7 @@ fn capacity_keeps_the_pool_between_the_bounds() {
   // bound 4 cuts the change to 1.
   let resizer = DefaultResizer::new(2, 4, 1, 1.0, 0.3, 0.1, 10).unwrap();
   let mut system = ActorSystem::new("DefaultResizerCapacity", Arc::new(ChannelBoundary::new()));
-  let routees: alloc::vec::Vec<Routee> =
-    (0..3).map(|_| Routee::ActorRef(system.actor_of(Props::new(|| NoOpActor)))).collect();
+  let routees: Vec<Routee> = (0..3).map(|_| Routee::ActorRef(system.actor_of(Props::new(|| NoOpActor)))).collect();
   system.run_until_idle();
   for routee in &routees {
     if let Routee::ActorRef(actor_ref) = routee {

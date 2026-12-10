@@ -31,16 +31,13 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct ForwardActor {
   target: ActorRef,
 }
 
 impl Actor for ForwardActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.tell(&self.target, message);
     Ok(())
   }

@@ -43,14 +43,14 @@ use crate::kernel::actor::DeadLetterLogLimit;
 /// boundary that chooses to have no clock; on such a boundary, install
 /// the clock first and then replace the listener with
 /// `start_dead_letter_listener` so the new listener captures it.
-
+use crate::kernel::actor::setup::Setup;
 #[derive(Clone, Copy, Debug)]
 pub struct DeadLetterSettings {
   limit: DeadLetterLogLimit,
   suspend_duration: Option<Duration>,
 }
 
-impl crate::kernel::actor::setup::Setup for DeadLetterSettings {}
+impl Setup for DeadLetterSettings {}
 
 impl DeadLetterSettings {
   /// Creates the settings with a log `limit` and an optional suspend

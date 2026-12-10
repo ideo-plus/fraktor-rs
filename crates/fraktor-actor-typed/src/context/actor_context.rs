@@ -30,13 +30,17 @@ use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
-  internal::{context::TypedScheduleOncePayload, supervision::SupervisorSignal},
+  internal::{
+    context::{ErasedActorContext, TypedScheduleOncePayload},
+    supervision::SupervisorSignal,
+  },
   logging::ActorLogger,
   pattern::StatusReply,
   timer::TimerScheduler,
 };
 
 /// Erased message adapter function (`U -> T`).
+use core::any;
 pub type ErasedMessageAdapter<T> = Arc<dyn Fn(Box<dyn Any + Send>) -> T + Send + Sync>;
 
 /// What a behavior can ask of the actor that runs it.
@@ -241,6 +245,14 @@ pub trait ActorContext<T: 'static> {
   ///
   /// Behaviors call [`ask`](#method.ask).
   fn ask_erased(&mut self, request: AskRequest<T>);
+
+  /// Returns this context as an [`ErasedActorContext`] so interceptors whose
+  /// outer and inner message types differ can present a typed view to their
+  /// nested behavior.
+  #[doc(hidden)]
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    None
+  }
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {
@@ -327,7 +339,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     f: impl Fn(U) -> T + Send + Sync + 'static,
   ) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.spawn_message_adapter_erased(adapt, None).typed()
@@ -343,7 +360,12 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     name: &str,
   ) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
     self.spawn_message_adapter_erased(adapt, Some(name)).typed()
@@ -355,10 +377,15 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   /// Mirrors `ActorContext.messageAdapter`.
   pub fn message_adapter<U: Send + 'static>(&mut self, f: impl Fn(U) -> T + Send + Sync + 'static) -> ActorRef<U> {
     let adapt: ErasedMessageAdapter<T> = Arc::new(move |boxed: Box<dyn Any + Send>| {
-      let msg = *boxed.downcast::<U>().expect("message adapter received unexpected type");
+      let msg = if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
+        let wrapped: Box<dyn Any + Send> = Box::new(boxed);
+        *wrapped.downcast::<U>().expect("U is Box<dyn Any + Send>")
+      } else {
+        *boxed.downcast::<U>().expect("message adapter received unexpected type")
+      };
       f(msg)
     });
-    self.message_adapter_erased(TypeId::of::<U>(), core::any::type_name::<U>(), adapt).typed()
+    self.message_adapter_erased(TypeId::of::<U>(), any::type_name::<U>(), adapt).typed()
   }
 
   /// Sends a request created by `create_request` to `target` and adapts the

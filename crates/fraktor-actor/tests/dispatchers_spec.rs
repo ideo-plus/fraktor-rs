@@ -47,6 +47,10 @@ use fraktor_actor_kernel::kernel::dispatch::{
 };
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
+use std::thread;
 const MY_DISPATCHER: &str = "myapp.mydispatcher";
 const THREAD_POOL_DISPATCHER: &str = "myapp.thread-pool-dispatcher";
 const PINNED_DISPATCHER: &str = "myapp.my-pinned-dispatcher";
@@ -73,11 +77,7 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Control>() {
       self.received.lock().unwrap().push("control");
     } else if let Some(&text) = message.downcast_ref::<&'static str>() {
@@ -91,7 +91,7 @@ fn settings() -> DispatchSettings {
   let mut settings = DispatchSettings::new();
   settings
     .set_dispatcher_mailbox_kind(MY_DISPATCHER, MailboxKind::UnboundedControlAware)
-    .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0))
+    .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::ZERO))
     .set_dispatcher_mailbox_kind(PINNED_DISPATCHER, MailboxKind::Bounded)
     .alias_dispatcher(ALIASED_DISPATCHER, MY_DISPATCHER)
     .alias_dispatcher(MISSING_ALIASED_DISPATCHER, MISSING_DISPATCHER);
@@ -155,7 +155,7 @@ fn delivered(configure: impl FnOnce(Props) -> Props, name: Option<&str>) -> Vec<
   let actor = system.try_actor_of(configure(props), name).expect("the dispatcher of the spec is configured");
   send_three(&actor);
   system.run_until_idle();
-  let delivered = std::mem::take(&mut *received.lock().unwrap());
+  let delivered = mem::take(&mut *received.lock().unwrap());
   delivered
 }
 
@@ -337,12 +337,8 @@ struct ThreadNameEcho {
 }
 
 impl Actor for ThreadNameEcho {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    let name = std::thread::current().name().unwrap_or("").to_string();
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    let name = thread::current().name().unwrap_or("").to_string();
     self.names.lock().unwrap().send(name).unwrap();
     Ok(())
   }

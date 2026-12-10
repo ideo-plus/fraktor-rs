@@ -13,7 +13,7 @@ fn item_use(src: &str) -> ItemUse {
 
 fn scope(module: &[&str], shadowed: &[&str]) -> ResolveScope {
   ResolveScope {
-    module:       module.iter().map(ToString::to_string).collect(),
+    module: module.iter().map(ToString::to_string).collect(),
     block_locals: shadowed.iter().map(|name| ((*name).to_string(), None)).collect(),
   }
 }

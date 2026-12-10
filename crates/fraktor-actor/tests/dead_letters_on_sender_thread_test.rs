@@ -44,14 +44,11 @@ use fraktor_actor_kernel::kernel::actor::{
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

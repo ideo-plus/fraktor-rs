@@ -34,13 +34,15 @@ use crate::kernel::routing::AskTimeoutException;
 
 /// A decision the timer keeps, the time it is due at, and whether it was
 /// stopped.
+use core::fmt;
+use std::thread_local;
 struct Held {
   due: Duration,
   decide: Option<DeadlineDecision>,
   stopped: bool,
 }
 
-std::thread_local! {
+thread_local! {
   static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
   static HELD: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
 }
@@ -64,7 +66,7 @@ fn hold(delay: Duration, decide: DeadlineDecision) -> Box<dyn FnOnce() + Send> {
 
 /// The deadline `timeout` from now on the manual clock, failing with the
 /// exception an ask to `target` of `message_type` expires with.
-pub(crate) fn manual_deadline(timeout: Duration, target: &dyn core::fmt::Display, message_type: &str) -> AskDeadline {
+pub(crate) fn manual_deadline(timeout: Duration, target: &dyn fmt::Display, message_type: &str) -> AskDeadline {
   AskDeadline::At(read().saturating_add(timeout), AskTimeoutException::timed_out(target, timeout, message_type))
 }
 

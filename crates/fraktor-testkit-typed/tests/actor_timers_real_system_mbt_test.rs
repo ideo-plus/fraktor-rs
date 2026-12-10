@@ -51,6 +51,7 @@ use fraktor_actor_typed::{
 };
 use serde::Deserialize;
 
+use std::mem;
 const TICK: Duration = Duration::from_millis(10);
 const DELAY: Duration = Duration::from_millis(200);
 const KEYS: [&str; 2] = ["A", "B"];
@@ -207,7 +208,7 @@ impl World {
   /// and has the actor handle the command.
   fn command(&mut self, command: Command) {
     self.target.tell(command);
-    if std::mem::take(&mut self.pending_fire) {
+    if mem::take(&mut self.pending_fire) {
       self.elapse();
     }
     assert!(self.system.classic().downgrade().run_one(), "the actor handles the command");

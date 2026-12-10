@@ -25,6 +25,7 @@
 
 #![no_std]
 
+pub mod dispatch;
 pub mod event;
 pub mod executor;
 pub mod receive_timeout;

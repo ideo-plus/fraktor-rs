@@ -35,6 +35,7 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
 use serde::Deserialize;
 
+use std::any;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MsgA;
 
@@ -151,7 +152,7 @@ impl Harness {
         | Command::RegisterA(fn_id, reply_to) => {
           let r = context.message_adapter_erased(
             TypeId::of::<MsgA>(),
-            std::any::type_name::<MsgA>(),
+            any::type_name::<MsgA>(),
             Arc::new(move |boxed: Box<dyn Any + Send>| {
               let _ = *boxed.downcast::<MsgA>().expect("MsgA");
               Command::Adapted(fn_id)
@@ -162,7 +163,7 @@ impl Harness {
         | Command::RegisterB(fn_id, reply_to) => {
           let r = context.message_adapter_erased(
             TypeId::of::<MsgB>(),
-            std::any::type_name::<MsgB>(),
+            any::type_name::<MsgB>(),
             Arc::new(move |boxed: Box<dyn Any + Send>| {
               let _ = *boxed.downcast::<MsgB>().expect("MsgB");
               Command::Adapted(fn_id)

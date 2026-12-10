@@ -152,14 +152,14 @@ def syn_check_dirs_for_packages(
     packages: Iterable[str],
     graph: dict[str, tuple[str, set[str]]],
 ) -> list[str]:
-    """Resolve scoped workspace packages to their directories under crates/ for syn-check (#2110)."""
+    """Resolve scoped workspace packages to their directories under crates/ or examples for syn-check (#2110, #2265)."""
     dirs: set[str] = set()
     for package in packages:
         entry = graph.get(package)
         if entry is None:
             raise ValueError(f"unknown workspace package: {package}")
         directory, _ = entry
-        if PurePosixPath(directory).is_relative_to("crates"):
+        if PurePosixPath(directory).is_relative_to("crates") or directory == "examples":
             dirs.add(directory)
     return sorted(dirs)
 

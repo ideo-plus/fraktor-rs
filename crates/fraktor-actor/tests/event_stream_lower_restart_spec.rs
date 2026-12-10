@@ -49,6 +49,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 // Original: `EventStreamSpec.SetTarget(ref: ActorRef)`.
 //
 // The field is called `target` because `ref` is a Rust keyword.
+use core::slice;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SetTarget {
   target: ActorRef,
@@ -68,11 +70,7 @@ impl MyLog {
 }
 
 impl Actor for MyLog {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       let bus = initialize.bus();
       bus.subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
@@ -107,7 +105,7 @@ fn one_second() -> Duration {
 // returns the logger.
 fn logger_forwarding_to_test_actor(spec: &mut FraktorSpec, bus: &EventStream, level: LogLevel) -> ActorRef {
   let logger = spec.system_mut().actor_of(Props::new(MyLog::new));
-  bus.start_default_loggers(core::slice::from_ref(&logger), level).expect("the loggers start");
+  bus.start_default_loggers(slice::from_ref(&logger), level).expect("the loggers start");
   bus.publish(SetTarget { target: spec.test_actor() });
   spec.expect_msg("OK");
   logger

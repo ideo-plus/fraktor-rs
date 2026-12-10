@@ -54,6 +54,7 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, D
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
+use core::any::Any;
 const SYSTEM_NAME: &str = "FsmTermination";
 
 /// A state with no state function.
@@ -74,7 +75,7 @@ impl EventSink for ErrorSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }

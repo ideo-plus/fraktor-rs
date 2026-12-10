@@ -16,7 +16,10 @@
 
 //! The reference of a test inbox.
 
-use std::marker::PhantomData;
+use std::{
+  any::{Any, TypeId},
+  marker::PhantomData,
+};
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_typed::internal::actor_ref::ActorRefImpl;
@@ -42,6 +45,14 @@ impl<T> InboxRef<T> {
 impl<T: Send + 'static> ActorRefImpl<T> for InboxRef<T> {
   fn tell(&self, message: T) {
     self.queue.push(Box::new(message));
+  }
+
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
+    if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() {
+      self.queue.push(Box::new(message));
+    } else {
+      self.queue.push(message);
+    }
   }
 
   fn path(&self) -> &ActorPath {

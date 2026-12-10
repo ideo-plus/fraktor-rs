@@ -30,6 +30,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use serde::Deserialize;
 
+use std::mem;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize)]
 #[serde(tag = "tag")]
 enum Subscriber {
@@ -309,7 +310,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
   for step in steps {
     let actual_outcome = execute_action(&bus, &refs, &step.action);
     system.run_until_idle();
-    let actual_delivered = std::mem::take(&mut *seen.lock().unwrap());
+    let actual_delivered = mem::take(&mut *seen.lock().unwrap());
     let model_delivered: BTreeMap<Subscriber, usize> =
       step.observed.delivered.iter().map(|&subscriber| (subscriber, 1)).collect();
     if actual_outcome != step.observed.outcome || actual_delivered != model_delivered {

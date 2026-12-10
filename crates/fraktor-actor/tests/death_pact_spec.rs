@@ -44,6 +44,9 @@ use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::error;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "DeathPactSpec";
 const DEATH_PACT_CAUSE: &str = "DeathPactException";
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
@@ -98,7 +101,7 @@ fn subscribe_unhandled(system: &mut ActorSystem) -> SeenUnhandled {
 /// calling its `pub(crate)` constructor.
 fn _assert_death_pact_exception_public_api<E>(err: &E)
 where
-  E: Clone + PartialEq + Eq + Debug + Display + core::error::Error,
+  E: Clone + PartialEq + Eq + Debug + Display + error::Error,
 {
   let _ = err;
 }
@@ -115,11 +118,7 @@ struct Supervisor {
 }
 
 impl Actor for Supervisor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -137,9 +136,9 @@ impl Actor for Supervisor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -164,11 +163,7 @@ struct CustomNotice;
 struct UnhandledMonitor;
 
 impl Actor for UnhandledMonitor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
       context.sender().tell("watched", context.self_ref());
@@ -184,11 +179,7 @@ impl Actor for UnhandledMonitor {
 struct ConcreteTerminatedUnhandledMonitor;
 
 impl Actor for ConcreteTerminatedUnhandledMonitor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
       context.sender().tell("watched", context.self_ref());
@@ -210,11 +201,7 @@ struct TrailingEffectMonitor {
 }
 
 impl Actor for TrailingEffectMonitor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
       context.sender().tell("watched", context.self_ref());
@@ -232,11 +219,7 @@ impl Actor for TrailingEffectMonitor {
 struct WatchWithCustomMonitor;
 
 impl Actor for WatchWithCustomMonitor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch_with(target, CustomNotice);
       context.sender().tell("watched", context.self_ref());
@@ -258,11 +241,7 @@ struct RestartCountingMonitor {
 }
 
 impl Actor for RestartCountingMonitor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(WatchTarget(target)) = message.downcast_ref::<WatchTarget>() {
       context.watch(target);
       context.sender().tell("watched", context.self_ref());
@@ -279,18 +258,14 @@ impl Actor for RestartCountingMonitor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.post_restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }

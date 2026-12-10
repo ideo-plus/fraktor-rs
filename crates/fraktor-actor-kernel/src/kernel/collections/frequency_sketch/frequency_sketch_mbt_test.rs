@@ -31,6 +31,7 @@ use crate::kernel::tests::{
   assert_all_rejected, pick_i64, pick_value, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
 };
 
+use std::io;
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
   #[serde(rename = "narrow::frequency_sketch_model::counters")]
@@ -100,7 +101,7 @@ impl CounterMatrixCore {
           let pos = *self
             .place
             .get(&(v, r as i64))
-            .ok_or_else(|| std::io::Error::other(format!("missing placement for ({v}, {r})")))?;
+            .ok_or_else(|| io::Error::other(format!("missing placement for ({v}, {r})")))?;
           if self.matrix.increment(r, pos as i32) {
             updated = true;
           }
@@ -110,7 +111,7 @@ impl CounterMatrixCore {
         }
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected frequency_sketch action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected frequency_sketch action `{other}`")).into()),
     }
   }
 

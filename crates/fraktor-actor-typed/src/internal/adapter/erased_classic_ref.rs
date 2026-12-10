@@ -21,7 +21,7 @@ use core::any::Any;
 
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef};
 
-use crate::internal::actor_ref::ActorRefImpl;
+use crate::internal::{actor_ref::ActorRefImpl, adapter::CarriedMessage};
 
 /// The reference a context gives back for a child it spawned, before the
 /// caller restores the child's message type.
@@ -52,6 +52,10 @@ impl ErasedClassicRef {
 impl ActorRefImpl<Box<dyn Any + Send>> for ErasedClassicRef {
   fn tell(&self, message: Box<dyn Any + Send>) {
     (self.tell)(&self.target, message, self.no_sender.clone());
+  }
+
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
+    self.target.tell(CarriedMessage::new(message), self.no_sender.clone());
   }
 
   fn path(&self) -> &ActorPath {

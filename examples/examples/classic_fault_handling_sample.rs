@@ -43,6 +43,9 @@ use fraktor_actor_kernel::kernel::{
   timing::timeout::Timeout,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_examples::run_example;
 const TOTAL_COUNT: i64 = 51;
 const MAX_BACKLOG: usize = 10_000;
 
@@ -125,19 +128,12 @@ struct Listener {
 }
 
 impl Actor for Listener {
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     ctx.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(5)));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(progress) = message.downcast_ref::<Progress>() {
       if self.telemetry.completed.load(Ordering::Acquire) {
         return Ok(());
@@ -159,7 +155,7 @@ struct Worker {
   db: Arc<DummyDb>,
   telemetry: Arc<SampleTelemetry>,
   progress_listener: Option<ActorRef>,
-  counter_service: Option<ActorRef>,
+  counter_coordinator: Option<ActorRef>,
   schedule: Option<Arc<dyn Cancellable>>,
 }
 
@@ -174,14 +170,11 @@ impl Actor for Worker {
     })
   }
 
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let db = Arc::clone(&self.db);
     let telemetry = Arc::clone(&self.telemetry);
-    if let Ok(service) = ctx.actor_of(
-      Props::new(move || CounterService {
+    if let Ok(coordinator) = ctx.actor_of(
+      Props::new(move || CounterCoordinator {
         db: Arc::clone(&db),
         telemetry: Arc::clone(&telemetry),
         key: String::from("counter"),
@@ -192,23 +185,19 @@ impl Actor for Worker {
       }),
       "counter",
     ) {
-      self.counter_service = Some(service);
+      self.counter_coordinator = Some(coordinator);
     };
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     if let Some(handle) = self.schedule.take() {
       let _cancelled = handle.cancel();
     };
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<Start>().is_some() && self.progress_listener.is_none() {
       self.progress_listener = Some(ctx.sender());
       if let Ok(handle) = ctx.scheduler().schedule_with_fixed_delay_message(
@@ -228,11 +217,11 @@ impl Actor for Worker {
         }
         return Ok(());
       }
-      if let Some(service) = &self.counter_service {
-        service.tell(Increment(1), ctx.self_ref());
-        service.tell(Increment(1), ctx.self_ref());
-        service.tell(Increment(1), ctx.self_ref());
-        service.ask_with_timeout(GetCurrentCount, Timeout::new(Duration::from_secs(5))).pipe_to(ctx.self_ref());
+      if let Some(coordinator) = &self.counter_coordinator {
+        coordinator.tell(Increment(1), ctx.self_ref());
+        coordinator.tell(Increment(1), ctx.self_ref());
+        coordinator.tell(Increment(1), ctx.self_ref());
+        coordinator.ask_with_timeout(GetCurrentCount, Timeout::new(Duration::from_secs(5))).pipe_to(ctx.self_ref());
       }
     } else if let Some(current) = message.downcast_ref::<CurrentCount>() {
       if let Some(listener) = &self.progress_listener {
@@ -249,7 +238,7 @@ enum BacklogRequest {
   GetCurrentCount,
 }
 
-struct CounterService {
+struct CounterCoordinator {
   db: Arc<DummyDb>,
   telemetry: Arc<SampleTelemetry>,
   key: String,
@@ -259,7 +248,7 @@ struct CounterService {
   reconnect_scheduled: bool,
 }
 
-impl CounterService {
+impl CounterCoordinator {
   fn init_storage(&mut self, ctx: &mut ActorContext<'_>) {
     let db = Arc::clone(&self.db);
     let telemetry = Arc::clone(&self.telemetry);
@@ -287,7 +276,7 @@ impl CounterService {
   }
 }
 
-impl Actor for CounterService {
+impl Actor for CounterCoordinator {
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::one_for_one_with_window(RestartLimit::new(3), RestartWindow::Within(Duration::from_secs(5)))
       .with_decider(
@@ -301,19 +290,12 @@ impl Actor for CounterService {
       )
   }
 
-  fn pre_start(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, ctx: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.init_storage(ctx);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(entry) = message.downcast_ref::<Entry>() {
       if entry.key == self.key && self.counter.is_none() {
         let key = self.key.clone();
@@ -378,11 +360,7 @@ impl Counter {
 }
 
 impl Actor for Counter {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(UseStorage(storage)) = message.downcast_ref::<UseStorage>() {
       self.storage = storage.clone();
       self.store_count(ctx);
@@ -405,18 +383,14 @@ impl Actor for Storage {
   fn pre_restart(
     &mut self,
     _ctx: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.telemetry.storage_restarts.fetch_add(1, Ordering::AcqRel);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(Store(entry)) = message.downcast_ref::<Store>() {
       self.db.save(entry.key.clone(), entry.value);
     } else if let Some(Get(key)) = message.downcast_ref::<Get>() {
@@ -439,7 +413,7 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
     db: Arc::clone(&worker_db),
     telemetry: Arc::clone(&worker_telemetry),
     progress_listener: None,
-    counter_service: None,
+    counter_coordinator: None,
     schedule: None,
   }));
 
@@ -480,5 +454,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

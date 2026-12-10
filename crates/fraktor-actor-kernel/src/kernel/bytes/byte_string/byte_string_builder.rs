@@ -33,6 +33,7 @@ mod tests;
 /// bytes added with [`add_all`](Self::add_all) as one pending block, so
 /// [`append`](Self::append) shares the arrays of a byte string instead of
 /// copying them, as Pekko's does.
+use core::mem;
 #[derive(Debug, Default)]
 pub struct ByteStringBuilder {
   // Never holds an empty chunk.
@@ -275,7 +276,7 @@ impl ByteStringBuilder {
   pub fn result(&mut self) -> ByteString {
     if !self.pending.is_empty() {
       if self.pending.len() > self.pending.capacity() / 2 {
-        let buffer = core::mem::take(&mut self.pending);
+        let buffer = mem::take(&mut self.pending);
         self.chunks.push(ByteChunk::from_buffer(buffer));
       } else {
         self.confirm_pending();

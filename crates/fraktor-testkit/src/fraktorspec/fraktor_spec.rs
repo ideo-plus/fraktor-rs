@@ -63,6 +63,9 @@ mod tests;
 /// The system is created with a panic catcher, so a failing actor of the test
 /// becomes a supervisor decision instead of unwinding through the test. Pekko
 /// gets the same behaviour from its dispatcher.
+use core::any::Any;
+use core::fmt;
+use fraktor_actor::adaptor;
 pub struct FraktorSpec {
   test_kit: TestKit,
   hooks: Box<dyn FraktorSpecHooks>,
@@ -141,7 +144,7 @@ impl FraktorSpec {
     );
     system.set_dead_letter_trampoline(Arc::new(SenderThreadTrampoline::new()));
     Self::install_event_listener(&mut system);
-    fraktor_actor::adaptor::attach_wait_driver(&system);
+    adaptor::attach_wait_driver(&system);
     let settings = match factor {
       | Some(factor) => TestKitSettings::with_time_factor(factor),
       | None => TestKitSettings::from_system(&system),
@@ -200,7 +203,7 @@ impl FraktorSpec {
   /// to Pekko's `expectMsg`.
   pub fn expect_msg<E>(&mut self, expected: &E) -> Message
   where
-    E: ?Sized + core::fmt::Debug,
+    E: ?Sized + fmt::Debug,
     Message: PartialEq<E>,
   {
     self.test_kit.expect_msg(expected)
@@ -209,43 +212,39 @@ impl FraktorSpec {
   /// Waits at most `max` for the next message and checks it.
   pub fn expect_msg_within<E>(&mut self, max: Duration, expected: &E) -> Message
   where
-    E: ?Sized + core::fmt::Debug,
+    E: ?Sized + fmt::Debug,
     Message: PartialEq<E>,
   {
     self.test_kit.expect_msg_within(max, expected)
   }
 
   /// Waits for the next message and returns it when it carries a `T`.
-  pub fn expect_msg_type<T: core::any::Any + Clone>(&mut self) -> T {
+  pub fn expect_msg_type<T: Any + Clone>(&mut self) -> T {
     self.test_kit.expect_msg_type()
   }
 
   /// Waits for the next message and returns it when it is of one of `classes`.
-  pub fn expect_msg_any_class_of<T: core::any::Any + Clone>(&mut self, classes: &[ClassOf<T>]) -> T {
+  pub fn expect_msg_any_class_of<T: Any + Clone>(&mut self, classes: &[ClassOf<T>]) -> T {
     self.test_kit.expect_msg_any_class_of(classes)
   }
 
   /// Waits for one message per entry in `classes` and returns them.
-  pub fn expect_msg_all_class_of<T: core::any::Any + Clone>(&mut self, classes: &[ClassOf<T>]) -> Vec<T> {
+  pub fn expect_msg_all_class_of<T: Any + Clone>(&mut self, classes: &[ClassOf<T>]) -> Vec<T> {
     self.test_kit.expect_msg_all_class_of(classes)
   }
 
   /// Waits at most `max` for one message per entry in `classes`.
-  pub fn expect_msg_all_class_of_within<T: core::any::Any + Clone>(
-    &mut self,
-    max: Duration,
-    classes: &[ClassOf<T>],
-  ) -> Vec<T> {
+  pub fn expect_msg_all_class_of_within<T: Any + Clone>(&mut self, max: Duration, classes: &[ClassOf<T>]) -> Vec<T> {
     self.test_kit.expect_msg_all_class_of_within(max, classes)
   }
 
   /// Waits for one message per entry in `classes` and returns them.
-  pub fn expect_msg_all_conforming_of<T: core::any::Any + Clone>(&mut self, classes: &[ClassOf<T>]) -> Vec<T> {
+  pub fn expect_msg_all_conforming_of<T: Any + Clone>(&mut self, classes: &[ClassOf<T>]) -> Vec<T> {
     self.test_kit.expect_msg_all_conforming_of(classes)
   }
 
   /// Waits at most `max` for one message per entry in `classes`.
-  pub fn expect_msg_all_conforming_of_within<T: core::any::Any + Clone>(
+  pub fn expect_msg_all_conforming_of_within<T: Any + Clone>(
     &mut self,
     max: Duration,
     classes: &[ClassOf<T>],

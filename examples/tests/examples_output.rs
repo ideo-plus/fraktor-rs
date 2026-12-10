@@ -10,6 +10,7 @@ use std::{
   process::Command,
 };
 
+use fraktor_examples::verify_output;
 fn manifest_dir() -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -86,7 +87,7 @@ fn every_example_matches_its_expected_stdout() {
     let expected = fs::read_to_string(&expected_path)
       .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
     let actual = run_example_binary(&example);
-    fraktor_examples::verify_output(&example, &actual, &expected).unwrap_or_else(|err| panic!("{err}"));
+    verify_output(&example, &actual, &expected).unwrap_or_else(|err| panic!("{err}"));
   }
 }
 
@@ -94,7 +95,7 @@ fn every_example_matches_its_expected_stdout() {
 fn broken_expected_output_fails_verification() {
   let actual = run_example_binary("smoke_hello");
   let broken_expected = "hello, broken\n";
-  let result = fraktor_examples::verify_output("smoke_hello", &actual, broken_expected);
+  let result = verify_output("smoke_hello", &actual, broken_expected);
   let err = result.expect_err("corrupted expected output must fail verification");
   assert!(err.contains("hello, broken"), "error should include expected output: {err}");
   assert!(err.contains("hello, fraktor"), "error should include actual output: {err}");

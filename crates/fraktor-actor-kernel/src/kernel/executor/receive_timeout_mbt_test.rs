@@ -50,6 +50,10 @@ use crate::kernel::{
   tests::{assert_rejects_run_mutants, pick_bool, pick_enum, run_mbt, RunMutant, UnwindCatcher},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::mem;
+use core::result;
+use std::io;
 const FINITE_TIMEOUT: Duration = Duration::from_secs(1_000);
 const SPEC: &str = "../../crates/fraktor-actor/specs/receive_timeout.qnt";
 const SEED: &str = "0x2a04";
@@ -132,7 +136,7 @@ struct TimeoutQueue {
 }
 
 impl MessageQueue for TimeoutQueue {
-  fn enqueue_classified(&self, classified: ClassifiedEnvelope) -> core::result::Result<(), Envelope> {
+  fn enqueue_classified(&self, classified: ClassifiedEnvelope) -> result::Result<(), Envelope> {
     let priority = classified.priority();
     let (recipient, message, sender) = classified.into_envelope().into_parts();
     let timeout = message.downcast_ref::<ReceiveTimeout>().map(|timeout| (sender.key(), timeout.timeout().is_zero()));
@@ -170,7 +174,7 @@ impl MessageQueue for TimeoutQueue {
     self.queue.drain()
   }
 
-  fn enqueue_first(&self, envelopes: Vec<Envelope>) -> core::result::Result<(), Vec<Envelope>> {
+  fn enqueue_first(&self, envelopes: Vec<Envelope>) -> result::Result<(), Vec<Envelope>> {
     self.queue.enqueue_first(envelopes)
   }
 }
@@ -224,11 +228,7 @@ struct SpawnTargetCmd {
 struct RestartSupervisor;
 
 impl Actor for RestartSupervisor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<SpawnTargetCmd>() {
       let props = cmd.props.lock().take().expect("props present once");
       let child = context.actor_of(props, "target").expect("spawn target actor");
@@ -249,11 +249,7 @@ struct TargetActor {
 }
 
 impl Actor for TargetActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<SetTimeoutCmd>() {
       context.set_receive_timeout(cmd.0.into_rust());
     } else if message.is::<InfluencingMsg>() || message.is::<NotInfluencingMsg>() {
@@ -275,7 +271,7 @@ impl Actor for TargetActor {
     &mut self,
     _context: &mut ActorContext<'_>,
     _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> result::Result<(), ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -293,19 +289,12 @@ impl Actor for TargetActor {
 struct ZeroTimeoutTarget(Arc<AtomicI64>);
 
 impl Actor for ZeroTimeoutTarget {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     self.0.fetch_add(1, Ordering::SeqCst);
     context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
     Ok(())
@@ -364,20 +353,13 @@ impl ZeroTimeoutsFsm {
 }
 
 impl Actor for ZeroTimeoutsFsm {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     self.0.pre_start(context)?;
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     self.0.receive(context, message)
   }
 }
@@ -512,7 +494,7 @@ impl ReceiveTimeoutDriver {
     self.actor.send_message(Message::new(PoisonPill), self.dead_letters_ref.clone());
     self.executor.run_until_idle();
     if self.dropped.lock().iter().any(|dropped| !dropped.timeout.is_zero()) {
-      return Err(std::io::Error::other("PoisonPill dead letters must contain ReceiveTimeout(0)").into());
+      return Err(io::Error::other("PoisonPill dead letters must contain ReceiveTimeout(0)").into());
     }
     Ok(())
   }
@@ -522,7 +504,7 @@ impl ReceiveTimeoutDriver {
     let deliveries = seen.clone();
     self.spawn_startup_actor(Props::new(move || ZeroTimeoutsFsm::new(deliveries.clone())))?;
     self.executor.run_until_idle();
-    self.startup_deliveries = core::mem::take(&mut *seen.lock());
+    self.startup_deliveries = mem::take(&mut *seen.lock());
     let timeouts = self.startup_deliveries.iter().filter(|event| **event != StartupDelivery::StateTimeout).count();
     self.delivered.store(timeouts as i64, Ordering::SeqCst);
     Ok(())
@@ -535,7 +517,7 @@ impl ReceiveTimeoutDriver {
     if state.scheduled().is_some() {
       return Task::Scheduled;
     }
-    let debug = alloc::format!("{state:?}");
+    let debug = format!("{state:?}");
     if debug.contains("task: Fired") {
       Task::Fired
     } else {
@@ -560,13 +542,13 @@ impl ReceiveTimeoutDriver {
 
   fn push_front_and_run_one(&mut self, message: Message) -> Result {
     let mailbox =
-      self.executor.mailbox_of(&self.actor).ok_or_else(|| std::io::Error::other("target actor mailbox missing"))?;
+      self.executor.mailbox_of(&self.actor).ok_or_else(|| io::Error::other("target actor mailbox missing"))?;
     let envelope = Envelope::new(self.actor.clone(), message, self.dead_letters_ref.clone());
     Mailbox::send_first(&mailbox, vec![envelope])
-      .map_err(|_| std::io::Error::other("failed to prepend message to target mailbox"))?;
+      .map_err(|_| io::Error::other("failed to prepend message to target mailbox"))?;
     let ran = self.executor.run_one();
     if !ran {
-      return Err(std::io::Error::other("expected run_one to process prepended message").into());
+      return Err(io::Error::other("expected run_one to process prepended message").into());
     }
     Ok(())
   }
@@ -591,7 +573,7 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
     let setting = Setting::from_rust(driver.executor.receive_timeout_setting(actor));
     let dropped = driver.dropped.lock();
     if dropped.iter().any(|timeout| timeout.recipient != actor || timeout.sender != dead_letters) {
-      return Err(std::io::Error::other(format!("unexpected ReceiveTimeout dead letters: {dropped:?}")).into());
+      return Err(io::Error::other(format!("unexpected ReceiveTimeout dead letters: {dropped:?}")).into());
     }
     let enqueues = driver.timeout_enqueues.lock();
     let fire_senders = enqueues
@@ -656,17 +638,17 @@ impl Driver for ReceiveTimeoutDriver {
       | "DeadlineComes" => {
         let deadline = self
           .current_deadline()
-          .ok_or_else(|| std::io::Error::other("deadlineComes requires a scheduled receive timeout"))?;
+          .ok_or_else(|| io::Error::other("deadlineComes requires a scheduled receive timeout"))?;
         let queued_before = self.queued_count();
         self.clock.set(deadline);
         let fired = self.executor.fire_one_receive_timeout(self.clock.get());
         if !fired {
-          return Err(std::io::Error::other("fire_one_receive_timeout returned false at deadline").into());
+          return Err(io::Error::other("fire_one_receive_timeout returned false at deadline").into());
         }
         let queued_after = self.queued_count();
         if queued_after != queued_before + 1 {
           return Err(
-            std::io::Error::other(format!(
+            io::Error::other(format!(
               "deadlineComes expected mailbox length {} -> {}, got {}",
               queued_before,
               queued_before + 1,
@@ -683,7 +665,7 @@ impl Driver for ReceiveTimeoutDriver {
         self.clock.advance(Duration::from_secs(1));
         let ran = self.executor.run_one();
         if !ran {
-          return Err(std::io::Error::other("processReceiveTimeout expected one queued ReceiveTimeout").into());
+          return Err(io::Error::other("processReceiveTimeout expected one queued ReceiveTimeout").into());
         }
         self.sync_epoch_from_deadline();
       },
@@ -693,7 +675,7 @@ impl Driver for ReceiveTimeoutDriver {
         let hook_setting: Setting = pick_enum(step, "hookSetting")?;
         *self.pending_hook.lock() = Some(if change { Some(hook_setting) } else { None });
         let target_mailbox =
-          self.executor.mailbox_of(&self.actor).ok_or_else(|| std::io::Error::other("target actor mailbox missing"))?;
+          self.executor.mailbox_of(&self.actor).ok_or_else(|| io::Error::other("target actor mailbox missing"))?;
         // Suspend target's user mailbox so system messages (DeathWatchNotification)
         // run without consuming any queued ReceiveTimeout user messages.
         target_mailbox.suspend();
@@ -713,7 +695,7 @@ impl Driver for ReceiveTimeoutDriver {
         let before_deadline = self.current_deadline();
         let before_version = self.current_version();
         let target_mailbox =
-          self.executor.mailbox_of(&self.actor).ok_or_else(|| std::io::Error::other("target actor mailbox missing"))?;
+          self.executor.mailbox_of(&self.actor).ok_or_else(|| io::Error::other("target actor mailbox missing"))?;
         self.push_front_and_run_one(Message::new(FailMsg))?;
         // Hold off queued ReceiveTimeout messages while supervisor Restart + Recreate finish.
         target_mailbox.suspend();
@@ -744,7 +726,7 @@ impl Driver for ReceiveTimeoutDriver {
       | "PoisonPillAtZeroTimeout" => self.poison_pill_at_zero_timeout()?,
       | "FsmWithZeroTimeouts" => self.fsm_with_zero_timeouts()?,
       | other => {
-        return Err(std::io::Error::other(format!("unexpected receive_timeout action `{other}`")).into());
+        return Err(io::Error::other(format!("unexpected receive_timeout action `{other}`")).into());
       },
     }
     Ok(())

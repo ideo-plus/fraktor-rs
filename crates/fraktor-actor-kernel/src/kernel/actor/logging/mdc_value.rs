@@ -23,6 +23,7 @@ use core::fmt;
 
 use crate::kernel::sync::Arc;
 
+use core::any;
 type Value = dyn Any + Send + Sync;
 
 /// How two values are compared.
@@ -106,7 +107,7 @@ impl MdcValue {
       value: Arc::from(Box::new(value) as Box<Value>),
       comparison: Comparison::Identity,
       eq: |_, _| false,
-      fmt: |_, formatter| formatter.write_str(core::any::type_name::<T>()),
+      fmt: |_, formatter| formatter.write_str(any::type_name::<T>()),
     }
   }
 

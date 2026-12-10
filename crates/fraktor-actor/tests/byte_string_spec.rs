@@ -85,6 +85,7 @@ use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
 // ---------------------------------------------------------------------------
 // Inputs
 
+use std::any::Any;
 const MIN_SUCCESSFUL: usize = 1000;
 const MAX_SIZE: usize = 100;
 
@@ -534,7 +535,7 @@ fn seed_of(name: &str) -> u64 {
   name.bytes().fold(0xCBF2_9CE4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3))
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+fn panic_message(payload: &(dyn Any + Send)) -> String {
   if let Some(message) = payload.downcast_ref::<String>() {
     message.clone()
   } else if let Some(message) = payload.downcast_ref::<&str>() {
@@ -2257,6 +2258,7 @@ mod fixed_cases {
 
   // "ByteStrings" must (L545), the searches of the public API.
   mod byte_strings_search {
+    use std::thread;
     use std::{sync::mpsc, time::Duration};
 
     use super::{
@@ -2852,7 +2854,7 @@ mod fixed_cases {
       let whole_value = whole(&zeros);
       let fragmented = join(zeros.chunks(4096).map(copy_of));
       let (sender, receiver) = mpsc::channel();
-      std::thread::spawn(move || {
+      thread::spawn(move || {
         for value in [whole_value, fragmented] {
           assert!(!value.contains_slice(&[1]));
           assert_eq!(value.index_of_slice(&[0, 1]), None);
@@ -3095,6 +3097,7 @@ mod fixed_cases {
   // `rope(i)`, which is `apply` and here `get(i)`.
   mod byte_strings_byte_at_unchecked {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
 
     use super::{copy_of, join, ByteString};
     use crate::SplitMix64;
@@ -3204,7 +3207,7 @@ mod fixed_cases {
       const READS_PER_THREAD: usize = 20_000;
       let (rope, expected) = (rope(), expected());
       let mismatches = AtomicUsize::new(0);
-      std::thread::scope(|scope| {
+      thread::scope(|scope| {
         for thread in 0..THREADS {
           let (rope, expected, mismatches) = (&rope, &expected, &mismatches);
           scope.spawn(move || {

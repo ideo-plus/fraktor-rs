@@ -31,6 +31,8 @@ use fraktor_testkit_typed::{
   logging_test_kit::LoggingTestKit,
 };
 
+use std::sync::Arc;
+use std::sync::Mutex;
 #[test]
 fn captures_all_log_levels_cause_and_marker_in_order() {
   let cause = FailureCause::from(ActorError::custom("boom"));
@@ -157,8 +159,8 @@ fn a_spawned_child_may_log_while_it_starts() {
     context.log().info("child");
     Behaviors::empty::<()>()
   });
-  let spawned = std::sync::Arc::new(std::sync::Mutex::new(None));
-  let spawned_in_parent = std::sync::Arc::clone(&spawned);
+  let spawned = Arc::new(Mutex::new(None));
+  let spawned_in_parent = Arc::clone(&spawned);
   let parent = Behaviors::receive(move |context, (): ()| {
     let child_ref = context.spawn(child.clone(), "child");
     *spawned_in_parent.lock().unwrap() = Some(child_ref);

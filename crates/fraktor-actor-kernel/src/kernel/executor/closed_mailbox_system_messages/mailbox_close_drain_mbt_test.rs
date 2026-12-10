@@ -77,6 +77,11 @@ use crate::kernel::{
   tests::UnwindCatcher,
 };
 
+use crate::kernel::actor::dispatch_settings::PushTimeout;
+use crate::kernel::actor::supervision::ActorError;
+use alloc::vec;
+#[cfg(test)]
+use std::sync::Mutex;
 #[derive(Debug, Deserialize)]
 struct Step {
   action: String,
@@ -159,8 +164,8 @@ impl Setup {
   /// The system messages sent right after the stop, by the model's ids.
   fn after_stop(&self) -> Vec<(&'static str, SystemMessage)> {
     match self.start.as_str() {
-      | "baseline" | "current" | "withChild" => std::vec![("batch1", SystemMessage::Resume { cause: None })],
-      | "init" => std::vec![
+      | "baseline" | "current" | "withChild" => vec![("batch1", SystemMessage::Resume { cause: None })],
+      | "init" => vec![
         ("batch1", SystemMessage::Resume { cause: None }),
         ("batch2", SystemMessage::Resume { cause: Some(closed_cause("R2")) }),
         ("batchStop", SystemMessage::Terminate),
@@ -200,19 +205,12 @@ struct QueuesOnStop {
 }
 
 impl Actor for QueuesOnStop {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     context.stash();
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.stop_hooks.fetch_add(1, Ordering::SeqCst);
     let mailbox = self.mailbox.get().unwrap().upgrade().unwrap();
     for message in [SystemMessage::Create, SystemMessage::Suspend].into_iter().take(self.queued) {
@@ -250,10 +248,10 @@ fn run_next(executor: &Executor) {
 fn replay(setup: &Setup) -> Outcome {
   let (executor, bus) = executor_with_dead_letter_bus();
   executor.set_failure_catcher(Arc::new(UnwindCatcher));
-  let failures = Arc::new(std::sync::Mutex::new(RecoveryObservations::default()));
+  let failures = Arc::new(Mutex::new(RecoveryObservations::default()));
   executor.set_event_sink(Arc::new(RecoveryEventSink(failures.clone())));
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
+  settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20).with_push_timeout(PushTimeout::ZERO));
   executor.set_dispatch_settings(settings);
   let held = HeldMailbox::default();
   let stop_hooks = Arc::new(AtomicUsize::new(0));
@@ -278,7 +276,7 @@ fn replay(setup: &Setup) -> Outcome {
   let mailbox = executor.mailbox_of(&owner).unwrap();
   assert!(held.set(Arc::downgrade(&mailbox)).is_ok());
 
-  let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let observed = Arc::new(Mutex::new(Vec::new()));
   let collector = executor.function_ref("closeDrainCollector", {
     let observed = observed.clone();
     let (held, target) = (held.clone(), owner.clone());

@@ -25,6 +25,7 @@ use core::fmt;
 ///
 /// Mirrors the `IndexOutOfBoundsException` that `Objects.checkFromIndexSize`
 /// throws in Java's `InputStream.read(b, off, len)`.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexOutOfBoundsError;
 
@@ -34,4 +35,4 @@ impl fmt::Display for IndexOutOfBoundsError {
   }
 }
 
-impl core::error::Error for IndexOutOfBoundsError {}
+impl error::Error for IndexOutOfBoundsError {}

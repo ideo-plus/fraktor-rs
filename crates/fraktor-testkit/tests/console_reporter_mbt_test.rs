@@ -76,6 +76,7 @@ use fraktor_testkit::metrics_kit::{ConsoleReporterSettings, MetricsKit, MetricsK
 use serde::Deserialize;
 
 /// The interval of the scheduled reports.
+use std::mem;
 const INTERVAL: Duration = Duration::from_millis(10);
 /// How long the kit may take to reach the model's state.
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
@@ -580,7 +581,7 @@ impl Replay {
           self.final_released = true;
         }
         let accept = self.stop_begun && !self.final_released;
-        let release = u32::from(!std::mem::take(&mut self.released_early));
+        let release = u32::from(!mem::take(&mut self.released_early));
         self.gate.update(|state| {
           state.released += release;
           state.accept = accept;
@@ -623,8 +624,7 @@ impl Drop for Replay {
     self.shared.mark("teardown: joining the callers".to_owned());
     self.gate.update(|state| state.open = true);
     // Every caller first lets go of the writer, so no join waits on a hold.
-    let threads: Vec<JoinHandle<()>> =
-      std::mem::take(&mut self.callers).into_values().map(|caller| caller.thread).collect();
+    let threads: Vec<JoinHandle<()>> = mem::take(&mut self.callers).into_values().map(|caller| caller.thread).collect();
     for thread in threads {
       drop(thread.join());
     }

@@ -16,8 +16,8 @@
 
 //! A reference that accepts no message.
 
-use alloc::sync::Arc;
-use core::convert::Infallible;
+use alloc::{boxed::Box, sync::Arc};
+use core::{any::Any, convert::Infallible};
 
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef};
 
@@ -37,6 +37,10 @@ impl<T> NothingRef<T> {
 impl<T> ActorRefImpl<Infallible> for NothingRef<T> {
   fn tell(&self, message: Infallible) {
     match message {}
+  }
+
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
+    self.target.tell_any(message);
   }
 
   fn path(&self) -> &ActorPath {

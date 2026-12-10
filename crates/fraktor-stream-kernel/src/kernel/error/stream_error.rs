@@ -28,16 +28,17 @@ use crate::kernel::sync::Arc;
 ///
 /// Mirrors Pekko's shared `Throwable` failure channel: clones share identity
 /// ([`same_instance`](Self::same_instance)) across fan-out branches and island boundaries.
+use core::error;
 #[derive(Clone)]
 pub struct StreamError {
-  inner: Arc<dyn core::error::Error + Send + Sync + 'static>,
+  inner: Arc<dyn error::Error + Send + Sync + 'static>,
 }
 
 impl StreamError {
   /// Wraps any `core::error::Error + Send + Sync + 'static` into a `StreamError`.
   #[must_use]
-  pub fn from_error<E: core::error::Error + Send + Sync + 'static>(error: E) -> Self {
-    let boxed: Box<dyn core::error::Error + Send + Sync + 'static> = Box::new(error);
+  pub fn from_error<E: error::Error + Send + Sync + 'static>(error: E) -> Self {
+    let boxed: Box<dyn error::Error + Send + Sync + 'static> = Box::new(error);
     Self { inner: Arc::from(boxed) }
   }
 
@@ -77,7 +78,7 @@ impl StreamError {
 
   /// Downcasts the underlying error to concrete type `E`.
   #[must_use]
-  pub fn downcast_ref<E: core::error::Error + 'static>(&self) -> Option<&E> {
+  pub fn downcast_ref<E: error::Error + 'static>(&self) -> Option<&E> {
     self.inner.downcast_ref::<E>()
   }
 }
@@ -94,8 +95,8 @@ impl fmt::Display for StreamError {
   }
 }
 
-impl core::error::Error for StreamError {
-  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+impl error::Error for StreamError {
+  fn source(&self) -> Option<&(dyn error::Error + 'static)> {
     self.inner.source()
   }
 }

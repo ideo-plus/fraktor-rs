@@ -36,16 +36,14 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 struct Target;
 
 impl Actor for Target {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -56,19 +54,12 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch_with(&self.target, "gone");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"gone") {
       context.tell(&self.report, "gone");
     };
@@ -126,19 +117,12 @@ struct Resender {
 }
 
 impl Actor for Resender {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Terminated>() && !self.resent {
       self.resent = true;
       context.timers().start_single_timer("again", message, Duration::from_millis(10));
@@ -276,7 +260,7 @@ fn a_debug_subscriber_failure_whose_payload_panics_on_drop_fails_neither_the_act
   let source = actor.path().to_string();
   let failing = system.function_ref("payloadPanicsOnDrop", move |_: Option<&ActorRef>, message: Message| {
     if message.downcast_ref::<Debug>().is_some_and(|event| event.log_source() == source) {
-      std::panic::panic_any(PanicsOnDrop);
+      panic::panic_any(PanicsOnDrop);
     }
   });
   assert!(system.event_stream().subscribe(Some(failing), EventClass::of::<Debug>()));

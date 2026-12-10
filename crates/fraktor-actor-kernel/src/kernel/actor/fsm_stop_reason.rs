@@ -25,6 +25,8 @@ use crate::kernel::message::Message;
 /// failure's cause as a [`Message`], the same container it uses for the
 /// replies and timer messages a machine holds, so any `Any + Send + Sync`
 /// cause can be kept without naming a concrete error type.
+use core::any::Any;
+use core::fmt;
 #[derive(Clone, Debug)]
 pub enum FsmStopReason {
   /// The state function asked the machine to stop.
@@ -40,16 +42,16 @@ impl FsmStopReason {
   ///
   /// Mirrors `FSM.Failure(cause)`: the cause is kept as the given value, so
   /// a later termination report can inspect its concrete type again.
-  pub fn failure<C: core::any::Any + Send + Sync>(cause: C) -> Self {
+  pub fn failure<C: Any + Send + Sync>(cause: C) -> Self {
     Self::Failure(Message::new(cause))
   }
 }
 
-impl core::fmt::Display for FsmStopReason {
+impl fmt::Display for FsmStopReason {
   /// Prints the reason as the original's `toString` does: `Normal`,
   /// `Shutdown`, and `Failure(<cause>)`, the case class form of
   /// `FSM.Failure`, with the cause's text.
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       | Self::Normal => formatter.write_str("Normal"),
       | Self::Shutdown => formatter.write_str("Shutdown"),

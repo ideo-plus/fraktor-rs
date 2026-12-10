@@ -24,6 +24,7 @@ use alloc::{
 
 use super::{ResolvConfParseError, ResolvConfParser};
 
+use alloc::format;
 fn parse(text: &str) -> Vec<String> {
   ResolvConfParser::parse_lines(text.lines()).expect("the resolv.conf must parse").search().to_vec()
 }
@@ -170,7 +171,7 @@ const JDK_DECIMAL_DIGIT_ZEROS: [char; 37] = [
 ];
 
 fn ndots_result(value: &str) -> Result<i32, ResolvConfParseError> {
-  ResolvConfParser::parse_lines([alloc::format!("options ndots:{value}").as_str()]).map(|conf| conf.ndots())
+  ResolvConfParser::parse_lines([format!("options ndots:{value}").as_str()]).map(|conf| conf.ndots())
 }
 
 // A full-width `５` is a decimal digit to `Integer.parseInt`, so the original

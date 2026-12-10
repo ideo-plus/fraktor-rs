@@ -33,6 +33,7 @@ use crate::kernel::{
 };
 
 /// Context lent to [`InHandler`](super::InHandler) and [`OutHandler`](super::OutHandler) calls.
+use core::iter;
 pub struct StageContext<'a> {
   connections: &'a mut [Connection],
   event_queue: &'a mut VecDeque<usize>,
@@ -133,7 +134,7 @@ impl<'a> StageContext<'a> {
       if self.emit_heads[idx].is_none() {
         self.emit_heads[idx] = Some(boxed);
       } else {
-        self.emit_iters[idx].push_back(Box::new(core::iter::once(boxed)));
+        self.emit_iters[idx].push_back(Box::new(iter::once(boxed)));
       }
       if let Some(next) = self.emitting[idx].start_emitting() {
         self.emitting[idx] = next;
@@ -162,7 +163,7 @@ impl<'a> StageContext<'a> {
             self.emit_heads[idx] = Some(second_box);
             self.emit_iters[idx].push_back(Box::new(rest));
           } else {
-            self.emit_iters[idx].push_back(Box::new(core::iter::once(second_box).chain(rest)));
+            self.emit_iters[idx].push_back(Box::new(iter::once(second_box).chain(rest)));
           }
           if let Some(next) = self.emitting[idx].start_emitting() {
             self.emitting[idx] = next;

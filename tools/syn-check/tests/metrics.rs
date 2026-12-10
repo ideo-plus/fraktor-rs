@@ -8,10 +8,10 @@ use std::{
 
 use syn_check::metrics::{MetricsOptions, Scope, analyze_source, run};
 
-fn metric_for<'a>(
-  report: &'a [syn_check::metrics::FunctionMetric],
-  name: &str,
-) -> &'a syn_check::metrics::FunctionMetric {
+use std::env;
+use std::process;
+use syn_check::metrics::FunctionMetric;
+fn metric_for<'a>(report: &'a [FunctionMetric], name: &str) -> &'a FunctionMetric {
   report
     .iter()
     .find(|metric| metric.function == name)
@@ -268,7 +268,7 @@ fn prod_and_test_scopes_are_separated_by_attributes_and_paths() {
 #[test]
 fn report_renders_valid_json_and_prometheus_with_bounded_labels() {
   let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-  let dir = std::env::temp_dir().join(format!("syn_check_metrics_test_{nanos}"));
+  let dir = env::temp_dir().join(format!("syn_check_metrics_test_{nanos}"));
   let prod_file = dir.join("crates/demo-crate/src/lib.rs");
   let test_file = dir.join("crates/demo-crate/src/lib_test.rs");
   fs::create_dir_all(prod_file.parent().unwrap()).unwrap();
@@ -361,7 +361,7 @@ fn sloc_excludes_blank_and_comment_only_lines() {
 #[test]
 fn absolute_paths_with_tests_or_tools_ancestors_classify_using_root_relative_path() {
   let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-  let dir = std::env::temp_dir().join(format!("tests/tools/repo_{nanos}"));
+  let dir = env::temp_dir().join(format!("tests/tools/repo_{nanos}"));
   let prod_file = dir.join("crates/demo-crate/src/lib.rs");
   let bench_file = dir.join("benches/perf.rs");
   fs::create_dir_all(prod_file.parent().unwrap()).unwrap();
@@ -389,12 +389,12 @@ fn absolute_paths_with_tests_or_tools_ancestors_classify_using_root_relative_pat
 #[test]
 fn metrics_cli_exits_nonzero_on_parse_failure() {
   let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-  let dir = std::env::temp_dir().join(format!("syn_check_metrics_bad_{nanos}"));
+  let dir = env::temp_dir().join(format!("syn_check_metrics_bad_{nanos}"));
   let bad_file = dir.join("crates/demo/src/bad.rs");
   fs::create_dir_all(bad_file.parent().unwrap()).unwrap();
   fs::write(&bad_file, "pub fn broken( {\n").unwrap();
 
-  let status = std::process::Command::new(env!("CARGO_BIN_EXE_syn-check"))
+  let status = process::Command::new(env!("CARGO_BIN_EXE_syn-check"))
     .args(["metrics", "--format", "json"])
     .arg(&dir)
     .status()

@@ -28,6 +28,7 @@ use fraktor_stream_kernel::kernel::{
 };
 use fraktor_stream_testkit::testkit::{SubscriberEvent, TestSink};
 
+use std::sync::Arc;
 #[test]
 fn report_correctly_if_it_has_been_shut_down_from_the_side() {
   let mat = StreamMaterializer::defaults();
@@ -46,7 +47,7 @@ fn reject_materialization_after_shutdown() {
 
 #[test]
 fn reject_materialization_when_shut_down_during_materialization() {
-  let mat = std::sync::Arc::new(StreamMaterializer::defaults());
+  let mat = Arc::new(StreamMaterializer::defaults());
   let mat_clone = mat.clone();
   let mut b = TraversalBuilder::linear();
   b.push_atomic(1, 0, 0, move |_| {

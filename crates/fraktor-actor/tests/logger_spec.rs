@@ -76,6 +76,9 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_testkit::{fraktorspec::FraktorSpec, test_kit::TestProbe};
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::fmt;
 const LOGGER_QUEUE: &str = "pekko.actor.mailbox.logger-queue";
 
 #[derive(Clone)]
@@ -111,11 +114,7 @@ impl TestLogger {
 }
 
 impl Actor for TestLogger {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(initialize) = message.downcast_ref::<InitializeLogger>() {
       initialize.bus().subscribe(Some(context.self_ref()), EventClass::of::<SetTarget>());
       context.tell(&context.sender(), LoggerInitialized);
@@ -192,11 +191,7 @@ struct ActorWithMdc {
 }
 
 impl Actor for ActorWithMdc {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.log.log::<&str>(LogLevel::Warning, text, &[]);
     };
@@ -279,7 +274,7 @@ impl EventSink for ConsoleOut {
     StdOutLogger::print(self, event);
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -289,11 +284,7 @@ struct SlowLogger {
 }
 
 impl Actor for SlowLogger {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<InitializeLogger>() {
       context.tell(&context.sender(), LoggerInitialized);
       return Ok(());
@@ -381,8 +372,8 @@ fn std_out_logger_must_format_timestamp_to_with_system_default_time_zone() {
 fn std_out_logger_must_include_the_cause_message_in_the_log_message_even_exceptions_with_no_stack_trace() {
   struct MyCause(&'static str);
 
-  impl std::fmt::Debug for MyCause {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+  impl fmt::Debug for MyCause {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
       write!(formatter, "MyCause: {}", self.0)
     }
   }

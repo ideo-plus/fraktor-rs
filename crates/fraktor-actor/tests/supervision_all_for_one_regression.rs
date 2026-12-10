@@ -47,6 +47,9 @@ use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 const SPEC_SYSTEM_NAME: &str = "AllForOneRegression";
 
 fn default_timeout() -> Duration {
@@ -64,11 +67,7 @@ struct SupervisorActor {
 }
 
 impl Actor for SupervisorActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -86,9 +85,9 @@ impl Actor for SupervisorActor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -100,18 +99,11 @@ struct ReportingWorker {
 }
 
 impl Actor for ReportingWorker {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     panic!("boom");
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let entry = (context.self_ref().path().to_string(), context.sender().path().to_string());
     self.reports.lock().expect("the stop-report lock is not poisoned").push(entry);
     Ok(())
@@ -180,19 +172,12 @@ struct CountingWorker {
 }
 
 impl Actor for CountingWorker {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     assert!(!self.fail_start, "startup failure");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "boom", "message failure");
     context.sender().tell(self.generation, context.self_ref());
     Ok(())
@@ -201,9 +186,9 @@ impl Actor for CountingWorker {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self
       .restart_senders
       .lock()
@@ -264,7 +249,7 @@ fn a_panicking_all_for_one_decider_restarts_its_supervisor() {
   let child =
     child_under(&supervisor, counting_props(Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())), false));
   child.tell("boom", spec.test_actor());
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spec.system_mut().run_until_idle()));
+  let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| spec.system_mut().run_until_idle()));
   assert!(outcome.is_ok(), "the decider panic escapes the executor");
   assert_eq!(generations.load(Ordering::SeqCst), 2);
   assert!(!spec.system().is_actor_terminated(&child));
@@ -428,7 +413,7 @@ fn decider_panics_on_kill_and_initialization_fail_the_supervisor() {
       }
     }));
     let attempts = Arc::new(AtomicUsize::new(0));
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
       let child = child_under(
         &supervisor,
         Props::new(move || {
@@ -519,18 +504,11 @@ fn a_new_siblings_unused_allowance_does_not_replace_an_older_childs_history() {
 struct StopFromHook(ActorRef);
 
 impl Actor for StopFromHook {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.stop(&self.0);
     Ok(())
   }
@@ -559,18 +537,11 @@ fn kill_and_weak_stop_drain_requests_from_post_stop() {
 struct SpawnFromStop(Arc<AtomicUsize>);
 
 impl Actor for SpawnFromStop {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.actor_of_with_strategy(
       counting_props(Arc::clone(&self.0), Arc::new(Mutex::new(Vec::new())), false),
       SupervisorStrategy::default_strategy(),
@@ -598,20 +569,16 @@ fn post_stop_cannot_create_an_explicitly_supervised_child() {
 struct StopsSiblingDuringRestart(Arc<Mutex<Option<ActorRef>>>);
 
 impl Actor for StopsSiblingDuringRestart {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     context.stop(self.0.lock().unwrap().as_ref().unwrap());
     Ok(())
   }
@@ -620,28 +587,21 @@ impl Actor for StopsSiblingDuringRestart {
 struct ReplyOnFailure;
 
 impl Actor for ReplyOnFailure {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     panic!("boom");
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     context.sender().tell("restarting", context.self_ref());
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.sender().tell("stopping", context.self_ref());
     Ok(())
   }
@@ -775,20 +735,13 @@ struct Hooked {
 }
 
 impl Actor for Hooked {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     record_hook(&self.records, context, "pre_start");
     assert!(!(self.script.fail_first_start && self.instance == 1), "startup failure");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(props) = message.downcast_ref::<Props>() {
       let name = format!("kid-{}-{}", self.instance, self.kids.len());
       let kid = context.actor_of(props.clone(), &name).expect("the actor starts its kid");
@@ -804,9 +757,9 @@ impl Actor for Hooked {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     record_hook(&self.records, context, "pre_restart");
     match self.script.pre_restart {
       | PreRestart::Record => {},
@@ -821,11 +774,7 @@ impl Actor for Hooked {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     if self.script.records_post_restart {
       record_hook(&self.records, context, "post_restart");
     } else {
@@ -834,10 +783,7 @@ impl Actor for Hooked {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     record_hook(&self.records, context, "post_stop");
     Ok(())
   }
@@ -1170,11 +1116,7 @@ struct HookedParent {
 }
 
 impl Actor for HookedParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "boom", "boom");
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
@@ -1200,19 +1142,12 @@ impl Actor for HookedParent {
     })
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     record_hook(&self.records, context, "post_stop");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     record_hook(&self.records, context, "post_restart");
     Ok(())
   }

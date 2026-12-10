@@ -31,6 +31,7 @@ mod tests;
 /// dependency is added. A section that unwinds poisons the mutex; the lock
 /// ignores the poison, as `ChannelBoundary` does, because a section only
 /// moves values and leaves nothing half done.
+use std::sync::TryLockError;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StdLockFactory;
 
@@ -56,8 +57,8 @@ unsafe impl RawLock for StdRawLock {
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
     let _guard = match self.0.try_lock() {
       | Ok(guard) => guard,
-      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(std::sync::TryLockError::WouldBlock) => return false,
+      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(TryLockError::WouldBlock) => return false,
     };
     section();
     true

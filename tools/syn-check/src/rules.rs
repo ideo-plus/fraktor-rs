@@ -2,6 +2,7 @@ use crate::rule::Rule;
 
 mod ambiguous_suffix;
 mod cfg_std_forbid;
+mod inline_qualified_path;
 mod lock_callback;
 mod mod_file;
 mod module_examples;
@@ -26,5 +27,6 @@ pub(crate) fn all() -> Vec<Box<dyn Rule>> {
     Box::new(port_adaptor_boundary::PortAdaptorBoundary),
     Box::new(cfg_std_forbid::CfgStdForbid),
     Box::new(lock_callback::LockCallback),
+    Box::new(inline_qualified_path::InlineQualifiedPath),
   ]
 }
