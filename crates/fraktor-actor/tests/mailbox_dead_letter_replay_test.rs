@@ -20,7 +20,7 @@ use std::thread::{self, ThreadId};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, PushTimeout};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, DeadLetter, DeadLetterSuppression, Props, SuppressedDeadLetter,
@@ -127,7 +127,7 @@ struct World {
 impl World {
   fn new() -> Self {
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("bounded", MailboxDefinition::bounded(2, 0));
+    settings.define_dispatcher("bounded", MailboxDefinition::bounded(2, 0).with_push_timeout(PushTimeout::ZERO));
     let setup = ActorSystemSetup::empty().with_setup(settings);
     let mut system = ActorSystem::with_setup("MailboxDeadLetterReplay", Arc::new(ChannelBoundary::new()), setup);
     system.register_dead_letter_suppression::<SentSuppressed>();

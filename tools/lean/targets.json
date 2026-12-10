@@ -501,6 +501,17 @@
           {"generated": "TypedLogLevel.lean", "committed": "tools/lean/TypedLogLevel/Generated.lean"}
         ]
       }
+    },
+    {
+      "name": "BoundedPushWait",
+      "lake_target": "BoundedPushWait",
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/BoundedPushWait.lean",
+        "tools/lean/BoundedPushWait/*"
+      ],
+      "axioms_file": "BoundedPushWait/Axioms.lean",
+      "extract": null
     }
   ]
 }

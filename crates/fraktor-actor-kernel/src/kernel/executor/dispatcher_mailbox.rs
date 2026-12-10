@@ -41,21 +41,23 @@ use crate::kernel::{
   actor::actor_ref::ActorRef,
   actor::deploy::classify_dispatcher_ref,
   actor::dispatch_settings::{
-    CapacityLimit, DispatchResolutionError, MailboxKind, MailboxRequirement, MailboxSemantics,
+    CapacityLimit, DispatchResolutionError, MailboxKind, MailboxRequirement, MailboxSemantics, PushTimeout,
     DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
   },
   actor::logging::Error,
   actor::supervision::ErrorCause,
   actor::{ConfigurationException, Props},
   dispatch::{
-    BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind, DispatcherPool, Dispatchers,
-    ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits, SystemMessage,
-    Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
+    BlockingBoundedQueue, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind, DispatcherPool,
+    Dispatchers, ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits,
+    SystemMessage, Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
   },
   sync::{Arc, LockCell, SpinLockFactory},
 };
 use fraktor_actor_kernel_domain::dispatch::{DispatcherLookupVerdict, DispatcherRef, DispatcherSelection};
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+
+type SelectedMailbox<'a> = (Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit), PushTimeout);
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
 /// `Dispatchers`.
@@ -634,9 +636,9 @@ impl SharedTables {
     deferred: bool,
     attached: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    let (capacities, kind, pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread) =
+    let (capacities, kind, push_timeout, pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread) =
       self.inner.with(|s| {
-        let (kind, capacities) = Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement)
+        let (kind, capacities, push_timeout) = Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement)
           .unwrap_or_else(|error| panic!("{error}"));
         let (pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread) =
           match Self::lookup_dispatcher_in(s, dispatcher) {
@@ -686,14 +688,32 @@ impl SharedTables {
             },
             | _ => (None, None, None, None, Throughput::new(MANUAL_THROUGHPUT), false),
           };
-        (capacities, kind.into_owned(), pool, pinned, fallback, builtin_fallback, manual_throughput, calling_thread)
+        (
+          capacities,
+          kind.into_owned(),
+          push_timeout,
+          pool,
+          pinned,
+          fallback,
+          builtin_fallback,
+          manual_throughput,
+          calling_thread,
+        )
       });
     if let (Some((id, factory)), Some(pool)) = (pinned, self.manual.pool()) {
       let system = self.root.root().address().system().to_string();
       let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create_pinned(&alloc::format!("{system}-{id}")));
       let slot = pool.add(executor);
       let place = Some((slot, Throughput::new(u32::MAX), true));
-      let built = self.build_mailbox_for(capacities, kind, deferred, attached, place, false);
+      let built = self.build_mailbox_with_timeout(
+        (capacities, push_timeout),
+        kind,
+        deferred,
+        attached,
+        place,
+        Throughput::new(MANUAL_THROUGHPUT),
+        false,
+      );
       if built.is_err() {
         pool.remove(slot);
       }
@@ -719,7 +739,15 @@ impl SharedTables {
       },
       | _ => None,
     };
-    self.build_mailbox_with_throughput(capacities, kind, deferred, attached, place, manual_throughput, calling_thread)
+    self.build_mailbox_with_timeout(
+      (capacities, push_timeout),
+      kind,
+      deferred,
+      attached,
+      place,
+      manual_throughput,
+      calling_thread,
+    )
   }
 
   /// Lazily creates and caches a shared executor for a configured dispatcher
@@ -761,8 +789,8 @@ impl SharedTables {
     pool: Option<PoolPlace>,
     calling_thread: bool,
   ) -> Result<BuiltMailbox, PanicPayload> {
-    self.build_mailbox_with_throughput(
-      capacities,
+    self.build_mailbox_with_timeout(
+      (capacities, PushTimeout::DEFAULT),
       kind,
       deferred,
       attached,
@@ -773,9 +801,9 @@ impl SharedTables {
   }
 
   #[allow(clippy::too_many_arguments)]
-  fn build_mailbox_with_throughput(
+  fn build_mailbox_with_timeout(
     &self,
-    mut capacities: (CapacityLimit, CapacityLimit),
+    (mut capacities, push_timeout): ((CapacityLimit, CapacityLimit), PushTimeout),
     kind: MailboxKind,
     deferred: bool,
     attached: bool,
@@ -807,7 +835,7 @@ impl SharedTables {
       MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
     );
     let control = Arc::clone(&self.control_messages);
-    let build = move || Self::new_queue(&kind, bounded_capacity, &control);
+    let build = move || Self::new_queue(&kind, bounded_capacity, push_timeout, &control);
     let (queue, unstarted) = if attached {
       let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
       (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
@@ -837,12 +865,16 @@ impl SharedTables {
   fn new_queue(
     kind: &MailboxKind,
     bounded_capacity: usize,
+    push_timeout: PushTimeout,
     control: &Arc<LockCell<BTreeSet<core::any::TypeId>>>,
   ) -> Arc<dyn MessageQueue> {
     match kind {
       | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
-        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque => match push_timeout {
+        | PushTimeout::Immediate => Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory)),
+        | PushTimeout::Finite(_) | PushTimeout::Infinite => {
+          Arc::new(BlockingBoundedQueue::with_push_timeout(bounded_capacity, push_timeout, &SpinLockFactory))
+        },
       },
       | MailboxKind::UnboundedControlAware => {
         let table = Arc::clone(control);
@@ -853,8 +885,9 @@ impl SharedTables {
       },
       | MailboxKind::BoundedControlAware => {
         let table = Arc::clone(control);
-        Arc::new(BoundedControlAwareQueue::new(
+        Arc::new(BoundedControlAwareQueue::with_push_timeout(
           bounded_capacity,
+          push_timeout,
           move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))
@@ -913,10 +946,15 @@ impl SharedTables {
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
     actor_requirement: Option<&MailboxRequirement>,
-  ) -> Result<(Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit)), String> {
+  ) -> Result<SelectedMailbox<'a>, String> {
     let settings = &state.dispatch_settings;
     let (capacity, stash_capacity) = settings
       .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| {
+        Self::has_configured_dispatcher_in(state, target)
+      })
+      .map_err(|error| error.to_string())?;
+    let push_timeout = settings
+      .resolve_push_timeout_with_fallback(dispatcher, mailbox_name, |target| {
         Self::has_configured_dispatcher_in(state, target)
       })
       .map_err(|error| error.to_string())?;
@@ -931,8 +969,14 @@ impl SharedTables {
       )?,
       | _ => None,
     };
-    let (kind, capacity) =
-      settings.select_mailbox(mailbox_name, dispatcher_kind, actor_requirement, dispatcher_requirement, capacity)?;
-    Ok((kind, (capacity, stash_capacity)))
+    let (kind, capacity, push_timeout) = settings.select_mailbox(
+      mailbox_name,
+      dispatcher_kind,
+      actor_requirement,
+      dispatcher_requirement,
+      capacity,
+      push_timeout,
+    )?;
+    Ok((kind, (capacity, stash_capacity), push_timeout))
   }
 }

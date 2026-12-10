@@ -23,7 +23,8 @@ use core::{mem, time::Duration};
 use fraktor_actor_port::{execution_host, sync::LockFactory, WakeSignal};
 
 use crate::kernel::{
-  dispatch::{ClassifiedEnvelope, MessageQueue},
+  actor::dispatch_settings::PushTimeout,
+  dispatch::{ClassifiedEnvelope, MessageQueue, PushWaitDecision},
   message::Envelope,
   sync::{Arc, LockCell},
 };
@@ -65,7 +66,7 @@ struct Held {
 /// the envelope away at once, as with a push time-out of zero.
 pub struct BlockingBoundedQueue {
   capacity: usize,
-  push_time_out: Duration,
+  push_time_out: PushTimeout,
   held: LockCell<Held>,
 }
 
@@ -74,6 +75,13 @@ impl BlockingBoundedQueue {
   /// a sender waits for room for at most `push_time_out`, guarded by a lock
   /// from `locks`. A push time-out of zero never waits.
   pub fn new(capacity: usize, push_time_out: Duration, locks: &dyn LockFactory) -> Self {
+    Self::with_push_timeout(capacity, PushTimeout::from_duration(push_time_out), locks)
+  }
+
+  /// Creates an empty queue that holds at most `capacity` envelopes with the
+  /// given [`PushTimeout`] policy (immediate, finite, or infinite), guarded by
+  /// a lock from `locks`.
+  pub fn with_push_timeout(capacity: usize, push_time_out: PushTimeout, locks: &dyn LockFactory) -> Self {
     Self {
       capacity,
       push_time_out,
@@ -135,31 +143,34 @@ impl MessageQueue for BlockingBoundedQueue {
   }
 
   fn wait_for_room(&self, spent: &mut Duration) -> bool {
-    // As `LinkedBlockingQueue.offer`, room comes before the time-out: a
-    // sender whose time is up still takes room it finds.
-    // A queue of capacity 0 never has room, so nothing would wake the wait.
-    if self.capacity == 0 {
-      return false;
-    }
-    if self.has_room() {
-      return true;
-    }
-    if *spent >= self.push_time_out {
-      return false;
-    }
     let host = execution_host();
-    let (Some(start), Some(signal)) = (host.wait_time(), host.new_wait_signal()) else {
-      return false;
-    };
-    let signal: RoomSignal = Arc::new(signal);
-    if !self.wait_on(&signal) {
-      return true;
+    let host_start = host.wait_time();
+    let host_signal = if host_start.is_some() { host.new_wait_signal() } else { None };
+    let host_can_wait = host_start.is_some() && host_signal.is_some();
+    match PushWaitDecision::decide(
+      self.capacity,
+      self.has_room(),
+      self.push_time_out,
+      *spent,
+      host_can_wait,
+      LONGEST_SLEEP,
+    ) {
+      | PushWaitDecision::RetryNow => true,
+      | PushWaitDecision::GiveUp => false,
+      | PushWaitDecision::Sleep(sleep) => {
+        let (Some(start), Some(signal)) = (host_start, host_signal) else {
+          return false;
+        };
+        let signal: RoomSignal = Arc::new(signal);
+        if !self.wait_on(&signal) {
+          return true;
+        }
+        signal.wait(sleep);
+        self.stop_waiting(&signal);
+        *spent = spent.saturating_add(host.wait_time().map_or(sleep, |end| end.saturating_sub(start)));
+        true
+      },
     }
-    let left = self.push_time_out.saturating_sub(*spent);
-    signal.wait(left.min(LONGEST_SLEEP));
-    self.stop_waiting(&signal);
-    *spent += host.wait_time().map_or(left, |end| end.saturating_sub(start));
-    true
   }
 
   fn dequeue(&self) -> Option<Envelope> {
@@ -190,5 +201,24 @@ impl MessageQueue for BlockingBoundedQueue {
 
   fn wake_waiting_senders(&self) {
     Self::wake(self.held.with(|held| mem::take(&mut held.waiting)));
+  }
+
+  fn enqueue_first(&self, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {
+    let capacity = self.capacity;
+    self.held.with(|held| {
+      let mut refused = Vec::new();
+      for envelope in envelopes.into_iter().rev() {
+        if held.envelopes.len() < capacity {
+          held.envelopes.push_front(envelope);
+        } else {
+          refused.push(envelope);
+        }
+      }
+      if refused.is_empty() {
+        Ok(())
+      } else {
+        Err(refused)
+      }
+    })
   }
 }

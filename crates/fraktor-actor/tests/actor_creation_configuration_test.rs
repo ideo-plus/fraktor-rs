@@ -253,7 +253,12 @@ fn builtin_dispatcher_names_and_parent_inheritance_are_supported_while_unknown_m
       "expected built-in dispatcher [{id}] to be accepted"
     );
   }
-  assert_configuration(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate"), "bounded");
+}
+
+#[test]
+fn builtin_bounded_mailbox_name_is_accepted_without_explicit_configuration() {
+  let mut system = system();
+  assert!(system.actor_of_named(Props::empty().with_mailbox("bounded"), "candidate").is_ok());
 }
 
 // `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) turns a

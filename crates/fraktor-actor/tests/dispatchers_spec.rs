@@ -91,7 +91,11 @@ fn settings() -> DispatchSettings {
   let mut settings = DispatchSettings::new();
   settings
     .set_dispatcher_mailbox_kind(MY_DISPATCHER, MailboxKind::UnboundedControlAware)
-    .define_dispatcher(PINNED_DISPATCHER, MailboxDefinition::bounded(1, 0))
+    .define_dispatcher(
+      PINNED_DISPATCHER,
+      MailboxDefinition::bounded(1, 0)
+        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+    )
     .set_dispatcher_mailbox_kind(PINNED_DISPATCHER, MailboxKind::Bounded)
     .alias_dispatcher(ALIASED_DISPATCHER, MY_DISPATCHER)
     .alias_dispatcher(MISSING_ALIASED_DISPATCHER, MISSING_DISPATCHER);

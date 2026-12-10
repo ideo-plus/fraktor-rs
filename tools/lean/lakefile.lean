@@ -63,6 +63,7 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedLogLevel» {}
 
+@[default_target] lean_lib «BoundedPushWait» {}
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where
