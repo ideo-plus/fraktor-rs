@@ -29,6 +29,7 @@ module actor_context_log_real_system {
   pure val DefaultLogger = "default"
   pure val CustomLoggers = Set("custom.a", "custom.b", "")
   pure val Markers = Set("", "M")
+  pure val AllTypedLevels = Set(Error, Warn, Info, Debug, Trace)
 
   type Entry = { level: int, logger: str, marker: str, hasCause: bool }
 
@@ -41,10 +42,22 @@ module actor_context_log_real_system {
   pure def effectiveLogger(hasCustom: bool, custom: str): str =
     if (hasCustom) custom else DefaultLogger
 
+  pure def isClassicLevel(lvl: int): bool =
+    lvl >= Error and lvl <= Debug
+
+  pure def toClassicCode(lvl: int): int =
+    if (isClassicLevel(lvl)) lvl else Off
+
+  pure def fromClassicCode(code: int): int =
+    if (code >= Error and code <= Debug) code else Off
+
   pure def levelEnabled(lvl: int, currentStreamLevel: int): bool =
     if (currentStreamLevel < Error or currentStreamLevel > Debug) false
     else if (lvl == Trace) currentStreamLevel == Debug
     else lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel
+
+  pure def matchesFilter(eventLevel: int, hasFilter: bool, filterLevel: int): bool =
+    not(hasFilter) or eventLevel == filterLevel
 
   pure def keepsCause(lvl: int): bool =
     lvl == Error or lvl == Warn or lvl == Trace
@@ -127,10 +140,34 @@ module actor_context_log_real_system {
     stopAndLog,
   }
 
+  // Pure level laws translated to `tools/lean/TypedLogLevel/Proofs.lean` (#1719):
+  // - `levelOrderStrict`: strict severity rank order `Off < Error < Warn < Info < Debug < Trace`.
+  // - `classicRoundTrip`: classic 4-level bijection (`Error..Debug`), `Off` invalid, `Trace` unmapped.
+  // - `traceFilterExact`: `LoggingTestKit.trace` (`matchesFilter(..., true, Trace)`) matches only `Trace`.
+  val levelOrderStrict =
+    Off < Error and Error < Warn and Warn < Info and Info < Debug and Debug < Trace
+
+  val classicRoundTrip =
+    fromClassicCode(Off) == Off
+      and toClassicCode(Trace) == Off
+      and AllTypedLevels.forall(l =>
+        (isClassicLevel(l) implies fromClassicCode(toClassicCode(l)) == l)
+          and (not(isClassicLevel(l)) implies toClassicCode(l) == Off)
+      )
+
+  val traceFilterExact =
+    AllTypedLevels.forall(l =>
+      matchesFilter(l, false, Trace)
+        and (matchesFilter(l, true, Trace) iff l == Trace)
+    )
+
   // Every published event has a valid typed level (Error..Trace, never Off),
   // never carries a cause on Info/Debug, and uses `DefaultLogger` while no
   // custom logger name has been set.
   val invariant = all {
+    levelOrderStrict,
+    classicRoundTrip,
+    traceFilterExact,
     streamLevel >= Off and streamLevel <= Debug,
     not(hasCustomLogger) implies customLogger == "",
     not(hasCustomLogger) implies published.indices().forall(i => published[i].logger == DefaultLogger),

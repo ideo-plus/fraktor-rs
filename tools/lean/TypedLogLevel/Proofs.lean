@@ -5,24 +5,25 @@ import TypedLogLevel.Generated
 stream-level enablement, `LoggingTestKit` level matching, and cause retention
 in `crates/fraktor-actor-typed/src/logging/log_level.rs` (#1719).
 
-Source of specification (Pekko v2.0.0 `LoggingTestKit.scala`,
-`LoggingTestKitImpl.scala`, `Logging.scala`, and
-`crates/fraktor-actor-typed/specs/actor_context_log_real_system.qnt`):
-* `rank`: strictly orders `Error < Warn < Info < Debug < Trace` and is injective.
-* `from_classic_code` / `to_classic_code`: lossless bijection on the 4 classic
-  levels (`1..=4`); `0` (`Off`) and out-of-range codes map to `none`; `Trace`
-  has no classic counterpart (`to_classic_code Trace = ok none`).
-* `is_enabled_for_classic_level_code`:
-  - `Off` (`0`) and invalid codes (`> 4`) disable every level.
-  - `Debug` (`4`) enables every level including `Trace`.
-  - `Info` (`3`) disables `Debug` and `Trace`, enabling `Error`, `Warn`, `Info`.
-  - `Trace` is enabled iff `stream_level_code = 4`.
-* `matches_filter`:
-  - `none` matches every level.
-  - `some expected` matches iff `self = expected` (in particular, `some Trace`
-    matches `Trace` and rejects `Error`, `Warn`, `Info`, `Debug`).
-* `keeps_cause`: `Error`, `Warn`, and `Trace` retain causes; `Info` and `Debug`
-  drop them. -/
+Source Quint specification:
+`crates/fraktor-actor-typed/specs/actor_context_log_real_system.qnt`
+(module `actor_context_log_real_system`, invariant `invariant`):
+* `levelOrderStrict` (`Off < Error < Warn < Info < Debug < Trace`):
+  - `rank_strict_order`, `rank_injective`
+* `classicRoundTrip` (`isClassicLevel`, `toClassicCode`, `fromClassicCode`):
+  - `classic_code_round_trip`, `from_classic_code_off_is_none`,
+    `trace_has_no_classic_level`
+* `levelEnabled` and action `logEvent` (stream threshold `Off..Debug`, `Trace`
+  enabled iff `streamLevel == Debug`):
+  - `off_disables_all_levels`, `debug_stream_enables_all_levels`,
+    `info_stream_disables_debug_and_trace`, `trace_enabled_iff_debug_stream`
+* `traceFilterExact` and `matchesFilter` (`LoggingTestKit` level predicate):
+  - `matches_filter_none_accepts_all`, `matches_filter_exact`,
+    `trace_filter_matches_only_trace`, `trace_filter_rejects_debug`,
+    `debug_filter_rejects_trace`
+* `keepsCause` and action `logEvent` / `invariant` (cause retention on
+  `Error`/`Warn`/`Trace`, dropped on `Info`/`Debug`):
+  - `keeps_cause_spec` -/
 
 namespace TypedLogLevel.Proofs
 
@@ -85,18 +86,15 @@ theorem trace_enabled_iff_debug_stream (code : Std.U8) :
   · subst h0; rfl
   · by_cases h4 : code > 4#u8
     · have hNe : (code == 4#u8) = false := by
-        have hGt : 4 < code.val := h4
         simp [beq_eq_false_iff_ne]
         intro hEq
-        omega
+        scalar_tac
       simp [h0, h4, hNe]
     · by_cases hEq4 : code = 4#u8
       · subst hEq4; simp [h0]
       · have hLt4 : ¬ (code >= 4#u8) := by
           intro hGe
-          have h1 : 4 ≤ code.val := hGe
-          have h2 : ¬ (4 < code.val) := h4
-          have hVal : code.val = 4 := by omega
+          have hVal : code.val = 4 := by scalar_tac
           apply hEq4
           exact UScalar.eq_of_val_eq hVal
         have hNe : (code == 4#u8) = false := by
