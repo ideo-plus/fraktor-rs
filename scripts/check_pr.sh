@@ -167,23 +167,30 @@ local_mac_run() {
 runs_dir="${FRAKTOR_CHECK_PR_RUNS_DIR:-$HOME/.cache/fraktor-rs/check-pr-runs}/$(printf '%s' "$repo_root" | cksum | cut -d ' ' -f 1)"
 owns_run_marker=false
 clean_build_outputs=false
+runs_lock="$runs_dir.lk"
+holds_runs_lock=false
 with_runs_lock() {
-  local lock="$runs_dir.lock" holder status
+  local holder status
   mkdir -p "${runs_dir%/*}"
-  until mkdir "$lock" 2>/dev/null; do
-    # A holder that died (SIGKILL) leaves its lock behind; break it.
-    holder="$(cat "$lock/pid" 2>/dev/null || true)"
+  # The lock is a link to its holder's pid, made in one step, so no lock is
+  # ever without a holder. A holder that died (SIGKILL) leaves it; break it.
+  until ln -s "$$" "$runs_lock" 2>/dev/null; do
+    holder="$(readlink "$runs_lock" 2>/dev/null || true)"
     if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-      rm -rf "$lock"
+      rm -f "$runs_lock"
       continue
     fi
     sleep 1
   done
-  echo "$$" > "$lock/pid"
+  holds_runs_lock=true
   "$@"
   status=$?
-  rm -rf "$lock"
+  release_runs_lock
   return "$status"
+}
+release_runs_lock() {
+  rm -f "$runs_lock"
+  holds_runs_lock=false
 }
 register_run() {
   mkdir -p "$runs_dir"
@@ -208,6 +215,10 @@ on_exit() {
   # Neither a failing report nor bash 3.2's unset empty arrays may skip the cleanup.
   set +eu
   trap - EXIT
+  # A run stopped while it held the lock (registering) lets it go first.
+  if $holds_runs_lock; then
+    release_runs_lock
+  fi
   # On a Mac a second Ctrl-C or SIGTERM must not cut the removal short.
   if $clean_build_outputs; then
     trap '' INT TERM

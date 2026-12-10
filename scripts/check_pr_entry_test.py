@@ -401,13 +401,16 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
         self.assert_removed()
         self.assertFalse((marker_dir / "live").exists())
 
-    def lock(self, pid: int) -> Path:
+    def worktree_runs(self) -> Path:
         digest = subprocess.run(
             ["cksum"], input=str(self.repo.resolve()), capture_output=True, text=True, check=True,
         ).stdout.split()[0]
-        lock = self.runs_dir() / f"{digest}.lock"
-        lock.mkdir(parents=True)
-        (lock / "pid").write_text(f"{pid}\n", encoding="utf-8")
+        return self.runs_dir() / digest
+
+    def lock(self, pid: int) -> Path:
+        lock = self.worktree_runs().with_suffix(".lk")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(str(pid), lock)
         return lock
 
     def start_core(self, **extra: str) -> subprocess.Popen[bytes]:
@@ -423,8 +426,23 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
         time.sleep(2)
         self.assertIsNone(process.poll())
         self.assertFalse(self.env_dump.exists())
-        shutil.rmtree(lock)
+        lock.unlink()
         self.assertEqual(process.wait(timeout=20), 0)
+        self.assert_removed()
+
+    def test_a_run_that_fails_while_it_holds_the_lock_lets_it_go(self) -> None:
+        # The marker cannot be written, so the registration fails under errexit
+        # with the lock held; the exit must not wait on its own lock.
+        runs = self.worktree_runs()
+        runs.mkdir(parents=True)
+        runs.chmod(0o555)
+        self.addCleanup(runs.chmod, 0o755)
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts" / "check_pr.sh"), "--core-only"], cwd=self.repo,
+            env=self.env(), capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(os.path.lexists(runs.with_suffix(".lk")))
         self.assert_removed()
 
     def test_a_lock_left_by_a_dead_run_is_broken(self) -> None:
@@ -444,7 +462,7 @@ class CheckPrBuildOutputCleanupTest(unittest.TestCase):
         os.killpg(process.pid, signal.SIGTERM)
         time.sleep(1)
         self.assertIsNone(process.poll())
-        shutil.rmtree(lock)
+        lock.unlink()
         self.assertEqual(process.wait(timeout=20), 0)
         self.assert_removed()
 
