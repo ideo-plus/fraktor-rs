@@ -7,6 +7,7 @@ quint:
   step_action: step
   model_internal:
   - init
+  - initWith
   - step
   - idle
 pekko:
@@ -20,23 +21,24 @@ scenarios:
   SCN-TAF-001:
     quint_runs:
     - askOrderedAndCompleteTest
-    - askResumeSupervisionContinuesTest
+    - askSingleEmissionRecordedTest
+    - partitionedUnorderedDifferentPartitionTest
     quint_invariants:
     - parallelismPositive
     - inFlightWithinParallelism
     - submissionAndPartitionOrderPreserved
-    - contextPairingMaintained
+    - emissionRecordsCompleteAndCtxPaired
     - noReentrantDoubleComplete
     quint_actions:
-    - enableResumeSupervision
-    - dispatchAsk1
-    - dispatchAsk2
-    - replyAsk2BeforeAsk1
-    - enterReplyCallbackAsk1
-    - deferReentrantReplyAsk2
-    - exitReplyCallbackEmitAsk1
-    - emitAsk2InOrder
-    - upstreamComplete
+    - dispatchSlot1
+    - dispatchSlot2
+    - replySlot2
+    - enterReplyCallbackSlot1
+    - deferReentrantReplySlot2
+    - exitReplyCallbackEmitSlot1
+    - emitSlot2
+    - receiveUpstreamComplete
+    - completeAfterDrain
     mbt_replays:
     - mbt-replays/stream-typed-actor-flow.json
     rust_tests: []
@@ -45,6 +47,7 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/MapAsyncPartitioned.scala:72-90
   SCN-TAF-002:
     quint_runs:
+    - askResumeSupervisionContinuesTest
     - askStatusErrorAndTimeoutTest
     - askTimeoutFailsAndDropsInFlightTest
     - askTargetTerminationAndCancelDropTest
@@ -54,8 +57,10 @@ scenarios:
     - terminalStateHasNoInFlightOrEmission
     - terminatedActorStopsRunningStream
     quint_actions:
-    - completeAsk1StatusError
-    - ask1TimeoutFailure
+    - slot1StatusError
+    - slot2StatusError
+    - slot1TimeoutFailure
+    - slot2TimeoutFailure
     - targetActorTerminates
     - downstreamCancel
     - lateReplyIgnoredAfterTerminal
@@ -77,7 +82,13 @@ negative_control_runs:
     - EARS-TAF-002
     breaks:
     - submissionAndPartitionOrderPreserved
-    - contextPairingMaintained
+    - emissionRecordsCompleteAndCtxPaired
+    mbt_excluded_reason: 壊れたモード。段 12A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 12B（#1903）で Rust 負の対照へ接続する
+  bugOmitFirstEmittedIdTest:
+    ears_ids:
+    - EARS-TAF-002
+    breaks:
+    - emissionRecordsCompleteAndCtxPaired
     mbt_excluded_reason: 壊れたモード。段 12A では quint test と Apalache 負の対照で不変条件破綻を検証し、段 12B（#1903）で Rust 負の対照へ接続する
   bugIgnoreTargetTerminationTest:
     ears_ids:

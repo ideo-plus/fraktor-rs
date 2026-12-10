@@ -5,12 +5,13 @@
 // Sources:
 //   - stream/src/main/scala/org/apache/pekko/stream/Materializer.scala:204-290
 //   - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/PubSub.scala:29-74
+//   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:145-165
 //   - stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/MaterializerForTypedSpec.scala:33-80
 //   - stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/PubSubSpec.scala:27-72
 //
 // Includes Rust-specific abnormal transition perspectives (2026-12-10):
 //   1) In-flight / deferred Topic.Subscribe registration before first publish (single-source model)
-//   2) Unexecuted Drop after enqueue (owning actor stop -> abrupt termination; PubSub cancel / overflow drop)
+//   2) Unexecuted Drop after enqueue (owning actor stop -> abrupt termination; PubSub cancel / overflow drop / fail)
 //   3) Re-entrant callback (stream completion triggering actor stop or PubSub publish loop)
 module stream_typed_materializer_pubsub {
   // Typed Materializer lifecycle
@@ -21,24 +22,26 @@ module stream_typed_materializer_pubsub {
   var boundStreamsAbruptlyFailed: int
 
   // PubSub.source & PubSub.sink state (single-source model: assumes no other subscribers on topic)
+  var pubSubOverflowStrategy: str  // "dropHead" | "dropBuffer" | "fail"
   var topicAlive: bool
-  var pubSubSourceState: str       // "idle" | "subscribing" | "subscribed" | "cancelled"
+  var pubSubSourceState: str       // "idle" | "subscribing" | "subscribed" | "failed" | "cancelled"
   var pubSubBuffered: int          // 0..2
   var pubSubDelivered: int
   var pubSubDroppedOnCancel: int
-  var pubSubDroppedOnOverflow: int // OverflowStrategy (e.g. dropHead/dropNew) when buffer is full
+  var pubSubDroppedOnOverflow: int // dropHead: +1, dropBuffer: +pubSubBuffered (keeps new), fail: +(pubSubBuffered + 1)
   var pubSubPublished: int
   var pubSubDeadLetters: int
 
   // Re-entry safety
   var reentrantDoubleAbrupt: bool
 
-  action init: bool = all {
+  action initWith(strategy: str): bool = all {
     systemAlive' = true,
     boundActorAlive' = true,
     boundMatActive' = true,
     boundRunningStreams' = 0,
     boundStreamsAbruptlyFailed' = 0,
+    pubSubOverflowStrategy' = strategy,
     topicAlive' = true,
     pubSubSourceState' = "idle",
     pubSubBuffered' = 0,
@@ -48,6 +51,11 @@ module stream_typed_materializer_pubsub {
     pubSubPublished' = 0,
     pubSubDeadLetters' = 0,
     reentrantDoubleAbrupt' = false,
+  }
+
+  action init: bool = {
+    nondet strategy = Set("dropHead", "dropBuffer", "fail").oneOf()
+    initWith(strategy)
   }
 
   // Materializer.scala:205-206 — materialize stream on actor-context-bound Materializer
@@ -61,6 +69,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams + 1,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -81,6 +90,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = false,
     boundRunningStreams' = 0,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed + boundRunningStreams,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -100,6 +110,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = false,
     boundRunningStreams' = 0,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -120,6 +131,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = "subscribing",
     pubSubBuffered' = 0,
@@ -140,6 +152,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = "subscribed",
     pubSubBuffered' = pubSubBuffered,
@@ -151,9 +164,13 @@ module stream_typed_materializer_pubsub {
     reentrantDoubleAbrupt' = reentrantDoubleAbrupt,
   }
 
-  // PubSub.scala:35-38,58-73 — PubSub.sink publishes Topic.Publish(message) without backpressure from buffer.
-  // If topic alive and subscribed: buffers when pubSubBuffered < 2, else drops via OverflowStrategy.
-  // If topic stopped or this source not subscribed (single-source model): counted as dead letters.
+  // PubSub.scala:35-38,58-73 & ActorRefSource.scala:145-165 — PubSub.sink publishes without backpressure.
+  // When topic alive & subscribed:
+  //   - pubSubBuffered < 2 -> buffer (+1)
+  //   - pubSubBuffered >= 2 & dropHead -> drop 1, buffer stays 2
+  //   - pubSubBuffered >= 2 & dropBuffer -> drop all existing (2), buffer becomes 1 (new item)
+  //   - pubSubBuffered >= 2 & fail -> fail stream ("failed"), drop existing + incoming (3), buffer becomes 0
+  // When topic stopped or this source not subscribed (single-source model): counted as dead letters.
   action pubSubSinkPublish: bool = all {
     pubSubPublished < 4,
     systemAlive' = systemAlive,
@@ -161,20 +178,35 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
-    pubSubSourceState' = pubSubSourceState,
-    pubSubBuffered' =
-      if (topicAlive and pubSubSourceState == "subscribed" and pubSubBuffered < 2)
-        pubSubBuffered + 1
+    pubSubSourceState' =
+      if (topicAlive and pubSubSourceState == "subscribed" and pubSubBuffered >= 2 and pubSubOverflowStrategy == "fail")
+        "failed"
       else
-        pubSubBuffered,
+        pubSubSourceState,
+    pubSubBuffered' =
+      if (topicAlive and pubSubSourceState == "subscribed") (
+        if (pubSubBuffered < 2)
+          pubSubBuffered + 1
+        else if (pubSubOverflowStrategy == "dropHead")
+          pubSubBuffered
+        else if (pubSubOverflowStrategy == "dropBuffer")
+          1
+        else
+          0
+      ) else pubSubBuffered,
     pubSubDelivered' = pubSubDelivered,
     pubSubDroppedOnCancel' = pubSubDroppedOnCancel,
     pubSubDroppedOnOverflow' =
-      if (topicAlive and pubSubSourceState == "subscribed" and pubSubBuffered >= 2)
-        pubSubDroppedOnOverflow + 1
-      else
-        pubSubDroppedOnOverflow,
+      if (topicAlive and pubSubSourceState == "subscribed" and pubSubBuffered >= 2) (
+        if (pubSubOverflowStrategy == "dropHead")
+          pubSubDroppedOnOverflow + 1
+        else if (pubSubOverflowStrategy == "dropBuffer")
+          pubSubDroppedOnOverflow + pubSubBuffered
+        else
+          pubSubDroppedOnOverflow + pubSubBuffered + 1
+      ) else pubSubDroppedOnOverflow,
     pubSubPublished' = pubSubPublished + 1,
     pubSubDeadLetters' =
       if (topicAlive and pubSubSourceState == "subscribed")
@@ -193,6 +225,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered - 1,
@@ -212,6 +245,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = "cancelled",
     pubSubBuffered' = 0,
@@ -231,6 +265,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = false,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -248,6 +283,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -277,7 +313,7 @@ module stream_typed_materializer_pubsub {
     not(boundActorAlive) implies (not(boundMatActive) and boundRunningStreams == 0)
   val pubSubBufferWithinBound = pubSubBuffered >= 0 and pubSubBuffered <= 2
   val cancelledPubSubHasEmptyBuffer =
-    (pubSubSourceState == "cancelled") implies pubSubBuffered == 0
+    (pubSubSourceState == "cancelled" or pubSubSourceState == "failed") implies pubSubBuffered == 0
   val pubSubConservation =
     pubSubDelivered + pubSubBuffered + pubSubDroppedOnCancel + pubSubDroppedOnOverflow + pubSubDeadLetters == pubSubPublished
   val noReentrantDoubleAbrupt = not(reentrantDoubleAbrupt)
@@ -299,6 +335,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = true,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -318,6 +355,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = "cancelled",
     pubSubBuffered' = pubSubBuffered,
@@ -336,6 +374,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = boundMatActive,
     boundRunningStreams' = boundRunningStreams,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -354,6 +393,7 @@ module stream_typed_materializer_pubsub {
     boundMatActive' = false,
     boundRunningStreams' = 0,
     boundStreamsAbruptlyFailed' = boundStreamsAbruptlyFailed + 1,
+    pubSubOverflowStrategy' = pubSubOverflowStrategy,
     topicAlive' = topicAlive,
     pubSubSourceState' = pubSubSourceState,
     pubSubBuffered' = pubSubBuffered,
@@ -369,7 +409,7 @@ module stream_typed_materializer_pubsub {
 
   // --- Positive witness runs ---
   run boundMaterializerAbruptTerminationTest =
-    init
+    initWith("dropHead")
       .then(materializeOnBoundActor)
       .then(boundActorStops)
       .then(reentrantStopIdempotent)
@@ -381,7 +421,7 @@ module stream_typed_materializer_pubsub {
       })
 
   run pubSubSourceAndSinkDeliveryTest =
-    init
+    initWith("dropHead")
       .then(pubSubSourceMaterialize)
       .then(pubSubSinkPublish)
       .then(pubSubTopicConfirmSubscribe)
@@ -395,9 +435,9 @@ module stream_typed_materializer_pubsub {
         pubSubSourceState == "cancelled",
       })
 
-  // Verifies overflow drop when buffer is full (3 publishes with bufferSize=2) and dead-letter publish after topic stop
+  // dropHead: 3 publishes with bufferSize=2 -> 2 buffered, 1 dropped; then topic stop -> dead letter
   run pubSubOverflowAndDeadTopicTest =
-    init
+    initWith("dropHead")
       .then(pubSubSourceMaterialize)
       .then(pubSubTopicConfirmSubscribe)
       .then(pubSubSinkPublish)
@@ -413,8 +453,41 @@ module stream_typed_materializer_pubsub {
         pubSubPublished == 4,
       })
 
+  // dropBuffer (ActorRefSource.scala:145-152): 3 publishes with bufferSize=2 -> clears 2, buffers 1 new
+  run pubSubOverflowDropBufferTest =
+    initWith("dropBuffer")
+      .then(pubSubSourceMaterialize)
+      .then(pubSubTopicConfirmSubscribe)
+      .then(pubSubSinkPublish)
+      .then(pubSubSinkPublish)
+      .then(pubSubSinkPublish)
+      .expect(and {
+        invariant,
+        pubSubBuffered == 1,
+        pubSubDroppedOnOverflow == 2,
+        pubSubPublished == 3,
+      })
+
+  // fail: 3rd publish fails stream, empties buffer, drops 3; 4th publish goes to dead letters
+  run pubSubOverflowFailTest =
+    initWith("fail")
+      .then(pubSubSourceMaterialize)
+      .then(pubSubTopicConfirmSubscribe)
+      .then(pubSubSinkPublish)
+      .then(pubSubSinkPublish)
+      .then(pubSubSinkPublish)
+      .then(pubSubSinkPublish)
+      .expect(and {
+        invariant,
+        pubSubSourceState == "failed",
+        pubSubBuffered == 0,
+        pubSubDroppedOnOverflow == 3,
+        pubSubDeadLetters == 1,
+        pubSubPublished == 4,
+      })
+
   run pubSubDeadTopicAndCancelDropTest =
-    init
+    initWith("dropHead")
       .then(pubSubSourceMaterialize)
       .then(pubSubTopicConfirmSubscribe)
       .then(pubSubSinkPublish)
@@ -429,13 +502,13 @@ module stream_typed_materializer_pubsub {
 
   // --- Negative-control runs ---
   run bugKeepBoundStreamsAliveAfterActorStopTest =
-    init
+    initWith("dropHead")
       .then(materializeOnBoundActor)
       .then(bugKeepBoundStreamsAliveAfterActorStop)
       .expect(not(deadBoundActorStopsMaterializerAndStreams) and not(invariant))
 
   run bugLeakBufferOnPubSubCancelTest =
-    init
+    initWith("dropHead")
       .then(pubSubSourceMaterialize)
       .then(pubSubTopicConfirmSubscribe)
       .then(pubSubSinkPublish)
@@ -443,13 +516,13 @@ module stream_typed_materializer_pubsub {
       .expect(not(cancelledPubSubHasEmptyBuffer) and not(invariant))
 
   run bugDropPublishWithoutDeadLetterTest =
-    init
+    initWith("dropHead")
       .then(topicActorStops)
       .then(bugDropPublishWithoutDeadLetter)
       .expect(not(pubSubConservation) and not(invariant))
 
   run bugReentrantDoubleAbruptTest =
-    init
+    initWith("dropHead")
       .then(materializeOnBoundActor)
       .then(boundActorStops)
       .then(bugReentrantDoubleAbrupt)

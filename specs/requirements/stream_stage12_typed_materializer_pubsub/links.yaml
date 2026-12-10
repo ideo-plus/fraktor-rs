@@ -7,6 +7,7 @@ quint:
   step_action: step
   model_internal:
   - init
+  - initWith
   - step
   - idle
 pekko:
@@ -36,6 +37,8 @@ scenarios:
     quint_runs:
     - pubSubSourceAndSinkDeliveryTest
     - pubSubOverflowAndDeadTopicTest
+    - pubSubOverflowDropBufferTest
+    - pubSubOverflowFailTest
     - pubSubDeadTopicAndCancelDropTest
     quint_invariants:
     - pubSubBufferWithinBound

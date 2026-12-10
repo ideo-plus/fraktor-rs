@@ -19,7 +19,7 @@ requirements:
 - id: EARS-TMP-003
   parent: SRS-TMP-002
   pattern: ubiquitous
-  text: PubSub.sink および PubSub.source は、常に発行総数と配送数・バッファ数・キャンセル破棄数・overflow 破棄数・dead letters 数の合計を一致させなければならない。
+  text: 単一 source 前提の PubSub.sink および PubSub.source は、常に発行総数と配送数・バッファ数・キャンセル破棄数・overflow 破棄数（fail 戦略による失敗破棄を含む）・dead letters 数の合計を一致させなければならない。
   status: reverse-draft
   sources:
   - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/PubSub.scala:58-73

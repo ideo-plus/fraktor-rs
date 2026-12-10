@@ -74,6 +74,6 @@
 
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]` (`max_steps=6`) | Apalache ミュータント (`--step=mutantStep`) | 破綻不変条件・反例ステップ |
 |---|---:|---:|---:|---|
-| `stream_typed_actor_flow.qnt` | 11 passing | `[ok]` 8.32s (8320ms) | `[violation]` 4.69s (4694ms) | `bugExceedParallelism` → State 1 で `inFlightWithinParallelism` 破綻 |
-| `stream_typed_actor_source_sink.qnt` | 12 passing | `[ok]` 5.17s (5165ms) | `[violation]` 4.08s (4075ms) | `bugSinkSendBeforeInitOrAck` → State 1 で `sinkInitPrecedesElements` / `sinkBackpressureAckObeyed` 破綻 |
-| `stream_typed_materializer_pubsub.qnt` | 8 passing | `[ok]` 5.29s (5290ms) | `[violation]` 4.76s (4760ms) | `bugKeepBoundStreamsAliveAfterActorStop` → State 2 で `deadBoundActorStopsMaterializerAndStreams` 破綻 |
+| `stream_typed_actor_flow.qnt` | 14 passing | `[ok]` 6.19s (6188ms) | `[violation]` 4.96s (4956ms) | `bugExceedParallelism` → State 2 で `inFlightWithinParallelism` 破綻 |
+| `stream_typed_actor_source_sink.qnt` | 12 passing | `[ok]` 3.82s (3815ms) | `[violation]` 4.21s (4206ms) | `bugSinkSendBeforeInitOrAck` → State 1 で `sinkInitPrecedesElements` / `sinkBackpressureAckObeyed` 破綻 |
+| `stream_typed_materializer_pubsub.qnt` | 10 passing | `[ok]` 3.89s (3887ms) | `[violation]` 3.61s (3614ms) | `bugKeepBoundStreamsAliveAfterActorStop` → State 2 で `deadBoundActorStopsMaterializerAndStreams` 破綻 |

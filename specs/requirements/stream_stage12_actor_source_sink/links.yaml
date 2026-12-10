@@ -7,6 +7,7 @@ quint:
   step_action: step
   model_internal:
   - init
+  - initWith
   - step
   - idle
 pekko:
@@ -28,10 +29,10 @@ scenarios:
     - sourceBackpressureOverflowRejected
     - sourceTerminalStopsActorAndClearsBuf
     quint_actions:
+    - sourceCreateOrReject
     - sourceEnqueueBuffered
     - sourceEnqueueBackpressure
     - sourceSendBeforeAckFails
-    - sourceRejectBackpressureOverflow
     - sourceEmitAndAck
     - sourceMatchCompleteDraining
     - sourceMatchCompleteImmediately
