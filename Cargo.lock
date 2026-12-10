@@ -229,6 +229,8 @@ dependencies = [
  "fraktor-actor-port",
  "getrandom",
  "libc",
+ "serde",
+ "serde_json",
  "windows-sys",
 ]
 
