@@ -211,6 +211,16 @@ scenarios:
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:395-398
       - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:103-137
+  SCN-ES-034:
+    quint_runs: [actor_event_bus_order::unsubscribeAllDropsEveryClassifierAndUnwatchesTest, actor_event_bus_order::unsubscribeAllDropsBothSidesWhenSubscriberIsClassifierTest]
+    quint_invariants: [actor_event_bus_order::dissociatedOnBothSides, actor_event_bus_order::unsubscribeUnwatches]
+    quint_actions: [actor_event_bus_order::subscribe, actor_event_bus_order::unsubscribeAll, actor_event_bus_order::stop]
+    mbt_excluded_reason: Rust の ActorEventBus はまだ 1 引数 unsubscribe を持たないため quint test・quint run・Apalache が見る
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:332-364
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:412-414
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:157-159
   SCN-ES-019:
     quint_runs: [event_bus_cleanup::droppedActorBusTest, event_bus_cleanup::forwarderReleasesStreamTest]
     quint_invariants: [event_bus_cleanup::droppedBusReleasesRegistration, event_bus_cleanup::droppedStreamReleasesTable]
@@ -461,6 +471,14 @@ negative_control_runs:
     ears_ids: [EARS-ES-018]
     breaks: [actor_event_bus_order::publishFromNoSender]
     mbt_replays: [mbt-replays/actor-event-bus-order-publish-from-subscriber.json]
+  actor_event_bus_order::bugUnsubscribeAllKeepsClassifierBreaksTheInvariantTest:
+    ears_ids: [EARS-ES-031]
+    breaks: [actor_event_bus_order::dissociatedOnBothSides]
+    mbt_excluded_reason: 壊れたモード。quint test・quint run が破れを見る
+  actor_event_bus_order::bugUnsubscribeAllKeepsWatchBreaksTheInvariantTest:
+    ears_ids: [EARS-ES-031]
+    breaks: [actor_event_bus_order::unsubscribeUnwatches]
+    mbt_excluded_reason: 壊れたモード。quint test が破れを見る
   event_bus_cleanup::bugDropActorBusLeaksRegistrationTest:
     ears_ids: [EARS-ES-019]
     breaks: [event_bus_cleanup::droppedBusReleasesRegistration]
@@ -711,7 +729,7 @@ source_cases:
     scenarios: [SCN-ES-015, SCN-ES-018]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: cleanup subscriber"
-    gaps: [GAP-ES-001]
+    scenarios: [SCN-ES-034]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: must unsubscribe subscriber when it terminates"
     scenarios: [SCN-ES-016]
@@ -865,10 +883,6 @@ source_cases:
     scenarios: [SCN-ES-028]
 
 gaps:
-  - id: GAP-ES-001
-    kind: missing-in-quint
-    issue: "#1854"
-    note: actor_event_bus_order.qnt に 1 引数 unsubscribe(subscriber) による全分類子一括解除（EventBusSpec.scala:157）の遷移が無い
   - id: GAP-ES-002
     kind: missing-in-quint
     issue: "#1544"

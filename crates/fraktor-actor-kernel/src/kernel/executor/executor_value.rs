@@ -45,7 +45,7 @@ use super::end_stage::{EndStage, SystemDown};
 use super::executor_id::ExecutorId;
 use super::fsm_timers::{FsmScheduledTimer, FsmTimerSlot};
 use super::gated_executor::{GatedExecutor, Permit};
-use super::internal_task_executor::InternalTaskExecutor;
+use super::internal_task_executor::{DeferredCompletionGuard, InternalTaskExecutor};
 use super::receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed};
 use super::reply_address::ScatterGatherTimeout;
 #[cfg(feature = "blocking-api")]
@@ -111,12 +111,12 @@ use crate::kernel::{
   sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
 use fraktor_actor_kernel_domain::executor::{
-  CallingThreadLockDecision, FatalDeliveryState, TerminationSettleDecision, TerminationSettleInput,
+  CallingThreadLockDecision, FatalDeliveryState, PoolDrainDecision, TerminationSettleDecision, TerminationSettleInput,
 };
 use fraktor_actor_kernel_domain::supervision::{RestartHistory, RetryLimit};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutorFactory, PanicPayload};
+use fraktor_actor_port::{Clock, DeadLetterTrampoline, DispatcherExecutorFactory, PanicPayload, WakeSignalFactory};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -1219,8 +1219,11 @@ impl Executor {
       Arc::clone(&event_sink),
       boundary.default_dispatcher_executor_factory(),
     ));
-    let internal_task_executor =
-      InternalTaskExecutor::new(Arc::downgrade(&manual), Arc::downgrade(&dispatcher_task_executor));
+    let internal_task_executor = InternalTaskExecutor::new(
+      Arc::clone(&boundary),
+      Arc::downgrade(&manual),
+      Arc::downgrade(&dispatcher_task_executor),
+    );
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -2652,6 +2655,31 @@ impl SharedTables {
   /// Returns whether queued internal tasks await draining.
   pub(crate) fn has_internal_tasks(&self) -> bool {
     self.internal_task_executor.has_pending()
+  }
+
+  /// Installs the wake signal factory for waiting on in-flight pool workers.
+  pub(crate) fn set_internal_wait_signals(&self, signals: Arc<dyn WakeSignalFactory>) {
+    self.internal_task_executor.set_signals(signals);
+  }
+
+  /// Snapshots the monotonic worker-completion epoch before an executor drive.
+  pub(crate) fn pool_drain_epoch(&self) -> u64 {
+    self.internal_task_executor.completion_epoch()
+  }
+
+  /// Decides whether pool-backed draining should drain queued tasks, wait for
+  /// in-flight workers, re-drive the executor, or finish as idle.
+  pub(crate) fn pool_drain_decision(&self, observed_epoch: u64) -> PoolDrainDecision {
+    self.internal_task_executor.drain_decision(observed_epoch)
+  }
+
+  /// Waits outside the system permit for in-flight pool workers to complete.
+  pub(crate) fn wait_for_pool_workers(&self, observed_epoch: u64) {
+    self.internal_task_executor.wait_for_workers(observed_epoch);
+  }
+
+  fn enter_deferred_completion(&self) -> DeferredCompletionGuard {
+    self.internal_task_executor.enter_deferred_completion()
   }
 
   /// Installs the `pekko.actor.debug` settings of the system.
@@ -9108,6 +9136,8 @@ impl Executor {
     } else {
       None
     };
+    let deferred_completion =
+      (pending_completion.is_some() || !callbacks.is_empty()).then(|| executor.enter_deferred_completion());
     drop(permit);
     portable_atomic::fence(Ordering::SeqCst);
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
@@ -9120,12 +9150,14 @@ impl Executor {
       | Err(payload) => {
         crate::kernel::execution_host::ignore_unwind(run_callbacks);
         crate::kernel::execution_host::ignore_unwind(|| drop(finish_on_drop));
+        crate::kernel::execution_host::ignore_unwind(|| drop(deferred_completion));
         crate::kernel::execution_host::ignore_unwind(|| drop(callback_failure));
         crate::kernel::execution_host::ignore_unwind(|| executor.manual.hand_parked_tickets_over());
         crate::kernel::execution_host::resume_panic(payload);
       },
     };
     drop(finish_on_drop);
+    drop(deferred_completion);
     executor.manual.hand_parked_tickets_over();
     if let Some(payload) = callback_failure {
       crate::kernel::execution_host::resume_panic(payload);

@@ -269,6 +269,7 @@ impl GatedExecutor {
   /// A gate whose callers wait for the permit, sleeping on the signals
   /// `signals` makes.
   pub(crate) fn with_waiting(executor: Executor, signals: Arc<dyn WakeSignalFactory>) -> Self {
+    executor.set_internal_wait_signals(Arc::clone(&signals));
     let waiting =
       WaitingPermit { signals, state: spin::Mutex::new(WaitingState { held: false, waiters: VecDeque::new() }) };
     Self { waiting: Some(waiting), ..Self::new(executor) }
@@ -435,6 +436,13 @@ impl GatedExecutor {
           || (self.calling_thread_runs.load(Ordering::Acquire) > 0
             && self.calling_thread_contexts.with(|contexts| contexts.contains(&context))))
     })
+  }
+
+  /// Returns whether `context` holds either this system's permit or any
+  /// system's waiting permit (W1), so waiting for another worker thread could
+  /// form a cycle.
+  pub(crate) fn holds_any_permit(&self, context: Option<usize>) -> bool {
+    self.is_held_by(context) || context.is_some_and(|context| context != NO_HOLDER && holds_waiting_permit(context))
   }
 
   /// Registers `context` as an active permit-less calling-thread runner

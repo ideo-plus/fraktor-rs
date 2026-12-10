@@ -9,7 +9,7 @@ English | [日本語](README.ja.md)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`). The actor kernel and typed crates build without `std` (checked against `thumbv7em-none-eabihf` in CI), and the stream kernel crates are also `no_std`. Behavior aligns with [Apache Pekko](https://pekko.apache.org/) v2.0.0 with remaining differences tracked in [docs/pekko-differences.md](docs/pekko-differences.md).
+> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`). The actor kernel and typed crates build without `std` (checked against `thumbv7em-none-eabihf` in CI), and the stream kernel crates are also `no_std`. Behavior aligns with [Apache Pekko](https://pekko.apache.org/) v2.0.0 with remaining differences tracked in [docs/pekko-differences/](docs/pekko-differences/README.md).
 
 ## Highlights
 
@@ -17,7 +17,7 @@ English | [日本語](README.ja.md)
 - **Stream runtime.** `fraktor-stream-kernel` provides a `no_std` reactive stream execution kernel with pure domain logic extracted into `fraktor-stream-kernel-domain` and test probes in `fraktor-stream-testkit`.
 - **Port & Adaptor with a `no_std` kernel.** The actor and stream kernels never call the standard library or an async runtime directly. They talk to the outside world through traits in `fraktor-actor-port`, while `fraktor-actor-adaptor-std` and `fraktor-actor-adaptor-tokio` supply host implementations. The final binary links one execution host.
 - **Formal verification.** State machines and concurrency protocols are specified in Quint (`.qnt`), replayed against the Rust implementation through 1:1 model-based tests (MBT), and pure domain rules in `fraktor-actor-kernel-domain` and `fraktor-stream-kernel-domain` are verified in Lean 4 via Aeneas.
-- **Apache Pekko v2.0.0 compatibility.** Runtime semantics follow Apache Pekko v2.0.0 (derived from Akka). Known differences are tracked in [docs/pekko-differences.md](docs/pekko-differences.md), and test-suite parity is recorded per test class in [ledger/nodes.yaml](ledger/nodes.yaml).
+- **Apache Pekko v2.0.0 compatibility.** Runtime semantics follow Apache Pekko v2.0.0 (derived from Akka). Known differences are tracked in [docs/pekko-differences/](docs/pekko-differences/README.md), and test-suite parity is recorded per test class in [ledger/nodes.yaml](ledger/nodes.yaml).
 
 ## Quickstart
 
@@ -135,7 +135,7 @@ The bundle `fraktor-actor` enables the `std` feature by default and also offers 
 - Developer guides (porting, testing, Quint/MBT, Lean 4/Aeneas, GitHub workflow): [docs/guides/README.md](docs/guides/README.md)
 - Runnable examples: [examples/README.md](examples/README.md)
 - Design decisions: [docs/decisions/](docs/decisions/)
-- Differences from Pekko v2.0.0: [docs/pekko-differences.md](docs/pekko-differences.md)
+- Differences from Pekko v2.0.0: [docs/pekko-differences/](docs/pekko-differences/README.md)
 - Actor-typed plan: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
 - Stream plan: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
 - Progress ledger: [ledger/README.md](ledger/README.md)
@@ -144,7 +144,7 @@ The bundle `fraktor-actor` enables the `std` feature by default and also offers 
 ## Getting help
 
 - Issues: https://github.com/ideo-plus/fraktor-rs/issues
-- Before reporting a difference from Pekko, check [docs/pekko-differences.md](docs/pekko-differences.md). If it is already listed, the tracking issue is written there.
+- Before reporting a difference from Pekko, check [docs/pekko-differences/](docs/pekko-differences/README.md). If it is already listed, the tracking issue is written there.
 
 ## Contributing
 

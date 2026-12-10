@@ -69,7 +69,7 @@ use crate::kernel::{
   actor::actor_system::ActorSystem,
   message::Message,
   sync::Arc,
-  tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
+  tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt_with_step, ChannelBoundary},
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/actor_event_bus_order.qnt";
@@ -327,10 +327,10 @@ fn stopping_a_subscriber_that_is_a_classifier_drops_both_sides() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn actor_event_bus_order_matches_quint_spec() {
-  run_mbt(
+  run_mbt_with_step(
     "actor_event_bus_order_matches_quint_spec",
     SPEC,
-    None,
+    "stepMbt",
     SEED,
     SAMPLES,
     STEPS,

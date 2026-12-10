@@ -23,6 +23,7 @@ use crate::kernel::dispatch::MessageDispatcher;
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::executor::Executor;
 use crate::kernel::sync::Arc;
+use fraktor_actor_kernel_domain::executor::PoolDrainDecision;
 
 impl ActorSystem {
   /// Returns the default dispatcher of the system.
@@ -60,12 +61,25 @@ impl ActorSystem {
   /// Runs the executor with `run` until idle, draining queued internal tasks
   /// and publishing each unsubscriber debug event outside the system's permit.
   pub(super) fn drain_executor(&self, run: fn(&Executor)) {
+    self.drain_executor_with_wait(run, false);
+  }
+
+  /// Drives termination on the calling context until the executor, queued
+  /// internal tasks, and all in-flight pool worker tasks / deferred
+  /// completions have settled (#2242).
+  pub(super) fn drain_end_until_idle(&self) {
+    self.drain_executor_with_wait(|executor| executor.run_end_until_idle(), true);
+  }
+
+  fn drain_executor_with_wait(&self, run: fn(&Executor), wait_for_workers: bool) {
     let drain = |executor: &Executor| {
       run(executor);
       executor.take_unsubscriber_debug()
     };
+    let holds_outer_permit = self.executor.holds_any_permit(self.executor.declared_context());
     loop {
       self.executor.executor().drain_internal_tasks();
+      let observed_epoch = self.executor.executor().pool_drain_epoch();
       let mut pending = Executor::lend(&self.executor, drain);
       while let Some(publication) = pending {
         if !publication.publish(Some(&self.executor)) {
@@ -73,6 +87,16 @@ impl ActorSystem {
           return;
         }
         pending = Executor::try_lend(&self.executor, drain).flatten();
+      }
+      if wait_for_workers && !holds_outer_permit {
+        match self.executor.executor().pool_drain_decision(observed_epoch) {
+          | PoolDrainDecision::DrainQueued | PoolDrainDecision::Redrive => continue,
+          | PoolDrainDecision::WaitForWorkers => {
+            self.executor.executor().wait_for_pool_workers(observed_epoch);
+            continue;
+          },
+          | PoolDrainDecision::Idle => return,
+        }
       }
       if !self.executor.executor().has_internal_tasks() {
         return;

@@ -25,6 +25,9 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::{
+  ActorSystemTerminateReason, CoordinatedShutdownId,
+};
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection};
 use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
@@ -37,7 +40,9 @@ use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
+use fraktor_actor_port::{
+  DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -928,4 +933,159 @@ fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
     }
   };
   assert_ne!(thread_name, "bootstrap-context");
+}
+
+struct SendOnDrop(Option<mpsc::Sender<()>>);
+
+impl Drop for SendOnDrop {
+  fn drop(&mut self) {
+    if let Some(tx) = self.0.take() {
+      let _ = tx.send(());
+    }
+  }
+}
+
+struct ReleaseOnWaitSignal {
+  inner: Box<dyn WakeSignal>,
+  armed: Arc<AtomicBool>,
+  reached_wait: Arc<AtomicBool>,
+  release: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+}
+
+impl WakeSignal for ReleaseOnWaitSignal {
+  fn notify(&self) {
+    self.inner.notify();
+  }
+
+  fn wait(&self, max: Duration) -> bool {
+    if self.armed.load(Ordering::Acquire) {
+      self.reached_wait.store(true, Ordering::Release);
+      if let Some(tx) = self.release.lock().unwrap().take() {
+        let _ = tx.send(());
+      }
+    }
+    self.inner.wait(max)
+  }
+}
+
+struct ReleaseOnWaitFactory {
+  armed: Arc<AtomicBool>,
+  reached_wait: Arc<AtomicBool>,
+  release: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+}
+
+impl WakeSignalFactory for ReleaseOnWaitFactory {
+  fn new_signal(&self) -> Box<dyn WakeSignal> {
+    Box::new(ReleaseOnWaitSignal {
+      inner: CondvarSignalFactory.new_signal(),
+      armed: Arc::clone(&self.armed),
+      reached_wait: Arc::clone(&self.reached_wait),
+      release: Arc::clone(&self.release),
+    })
+  }
+}
+
+/// Deterministic regression for #2242: when a pool worker has popped the
+/// `InternalTaskExecutor` task (emptying the queue) and is still executing
+/// `CoordinatedShutdown::drive()` before `begin_termination()`,
+/// `terminate_and_run()` must wait for that in-flight worker instead of
+/// returning early with an incomplete `TerminationFuture`.
+#[test]
+fn terminate_and_run_waits_for_in_flight_internal_task_on_pool_worker() {
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel();
+  let _cleanup = SendOnDrop(Some(release_tx.clone()));
+  let wait_armed = Arc::new(AtomicBool::new(false));
+  let reached_wait = Arc::new(AtomicBool::new(false));
+  let release_slot = Arc::new(Mutex::new(Some(release_tx)));
+
+  let signal_factory = Arc::new(ReleaseOnWaitFactory {
+    armed: Arc::clone(&wait_armed),
+    reached_wait: Arc::clone(&reached_wait),
+    release: Arc::clone(&release_slot),
+  });
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let setup =
+    ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(signal_factory)).with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("PoolInFlightInternal", Arc::new(ChannelBoundary::new()), setup);
+
+  let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+  let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+  let shutdown = system.register_extension(&CoordinatedShutdownId).expect("coordinated shutdown extension");
+  shutdown
+    .add_task("service-stop", "pause-in-flight-worker", move || {
+      if let Some(tx) = entered_tx.lock().unwrap().take() {
+        let _ = tx.send(());
+      }
+      if let Some(rx) = release_rx.lock().unwrap().take() {
+        rx.recv_timeout(WAIT).expect("test releases in-flight internal worker");
+      }
+      core::future::ready(Ok(()))
+    })
+    .expect("task registered");
+
+  drop(shutdown.run(ActorSystemTerminateReason));
+  entered_rx.recv_timeout(WAIT).expect("pool worker popped internal task and entered CoordinatedShutdown");
+  assert!(!system.is_terminated());
+  wait_armed.store(true, Ordering::Release);
+
+  let end = system.terminate_and_run();
+
+  assert!(reached_wait.load(Ordering::Acquire), "terminate_and_run must reach wait_for_workers");
+  assert!(end.is_completed(), "the end is complete when terminate_and_run returns");
+}
+
+/// Deterministic regression for #2242 (same pattern): when a pool worker has
+/// finished `stop_all()` and dropped the permit to run `register_on_termination`
+/// callbacks and `FinishOnDrop`, `terminate_and_run()` must wait until the
+/// deferred completion finishes instead of returning an incomplete future.
+#[test]
+fn terminate_and_run_waits_for_deferred_termination_callbacks_on_pool_worker() {
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel();
+  let _cleanup = SendOnDrop(Some(release_tx.clone()));
+  let wait_armed = Arc::new(AtomicBool::new(false));
+  let reached_wait = Arc::new(AtomicBool::new(false));
+  let release_slot = Arc::new(Mutex::new(Some(release_tx)));
+
+  let signal_factory = Arc::new(ReleaseOnWaitFactory {
+    armed: Arc::clone(&wait_armed),
+    reached_wait: Arc::clone(&reached_wait),
+    release: Arc::clone(&release_slot),
+  });
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let setup =
+    ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(signal_factory)).with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("PoolDeferredCompletion", Arc::new(ChannelBoundary::new()), setup);
+
+  let (names, named) = mpsc::channel();
+  let actor = system.actor_of(thread_name_echo(&names));
+  actor.tell("warmup", system.dead_letters());
+  named.recv_timeout(WAIT).expect("actor ran on pool");
+
+  let entered_tx = Mutex::new(Some(entered_tx));
+  let release_rx = Mutex::new(Some(release_rx));
+  system
+    .register_on_termination(move || {
+      if let Some(tx) = entered_tx.lock().unwrap().take() {
+        let _ = tx.send(());
+      }
+      if let Some(rx) = release_rx.lock().unwrap().take() {
+        rx.recv_timeout(WAIT).expect("test releases deferred termination callback");
+      }
+    })
+    .expect("callback registered");
+
+  let shutdown = system.register_extension(&CoordinatedShutdownId).expect("coordinated shutdown extension");
+  drop(shutdown.run(ActorSystemTerminateReason));
+  actor.tell("trigger-termination", system.dead_letters());
+  entered_rx.recv_timeout(WAIT).expect("pool worker entered register_on_termination callback");
+  wait_armed.store(true, Ordering::Release);
+
+  let end = system.terminate_and_run();
+
+  assert!(reached_wait.load(Ordering::Acquire), "terminate_and_run must reach wait_for_workers");
+  assert!(end.is_completed(), "the end is complete when terminate_and_run returns");
 }

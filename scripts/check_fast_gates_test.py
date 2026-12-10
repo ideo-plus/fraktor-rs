@@ -58,7 +58,7 @@ class FastGatesTest(unittest.TestCase):
         for name in ("check_fast_gates.sh", "local_rust_pause_guard.py", "select_fast_gates.py"):
             self.write(f"scripts/{name}", (SCRIPTS / name).read_text(encoding="utf-8"))
         self.write("crates/a/src/lib.rs")
-        self.write("docs/pekko-differences.md")
+        self.write("docs/pekko-differences/219.yaml")
         self.write("docs/licensed.md")
         self.write("docs/design/issue-206-file-origin.tsv", "path\t走査範囲\ndocs/licensed.md\tother\n")
         self.git("init", "-q", "-b", "main")
@@ -156,11 +156,14 @@ class FastGatesTest(unittest.TestCase):
         self.write("crates/a/src/lib.rs", "staged change\n")
         self.git("add", "crates/a/src/lib.rs")
         self.write("crates/a/src/lib.rs")
-        self.write("docs/pekko-differences.md", "unstaged change\n")
+        self.write("docs/pekko-differences/219.yaml", "unstaged change\n")
         self.assert_gates("ledger", "license", "hygiene", "aislop")
 
     def test_differences_document_selects_ledger_gate(self) -> None:
-        self.write("docs/pekko-differences.md", "new differences\n")
+        self.write("docs/pekko-differences/1511.yaml", "new differences\n")
+        self.assert_gates("ledger")
+        (self.repo / "docs/pekko-differences/1511.yaml").unlink()
+        self.write("docs/pekko-differences.md", "legacy single file\n")
         self.assert_gates("ledger")
 
     def test_rename_checks_the_old_and_new_paths(self) -> None:

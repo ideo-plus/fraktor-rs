@@ -15,10 +15,7 @@ NOT_COUNTED = "tests_not_counted"
 NOT_COUNTED_KINDS = ("auxiliary", "deferred", "split")
 DOCS_PATH = re.compile(r"docs/[A-Za-z0-9._/\-]+")
 IDENTIFIER = "[A-Za-z0-9_]"
-DIFFERENCE_COLUMNS = ("区分", "話題", "原典の行（Pekko v2.0.0）", "fraktor の今の振る舞い",
-                      "issue", "戻す段・入る PR", "状態")
 TEMPORARY_PREFIX = "一時的"
-CLOSED_PREFIX = "closed"
 ISSUE_CELL = re.compile(r"#(\d+)")
 
 
@@ -80,78 +77,38 @@ def green_count_problems(cases, carried_count, prefix=""):
     return errors
 
 
-def _table_cells(line):
-    """Split one Markdown table row into cells, honoring escaped pipes."""
-    stripped = line.strip()
-    if not stripped.startswith("|"):
-        return None
-    inner = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
-    cells = []
-    current = []
-    index = 0
-    while index < len(inner):
-        char = inner[index]
-        if char == "\\" and index + 1 < len(inner) and inner[index + 1] == "|":
-            current.append("|")
-            index += 2
-            continue
-        if char == "|":
-            cells.append("".join(current).strip())
-            current = []
-            index += 1
-            continue
-        current.append(char)
-        index += 1
-    cells.append("".join(current).strip())
-    return cells
-
-
 def _open_difference_issues(repo_root):
-    """Issue numbers of the open temporary differences in docs/pekko-differences.md.
+    """Issue numbers of the open temporary differences in docs/pekko-differences/*.yaml.
 
-    Only the issue column of an open temporary row counts: a closed issue
-    referenced by the "戻す段・入る PR" cell of the same row is not open
+    Only the issue field of an open temporary entry counts: a closed issue
+    referenced by the resolution_plan field of the same entry is not open
     (issue #463 review).
     """
     if repo_root is None:
         return set()
-    path = Path(repo_root) / "docs" / "pekko-differences.md"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    directory = Path(repo_root) / "docs" / "pekko-differences"
+    if not directory.is_dir():
         return set()
-    lines = text.splitlines()
-    header = None
-    for index, line in enumerate(lines):
-        cells = _table_cells(line)
-        if cells is not None and tuple(cells) == DIFFERENCE_COLUMNS:
-            header = index
-            break
+    import yaml
+
     issues = set()
-    if header is not None:
-        for line in lines[header + 2:]:
-            cells = _table_cells(line)
-            if cells is None:
-                break
-            if len(cells) != len(DIFFERENCE_COLUMNS):
-                continue
-            if not cells[0].startswith(TEMPORARY_PREFIX):
-                continue
-            if cells[6].startswith(CLOSED_PREFIX):
-                continue
-            match = ISSUE_CELL.fullmatch(cells[4])
-            if match:
-                issues.add(int(match.group(1)))
-        return issues
-    # A small fixture table may carry the issue and its status in one cell.
-    for line in lines:
-        cells = _table_cells(line)
-        if not cells:
+    for path in sorted(directory.glob("*.yaml")):
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
             continue
-        status = cells[-1]
-        if not (status.startswith("open") or re.search(r"\(\s*open\s*\)", status)):
+        if not isinstance(doc, dict):
             continue
-        match = ISSUE_CELL.search(status)
+        category = doc.get("category")
+        status = doc.get("status")
+        issue = doc.get("issue")
+        if not (isinstance(category, str) and isinstance(status, str) and isinstance(issue, str)):
+            continue
+        if not category.strip().startswith(TEMPORARY_PREFIX):
+            continue
+        if not status.strip().startswith("open"):
+            continue
+        match = ISSUE_CELL.fullmatch(issue.strip())
         if match:
             issues.add(int(match.group(1)))
     return issues

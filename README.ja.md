@@ -9,7 +9,7 @@ Rust 向けの型付き（Typed ファースト）アクターおよびストリ
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false` です）。アクターのカーネルと型付き crate は `std` なしでビルドでき、CI で `thumbv7em-none-eabihf` 向けのビルドを確認しています（ストリームカーネルも `no_std` で構成しています）。振る舞いは [Apache Pekko](https://pekko.apache.org/) v2.0.0 に準拠しており、残っている差分は [docs/pekko-differences.md](docs/pekko-differences.md) で管理しています。
+> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false` です）。アクターのカーネルと型付き crate は `std` なしでビルドでき、CI で `thumbv7em-none-eabihf` 向けのビルドを確認しています（ストリームカーネルも `no_std` で構成しています）。振る舞いは [Apache Pekko](https://pekko.apache.org/) v2.0.0 に準拠しており、残っている差分は [docs/pekko-differences/](docs/pekko-differences/README.md) で管理しています。
 
 ## 主な特徴
 
@@ -17,7 +17,7 @@ Rust 向けの型付き（Typed ファースト）アクターおよびストリ
 - **ストリームランタイム。** `fraktor-stream-kernel` は `no_std` で動くリアクティブストリームの実行カーネルを提供します。純粋なドメインロジックは `fraktor-stream-kernel-domain` に分離し、テスト用のプローブは `fraktor-stream-testkit` に用意しています。
 - **`no_std` カーネルと Port & Adaptor 構成。** アクターとストリームのカーネルは標準ライブラリや非同期ランタイムを直接呼び出しません。外部環境とのやり取りは `fraktor-actor-port` の trait だけを通し、`fraktor-actor-adaptor-std` と `fraktor-actor-adaptor-tokio` が実行環境ごとの実装を提供します。最終的なバイナリは実行ホストを 1 つリンクします。
 - **形式検証。** 状態遷移や並行プロトコルは Quint（`.qnt`）で仕様化し、Rust 実装に対して 1 対 1 のモデルベーステスト（MBT）で再生しています。`fraktor-actor-kernel-domain` と `fraktor-stream-kernel-domain` の純粋な判定ロジックは、Aeneas を通じて Lean 4 で証明しています。
-- **Apache Pekko v2.0.0 互換。** ランタイムの意味論は Apache Pekko v2.0.0（Akka 由来）に合わせています。既知の差分は [docs/pekko-differences.md](docs/pekko-differences.md) に記録し、テストクラス単位の互換状況は [ledger/nodes.yaml](ledger/nodes.yaml) の台帳で追跡しています。
+- **Apache Pekko v2.0.0 互換。** ランタイムの意味論は Apache Pekko v2.0.0（Akka 由来）に合わせています。既知の差分は [docs/pekko-differences/](docs/pekko-differences/README.md) に記録し、テストクラス単位の互換状況は [ledger/nodes.yaml](ledger/nodes.yaml) の台帳で追跡しています。
 
 ## クイックスタート
 
@@ -135,7 +135,7 @@ fn main() {
 - 開発ガイド（移植・試験・Quint/MBT・Lean 4/Aeneas・GitHub 運用）: [docs/guides/README.md](docs/guides/README.md)
 - 実行可能なサンプル集: [examples/README.md](examples/README.md)
 - 設計判断: [docs/decisions/](docs/decisions/)
-- Pekko v2.0.0 との差分一覧: [docs/pekko-differences.md](docs/pekko-differences.md)
+- Pekko v2.0.0 との差分一覧: [docs/pekko-differences/](docs/pekko-differences/README.md)
 - actor-typed の計画: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
 - stream の計画: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
 - 進捗台帳: [ledger/README.md](ledger/README.md)
@@ -144,7 +144,7 @@ fn main() {
 ## 困ったときは
 
 - Issue: https://github.com/ideo-plus/fraktor-rs/issues
-- Pekko と異なる振る舞いを見つけたときは、先に [docs/pekko-differences.md](docs/pekko-differences.md) を確認してください。すでに一覧に載っていれば、追跡している issue がそこに書かれています。
+- Pekko と異なる振る舞いを見つけたときは、先に [docs/pekko-differences/](docs/pekko-differences/README.md) を確認してください。すでに一覧に載っていれば、追跡している issue がそこに書かれています。
 
 ## 参加する
 
