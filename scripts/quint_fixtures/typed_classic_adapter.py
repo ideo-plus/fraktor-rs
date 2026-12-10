@@ -25,6 +25,7 @@ FIXTURE = Fixture(
         "stopsFailingClassicAndTypedChildrenTest",
         "restartedParentStopsItsTypedChildTest",
         "restartedParentRestartsClassicChildAndForgetsFailuresTest",
+        "restartedParentRecordsLaterFailureTest",
         "respawnsInsideTerminatedSignalTest",
     ),
     fields=("classicStatus", "classicStarts", "adaptedStarts", "typedStatus", "signals", "handled"),

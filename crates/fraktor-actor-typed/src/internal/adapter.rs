@@ -35,6 +35,8 @@ mod erased_classic_ref;
 mod erased_watch_message;
 mod kernel_actor_logger;
 mod lent_message;
+mod supervision_records;
+mod supervision_registry;
 
 pub(crate) use actor_adapter::ActorAdapter;
 pub(crate) use actor_adapter_state::ActorAdapterState;
@@ -51,3 +53,5 @@ pub(crate) use erased_classic_ref::ErasedClassicRef;
 pub(crate) use erased_watch_message::ErasedWatchMessage;
 pub(crate) use kernel_actor_logger::KernelActorLogger;
 pub(crate) use lent_message::LentMessage;
+pub(crate) use supervision_records::SupervisionRecords;
+pub(crate) use supervision_registry::SupervisionRegistry;

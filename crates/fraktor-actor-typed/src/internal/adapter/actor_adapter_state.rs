@@ -33,6 +33,7 @@ use crate::{
   actor_ref::ActorRef,
   context::ErasedMessageAdapter,
   internal::{
+    adapter::SupervisionRecords,
     supervision::{SupervisorSignal, TypedActorFailedError},
     timer::{ActorTimers, ActorTimersHandle, ErasedTimerPayload},
   },
@@ -58,23 +59,18 @@ pub(crate) struct ActorAdapterState<T: 'static> {
 }
 
 impl<T: 'static> ActorAdapterState<T> {
-  /// The state of an incarnation that has registered nothing yet, sharing
-  /// `typed_children` with the actor's other incarnations.
-  ///
-  /// Pekko tells a typed child by the class of its actor
-  /// (`ActorAdapter.scala:245-250`), which a restart of the parent does not
-  /// change, while a restart leaves the parent's children running. The list
-  /// of the typed children therefore outlives an incarnation: the recipe
-  /// of the actor owns it and hands it to each incarnation it builds.
-  pub(crate) fn new(typed_children: Arc<Mutex<Vec<ClassicActorRef>>>) -> Self {
+  /// The state of an incarnation that has registered nothing yet, on the
+  /// supervision `records` its actor keeps across incarnations (see
+  /// [`SupervisionRecords`]).
+  pub(crate) fn new(records: SupervisionRecords) -> Self {
     Self {
       message_adapters: Vec::new(),
       message_adapter_ref: None,
       timers: None,
-      watched_refs: Arc::new(Mutex::new(Vec::new())),
+      watched_refs: records.watched_refs,
       pending_supervisor_signals: Arc::new(Mutex::new(Vec::new())),
-      child_failures: Arc::new(Mutex::new(Vec::new())),
-      typed_children,
+      child_failures: records.child_failures,
+      typed_children: records.typed_children,
       nested_on_failure: Vec::new(),
       _message: PhantomData,
     }
@@ -135,13 +131,14 @@ impl<T: 'static> ActorAdapterState<T> {
   }
 
   /// Removes the typed children that `forget` picks and the ones that
-  /// have stopped, whose `Terminated` an earlier incarnation or another
-  /// actor of the same recipe may not have handled, and gives them back so
-  /// that they are dropped after the lock is released.
+  /// have stopped, whose `Terminated` an earlier incarnation may not have
+  /// handled, and gives them back so that they are dropped after the lock
+  /// is released.
   ///
-  /// The actors of one recipe share the list, and a decider may read it at
-  /// any time, so a live child never leaves the list: the candidates are
-  /// chosen on a copy, with no lock held, and only they are removed.
+  /// The incarnations of the actor and the strategies its children were
+  /// started with share the list, and a decider may read it at any time, so
+  /// a live child never leaves the list: the candidates are chosen on a
+  /// copy, with no lock held, and only they are removed.
   fn forget_typed_children(&self, forget: impl Fn(&ClassicActorRef) -> bool) -> Vec<ClassicActorRef> {
     let snapshot = self.typed_children.lock().clone();
     let doomed: Vec<ClassicActorRef> =

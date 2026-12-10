@@ -16,7 +16,7 @@
 
 //! The kernel actor that runs a typed behavior.
 
-use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, sync::Arc};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
@@ -31,15 +31,13 @@ use fraktor_actor_kernel::kernel::{
   },
   message::Message,
 };
-use spin::Mutex;
-
 use crate::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, ChildFailed, Signal, Terminated},
   internal::{
     adapter::{
       ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
-      ClassicRef, ErasedWatchMessage, KernelActorLogger,
+      ClassicRef, ErasedWatchMessage, KernelActorLogger, SupervisionRegistry,
     },
     supervision::{SupervisorSignal, TypedActorFailedError},
     timer::{ActorTimersHandle, TimerMsg},
@@ -74,6 +72,7 @@ pub(crate) struct ActorAdapter<T: 'static> {
   logger: Option<KernelActorLogger>,
   classic_message: Option<fn(&Message) -> Option<T>>,
   rethrow_typed_failure: bool,
+  registry: SupervisionRegistry,
 }
 
 /// Reads a message a classic actor sent as it is, cloning it out of the
@@ -93,14 +92,15 @@ impl<T: Send + 'static> ActorAdapter<T> {
     classic_message: Option<fn(&Message) -> Option<T>>,
     rethrow_typed_failure: bool,
   ) -> Props {
-    let typed_children = Arc::new(Mutex::new(Vec::new()));
-    Props::new(move || Self {
+    let registry = SupervisionRegistry::new();
+    Props::with_context(move |classic: &mut ClassicActorContext<'_>| Self {
       behavior: behavior.clone(),
       on_failure: None,
-      state: ActorAdapterState::new(Arc::clone(&typed_children)),
+      state: ActorAdapterState::new(registry.incarnation(&classic.self_ref())),
       logger: None,
       classic_message,
       rethrow_typed_failure,
+      registry: registry.clone(),
     })
   }
 
@@ -420,6 +420,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       Ok(Behaviors::stopped())
     };
     self.behavior = Behaviors::stopped();
+    self.registry.forget(&classic.self_ref());
     result.map(|_| ())
   }
 

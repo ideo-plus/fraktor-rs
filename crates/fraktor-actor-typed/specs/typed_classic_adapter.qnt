@@ -551,6 +551,15 @@ module typed_classic_adapter {
       .then(stopClassic)
       .expect(classicStarts == 3 and adaptedStarts == 2 and signals == ["Terminated(classic)"])
 
+  run restartedParentRecordsLaterFailureTest =
+    init
+      .then(spawnClassic)
+      .then(watch(Classic))
+      .then(restartAdapted)
+      .then(failClassicThenTell)
+      .then(stopClassic)
+      .expect(classicStarts == 3 and adaptedStarts == 2 and signals == ["ChildFailed(classic)"])
+
   run respawnsInsideTerminatedSignalTest =
     init
       .then(spawnClassic)
