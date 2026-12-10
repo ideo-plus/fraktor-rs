@@ -48,7 +48,8 @@ otherwise), and the state the replay compares (`snapState`, `snapData`,
 
 For the negative control the fixture also holds, under each name of MUTANTS,
 the traces of that mutant of the spec that the replay can take and that depart
-from the spec's trace of the same seed in the compared state.
+from the spec's trace of the same seed in the compared state. Each entry records
+the first differing step index and the unmutated state expected there.
 
 Under `runs` it holds the named runs of NAMED_RUNS, with their steps read from
 the run's chain (`step` is the call the replay makes: a bug action of the spec
@@ -322,15 +323,15 @@ def fixture_steps(states: list[dict], planned: dict) -> list[dict]:
     ]
 
 
-def departs(spec: list[dict], mutant: list[dict]) -> bool:
-    """Whether the mutant's trace takes the same steps with the same picks as
-    the spec's trace from the same seed until the compared state differs."""
-    for left, right in zip(spec, mutant):
+def first_difference(spec: list[dict], mutant: list[dict]) -> tuple[int, dict] | None:
+    """Return the first difference's index and unmutated state for matching actions and picks."""
+    for index, (left, right) in enumerate(zip(spec, mutant)):
         if left["mbt::actionTaken"] != right["mbt::actionTaken"] or left["mbt::nondetPicks"] != right["mbt::nondetPicks"]:
-            return False
-        if compared(left) != compared(right):
-            return True
-    return False
+            return None
+        unmutated = compared(left)
+        if unmutated != compared(right):
+            return index, unmutated
+    return None
 
 
 def mutated(source: str, name: str, edits: tuple[tuple[str, str], ...]) -> str:
@@ -341,7 +342,7 @@ def mutated(source: str, name: str, edits: tuple[tuple[str, str], ...]) -> str:
     return source
 
 
-def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
+def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[dict]]:
     """For each mutant, the first MUTANT_TRACES traces that the replay can take
     and that depart from the spec's trace of the same seed."""
     source = (ROOT / SPEC).read_text()
@@ -355,8 +356,15 @@ def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
             out.mkdir()
             chosen = []
             for spec_states, states in zip(spec_traces, generate_spec(str(path), SEED, SAMPLES, STEPS, str(out))):
-                if classify(states) is None and (planned := plan(states)) and departs(spec_states, states):
-                    chosen.append(fixture_steps(states, planned))
+                if classify(states) is not None or not (planned := plan(states)):
+                    continue
+                if (difference := first_difference(spec_states, states)) is not None:
+                    index, unmutated = difference
+                    chosen.append({
+                        "steps": fixture_steps(states, planned),
+                        "divergence_index": index,
+                        "unmutated": unmutated,
+                    })
             sets[name] = chosen[:MUTANT_TRACES]
     return sets
 
