@@ -36,7 +36,9 @@ use fraktor_actor_kernel::kernel::actor::logging::{Debug, EventSink, LogEvent};
 use fraktor_actor_kernel::kernel::actor::scheduler::{InlineTaskExecutor, TaskExecutor};
 use fraktor_actor_kernel::kernel::actor::setup::{ActorSystemSetup, BootstrapSetup};
 use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
+};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
@@ -1316,4 +1318,60 @@ fn the_pool_drives_the_end_terminate_requests() {
   tasks.run_all();
 
   assert!(ended.load(Ordering::SeqCst), "the pool drove the end terminate requested and ran the callbacks");
+}
+
+/// A termination hook that answers `/system` at once.
+struct AnsweringHook {
+  system_guardian: ActorRef,
+  hooked: Arc<AtomicBool>,
+}
+
+impl Actor for AnsweringHook {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+    context.tell(&self.system_guardian, RegisterTerminationHook);
+    Ok(())
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if message.is::<TerminationHook>() {
+      self.hooked.store(true, Ordering::SeqCst);
+      context.tell(&self.system_guardian, TerminationHookDone);
+    }
+    Ok(())
+  }
+}
+
+/// Regression for #2337: a termination hook answers `/system` through the
+/// boundary, and the pool's threads deliver the answer and complete the end
+/// that `terminate` requested, as Pekko's dispatcher threads do
+/// (`ActorSystem.scala:1120-1148`). Before the fix no pool thread polled the
+/// boundary, and the end waited at the hooks for a caller to drive the system.
+#[test]
+fn the_pool_delivers_the_answer_of_a_termination_hook() {
+  let tasks = Arc::new(QueuedTasks::default());
+  let shutdown_config = CoordinatedShutdownConfig { run_by_actor_system_terminate: false, ..Default::default() };
+  let setup = ActorSystemSetup::empty()
+    .with_setup(CoordinatedShutdownSettings::try_from(shutdown_config).expect("valid shutdown settings"));
+  let (mut system, ended) = queued_system("PoolQueuedHookAnswer", &tasks, setup);
+  let hooked = Arc::new(AtomicBool::new(false));
+  let props = Props::new({
+    let system_guardian = system.system_guardian();
+    let hooked = Arc::clone(&hooked);
+    move || AnsweringHook { system_guardian: system_guardian.clone(), hooked: Arc::clone(&hooked) }
+  });
+  system.system_actor_of(props, "hook").expect("hook started");
+  // The caller drives the registration, which reaches `/system` through the
+  // boundary, before the end is requested.
+  for _ in 0..3 {
+    tasks.run_all();
+    system.run_until_idle();
+  }
+  tasks.run_all();
+
+  let end = system.terminate();
+  tasks.run_all();
+
+  assert!(hooked.load(Ordering::SeqCst), "the hook was asked to run");
+  assert!(ended.load(Ordering::SeqCst), "the pool delivered the hook's answer and ran the callbacks");
+  assert!(end.is_completed(), "the end completed without the caller driving the system");
 }
