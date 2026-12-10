@@ -83,10 +83,16 @@ enum Decoration {
   Deferred,
   NestedDeferred,
   Intercept,
+  TransformMessages,
 }
 
-const DECORATIONS: [Decoration; 4] =
-  [Decoration::Normal, Decoration::Deferred, Decoration::NestedDeferred, Decoration::Intercept];
+const DECORATIONS: [Decoration; 5] = [
+  Decoration::Normal,
+  Decoration::Deferred,
+  Decoration::NestedDeferred,
+  Decoration::Intercept,
+  Decoration::TransformMessages,
+];
 
 impl Decoration {
   /// `ActorContextSpec.decoration`.
@@ -99,6 +105,7 @@ impl Decoration {
         Behaviors::setup(move |_: &mut dyn ActorContext<T>| behavior.clone())
       }),
       | Self::Intercept => Behaviors::intercept(|| Tap, behavior),
+      | Self::TransformMessages => behavior.transform_messages(Some),
     }
   }
 
@@ -111,7 +118,7 @@ impl Decoration {
 /// `InterceptActorContextSpec.tap`.
 struct Tap;
 
-impl<T: 'static> BehaviorInterceptor<T> for Tap {
+impl<T: Send + 'static> BehaviorInterceptor<T> for Tap {
   fn around_receive(
     &self,
     ctx: &mut dyn ActorContext<T>,

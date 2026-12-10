@@ -16,6 +16,7 @@
 
 //! Behaviors, the signals they receive, and their interception.
 
+mod any_behavior_interceptor;
 mod backoff_supervisor_strategy;
 mod behavior_interceptor;
 mod behavior_value;
@@ -23,6 +24,8 @@ mod behaviors;
 mod child_failed;
 mod death_pact_exception;
 mod extensible_behavior;
+mod into_message_transformer;
+mod message_transformer;
 mod pre_start_target;
 mod receive_target;
 mod restart_supervisor_strategy;
@@ -32,6 +35,7 @@ mod supervise;
 mod supervisor_strategy;
 mod terminated;
 
+pub use any_behavior_interceptor::AnyBehaviorInterceptor;
 pub use backoff_supervisor_strategy::BackoffSupervisorStrategy;
 pub use behavior_interceptor::BehaviorInterceptor;
 pub use behavior_value::Behavior;
@@ -39,6 +43,8 @@ pub use behaviors::Behaviors;
 pub use child_failed::ChildFailed;
 pub use death_pact_exception::DeathPactException;
 pub use extensible_behavior::ExtensibleBehavior;
+pub use into_message_transformer::IntoMessageTransformer;
+pub use message_transformer::MessageTransformer;
 pub use pre_start_target::PreStartTarget;
 pub use receive_target::ReceiveTarget;
 pub use restart_supervisor_strategy::RestartSupervisorStrategy;

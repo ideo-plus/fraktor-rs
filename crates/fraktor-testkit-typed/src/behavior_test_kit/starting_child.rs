@@ -102,7 +102,7 @@ impl ErasedActorContext for StartingChild {
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
-    self.context.on_unhandled(message);
+    ActorContext::on_unhandled(&mut self.context, message);
   }
 
   fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
@@ -110,27 +110,27 @@ impl ErasedActorContext for StartingChild {
   }
 
   fn children(&self) -> Vec<ActorRef<Infallible>> {
-    self.context.children()
+    ActorContext::children(&self.context)
   }
 
   fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
-    self.context.child(name)
+    ActorContext::child(&self.context, name)
   }
 
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    self.context.spawn_child(behavior, name)
+    ActorContext::spawn_child(&mut self.context, behavior, name)
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
-    self.context.stop_child(child);
+    ActorContext::stop_child(&mut self.context, child);
   }
 
   fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
-    self.context.watch_ref(other);
+    ActorContext::watch_ref(&mut self.context, other);
   }
 
   fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
-    self.context.unwatch_ref(other);
+    ActorContext::unwatch_ref(&mut self.context, other);
   }
 
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
@@ -138,11 +138,11 @@ impl ErasedActorContext for StartingChild {
   }
 
   fn log(&self) -> &dyn ActorLogger {
-    self.context.log()
+    ActorContext::log(&self.context)
   }
 
   fn set_logger_name(&mut self, name: &str) {
-    self.context.set_logger_name(name);
+    ActorContext::set_logger_name(&mut self.context, name);
   }
 
   fn timer_scheduler_erased(
@@ -158,7 +158,7 @@ impl ErasedActorContext for StartingChild {
     target: &ActorRef<Infallible>,
     payload: Box<dyn ScheduleOncePayload>,
   ) -> Arc<dyn Cancellable> {
-    self.context.schedule_once_erased(delay, target, payload)
+    ActorContext::schedule_once_erased(&mut self.context, delay, target, payload)
   }
 
   fn spawn_message_adapter_erased(
@@ -166,7 +166,7 @@ impl ErasedActorContext for StartingChild {
     adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    self.context.spawn_message_adapter_erased(adapt, name)
+    ActorContext::spawn_message_adapter_erased(&mut self.context, adapt, name)
   }
 
   fn message_adapter_erased(
@@ -175,22 +175,22 @@ impl ErasedActorContext for StartingChild {
     message_type_name: &'static str,
     adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
   ) -> ActorRef<Box<dyn Any + Send>> {
-    self.context.message_adapter_erased(message_type, message_type_name, adapt)
+    ActorContext::message_adapter_erased(&mut self.context, message_type, message_type_name, adapt)
   }
 
   fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
-    self.context.ask_erased(request);
+    ActorContext::ask_erased(&mut self.context, request);
   }
 
   fn cancel_all_timers(&mut self) {
-    self.context.cancel_all_timers();
+    ActorContext::cancel_all_timers(&mut self.context);
   }
 
   fn now_monotonic(&self) -> Duration {
-    self.context.now_monotonic()
+    ActorContext::now_monotonic(&self.context)
   }
 
   fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
-    self.context.schedule_supervisor_signal(delay, signal)
+    ActorContext::schedule_supervisor_signal(&mut self.context, delay, signal)
   }
 }

@@ -36,14 +36,15 @@ use crate::{
   internal::{
     adapter::{
       ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
-      ClassicRef, KernelActorLogger,
+      ClassicRef, ErasedWatchMessage, KernelActorLogger,
     },
     supervision::{SupervisorSignal, TypedActorFailedError},
-    timer::TimerMsg,
+    timer::{ActorTimersHandle, TimerMsg},
   },
   props::{MailboxSelector, Props as TypedProps},
 };
 
+use core::any::TypeId;
 /// A kernel actor that lets a typed behavior handle its messages and
 /// signals.
 ///
@@ -102,12 +103,31 @@ impl<T: Send + 'static> ActorAdapter<T> {
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
     let next = current.interpret_message(&mut context, message)?;
     if next.is_unhandled() {
-      self.on_failure = None;
+      self.clear_behavior_on_failure();
       classic.unhandled(CarriedMessage::<T>::empty());
       return Ok(());
     }
     self.next(classic, &current, next)?;
-    self.on_failure = None;
+    self.clear_behavior_on_failure();
+    Ok(())
+  }
+
+  fn handle_any_message(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    message: Box<dyn Any + Send>,
+  ) -> Result<(), ActorError> {
+    let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
+    let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
+    let next = current.interpret_any_message(&mut context, message)?;
+    if next.is_unhandled() {
+      self.clear_behavior_on_failure();
+      classic.unhandled(CarriedMessage::<T>::empty());
+      return Ok(());
+    }
+    self.next(classic, &current, next)?;
+    self.clear_behavior_on_failure();
     Ok(())
   }
 
@@ -117,10 +137,16 @@ impl<T: Send + 'static> ActorAdapter<T> {
     payload: Box<dyn Any + Send>,
   ) -> Result<(), ActorError> {
     let message_type = (*payload).type_id();
-    let adapter = self.state.message_adapters.iter().find(|(ty, _)| *ty == message_type).map(|(_, f)| Arc::clone(f));
+    let adapter = self
+      .state
+      .message_adapters
+      .iter()
+      .find(|(ty, _)| *ty == message_type)
+      .or_else(|| self.state.message_adapters.iter().find(|(ty, _)| *ty == TypeId::of::<Box<dyn Any + Send>>()))
+      .map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
       let adapted = adapt(payload);
-      self.handle_message(classic, adapted)?;
+      self.handle_any_message(classic, adapted)?;
     } else {
       classic.unhandled(CarriedMessage::new(payload));
     }
@@ -133,11 +159,11 @@ impl<T: Send + 'static> ActorAdapter<T> {
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
     let next = current.interpret_signal(&mut context, signal)?;
     if next.is_unhandled() {
-      self.on_failure = None;
+      self.clear_behavior_on_failure();
       return Ok(());
     }
     self.next(classic, &current, next)?;
-    self.on_failure = None;
+    self.clear_behavior_on_failure();
     Ok(())
   }
 
@@ -151,9 +177,12 @@ impl<T: Send + 'static> ActorAdapter<T> {
     let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
     let next = current.interpret_supervisor_signal(&mut context, signal)?;
     if next.is_unhandled() {
+      self.clear_behavior_on_failure();
       return Ok(());
     }
-    self.next(classic, &current, next)
+    self.next(classic, &current, next)?;
+    self.clear_behavior_on_failure();
+    Ok(())
   }
 
   /// Moves on to `next`, the behavior `current` returned for an input.
@@ -188,10 +217,16 @@ impl<T: Send + 'static> ActorAdapter<T> {
     }
   }
 
+  fn clear_behavior_on_failure(&mut self) {
+    self.on_failure = None;
+    self.state.nested_on_failure.clear();
+  }
+
   /// Moves on to the behavior a failed unstash left behind.
   ///
   /// Mirrors `ActorAdapter.handleUnstashException`.
   fn install_behavior_on_failure(&mut self) {
+    self.state.nested_on_failure.clear();
     if let Some(failed) = self.on_failure.take() {
       self.behavior = failed;
     }
@@ -235,7 +270,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
       let mut context = ActorContextAdapter::new(classic, &initial, &mut self.on_failure, &mut self.state, logger);
       self.behavior = initial.clone().start(&mut context)?.validate_as_initial();
-      self.on_failure = None;
+      self.clear_behavior_on_failure();
     }
     if !self.behavior.is_alive() {
       if let Some(cause) = self.behavior.failed_cause() {
@@ -256,9 +291,9 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else if let Some(timer) = message.downcast_ref::<TimerMsg>() {
       // Mirrors `ActorAdapter.handleMessage`, which asks the timers before the
       // behavior sees a `TimerMsg` and drops one they no longer stand for.
-      let message = self.state.timers.as_ref().and_then(|timers| timers.intercept(timer));
-      if let Some(message) = message {
-        self.handle_message(classic, message)?;
+      let payload = self.state.timers.as_ref().and_then(|timers| timers.intercept(timer));
+      if let Some(payload) = payload {
+        self.handle_any_message(classic, payload.into_boxed())?;
       }
     } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<T>>() {
       if let Some(reply) = adapt.take_completed_reply() {
@@ -268,6 +303,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
         let adapted = run();
         self.handle_message(classic, adapted)?;
       }
+    } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<Box<dyn Any + Send>>>() {
+      if let Some(reply) = adapt.take_completed_reply() {
+        classic.remove_function_ref(&reply);
+      }
+      if let Some(run) = adapt.take() {
+        let adapted = run();
+        self.handle_any_message(classic, adapted)?;
+      }
     } else if let Some(registered) = message.downcast_ref::<AdaptWithRegisteredMessageAdapter>() {
       if let Some(payload) = registered.take() {
         self.adapt_and_handle(classic, payload)?;
@@ -275,6 +318,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else if let Some(carried) = message.downcast_ref::<CarriedMessage<T>>() {
       if let Some(message) = carried.take() {
         self.handle_message(classic, message)?;
+      }
+    } else if let Some(carried) = message.downcast_ref::<CarriedMessage<Box<dyn Any + Send>>>() {
+      if let Some(payload) = carried.take() {
+        self.handle_any_message(classic, payload)?;
+      }
+    } else if let Some(watch_msg) = message.downcast_ref::<ErasedWatchMessage>() {
+      if let Some(payload) = watch_msg.take() {
+        self.handle_any_message(classic, payload)?;
       }
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());

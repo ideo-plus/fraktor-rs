@@ -55,6 +55,23 @@ impl ThreadPoolExecutorFactory {
     Self::new(NonZeroUsize::new(size).unwrap_or(NonZeroUsize::MIN))
   }
 
+  /// A factory sized by Pekko v2.0.0's `internal-dispatcher`
+  /// `fork-join-executor` defaults (`reference.conf:643-653`:
+  /// `parallelism-min = 4`, `parallelism-factor = 1.0`, `parallelism-max = 64`).
+  #[must_use]
+  pub fn internal_dispatcher() -> Self {
+    let size = scaled_pool_size(4, 1.0, 64);
+    Self::new(NonZeroUsize::new(size).unwrap_or(NonZeroUsize::MIN))
+  }
+
+  /// A factory sized by Pekko v2.0.0's `default-blocking-io-dispatcher`
+  /// `thread-pool-executor` defaults (`reference.conf:655-676`:
+  /// `fixed-pool-size = 16`).
+  #[must_use]
+  pub const fn default_blocking_io_dispatcher() -> Self {
+    Self::new(NonZeroUsize::MIN.saturating_add(15))
+  }
+
   /// Returns the number of threads each pool this factory creates starts.
   #[must_use]
   pub const fn threads(&self) -> NonZeroUsize {

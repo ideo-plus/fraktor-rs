@@ -62,6 +62,14 @@ impl ShardBoundary for TokioBoundary {
     Some(Arc::new(ThreadPoolExecutorFactory::default_dispatcher()))
   }
 
+  fn internal_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    Some(Arc::new(ThreadPoolExecutorFactory::internal_dispatcher()))
+  }
+
+  fn blocking_io_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
+    Some(Arc::new(ThreadPoolExecutorFactory::default_blocking_io_dispatcher()))
+  }
+
   fn user_name(&self) -> Option<String> {
     user_name()
   }

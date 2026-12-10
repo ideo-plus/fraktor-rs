@@ -121,9 +121,11 @@ fn a_deployed_dispatcher_overrides_the_dispatcher_of_the_props() {
 }
 
 #[test]
-fn a_dispatcher_same_as_parent_is_refused_until_it_can_be_inherited() {
+fn a_dispatcher_same_as_parent_inherits_from_parent() {
   let mut system = system(&[("/inherit", section("..", ""))]);
-  assert!(is_configuration_error(system.actor_of_named(recorder().0, "inherit")));
+  let (props, received) = recorder();
+  let actor = system.actor_of_named(props, "inherit").expect(".. inherits parent dispatcher");
+  assert_eq!(burst(&mut system, &actor, &received), ["first", "second", "third"]);
 }
 
 struct Parent {

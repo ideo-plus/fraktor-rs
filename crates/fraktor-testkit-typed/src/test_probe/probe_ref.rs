@@ -16,6 +16,8 @@
 
 //! The reference a test probe hands out.
 
+use core::any::{Any, TypeId};
+
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::actor_ref::ActorRef as ClassicActorRef};
 use fraktor_actor_typed::{actor_ref::ActorRef, internal::actor_ref::ActorRefImpl};
 
@@ -37,6 +39,21 @@ impl<M: Send + 'static> ProbeRef<M> {
 impl<M: Send + 'static> ActorRefImpl<M> for ProbeRef<M> {
   fn tell(&self, message: M) {
     self.actor.tell(ProbeCommand::Message(message));
+  }
+
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
+    let typed = if TypeId::of::<M>() == TypeId::of::<Box<dyn Any + Send>>() {
+      let wrapped: Box<dyn Any + Send> = Box::new(message);
+      *wrapped.downcast::<M>().expect("M is Box<dyn Any + Send>")
+    } else {
+      match message.downcast::<M>() {
+        | Ok(typed) => *typed,
+        | Err(_) => {
+          panic!("ProbeRef expecting {} received a message of an incompatible type", core::any::type_name::<M>())
+        },
+      }
+    };
+    self.tell(typed);
   }
 
   fn path(&self) -> &ActorPath {
