@@ -6987,7 +6987,11 @@ impl SharedTables {
   /// waits that drive it) takes it from there, stage by stage. With a pool,
   /// the call also hands the pool an internal task, so a thread of the pool
   /// drives the end as Pekko's dispatcher threads do, even when no further
-  /// run or call into the system follows (#2317). Wherever it is called
+  /// run or call into the system follows (#2317). A default executor that
+  /// runs a task on the thread that hands it over has no thread of its own:
+  /// the task is left for the caller's drive, as every internal task is
+  /// there (#1229), and the end goes on as the caller drives the system.
+  /// Wherever it is called
   /// from - outside every run, inside an actor's `receive`, or inside a
   /// termination callback - the call itself never stops an actor, runs a
   /// hook or closes the system.
@@ -6998,7 +7002,8 @@ impl SharedTables {
     self.inner.with(|s| s.lifecycle.request_end());
     // With a pool, a thread of the pool drives the end from here, as Pekko's
     // dispatcher threads complete `terminate`; without a further run or call
-    // into the system nothing else would (#2317).
+    // into the system nothing else would (#2317). An executor that runs the
+    // task inline leaves it to the caller's drive (#1229).
     if self.manual.pool().is_some() {
       self.internal_task_executor.execute(Box::new(|| {}));
     }
