@@ -155,6 +155,10 @@ module death_watch {
   // and consumed per-key by receiveTerminated so re-watching before
   // receiveTerminated preserves the new cycle and cannot refill a kept entry.
   var termDeliveryBudget: Set[TermKey]
+  // #2127: per-message seqs already delivered by receiveTerminated so a kept
+  // FIFO head cannot be re-delivered even after unwatch -> watch -> DWN grants
+  // a fresh same-UID permit (while undelivered cancelled heads stay allowed).
+  var deliveredTermSeqs: Set[int]
   var nextSeq: int
   // Per-actor count of queued normal Terminated messages (observed by MBT).
   var normal: str -> int
@@ -176,6 +180,9 @@ module death_watch {
   var badDeadUnwatch: bool
   var badDeadDwn: bool
   var parentDeliveredBeforeChildFreed: bool
+  // #2127 (EARS-DW-007): true if any finishStop batch for child "c" assigned
+  // a non-parent watcher DWN a seq <= the parent DWN's seq.
+  var watcherDwnBeforeParent: bool
   var deliveredWhileLive: bool
   var staleUidDelivered: bool
   var spuriousTerminatedQueued: bool
@@ -241,6 +248,27 @@ module death_watch {
   pure def isBadDeadDwn(ev: int): bool =
     ev == EvDeadDwn
 
+  // #2127 (EARS-DW-007): checks within a finishStop batch for child "c" that
+  // every non-parent watcher DWN has a strictly larger seq than the parent DWN.
+  pure def hasWatcherDwnBeforeParent(t: str, batch: Set[DwnMsg]): bool =
+    t == "c" and batch.exists(pMsg =>
+      pMsg._1 == "p" and pMsg._2 == t and pMsg._3 and
+      batch.exists(wMsg => wMsg._2 == t and not(wMsg._3) and wMsg._5 <= pMsg._5)
+    )
+
+  // #2127: checks from the actual DWNs emitted by a closed-mailbox Watch
+  // transition that a required reply matches (watcher, watchee, false, uid).
+  pure def isMissingClosedWatchDwn(
+    shouldAnswer: bool,
+    watcher: str,
+    watchee: str,
+    u: int,
+    addedDwn: Set[DwnMsg]
+  ): bool =
+    shouldAnswer and not(addedDwn.exists(d =>
+      d._1 == watcher and d._2 == watchee and not(d._3) and d._4 == u
+    ))
+
   val terminatedQueued: Set[(str, str)] =
     activeTermMsgs.map(m => (m._1, m._2))
 
@@ -253,6 +281,7 @@ module death_watch {
     normalMsgs' = Set(),
     activeTermMsgs' = Set(),
     termDeliveryBudget' = Set(),
+    deliveredTermSeqs' = Set(),
     nextSeq' = 0,
     normal' = zeroLiveMap,
     childHeld' = true,
@@ -267,6 +296,7 @@ module death_watch {
     badDeadUnwatch' = false,
     badDeadDwn' = false,
     parentDeliveredBeforeChildFreed' = false,
+    watcherDwnBeforeParent' = false,
     deliveredWhileLive' = false,
     staleUidDelivered' = false,
     spuriousTerminatedQueued' = false,
@@ -295,6 +325,7 @@ module death_watch {
     normalMsgs' = normalMsgs,
     activeTermMsgs' = activeTermMsgs,
     termDeliveryBudget' = termDeliveryBudget,
+    deliveredTermSeqs' = deliveredTermSeqs,
     normal' = normal,
     childHeld' = childHeld,
     parentDwnHandled' = parentDwnHandled,
@@ -310,6 +341,7 @@ module death_watch {
     badDeadUnwatch' = badDeadUnwatch,
     badDeadDwn' = badDeadDwn,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -334,6 +366,7 @@ module death_watch {
       watching' = watching.exclude(Set((s, t))),
       activeTermMsgs' = activeTermMsgs.filter(m => m._1 != s or m._2 != t),
       termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != s or m._2 != t),
+      deliveredTermSeqs' = deliveredTermSeqs,
       watchSys' = if (wasWatching) watchSys.union(Set(mkUnwatch(t, s, nextSeq))) else watchSys,
       dwnSys' = dwnSys,
       nextSeq' = if (wasWatching) nextSeq + 1 else nextSeq,
@@ -353,6 +386,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -384,6 +418,7 @@ module death_watch {
       normalMsgs' = normalMsgs,
       activeTermMsgs' = activeTermMsgs,
       termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       nextSeq' = nextSeq,
       normal' = normal,
       childHeld' = childHeld,
@@ -398,6 +433,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -427,6 +463,7 @@ module death_watch {
       normalMsgs' = normalMsgs,
       activeTermMsgs' = activeTermMsgs,
       termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       nextSeq' = nextSeq,
       normal' = normal,
       childHeld' = childHeld,
@@ -441,6 +478,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -487,6 +525,7 @@ module death_watch {
         if (enqueueTerminated and not(alreadyActiveSameUid))
           termDeliveryBudget.union(Set(termKey))
         else termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       nextSeq' = if (enqueueTerminated) nextSeq + 1 else nextSeq,
       normal' =
         if (enqueueTerminated) normal.set(s, normal.get(s) + 1)
@@ -507,6 +546,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' =
         (staleUidDelivered or hasStaleUidEnqueued(addedNormal, watching, watchingChildUid)),
@@ -534,6 +574,7 @@ module death_watch {
     val termKey = (s, a, u)
     val queued = activeTermMsgs.contains(termKey)
     val hasBudget = termDeliveryBudget.contains(termKey)
+    val alreadyDelivered = deliveredTermSeqs.contains(term._4)
     val freed = not(childHeld) or u < uidOf(childUid, a)
     val nextDelivered =
       if (queued) delivered.append((s, a, freed))
@@ -543,15 +584,21 @@ module death_watch {
     all {
       term._1 == s,
       normalMsgs.forall(o => o._1 != s or term._4 <= o._4),
-      normalMsgs' = normalMsgs.exclude(Set(term)),
-      nextSeq' = nextSeq,
-      normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
-      activeTermMsgs' =
-        if (queued) activeTermMsgs.exclude(Set(termKey))
-        else activeTermMsgs,
-      termDeliveryBudget' =
-        if (didDeliver) termDeliveryBudget.exclude(Set(termKey))
-        else termDeliveryBudget,
+      val nextNormalMsgs = normalMsgs.exclude(Set(term))
+      all {
+        normalMsgs' = nextNormalMsgs,
+        nextSeq' = nextSeq,
+        normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
+        activeTermMsgs' =
+          if (queued) activeTermMsgs.exclude(Set(termKey))
+          else activeTermMsgs,
+        termDeliveryBudget' =
+          if (didDeliver) termDeliveryBudget.exclude(Set(termKey))
+          else termDeliveryBudget,
+        deliveredTermSeqs' =
+          if (didDeliver and nextNormalMsgs.contains(term)) deliveredTermSeqs.union(Set(term._4))
+          else deliveredTermSeqs,
+      },
       delivered' = nextDelivered,
       phase' = phase,
       watching' = watching,
@@ -570,10 +617,11 @@ module death_watch {
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' =
         (parentDeliveredBeforeChildFreed or (didDeliver and s == "p" and a == "c" and not(freed))),
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = (deliveredWhileLive or deliveredLive),
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
-      unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(queued) or not(hasBudget)))),
+      unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(queued) or not(hasBudget) or alreadyDelivered))),
       duplicateFinishDwn' = duplicateFinishDwn,
       expectedFinishDwn' = expectedFinishDwn,
       sentFinishDwn' = sentFinishDwn,
@@ -592,6 +640,7 @@ module death_watch {
       watching' = watching.filter(p => p._1 != t),
       activeTermMsgs' = activeTermMsgs.filter(m => m._1 != t),
       termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != t),
+      deliveredTermSeqs' = deliveredTermSeqs,
       watchSys' = watchSys.union(unwatchMsgs),
       dwnSys' = dwnSys,
       nextSeq' = if (unwatchMsgs != Set()) nextSeq + 1 else nextSeq,
@@ -610,6 +659,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -634,9 +684,10 @@ module death_watch {
     val requiredFinishDwn =
       if (isChild) watchers.map(w => (w, t)).union(Set(("p", t)))
       else watchers.map(w => (w, t))
+    val extWatchers = watchers.exclude(Set("p"))
     val dwnMsgs =
       if (isChild)
-        watchers.exclude(Set("p")).map(w => mkDwn(w, t, false, u, nextSeq)).union(Set(mkDwn("p", t, true, u, nextSeq)))
+        extWatchers.map(w => mkDwn(w, t, false, u, nextSeq + 1)).union(Set(mkDwn("p", t, true, u, nextSeq)))
       else
         watchers.map(w => mkDwn(w, t, false, u, nextSeq))
     val hasDupInBatch =
@@ -656,11 +707,15 @@ module death_watch {
       watchedBy' = watchedBy.filter(p => p._1 != t),
       watchSys' = watchSys,
       dwnSys' = dwnSys.union(dwnMsgs),
-      nextSeq' = if (dwnMsgs != Set()) nextSeq + 1 else nextSeq,
+      nextSeq' =
+        if (isChild) nextSeq + 2
+        else if (dwnMsgs != Set()) nextSeq + 1
+        else nextSeq,
       watching' = watching,
       normalMsgs' = normalMsgs,
       activeTermMsgs' = activeTermMsgs,
       termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       normal' = normal,
       childHeld' = childHeld,
       parentDwnHandled' = parentDwnHandled,
@@ -674,6 +729,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = (watcherDwnBeforeParent or hasWatcherDwnBeforeParent(t, dwnMsgs)),
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -707,6 +763,7 @@ module death_watch {
           dwnSys' = dwnSys.union(addedDwn),
           nextSeq' = if (shouldAnswer) nextSeq + 1 else nextSeq,
           deadLetters' = appendDeadEvent(deadLetters, emittedEv),
+          badClosedWatch' = (badClosedWatch or isMissingClosedWatchDwn(shouldAnswer, msg._3, t, u, addedDwn)),
           badDeadWatch' = (badDeadWatch or isBadDeadWatch(emittedEv)),
           badDeadUnwatch' = (badDeadUnwatch or isBadDeadUnwatch(emittedEv)),
           badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
@@ -723,6 +780,7 @@ module death_watch {
           dwnSys' = dwnSys.exclude(Set(d)),
           nextSeq' = nextSeq,
           deadLetters' = appendDeadEvent(deadLetters, emittedEv),
+          badClosedWatch' = badClosedWatch,
           badDeadWatch' = (badDeadWatch or isBadDeadWatch(emittedEv)),
           badDeadUnwatch' = (badDeadUnwatch or isBadDeadUnwatch(emittedEv)),
           badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
@@ -732,6 +790,7 @@ module death_watch {
     normalMsgs' = normalMsgs,
     activeTermMsgs' = activeTermMsgs,
     termDeliveryBudget' = termDeliveryBudget,
+    deliveredTermSeqs' = deliveredTermSeqs,
     normal' = normal,
     phase' = phase,
     watching' = watching,
@@ -742,8 +801,8 @@ module death_watch {
     parentRestartUnwatched' = parentRestartUnwatched,
     childUid' = childUid,
     watchingChildUid' = watchingChildUid,
-    badClosedWatch' = badClosedWatch,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -772,6 +831,7 @@ module death_watch {
       watching' = watching.filter(p => p._1 != "c" and p != (t, "c")),
       activeTermMsgs' = activeTermMsgs.filter(m => m._1 != "c" and (m._1 != t or m._2 != "c")),
       termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c" and (m._1 != t or m._2 != "c")),
+      deliveredTermSeqs' = deliveredTermSeqs,
       watchSys' = watchSys.union(sentUnwatches),
       dwnSys' = dwnSys,
       nextSeq' = if (sentUnwatches != Set()) nextSeq + 1 else nextSeq,
@@ -790,6 +850,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -825,6 +886,7 @@ module death_watch {
     normalMsgs' = normalMsgs.filter(m => m._1 != "c"),
     activeTermMsgs' = activeTermMsgs.filter(m => m._1 != "c"),
     termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c"),
+    deliveredTermSeqs' = deliveredTermSeqs,
     normal' = normal.set("c", 0),
     delivered' = delivered,
     deadLetters' = deadLetters,
@@ -834,6 +896,7 @@ module death_watch {
     badDeadUnwatch' = badDeadUnwatch,
     badDeadDwn' = badDeadDwn,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -863,6 +926,7 @@ module death_watch {
     normalMsgs' = normalMsgs,
     activeTermMsgs' = activeTermMsgs,
     termDeliveryBudget' = termDeliveryBudget,
+    deliveredTermSeqs' = deliveredTermSeqs,
     normal' = normal,
     childHeld' = childHeld,
     parentDwnHandled' = parentDwnHandled,
@@ -876,6 +940,7 @@ module death_watch {
     badDeadUnwatch' = badDeadUnwatch,
     badDeadDwn' = badDeadDwn,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive,
     staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
@@ -900,6 +965,7 @@ module death_watch {
     phase' = phase, watchedBy' = watchedBy,
     normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
     termDeliveryBudget' = termDeliveryBudget,
+    deliveredTermSeqs' = deliveredTermSeqs,
     normal' = normal, childHeld' = childHeld,
     parentDwnHandled' = parentDwnHandled, delivered' = delivered,
     deadLetters' = deadLetters,
@@ -910,6 +976,7 @@ module death_watch {
     badDeadUnwatch' = badDeadUnwatch,
     badDeadDwn' = badDeadDwn,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
     unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -932,6 +999,7 @@ module death_watch {
     phase' = phase, watchedBy' = watchedBy,
     normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
     termDeliveryBudget' = termDeliveryBudget,
+    deliveredTermSeqs' = deliveredTermSeqs,
     normal' = normal, childHeld' = childHeld,
     parentDwnHandled' = parentDwnHandled, delivered' = delivered,
     deadLetters' = deadLetters,
@@ -942,6 +1010,7 @@ module death_watch {
     badDeadUnwatch' = badDeadUnwatch,
     badDeadDwn' = badDeadDwn,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
     unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -956,7 +1025,8 @@ module death_watch {
     phase' = phase.set(t, PhaseStopping),
     watching' = watching, watchedBy' = watchedBy,
     watchSys' = watchSys, dwnSys' = dwnSys, nextSeq' = nextSeq, normalMsgs' = normalMsgs,
-    activeTermMsgs' = activeTermMsgs, termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+    activeTermMsgs' = activeTermMsgs, termDeliveryBudget' = termDeliveryBudget,
+    deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
     childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
     delivered' = delivered, deadLetters' = deadLetters,
     parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
@@ -966,6 +1036,7 @@ module death_watch {
     badDeadUnwatch' = badDeadUnwatch,
     badDeadDwn' = badDeadDwn,
     parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+    watcherDwnBeforeParent' = watcherDwnBeforeParent,
     deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
     spuriousTerminatedQueued' = spuriousTerminatedQueued,
     unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -998,7 +1069,7 @@ module death_watch {
       nextSeq' = nextSeq + 2,
       watching' = watching,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, deadLetters' = deadLetters,
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
@@ -1008,6 +1079,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = (watcherDwnBeforeParent or hasWatcherDwnBeforeParent(t, emittedDwn)),
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1041,7 +1113,7 @@ module death_watch {
       nextSeq' = nextSeq + 2,
       watching' = watching,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, deadLetters' = deadLetters,
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
@@ -1051,6 +1123,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = (watcherDwnBeforeParent or hasWatcherDwnBeforeParent(t, emittedDwn)),
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1085,7 +1158,7 @@ module death_watch {
       nextSeq' = if (dwnMsgs.size() > 0) nextSeq + 1 else nextSeq,
       watching' = watching,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, deadLetters' = deadLetters,
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
@@ -1095,6 +1168,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = (watcherDwnBeforeParent or hasWatcherDwnBeforeParent(t, emittedDwn)),
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1111,25 +1185,29 @@ module death_watch {
     watchSys != Set(),
     nondet msg = oneOf(watchSys)
     val shouldAnswer = t != "d" and msg._3 != "d"
+    val u = uidOf(childUid, t)
+    val nextDwnSys = dwnSys
+    val emittedDwn = nextDwnSys.exclude(dwnSys)
     all {
       msg._1 == t,
       msg._2 == KindWatch,
       isEarliestSys(watchSys, dwnSys, t, msg._4),
       watchSys' = watchSys.exclude(Set(msg)),
-      dwnSys' = dwnSys,
+      dwnSys' = nextDwnSys,
       nextSeq' = nextSeq,
-      badClosedWatch' = (badClosedWatch or shouldAnswer),
+      badClosedWatch' = (badClosedWatch or isMissingClosedWatchDwn(shouldAnswer, msg._3, t, u, emittedDwn)),
       badDeadWatch' = badDeadWatch,
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       phase' = phase, watching' = watching, watchedBy' = watchedBy,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, deadLetters' = deadLetters,
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
       watchingChildUid' = watchingChildUid,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1146,17 +1224,20 @@ module death_watch {
     nondet msg = oneOf(watchSys)
     val shouldAnswer = t != "d" and msg._3 != "d"
     val u = uidOf(childUid, t)
+    val nextDwnSys = dwnSys
+    val emittedDwn = nextDwnSys.exclude(dwnSys)
     all {
       msg._1 == t,
       msg._2 == KindWatch,
       isEarliestSys(watchSys, dwnSys, t, msg._4),
       watchSys' = watchSys.exclude(Set(msg)),
-      dwnSys' = dwnSys,
+      dwnSys' = nextDwnSys,
       nextSeq' = nextSeq + 1,
       normalMsgs' = normalMsgs.union(Set((msg._3, t, u, nextSeq))),
       activeTermMsgs' = activeTermMsgs, termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       normal' = normal.set(msg._3, normal.get(msg._3) + 1),
-      badClosedWatch' = (badClosedWatch or shouldAnswer),
+      badClosedWatch' = (badClosedWatch or isMissingClosedWatchDwn(shouldAnswer, msg._3, t, u, emittedDwn)),
       badDeadWatch' = badDeadWatch,
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
@@ -1166,6 +1247,50 @@ module death_watch {
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
       watchingChildUid' = watchingChildUid,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
+      deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
+      spuriousTerminatedQueued' = spuriousTerminatedQueued,
+      unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
+      duplicateFinishDwn' = duplicateFinishDwn,
+      expectedFinishDwn' = expectedFinishDwn, sentFinishDwn' = sentFinishDwn,
+      owedTerminated' = owedTerminated,
+    }
+  }
+
+  // #2127: closed-mailbox Watch answers with a mismatched UID DWN;
+  // isMissingClosedWatchDwn detects the mismatch from the emitted DWN set.
+  action routeClosedWrongDwnFault(t: str): bool = all {
+    t.in(Actors),
+    phase.get(t) == PhaseClosed,
+    watchSys != Set(),
+    nondet msg = oneOf(watchSys)
+    val shouldAnswer = t != "d" and msg._3 != "d"
+    val u = uidOf(childUid, t)
+    val addedDwn =
+      if (shouldAnswer) Set(mkDwn(msg._3, t, false, u + 1, nextSeq))
+      else Set()
+    val nextDwnSys = dwnSys.union(addedDwn)
+    val emittedDwn = nextDwnSys.exclude(dwnSys)
+    all {
+      msg._1 == t,
+      msg._2 == KindWatch,
+      isEarliestSys(watchSys, dwnSys, t, msg._4),
+      watchSys' = watchSys.exclude(Set(msg)),
+      dwnSys' = nextDwnSys,
+      nextSeq' = if (shouldAnswer) nextSeq + 1 else nextSeq,
+      badClosedWatch' = (badClosedWatch or isMissingClosedWatchDwn(shouldAnswer, msg._3, t, u, emittedDwn)),
+      badDeadWatch' = badDeadWatch,
+      badDeadUnwatch' = badDeadUnwatch,
+      badDeadDwn' = badDeadDwn,
+      phase' = phase, watching' = watching, watchedBy' = watchedBy,
+      normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
+      childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered, deadLetters' = deadLetters,
+      parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
+      watchingChildUid' = watchingChildUid,
+      parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1194,12 +1319,13 @@ module death_watch {
       badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
       phase' = phase, watching' = watching, watchedBy' = watchedBy,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, parentRestartUnwatched' = parentRestartUnwatched,
       childUid' = childUid, watchingChildUid' = watchingChildUid,
       badClosedWatch' = badClosedWatch,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1227,12 +1353,13 @@ module death_watch {
       badDeadDwn' = (badDeadDwn or isBadDeadDwn(emittedEv)),
       phase' = phase, watching' = watching, watchedBy' = watchedBy,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, parentRestartUnwatched' = parentRestartUnwatched,
       childUid' = childUid, watchingChildUid' = watchingChildUid,
       badClosedWatch' = badClosedWatch,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1263,7 +1390,7 @@ module death_watch {
       childHeld' = if (isParentCleanup and isWatching) false else childHeld,
       phase' = phase, watching' = watching, watchedBy' = watchedBy,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       delivered' = delivered, deadLetters' = deadLetters,
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
       watchingChildUid' = watchingChildUid,
@@ -1272,6 +1399,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1305,6 +1433,7 @@ module death_watch {
         if (enqueueTerminated) activeTermMsgs.union(Set(termKey))
         else activeTermMsgs,
       termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       normal' = if (enqueueTerminated) normal.set(s, normal.get(s) + 1) else normal,
       watchingChildUid' = if (isWatching and dActor == "c") watchingChildUid.set(s, 0) else watchingChildUid,
       staleUidDelivered' =
@@ -1320,6 +1449,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
       duplicateFinishDwn' = duplicateFinishDwn,
@@ -1347,6 +1477,7 @@ module death_watch {
       normalMsgs' = normalMsgs.union(addedNormal),
       activeTermMsgs' = activeTermMsgs.union(Set(termKey)),
       termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       normal' = normal.set(s, normal.get(s) + 1),
       spuriousTerminatedQueued' =
         (spuriousTerminatedQueued or hasSpuriousTerminatedEnqueued(addedNormal, watching, phase)),
@@ -1361,6 +1492,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
       duplicateFinishDwn' = duplicateFinishDwn,
@@ -1389,7 +1521,7 @@ module death_watch {
       watchingChildUid' = if (isWatching and dActor == "c") watchingChildUid.set(s, 0) else watchingChildUid,
       phase' = phase, watchedBy' = watchedBy,
       normalMsgs' = normalMsgs, activeTermMsgs' = activeTermMsgs,
-      termDeliveryBudget' = termDeliveryBudget, normal' = normal, childHeld' = childHeld,
+      termDeliveryBudget' = termDeliveryBudget, deliveredTermSeqs' = deliveredTermSeqs, normal' = normal, childHeld' = childHeld,
       parentDwnHandled' = parentDwnHandled, delivered' = delivered,
       deadLetters' = deadLetters,
       parentRestartUnwatched' = parentRestartUnwatched, childUid' = childUid,
@@ -1398,6 +1530,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1419,18 +1552,21 @@ module death_watch {
       val termKey = (s, a, u)
       val inQueued = activeTermMsgs.contains(termKey)
       val hasBudget = termDeliveryBudget.contains(termKey)
+      val alreadyDelivered = deliveredTermSeqs.contains(term._4)
       val freed = not(childHeld) or u < uidOf(childUid, a)
       val nextDelivered = delivered.append((s, a, freed))
       val didDeliver = nextDelivered.length() > delivered.length()
+      val nextNormalMsgs = normalMsgs.exclude(Set(term))
       all {
         matching.forall(o => term._4 <= o._4),
-        normalMsgs' = normalMsgs.exclude(Set(term)),
+        normalMsgs' = nextNormalMsgs,
         activeTermMsgs' = activeTermMsgs.exclude(Set(termKey)),
         termDeliveryBudget' = termDeliveryBudget.exclude(Set(termKey)),
+        deliveredTermSeqs' = if (didDeliver and nextNormalMsgs.contains(term)) deliveredTermSeqs.union(Set(term._4)) else deliveredTermSeqs,
         nextSeq' = nextSeq,
         normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
         delivered' = nextDelivered,
-        unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(inQueued) or not(hasBudget)))),
+        unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(inQueued) or not(hasBudget) or alreadyDelivered))),
         owedTerminated' = if (didDeliver) owedTerminated.exclude(Set(termKey)) else owedTerminated,
         phase' = phase, watching' = watching, watchedBy' = watchedBy,
         watchSys' = watchSys, dwnSys' = dwnSys,
@@ -1443,6 +1579,7 @@ module death_watch {
         badDeadUnwatch' = badDeadUnwatch,
         badDeadDwn' = badDeadDwn,
         parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+        watcherDwnBeforeParent' = watcherDwnBeforeParent,
         deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
         spuriousTerminatedQueued' = spuriousTerminatedQueued,
         duplicateFinishDwn' = duplicateFinishDwn,
@@ -1466,15 +1603,16 @@ module death_watch {
       parentRestartUnwatched' = true,
       watchedBy' = watchedBy, normalMsgs' = normalMsgs,
       activeTermMsgs' = activeTermMsgs.filter(m => m._1 != "c"),
-      termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c"), normal' = normal,
+      termDeliveryBudget' = termDeliveryBudget.filter(m => m._1 != "c"), deliveredTermSeqs' = deliveredTermSeqs, normal' = normal,
       childHeld' = childHeld, parentDwnHandled' = parentDwnHandled,
       delivered' = delivered, deadLetters' = deadLetters,
       childUid' = childUid, watchingChildUid' = watchingChildUid,
- badClosedWatch' = badClosedWatch,
+      badClosedWatch' = badClosedWatch,
       badDeadWatch' = badDeadWatch,
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1508,6 +1646,7 @@ module death_watch {
         if (enqueueTerminated) activeTermMsgs.union(Set(termKey))
         else activeTermMsgs,
       termDeliveryBudget' = termDeliveryBudget,
+      deliveredTermSeqs' = deliveredTermSeqs,
       normalMsgs' = normalMsgs,
       normal' = normal,
       watchingChildUid' = if (isWatching and dActor == "c") watchingChildUid.set(s, 0) else watchingChildUid,
@@ -1520,6 +1659,7 @@ module death_watch {
       badDeadUnwatch' = badDeadUnwatch,
       badDeadDwn' = badDeadDwn,
       parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+      watcherDwnBeforeParent' = watcherDwnBeforeParent,
       deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
       spuriousTerminatedQueued' = spuriousTerminatedQueued,
       unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1544,20 +1684,23 @@ module death_watch {
       val termKey = (s, a, u)
       val queued = activeTermMsgs.contains(termKey)
       val hasBudget = termDeliveryBudget.contains(termKey)
+      val alreadyDelivered = deliveredTermSeqs.contains(term._4)
       val freed = not(childHeld) or u < uidOf(childUid, a)
       val nextDelivered =
         if (queued) delivered.append((s, a, freed))
         else delivered
       val didDeliver = nextDelivered.length() > delivered.length()
+      val nextNormalMsgs = normalMsgs
       all {
         matching.forall(o => term._4 <= o._4),
-        normalMsgs' = normalMsgs,
+        normalMsgs' = nextNormalMsgs,
         activeTermMsgs' = activeTermMsgs,
         termDeliveryBudget' = if (didDeliver) termDeliveryBudget.exclude(Set(termKey)) else termDeliveryBudget,
+        deliveredTermSeqs' = if (didDeliver and nextNormalMsgs.contains(term)) deliveredTermSeqs.union(Set(term._4)) else deliveredTermSeqs,
         nextSeq' = nextSeq,
         normal' = normal,
         delivered' = nextDelivered,
-        unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(queued) or not(hasBudget)))),
+        unqueuedTerminatedDelivered' = (unqueuedTerminatedDelivered or (didDeliver and (not(queued) or not(hasBudget) or alreadyDelivered))),
         owedTerminated' = owedTerminated,
         phase' = phase, watching' = watching, watchedBy' = watchedBy,
         watchSys' = watchSys, dwnSys' = dwnSys,
@@ -1570,6 +1713,7 @@ module death_watch {
         badDeadUnwatch' = badDeadUnwatch,
         badDeadDwn' = badDeadDwn,
         parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+        watcherDwnBeforeParent' = watcherDwnBeforeParent,
         deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
         spuriousTerminatedQueued' = spuriousTerminatedQueued,
         duplicateFinishDwn' = duplicateFinishDwn,
@@ -1603,6 +1747,7 @@ module death_watch {
         termDeliveryBudget' =
           if (queued) termDeliveryBudget.exclude(Set(termKey))
           else termDeliveryBudget,
+        deliveredTermSeqs' = deliveredTermSeqs,
         nextSeq' = nextSeq,
         normal' = normal.set(s, if (normal.get(s) > 0) normal.get(s) - 1 else 0),
         delivered' = nextDelivered,
@@ -1618,6 +1763,7 @@ module death_watch {
         badDeadUnwatch' = badDeadUnwatch,
         badDeadDwn' = badDeadDwn,
         parentDeliveredBeforeChildFreed' = parentDeliveredBeforeChildFreed,
+        watcherDwnBeforeParent' = watcherDwnBeforeParent,
         deliveredWhileLive' = deliveredWhileLive, staleUidDelivered' = staleUidDelivered,
         spuriousTerminatedQueued' = spuriousTerminatedQueued,
         unqueuedTerminatedDelivered' = unqueuedTerminatedDelivered,
@@ -1693,10 +1839,13 @@ module death_watch {
   }
 
   // 7. When parent "p" receives Terminated for child "c", childHeld is already
-  //    false (handleChildTerminated finished); and once "p" handles "c"'s
-  //    parent DWN, childHeld must be false even if "p" was not watching "c".
+  //    false (handleChildTerminated finished); once "p" handles "c"'s parent
+  //    DWN, childHeld must be false even if "p" was not watching "c"; and
+  //    finishStop("c") assigns parent DWN an earlier seq than external watchers
+  //    (EARS-DW-007, #2127).
   val parentBeforeWatchers = and {
     not(parentDeliveredBeforeChildFreed),
+    not(watcherDwnBeforeParent),
     parentDwnHandled implies not(childHeld),
   }
 
@@ -2596,5 +2745,57 @@ module death_watch {
         owedTerminated.contains(("w", "c", 1)),
         normalMsgs == Set(),
         activeTermMsgs == Set(),
+      })
+
+  // 27. DoubleDeliverAfterUnwatchRewatchDwn (#2127): after receiveTerminatedKeepQueuedFault
+  //     delivers Terminated(x), unwatch -> watch -> routeClosed -> deliverDWN grants
+  //     a fresh same-UID budget, yet re-delivering the already-delivered FIFO head
+  //     seq still violates noDuplicateNotice and noTerminatedWithoutWatch.
+  run doubleDeliverAfterUnwatchRewatchDwnTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminatedKeepQueuedFault("w"))
+      .expect(invariant and delivered == List(("w", "x", false)))
+      .then(unwatch("w", "x"))
+      .then(watch("w", "x"))
+      .then(routeClosed("x"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noTerminatedWithoutWatch),
+        not(noDuplicateNotice),
+        not(invariant),
+        unqueuedTerminatedDelivered,
+      })
+
+  // 28. ExternalWatcherDwnBeforeParent (#2127, EARS-DW-007): when parent "p" is
+  //     not watching child "c" and external watcher "w" is, sending "w"'s DWN
+  //     with an earlier seq than "p"'s DWN violates parentBeforeWatchers without
+  //     duplicating "p"'s DWN.
+  run externalWatcherDwnBeforeParentTest =
+    init
+      .then(watch("w", "c"))
+      .then(deliverWatch("c"))
+      .then(beginStop("c"))
+      .then(finishStopWatchersBeforeParentFault("c"))
+      .expect(and {
+        not(parentBeforeWatchers),
+        not(invariant),
+        noDuplicateNotice,
+        watcherDwnBeforeParent,
+      })
+
+  // 29. ClosedWatchWrongDwn (#2127): closed-mailbox Watch answered with a
+  //     mismatched UID DWN fails closedWatchAnswered via isMissingClosedWatchDwn.
+  run closedWatchWrongDwnTest =
+    init
+      .then(watch("w", "x"))
+      .then(routeClosedWrongDwnFault("x"))
+      .expect(and {
+        not(closedWatchAnswered),
+        not(invariant),
+        badClosedWatch,
       })
 }
