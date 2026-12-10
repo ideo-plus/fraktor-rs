@@ -19,14 +19,17 @@ FIXTURE = Fixture(
     runs=(
         "roundTripTest", "onceTest", "fixedDelayTest", "fixedRateTest", "failureTest", "fixedDelayFailureTest",
         "cancelBeforeSubmissionTest", "cancelAfterSubmissionTest", "closeTest", "closeAfterSubmissionTest",
-        "reentryTest", "rejectTest",
+        "reentryTest", "reentryAfterCloseTest", "rejectTest",
     ),
     mutants=(
         Mutant("wrong_classic", (
             ('action roundTrip = roundTripAs("original")', 'action roundTrip = roundTripAs("different")'),
         ), ("roundTripTest",)),
         Mutant("wrong_rate", (
-            ('action complete = completeAs(task.mode)', 'action complete = completeAs("delay")'),
+            ('action complete = completeAs(task.mode, false)', 'action complete = completeAs("delay", false)'),
         ), ("fixedRateTest",)),
+        Mutant("accepts_closed_reentry", (
+            ('action complete = completeAs(task.mode, false)', 'action complete = completeAs(task.mode, true)'),
+        ), ("reentryAfterCloseTest",)),
     ),
 )

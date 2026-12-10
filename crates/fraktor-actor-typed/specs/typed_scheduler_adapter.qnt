@@ -10,14 +10,15 @@
 // boundary; `reject` exercises duration validation separately. A closed
 // scheduler discards work it still owns, and a submitted callback belongs to
 // its executor. A callback may schedule a new zero-delay task before it returns.
+// LightArrayRevolverScheduler.scala:181-186,223-227 rejects that reentry after close.
 module typed_scheduler_adapter {
   type Reservation = {
     mode: str, callback: str, phase: str,
-    now: int, start: int, due: int, completedAt: int, closed: bool,
+    now: int, start: int, due: int, completedAt: int, closed: bool, completedAfterClose: bool,
   }
   type Observed = {
     roundTrip: str, systemView: bool, result: str, queued: int,
-    runs: int, failures: int, nested: int, released: bool, cancelled: bool,
+    runs: int, failures: int, nested: int, reentryRejected: bool, released: bool, cancelled: bool,
   }
 
   var task: Reservation
@@ -25,9 +26,9 @@ module typed_scheduler_adapter {
 
   action init = all {
     task' = { mode: "once", callback: "plain", phase: "idle", now: 0,
-      start: 0, due: 0, completedAt: 0, closed: false },
+      start: 0, due: 0, completedAt: 0, closed: false, completedAfterClose: false },
     seen' = { roundTrip: "unchecked", systemView: false, result: "none", queued: 0,
-      runs: 0, failures: 0, nested: 0, released: false, cancelled: false },
+      runs: 0, failures: 0, nested: 0, reentryRejected: false, released: false, cancelled: false },
   }
 
   action roundTripAs(origin: str): bool = all {
@@ -63,22 +64,25 @@ module typed_scheduler_adapter {
     }
   }
 
-  action completeAs(mode: str): bool = {
+  action completeAs(mode: str, acceptClosedReentry: bool): bool = {
     val failed = task.callback == "panic"
     val repeats = mode != "once" and not(failed) and not(task.closed) and not(seen.cancelled)
+    val reenters = task.callback == "reenter"
+    val rejected = reenters and task.closed and not(acceptClosedReentry)
     all {
       task.phase == "submitted",
       task' = { ...task, phase: if (repeats) "waiting" else "finished",
-        completedAt: task.now,
+        completedAt: task.now, completedAfterClose: task.closed,
         due: if (mode == "rate") task.due + 100 else task.now + 100 },
       seen' = { ...seen, queued: seen.queued - 1, runs: seen.runs + 1,
         failures: seen.failures + (if (failed) 1 else 0),
-        nested: seen.nested + (if (task.callback == "reenter") 1 else 0),
+        nested: seen.nested + (if (reenters and not(rejected)) 1 else 0),
+        reentryRejected: rejected,
         released: not(repeats) },
     }
   }
 
-  action complete = completeAs(task.mode)
+  action complete = completeAs(task.mode, false)
 
   action cancel = {
     val beforeSubmission = task.phase == "waiting"
@@ -134,13 +138,20 @@ module typed_scheduler_adapter {
   val classicIdentity = seen.roundTrip != "different"
   val repeatDeadline = task.phase == "waiting" and seen.runs > 0 implies
     task.due == (if (task.mode == "rate") task.start + 100 * (seen.runs + 1) else task.completedAt + 100)
-  val invariant = classicIdentity and repeatDeadline
+  val reentryRespectsClose = task.callback == "reenter" and seen.runs > 0 implies
+    (if (task.completedAfterClose) seen.reentryRejected and seen.nested == 0
+     else not(seen.reentryRejected) and seen.nested == 1)
+  val invariant = classicIdentity and repeatDeadline and reentryRespectsClose
 
-  // Both mutations use the production action's input and change its result.
+  // These mutations use the production action's input and change its result.
   action wrongRoundTripStep = any { step, roundTripAs("different") }
   action wrongRateStep = any {
     step,
-    all { task.mode == "rate", completeAs("delay") },
+    all { task.mode == "rate", completeAs("delay", false) },
+  }
+  action wrongClosedReentryStep = any {
+    step,
+    all { task.closed, task.callback == "reenter", completeAs(task.mode, true) },
   }
 
   run roundTripTest = init.then(roundTrip).then(systemView).expect(invariant and seen.systemView)
@@ -182,6 +193,9 @@ module typed_scheduler_adapter {
 
   run reentryTest = init.then(schedule("once", "reenter")).then(advance(120)).then(complete)
     .expect(invariant and seen.runs == 1 and seen.nested == 1 and seen.released)
+
+  run reentryAfterCloseTest = init.then(schedule("once", "reenter")).then(advance(120)).then(close).then(complete)
+    .expect(invariant and seen.runs == 1 and seen.reentryRejected and seen.nested == 0 and seen.released)
 
   run rejectTest = init.then(reject("once", "long")).then(reject("delay", "long")).then(reject("rate", "long"))
     .then(reject("delay", "period")).then(reject("rate", "period"))

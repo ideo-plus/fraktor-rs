@@ -17,7 +17,7 @@
 //! Replays `typed_scheduler_adapter.qnt` through a real actor system's scheduler.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::panicking;
 use std::time::Duration;
@@ -104,6 +104,7 @@ struct Observation {
   runs: usize,
   failures: usize,
   nested: usize,
+  reentry_rejected: bool,
   released: bool,
   cancelled: bool,
 }
@@ -158,6 +159,7 @@ struct World {
   executor: Arc<DeferredExecutor>,
   runs: Arc<AtomicUsize>,
   nested: Arc<AtomicUsize>,
+  reentry_rejected: Arc<AtomicBool>,
   task: Option<Weak<dyn SchedulerTask>>,
   handle: Option<Arc<dyn Cancellable>>,
   observed: Observation,
@@ -176,6 +178,7 @@ impl World {
       executor: Arc::new(DeferredExecutor::default()),
       runs: Arc::new(AtomicUsize::new(0)),
       nested: Arc::new(AtomicUsize::new(0)),
+      reentry_rejected: Arc::new(AtomicBool::new(false)),
       task: None,
       handle: None,
       observed: Observation::default(),
@@ -202,6 +205,7 @@ impl World {
   fn callback(&self, kind: &str) -> Arc<dyn SchedulerTask> {
     let runs = Arc::clone(&self.runs);
     let nested = Arc::clone(&self.nested);
+    let reentry_rejected = Arc::clone(&self.reentry_rejected);
     let scheduler = Arc::downgrade(&self.system.scheduler());
     let kind = kind.to_owned();
     Arc::new(FnSchedulerTask::new(move || {
@@ -211,17 +215,19 @@ impl World {
         | "panic" => panic!("scheduled task failed"),
         | "reenter" => {
           let nested = Arc::clone(&nested);
-          scheduler
-            .upgrade()
-            .unwrap()
-            .schedule_once(
-              Duration::ZERO,
-              Arc::new(FnSchedulerTask::new(move || {
-                nested.fetch_add(1, Ordering::Relaxed);
-              })),
-              Arc::new(InlineTaskExecutor::new()),
-            )
-            .expect("a callback can schedule again");
+          let scheduler = scheduler.upgrade().expect("the system retains its scheduler");
+          let result = scheduler.schedule_once(
+            Duration::ZERO,
+            Arc::new(FnSchedulerTask::new(move || {
+              nested.fetch_add(1, Ordering::Relaxed);
+            })),
+            Arc::new(InlineTaskExecutor::new()),
+          );
+          match result {
+            | Ok(_) => {},
+            | Err(ScheduleError::SchedulerShutDown(_)) => reentry_rejected.store(true, Ordering::Relaxed),
+            | Err(error) => panic!("unexpected reentry error: {error}"),
+          }
         },
         | _ => panic!("unexpected callback {kind}"),
       }
@@ -256,6 +262,7 @@ impl World {
       runs: self.runs.load(Ordering::Relaxed),
       failures: self.executor.failures.load(Ordering::Relaxed),
       nested: self.nested.load(Ordering::Relaxed),
+      reentry_rejected: self.reentry_rejected.load(Ordering::Relaxed),
       released: self.task.as_ref().is_some_and(|task| task.upgrade().is_none()),
       cancelled: self.handle.as_ref().is_some_and(|handle| handle.is_cancelled()),
       ..self.observed
@@ -326,7 +333,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Departure> {
 #[test]
 fn typed_scheduler_adapter_replays_quint_runs() {
   let runs = traces(include_str!("typed_scheduler_adapter_traces.json"));
-  assert_eq!(runs.len(), 12);
+  assert_eq!(runs.len(), 13);
   for (run, rows) in runs {
     assert_eq!(replay(rows), Ok(()), "{run}");
   }
@@ -349,6 +356,16 @@ fn typed_scheduler_adapter_rejects_fixed_delay_instead_of_rate() {
   let (index, action, expected, actual) = replay(rows).expect_err("routing fixed rate to fixed delay must fail");
   assert_eq!((index, action.as_str()), (5, "advance(40)"));
   assert_eq!((expected.queued, actual.queued), (0, 1));
+}
+
+#[test]
+fn typed_scheduler_adapter_rejects_accepting_closed_reentry() {
+  let mut runs = traces(include_str!("typed_scheduler_adapter_accepts_closed_reentry_traces.json"));
+  let rows = runs.remove("reentryAfterCloseTest").expect("mutant includes reentry after close");
+  let (index, action, expected, actual) = replay(rows).expect_err("a closed scheduler must refuse reentry");
+  assert_eq!((index, action.as_str()), (4, "complete"));
+  assert_eq!((expected.nested, expected.reentry_rejected), (1, false));
+  assert_eq!((actual.nested, actual.reentry_rejected), (0, true));
 }
 
 const SEED: u64 = 2272;
