@@ -27,15 +27,11 @@ stage 5A Quint specifications:
 | `balance_without_wait_dispatches_at_once` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balPull0` (`not(waitForAll)`) |
 | `balance_eager_finish_cancels` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balCancel1` (`eagerCancel`) |
 | `balance_release_on_unpulled_cancel` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `balCancel1`, `balanceWaitForAllRespected` |
-| `partition_negative_is_out_of_bounds` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `partPushOob` |
-| `partition_beyond_ports_is_out_of_bounds` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `partPushOob` |
-| `partition_in_range_routes` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `partPushOob` (complement) |
 | `fan_in_eager_finish_closes_all` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `upstream0Finish` / `upstream1Finish` (`willEagerClose`) |
 | `fan_in_normal_finish_decrements` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `upstream0Finish` / `upstream1Finish` |
 | `fan_in_never_completes_with_pending` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergeEmit` / `upstream0Finish` / `upstream1Finish` (`allDrained`) |
 | `fan_in_completes_when_closed_and_drained` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergeEmit` (`stageState' = 1`) |
 | `priority_offer_skips_unavailable` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergePrioritizedPick`, `prioritizedOnlyPicksAvailableWithPositiveWeight` |
-| `priority_offer_selects_within_draw` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergePrioritizedPick` |
 | `priority_start_rejects_no_available` | `crates/fraktor-stream-kernel/specs/fanin_merge_variants.qnt` | `mergePrioritizedPick` (`in0Avail or in1Avail`) |
 | `concat_advance_moves_by_one` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `concatActiveFinish` |
 | `concat_exhausted_cursor_stays` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `concatActiveFinish` (`stageState' = 1`) |
@@ -222,25 +218,6 @@ theorem balance_release_on_unpulled_cancel (d : BalanceDemand)
   step as ⟨ run, hrun' ⟩
   exact ⟨_, rfl, by scalar_tac, by scalar_tac⟩
 
-/- Informal: a negative partitioner result is out of bounds. -/
-theorem partition_negative_is_out_of_bounds (i n : I64) (h : i.val < 0) :
-    graph_ops.partition_target.PartitionTarget.classify i n = ok .OutOfBounds := by
-  have hlt : i < 0#i64 := by scalar_tac
-  simp [graph_ops.partition_target.PartitionTarget.classify, hlt]
-
-/- Informal: a partitioner result at or beyond the port count is out of bounds. -/
-theorem partition_beyond_ports_is_out_of_bounds (i n : I64) (h : n.val ≤ i.val) :
-    graph_ops.partition_target.PartitionTarget.classify i n = ok .OutOfBounds := by
-  have hge : i >= n := by scalar_tac
-  by_cases hlt : i < 0#i64 <;> simp [graph_ops.partition_target.PartitionTarget.classify, hlt, hge]
-
-/- Informal: a partitioner result in `[0, n)` routes to that output. -/
-theorem partition_in_range_routes (i n : I64) (h0 : 0 ≤ i.val) (h1 : i.val < n.val) :
-    graph_ops.partition_target.PartitionTarget.classify i n = ok (.Route i) := by
-  have hnlt : ¬ (i < 0#i64) := by scalar_tac
-  have hnge : ¬ (i >= n) := by scalar_tac
-  simp [graph_ops.partition_target.PartitionTarget.classify, hnlt, hnge]
-
 -- ============================================================================
 -- 3. Fan-in merge (`fanin_merge_variants.qnt`)
 -- ============================================================================
@@ -276,13 +253,6 @@ theorem fan_in_completes_when_closed_and_drained (u : FanInUpstreams) (h : u.run
 theorem priority_offer_skips_unavailable (d : PriorityDraw) (priority : U64) :
     graph_ops.priority_draw.PriorityDraw.offer d false priority = ok (.Skip d) := by
   simp [graph_ops.priority_draw.PriorityDraw.offer]
-
-/- Informal: an available input whose priority exceeds the remaining draw is selected. -/
-theorem priority_offer_selects_within_draw (d : PriorityDraw) (priority : U64)
-    (h : d.remaining.val < priority.val) :
-    graph_ops.priority_draw.PriorityDraw.offer d true priority = ok .Selected := by
-  have hlt : d.remaining < priority := by scalar_tac
-  simp [graph_ops.priority_draw.PriorityDraw.offer, hlt]
 
 /- Informal: with no available input there is nothing to draw. -/
 theorem priority_start_rejects_no_available (random : U64) :

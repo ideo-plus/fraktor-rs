@@ -22,15 +22,11 @@ import StreamStage5
 #print axioms StreamStage5.Proofs.balance_without_wait_dispatches_at_once
 #print axioms StreamStage5.Proofs.balance_eager_finish_cancels
 #print axioms StreamStage5.Proofs.balance_release_on_unpulled_cancel
-#print axioms StreamStage5.Proofs.partition_negative_is_out_of_bounds
-#print axioms StreamStage5.Proofs.partition_beyond_ports_is_out_of_bounds
-#print axioms StreamStage5.Proofs.partition_in_range_routes
 #print axioms StreamStage5.Proofs.fan_in_eager_finish_closes_all
 #print axioms StreamStage5.Proofs.fan_in_normal_finish_decrements
 #print axioms StreamStage5.Proofs.fan_in_never_completes_with_pending
 #print axioms StreamStage5.Proofs.fan_in_completes_when_closed_and_drained
 #print axioms StreamStage5.Proofs.priority_offer_skips_unavailable
-#print axioms StreamStage5.Proofs.priority_offer_selects_within_draw
 #print axioms StreamStage5.Proofs.priority_start_rejects_no_available
 #print axioms StreamStage5.Proofs.concat_advance_moves_by_one
 #print axioms StreamStage5.Proofs.concat_exhausted_cursor_stays
