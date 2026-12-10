@@ -20,7 +20,7 @@
 use std::time::Duration;
 
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_ref::ActorRef as ClassicActorRef, UnhandledMessage},
+  actor::{actor_ref::ActorRef as ClassicActorRef, address::Address, UnhandledMessage},
   event::EventClass,
   message::Message,
 };
@@ -129,5 +129,30 @@ fn timer_scheduler_fires_scheduled_message_in_real_system() {
 
   actor.tell(TimerMsg::Start(probe.actor_ref().clone()));
   assert_eq!(probe.expect_message("ticked".to_owned()), "ticked");
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn system_exposes_name_address_and_guardian_path_in_real_system() {
+  let mut kit = ActorTestKit::new("ActorContextSystemRealSystem");
+  let probe = kit.create_test_probe::<(String, Address, String, bool)>();
+
+  let actor = kit.spawn(Behaviors::receive(|ctx, reply_to: ActorRef<(String, Address, String, bool)>| {
+    let sys = ctx.system();
+    reply_to.tell((
+      sys.name().to_owned(),
+      sys.address().clone(),
+      sys.path().to_string_without_address(),
+      sys.is_terminated(),
+    ));
+    Behaviors::same()
+  }));
+
+  actor.tell(probe.actor_ref().clone());
+  let (name, address, guardian_path, terminated) = probe.receive_message();
+  assert_eq!(name, "ActorContextSystemRealSystem");
+  assert_eq!(address, Address::new("pekko", "ActorContextSystemRealSystem"));
+  assert_eq!(guardian_path, "/user");
+  assert!(!terminated);
   kit.shutdown_test_kit();
 }

@@ -169,7 +169,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち29件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し、timer・scheduleOnce の4件を追加）。残る6件は typed の口（Props は #1337、receptionist は #1338、ActorContext.system は #1363）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
+    reason: '原典35件のうち30件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し、timer・scheduleOnce の4件を追加、#1363 で ActorContext.system と ActorSystemStub により return default address の1件を追加）。残る5件は typed の口（Props は #1337、receptionist は #1338）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,8 +178,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 29
-    passing: 29
+    ported: 30
+    passing: 30
     excluded: []
   rust:
     crate: fraktor-testkit-typed

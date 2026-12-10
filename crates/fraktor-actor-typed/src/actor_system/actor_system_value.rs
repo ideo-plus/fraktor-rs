@@ -23,6 +23,7 @@ use alloc::sync::Arc;
 use fraktor_actor_kernel::kernel::{
   actor::actor_path::ActorPath,
   actor::actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
+  actor::address::Address,
   actor::scheduler::TaskExecutor,
   actor::setup::ActorSystemSetup,
   actor::{ActorCreationError, ClassicActorSystemProvider, InvalidMessageException},
@@ -32,7 +33,7 @@ use fraktor_actor_port::ThreadFactory;
 
 use crate::{
   actor_ref::ActorRef,
-  actor_system::Settings,
+  actor_system::{ActorSystemView, Settings},
   adapter::ClassicSchedulerOps,
   behavior::Behavior,
   internal::adapter::{ActorAdapter, ClassicRef},
@@ -176,6 +177,13 @@ impl<T: Send + 'static> ActorSystem<T> {
     self.classic.name()
   }
 
+  /// Returns the root address of the system.
+  ///
+  /// Mirrors `ActorSystem.address`.
+  pub fn address(&self) -> &Address {
+    self.guardian.path().root().address()
+  }
+
   /// Returns the settings the system was created with.
   ///
   /// Mirrors `ActorSystem.settings` (`ActorSystem.scala:57`), which
@@ -279,7 +287,6 @@ impl<T: Send + 'static> ActorSystem<T> {
     self.classic.run_until_idle();
   }
 }
-
 impl<T: 'static> ClassicActorSystemProvider for ActorSystem<T> {
   /// Returns the kernel system this typed system was created around.
   ///
@@ -291,5 +298,23 @@ impl<T: 'static> ClassicActorSystemProvider for ActorSystem<T> {
 
   fn classic_system_mut(&mut self) -> &mut ClassicActorSystem {
     &mut self.classic
+  }
+}
+
+impl<T: Send + 'static> ActorSystemView for ActorSystem<T> {
+  fn name(&self) -> &str {
+    self.name()
+  }
+
+  fn address(&self) -> &Address {
+    self.address()
+  }
+
+  fn path(&self) -> &ActorPath {
+    self.path()
+  }
+
+  fn is_terminated(&self) -> bool {
+    self.when_terminated().is_completed()
   }
 }

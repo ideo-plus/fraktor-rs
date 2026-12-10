@@ -16,6 +16,7 @@
 
 //! Synchronous testing of a behavior without an actor system.
 
+mod actor_system_stub;
 mod actor_thread_guard;
 mod adapt_registered;
 mod any_inbox_ref;
@@ -46,6 +47,7 @@ mod test_inbox;
 mod timer_scheduled;
 mod watched_with_erased;
 
+pub use actor_system_stub::ActorSystemStub;
 pub use ask_initiated::AskInitiated;
 pub use behavior_test_kit_value::BehaviorTestKit;
 pub use captured_log_event::CapturedLogEvent;

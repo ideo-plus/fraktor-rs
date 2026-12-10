@@ -29,8 +29,8 @@ use fraktor_actor_typed::{
 };
 
 use crate::behavior_test_kit::{
-  any_inbox_ref::AnyInboxRef, behavior_test_kit_value::BehaviorTestKit, message_queue::MessageQueue,
-  starting_child::StartingChild,
+  actor_system_stub::ActorSystemStub, any_inbox_ref::AnyInboxRef, behavior_test_kit_value::BehaviorTestKit,
+  message_queue::MessageQueue, starting_child::StartingChild,
 };
 
 /// A child of a stubbed actor context.
@@ -61,10 +61,10 @@ impl StubbedChild {
   /// Panics with the behavior's own panic when it fails to start, as the
   /// constructor of `BehaviorTestKitImpl` throws in Pekko's
   /// `StubbedActorContext.spawn`.
-  pub(crate) fn new(behavior: ChildBehavior, path: ActorPath, uid: i32) -> Self {
+  pub(crate) fn new(behavior: ChildBehavior, path: ActorPath, uid: i32, system: Arc<ActorSystemStub>) -> Self {
     let queue = MessageQueue::default();
     let actor_ref = ActorRef::new(Arc::new(AnyInboxRef::new(path.clone(), uid, queue.clone())));
-    let mut context = StartingChild::new(actor_ref.clone(), path, uid, queue);
+    let mut context = StartingChild::new(actor_ref.clone(), path, uid, queue, system);
     // The child starts on its own actor thread, as its own test kit's
     // constructor runs it in Pekko, so its setup may use its context's log;
     // the guard is released on a panic as well.
@@ -77,10 +77,10 @@ impl StubbedChild {
 
   /// Creates the child of a message adapter at `path` with `uid`, which
   /// ignores every message.
-  pub(crate) fn ignoring(path: ActorPath, uid: i32) -> Self {
+  pub(crate) fn ignoring(path: ActorPath, uid: i32, system: Arc<ActorSystemStub>) -> Self {
     let queue = MessageQueue::default();
     let actor_ref = ActorRef::new(Arc::new(AnyInboxRef::new(path.clone(), uid, queue.clone())));
-    let context = StartingChild::new(actor_ref.clone(), path, uid, queue);
+    let context = StartingChild::new(actor_ref.clone(), path, uid, queue, system);
     Self { behavior: None, actor_ref, started: Some((Box::new(()), context)), test_kit: None }
   }
 

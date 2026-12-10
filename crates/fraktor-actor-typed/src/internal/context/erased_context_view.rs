@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::actor::{
 
 use crate::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::context::{ErasedActorContext, ErasedTimerSchedulerView},
@@ -110,6 +111,10 @@ impl<'a, U: 'static> ErasedContextView<'a, U> {
 impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   fn self_ref(&self) -> ActorRef<U> {
     self.erased.self_ref().typed()
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.erased.system()
   }
 
   /// # Panics
@@ -296,6 +301,10 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
 impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
   fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
     self.erased.self_ref()
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.erased.system()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {

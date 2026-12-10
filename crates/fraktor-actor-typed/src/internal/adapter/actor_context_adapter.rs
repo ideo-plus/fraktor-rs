@@ -37,12 +37,13 @@ use spin::Mutex;
 
 use crate::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{
     adapter::{
       ActorAdapterState, AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage,
-      ClassicRef, ErasedClassicRef, ErasedWatchMessage, KernelActorLogger,
+      ClassicRef, ErasedClassicRef, ErasedWatchMessage, KernelActorLogger, KernelActorSystemView,
     },
     context::{ErasedActorContext, ErasedTimerSchedulerView},
     supervision::SupervisorSignal,
@@ -69,6 +70,7 @@ pub(crate) struct ActorContextAdapter<'a, 'k, T: 'static> {
   on_failure: &'a mut Option<Behavior<T>>,
   state: &'a mut ActorAdapterState<T>,
   logger: &'a mut OnceCell<KernelActorLogger>,
+  system: OnceCell<KernelActorSystemView>,
 }
 
 impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
@@ -83,7 +85,12 @@ impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
     state: &'a mut ActorAdapterState<T>,
     logger: &'a mut OnceCell<KernelActorLogger>,
   ) -> Self {
-    Self { classic, current, on_failure, state, logger }
+    Self { classic, current, on_failure, state, logger, system: OnceCell::new() }
+  }
+
+  /// Lazily initializes and returns the actor system view for this delivery.
+  fn system_view(&self) -> &dyn ActorSystemView {
+    self.system.get_or_init(|| KernelActorSystemView::from_root(self.classic.self_ref().path().root().clone()))
   }
 
   /// Returns the children the kernel's context watches.
@@ -165,6 +172,10 @@ impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
 impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   fn self_ref(&self) -> ActorRef<T> {
     self.typed_ref(self.classic.self_ref())
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.system_view()
   }
 
   fn current_behavior(&self) -> Behavior<T> {
@@ -425,6 +436,10 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
   fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
     ActorRef::new(Arc::new(ErasedClassicRef::new(self.classic.self_ref(), self.classic.dead_letters(), tell_erased)))
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.system_view()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {

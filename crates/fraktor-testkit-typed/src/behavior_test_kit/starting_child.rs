@@ -26,6 +26,7 @@ use std::{
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::scheduler::Cancellable};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
@@ -33,6 +34,7 @@ use fraktor_actor_typed::{
 };
 
 use crate::behavior_test_kit::{
+  actor_system_stub::ActorSystemStub,
   actor_thread_guard::ActorThreadGuard,
   behavior_test_kit_value::BehaviorTestKit,
   message_queue::MessageQueue,
@@ -61,12 +63,20 @@ pub(crate) struct StartingChild {
 
 impl StartingChild {
   /// Creates the context of the child at `path` with `uid`, whose reference
-  /// is `actor_ref` and whose messages are queued in `queue`.
-  pub(crate) fn new(actor_ref: ActorRef<Box<dyn Any + Send>>, path: ActorPath, uid: i32, queue: MessageQueue) -> Self {
+  /// is `actor_ref`, whose messages are queued in `queue`, and which shares
+  /// `system` with its parent context.
+  pub(crate) fn new(
+    actor_ref: ActorRef<Box<dyn Any + Send>>,
+    path: ActorPath,
+    uid: i32,
+    queue: MessageQueue,
+    system: Arc<ActorSystemStub>,
+  ) -> Self {
     // The context sends to the child's own inbox, so an adapter the child makes
     // while it starts (`self` in Pekko's `ActorContextImpl.scala:316-333`)
     // reaches the inbox the child's test kit reads after the start.
-    let context = StubbedActorContext::with_inbox(TestInbox::of_ref(actor_ref.clone(), queue.clone()));
+    let context =
+      StubbedActorContext::with_inbox_and_system(TestInbox::of_ref(actor_ref.clone(), queue.clone()), system);
     let dead_letters = (StubbedActorContext::<()>::dead_letters_path(), next_uid(), MessageQueue::default());
     Self { context, actor_ref, path, uid, queue, dead_letters }
   }
@@ -99,6 +109,10 @@ impl StartingChild {
 impl ErasedActorContext for StartingChild {
   fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
     self.actor_ref.clone()
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.context.system()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
