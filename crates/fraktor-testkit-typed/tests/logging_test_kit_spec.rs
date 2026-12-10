@@ -15,14 +15,15 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Ported from Pekko's `LoggingTestKitSpec` (v2.0.0,
-//! `actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/LoggingEventFilterSpec.scala`).
+//! `actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/
+//! LoggingEventFilterSpec.scala`).
 
 use std::{
   collections::BTreeMap,
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use fraktor_actor_kernel::kernel::actor::logging::LogLevel;
+use fraktor_actor_typed::logging::LogLevel;
 use fraktor_testkit_typed::logging_test_kit::{LoggingEvent, LoggingTestKit};
 
 /// `AnError`.
@@ -53,15 +54,15 @@ fn error_with_cause<C: 'static>() -> LoggingEvent {
 }
 
 fn warning_no_cause() -> LoggingEvent {
-  event(LogLevel::Warning, "this is a warning")
+  event(LogLevel::Warn, "this is a warning")
 }
 
 fn warning_with_cause<C: 'static>() -> LoggingEvent {
-  event(LogLevel::Warning, "this is a warning").with_cause::<C>()
+  event(LogLevel::Warn, "this is a warning").with_cause::<C>()
 }
 
 fn warning_with_source(source: &str) -> LoggingEvent {
-  event(LogLevel::Warning, "this is a warning").with_mdc(mdc(&[("pekkoSource", source)]))
+  event(LogLevel::Warn, "this is a warning").with_mdc(mdc(&[("pekkoSource", source)]))
 }
 
 fn mdc(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -128,13 +129,13 @@ fn the_logging_event_filter_with_cause_must_filter_errors_with_a_matching_cause_
 
 #[test]
 fn the_logging_event_filter_warn_must_filter_warnings_without_cause() {
-  let filter = LoggingTestKit::empty().with_log_level(LogLevel::Warning);
+  let filter = LoggingTestKit::empty().with_log_level(LogLevel::Warn);
   assert!(filter.matches(&warning_no_cause()));
 }
 
 #[test]
 fn the_logging_event_filter_warn_must_filter_warning_with_cause() {
-  let filter = LoggingTestKit::empty().with_log_level(LogLevel::Warning);
+  let filter = LoggingTestKit::empty().with_log_level(LogLevel::Warn);
   assert!(filter.matches(&warning_with_cause::<AnError>()));
 }
 
@@ -148,11 +149,11 @@ fn the_logging_event_filter_warn_must_filter_warning_with_matching_message() {
 fn the_logging_event_filter_warn_must_filter_warning_with_matching_source() {
   let source = "pekko://Sys/user/foo";
   assert!(LoggingTestKit::empty()
-    .with_log_level(LogLevel::Warning)
+    .with_log_level(LogLevel::Warn)
     .with_source(source)
     .matches(&warning_with_source(source)));
   assert!(!LoggingTestKit::empty()
-    .with_log_level(LogLevel::Warning)
+    .with_log_level(LogLevel::Warn)
     .with_source("pekko://Sys/user/bar")
     .matches(&warning_with_source(source)));
 }

@@ -22,9 +22,10 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::logging::{Debug, Error, Info, LogEvent, LogLevel, MdcValue, Warning},
+  actor::logging::{Debug, Error, Info, LogEvent, MdcValue, Warning},
   message::Message,
 };
+use fraktor_actor_typed::logging::{LogLevel, TraceLogEvent};
 
 /// The key of the diagnostic context that names the source of an event.
 ///
@@ -36,8 +37,8 @@ const SOURCE_KEY: &str = "pekkoSource";
 ///
 /// Mirrors `org.apache.pekko.actor.testkit.typed.LoggingEvent`. The thread
 /// name and the wall-clock time are `None` when the host cannot tell them,
-/// as the kernel's `LogEvent` answers. The cause is kept as the name and the type of the value the failure
-/// carried, which is what a filter compares where Pekko compares the class
+/// as the kernel's `LogEvent` answers. The cause is kept as the name and the type of the value the
+/// failure carried, which is what a filter compares where Pekko compares the class
 /// of the `Throwable`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoggingEvent {
@@ -142,8 +143,10 @@ impl LoggingEvent {
     for (key, value) in event.mdc() {
       mdc.insert(key.clone(), Self::mdc_text(value));
     }
+    let level =
+      LogLevel::from_classic(event.level()).unwrap_or_else(|| panic!("Unsupported log level [{:?}]", event.level()));
     Self {
-      level: event.level(),
+      level,
       message: event.message().to_owned(),
       logger_name,
       thread_name: event.thread_name().map(str::to_owned),
@@ -155,7 +158,34 @@ impl LoggingEvent {
     }
   }
 
-  /// Converts `message` when it carries one of the kernel's log events.
+  /// Converts a typed `TRACE` log event published to the system event stream.
+  pub fn from_trace_log_event(event: &TraceLogEvent) -> Self {
+    let logger_name = match event.logger_name() {
+      | Some(name) => name.to_owned(),
+      | None => match event.actor_log_class() {
+        | Some(class) => class.type_name().to_owned(),
+        | None => event.log_source().to_owned(),
+      },
+    };
+    let mut mdc = BTreeMap::new();
+    mdc.insert(SOURCE_KEY.to_owned(), event.log_source().to_owned());
+    for (key, value) in event.mdc() {
+      mdc.insert(key.clone(), Self::mdc_text(value));
+    }
+    Self {
+      level: LogLevel::Trace,
+      message: event.message().to_owned(),
+      logger_name,
+      thread_name: event.thread_name().map(str::to_owned),
+      time_stamp: event.timestamp(),
+      marker: event.marker_name().map(str::to_owned),
+      cause_name: event.cause_name().map(str::to_owned),
+      cause_type_id: event.cause_type_id(),
+      mdc,
+    }
+  }
+
+  /// Converts `message` when it carries one of the kernel's or typed layer's log events.
   pub(crate) fn from_message(message: &Message) -> Option<Self> {
     if let Some(event) = message.downcast_ref::<Error>() {
       return Some(Self::from_log_event(event));
@@ -166,7 +196,10 @@ impl LoggingEvent {
     if let Some(event) = message.downcast_ref::<Info>() {
       return Some(Self::from_log_event(event));
     }
-    message.downcast_ref::<Debug>().map(|event| Self::from_log_event(event))
+    if let Some(event) = message.downcast_ref::<Debug>() {
+      return Some(Self::from_log_event(event));
+    }
+    message.downcast_ref::<TraceLogEvent>().map(Self::from_trace_log_event)
   }
 
   /// Renders a value of the diagnostic context as Pekko's `String.valueOf`

@@ -32,12 +32,13 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::logging::{Error, Info, LogLevel, Warning},
+  actor::logging::{Error, Info, LogLevel as KernelLogLevel, Warning},
   event::EventStream,
 };
 use fraktor_actor_typed::{
   behavior::{Behavior, Behaviors},
   context::ActorContext,
+  logging::{LogLevel, TraceLogEvent},
 };
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit,
@@ -217,7 +218,7 @@ fn reads_the_failure_of_a_typed_actor() {
 #[test]
 fn converts_a_kernel_event_as_slf4j_logger_does() {
   let event = LoggingEvent::from_log_event(&Warning::new(String::from("pekko://Sys/user/a"), 0, "careful"));
-  assert_eq!(event.level(), LogLevel::Warning);
+  assert_eq!(event.level(), LogLevel::Warn);
   assert_eq!(event.message(), "careful");
   assert_eq!(event.logger_name(), "pekko://Sys/user/a", "a source without a class names the logger");
   assert_eq!(event.source(), "pekko://Sys/user/a");
@@ -353,4 +354,50 @@ fn converts_the_thread_name_and_the_time_of_a_kernel_event() {
   assert_eq!(event.thread_name(), fraktor_actor_kernel::kernel::actor::logging::LogEvent::thread_name(&warning));
   assert_eq!(event.time_stamp(), fraktor_actor_kernel::kernel::actor::logging::LogEvent::timestamp(&warning));
   assert!(event.time_stamp().is_some(), "the std host has a wall clock");
+}
+
+#[test]
+fn trace_matches_typed_trace_events_and_rejects_other_levels() {
+  let mut kit = ActorTestKit::new("LoggingTestKitTrace");
+  kit.system().classic().event_stream().set_log_level(KernelLogLevel::Debug);
+
+  let actor = kit.spawn_named(
+    Behaviors::receive(|ctx, msg: String| {
+      ctx.log().debug(&msg);
+      ctx.log().info(&msg);
+      ctx.log().trace(&msg);
+      Behaviors::same()
+    }),
+    "trace-actor",
+  );
+  let path = actor.path().to_string();
+
+  LoggingTestKit::trace("hello-trace").with_source(&path).expect(kit.system(), || {
+    actor.tell("hello-trace".to_owned());
+  });
+
+  // Classic Debug/Info events with the same text must not satisfy `trace`.
+  let message = failure_of(|| {
+    LoggingTestKit::trace("only-info").expect_with_settings(kit.system(), short(), || {
+      info(&kit, "only-info");
+    });
+  });
+  assert!(message.starts_with("Timeout (300ms) waiting for 1 messages on LoggingTestKit"), "{message}");
+
+  let direct = TraceLogEvent::new(String::from("pekko://Sys/user/t"), "direct-trace");
+  let converted = LoggingEvent::from_trace_log_event(&direct);
+  assert_eq!(converted.level(), LogLevel::Trace);
+  assert_eq!(converted.message(), "direct-trace");
+  assert_eq!(converted.source(), "pekko://Sys/user/t");
+  assert!(LoggingTestKit::trace("direct-trace").matches(&converted));
+
+  let trace_filter = LoggingTestKit::trace("a trace");
+  assert!(trace_filter.matches(&LoggingEvent::new(LogLevel::Trace, "src", "this is a trace")));
+  assert!(!trace_filter.matches(&LoggingEvent::new(LogLevel::Trace, "src", "other message")));
+  assert!(!trace_filter.matches(&LoggingEvent::new(LogLevel::Debug, "src", "this is a trace")));
+  assert!(!trace_filter.matches(&LoggingEvent::new(LogLevel::Info, "src", "this is a trace")));
+  assert!(!trace_filter.matches(&LoggingEvent::new(LogLevel::Warn, "src", "this is a trace")));
+  assert!(!trace_filter.matches(&LoggingEvent::new(LogLevel::Error, "src", "this is a trace")));
+
+  kit.shutdown_test_kit();
 }
