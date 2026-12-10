@@ -123,11 +123,11 @@
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]`（`max_steps=6`） | Apalache ミュータント（`--step=mutantStep`） | ミュータントと破れる不変条件・反例の状態 |
 |---|---:|---|---|---|
 | `io_framing.qnt` | 16 passing | `[ok]` 5.95s（壁時計 6.75s） | `[violation]` 3.93s（壁時計 4.91s） | `bugCompleteWithTruncatedFrame` → State 3 で `completionLeavesNoTruncatedFrame` が破れる |
-| `io_compression.qnt` | 15 passing | `[ok]` 5.52s（壁時計 6.28s） | `[violation]` 7.85s（壁時計 8.84s） | `bugCompleteTruncatedMember` → State 2 で `decoderCompletesOnMemberBoundary` が破れる |
-| `io_file.qnt` | 17 passing | `[ok]` 5.10s（壁時計 5.95s） | `[violation]` 5.61s（壁時計 7.44s） | `bugCompleteBeforeChunksDelivered` → State 5 で `sourceCompletesAfterAllChunks` が破れる |
-| `io_stream_converters.qnt` | 20 passing | `[ok]` 7.17s（壁時計 8.12s） | `[violation]` 5.52s（壁時計 6.72s） | `bugAckPartialChunk` → State 5 で `ackOnlyAfterChunkConsumed` が破れる |
+| `io_compression.qnt` | 15 passing | `[ok]` 5.31s（壁時計 6.08s） | `[violation]` 3.44s（壁時計 4.16s） | `bugCompleteTruncatedMember` → State 2 で `decoderCompletesOnMemberBoundary` が破れる |
+| `io_file.qnt` | 17 passing | `[ok]` 4.84s（壁時計 5.64s） | `[violation]` 4.35s（壁時計 5.19s） | `bugCompleteBeforeChunksDelivered` → State 5 で `sourceCompletesAfterAllChunks` が破れる |
+| `io_stream_converters.qnt` | 21 passing | `[ok]` 7.35s（壁時計 8.25s） | `[violation]` 5.62s（壁時計 6.54s） | `bugAckPartialChunk` → State 5 で `ackOnlyAfterChunkConsumed` が破れる |
 | `io_tcp.qnt` | 15 passing | `[ok]` 3.91s（壁時計 4.67s） | `[violation]` 3.65s（壁時計 4.53s） | `bugCloseWithWriteInFlight` → State 3 で `closeOnlyAfterWritesDrained` が破れる |
-| `io_tls.qnt` | 19 passing | `[ok]` 4.75s（壁時計 5.60s） | `[violation]` 4.21s（壁時計 5.14s） | `bugCloseOutboundDroppingAccepted` → State 3 で `acceptedPlaintextDrainedBeforeClose` が破れる |
+| `io_tls.qnt` | 20 passing | `[ok]` 4.76s（壁時計 5.70s） | `[violation]` 4.09s（壁時計 4.98s） | `bugCloseOutboundDroppingAccepted` → State 3 で `acceptedPlaintextDrainedBeforeClose` が破れる |
 
-- 最も遅い `io_compression.qnt` のミュータントでも 8.84s で、CI の目安 60 秒の 80%（48 秒）を大きく下回る。`quint-verify/io_*.json` の `timeout_sec` は段 6A と同じ 48。
+- 最も遅い `io_stream_converters.qnt` でも 8.25s で、CI の目安 60 秒の 80%（48 秒）を大きく下回る。`quint-verify/io_*.json` の `timeout_sec` は段 6A と同じ 48。
 - ミュータントのほかに、各 `.qnt` は EARS ごとの負の対照の run（`bug*Test`）を持ち、`quint test` で不変条件が破れることを確かめている（`links.yaml` の `negative_control_runs`）。

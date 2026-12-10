@@ -25,6 +25,7 @@ scenarios:
     - inputStreamBackpressureTest
     - inputStreamFailurePropagatesTest
     - inputStreamCapacityAfterInitTest
+    - inputStreamAckWithoutCapacityTest
     quint_invariants:
     - queueWithinCapacity
     - atMostOnePullOutstanding
@@ -36,6 +37,7 @@ scenarios:
     - readerPartialRead
     - readerFinishChunk
     - stageOnAck
+    - stageOnAckWithoutCapacity
     - stageOnAckWhilePulled
     - sinkUpstreamFinish
     - sinkUpstreamFails

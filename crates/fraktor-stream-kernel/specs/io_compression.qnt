@@ -44,6 +44,7 @@ module io_compression {
     compressAfterFinish: bool,
     decPhase: int,
     deflateMode: bool,
+    decStarted: bool,
     decAcceptFinish: bool,
     decOutput: int,
     memberOutput: int,
@@ -61,7 +62,7 @@ module io_compression {
   action init: bool = st' = {
     encChunks: 0, finishing: false, pendingFinal: false, finalEmitted: false, encCompleted: false,
     encStopped: false, ctxCloses: 0, dictCloses: 0, compressAfterFinish: false,
-    decPhase: 0, deflateMode: false, decAcceptFinish: true, decOutput: 0, memberOutput: 0, decUpstreamClosed: false,
+    decPhase: 0, deflateMode: false, decStarted: false, decAcceptFinish: true, decOutput: 0, memberOutput: 0, decUpstreamClosed: false,
     decCompleted: false, decFailed: false, headerRejected: false,
   }
 
@@ -106,20 +107,20 @@ module io_compression {
 
   // DeflateDecompressor.scala:28-38 — the deflate decoder has no header or trailer and starts inflating
   action selectDeflate: bool = all {
-    not(decTerminal), st.decPhase == 0, not(st.deflateMode), st.decOutput == 0, not(st.decUpstreamClosed),
-    st' = { ...st, deflateMode: true, decPhase: 1 },
+    not(decTerminal), not(st.decStarted), not(st.decUpstreamClosed),
+    st' = { ...st, deflateMode: true, decStarted: true, decPhase: 1 },
   }
 
   // GzipDecompressor.scala:44-58 — a valid header starts inflating and refuses upstream finish
   action decHeaderOk: bool = all {
     not(decTerminal), not(st.deflateMode), st.decPhase == 0,
-    st' = { ...st, decPhase: 1, decAcceptFinish: false, memberOutput: 0 },
+    st' = { ...st, decPhase: 1, decAcceptFinish: false, memberOutput: 0, decStarted: true },
   }
 
   // GzipDecompressor.scala:47-54, DeflateSpec "throw early if header is corrupt"
   action decHeaderCorrupt: bool = all {
     not(decTerminal), not(st.deflateMode), st.decPhase == 0, st.decAcceptFinish,
-    st' = { ...st, decFailed: true, headerRejected: true },
+    st' = { ...st, decFailed: true, headerRejected: true, decStarted: true },
   }
 
   // DeflateDecompressorBase.scala:51-54 — inflated bytes are emitted and the step repeats

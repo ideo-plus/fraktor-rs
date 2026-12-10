@@ -123,7 +123,7 @@ module io_tls {
     running, st.userInDepleted, st.accepted == 0,
     st.phase == BIDIRECTIONAL or (st.phase == INBOUND_CLOSED and st.ignoreCancel),
     st' = { ...st,
-            outboundDone: st.phase == INBOUND_CLOSED or not(st.ignoreComplete),
+            outboundDone: st.phase == INBOUND_CLOSED or st.inboundDone or not(st.ignoreComplete),
             phase: if (st.inboundDone) COMPLETED else OUTBOUND_CLOSED },
   }
 
@@ -394,6 +394,16 @@ module io_tls {
       .then(closeOutboundOnUserFinish)
       .then(completeStage)
       .expect(and { invariant, st.stageClosed, st.phase == COMPLETED })
+
+  run ignoreCompletePeerCloseFirstTest =
+    init
+      .then(selectIgnoreComplete)
+      .then(handshakeFinished)
+      .then(peerCloseNotify)
+      .then(userInFinish)
+      .then(closeOutboundOnUserFinish)
+      .then(completeStage)
+      .expect(and { invariant, st.stageClosed, st.outboundDone, st.inboundDone })
 
   run cancelWhileTruncationPendingTest =
     init

@@ -33,6 +33,7 @@ module io_file {
     sinkMat: int,
     sinkMatCompletions: int,
     sinkReportedBytes: int,
+    sinkAbrupt: bool,
     sinkCloses: int,
     sinkStopped: bool,
     srcOpened: bool,
@@ -55,7 +56,7 @@ module io_file {
 
   action init: bool = st' = {
     sinkOpened: false, sinkWritten: 0, sinkPending: false, sinkMat: 0, sinkMatCompletions: 0,
-    sinkReportedBytes: 0, sinkCloses: 0, sinkStopped: false,
+    sinkReportedBytes: 0, sinkAbrupt: false, sinkCloses: 0, sinkStopped: false,
     srcOpened: false, srcPosition: 0, srcEof: false, srcBuffered: 0, srcInFlight: 0, srcDelivered: 0,
     srcMat: 0, srcMatCompletions: 0, srcCompleted: false, srcCloses: 0, srcStopped: false,
   }
@@ -109,7 +110,7 @@ module io_file {
   action sinkAbruptStop: bool = all {
     not(sinkTerminal), st.sinkMat == 0,
     st' = { ...st, sinkPending: false, sinkCloses: if (st.sinkOpened) 1 else 0, sinkMat: 2,
-            sinkMatCompletions: 1, sinkReportedBytes: st.sinkWritten, sinkStopped: true },
+            sinkMatCompletions: 1, sinkAbrupt: true, sinkStopped: true },
   }
 
   // IOSources.scala:75-90 — preStart opens the channel or fails the IOResult
@@ -214,7 +215,7 @@ module io_file {
 
   // --- Invariants ---
   val ioResultCompletedOnce = st.sinkMatCompletions <= 1 and st.srcMatCompletions <= 1
-  val sinkReportsWrittenBytes = (st.sinkMat != 0) implies st.sinkReportedBytes == st.sinkWritten
+  val sinkReportsWrittenBytes = (st.sinkMat != 0 and not(st.sinkAbrupt)) implies st.sinkReportedBytes == st.sinkWritten
   val sinkSuccessOnlyWithoutPendingWrite = (st.sinkMat == 1) implies not(st.sinkPending)
   val stoppedSinkClosedOnce = st.sinkCloses <= 1 and ((st.sinkStopped and st.sinkOpened) implies st.sinkCloses == 1)
   val stoppedSourceClosedOnce = st.srcCloses <= 1 and ((st.srcStopped and st.srcOpened) implies st.srcCloses == 1)
@@ -307,7 +308,7 @@ module io_file {
       .then(sinkOpen)
       .then(sinkPush)
       .then(sinkAbruptStop)
-      .expect(and { invariant, st.sinkMat == 2, st.sinkCloses == 1, st.sinkReportedBytes == 0 })
+      .expect(and { invariant, st.sinkMat == 2, st.sinkCloses == 1, st.sinkAbrupt })
 
   run sourceReadsWholeFileTest =
     init

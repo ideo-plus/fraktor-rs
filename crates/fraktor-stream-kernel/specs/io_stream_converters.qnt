@@ -127,6 +127,12 @@ module io_stream_converters {
     st' = { ...st, pulled: true, pullsOutstanding: 1, pendingAcks: st.pendingAcks - 1 },
   }
 
+  // InputStreamSinkStage.scala:78-80 — without spare capacity the acknowledgement returns without pulling
+  action stageOnAckWithoutCapacity: bool = all {
+    st.stageAlive, st.pendingAcks > 0, not(st.pulled), not(mayPull(CAPACITY - queueSlotsUsed, false)),
+    st' = { ...st, pendingAcks: st.pendingAcks - 1 },
+  }
+
   // Rust (3): an acknowledgement while a pull is outstanding does not pull again
   action stageOnAckWhilePulled: bool = all {
     st.stageAlive, st.pendingAcks > 0, st.pulled,
@@ -234,6 +240,7 @@ module io_stream_converters {
     readerPartialRead,
     readerFinishChunk,
     stageOnAck,
+    stageOnAckWithoutCapacity,
     stageOnAckWhilePulled,
     readerSeeMarker,
     readerClose,
@@ -364,6 +371,20 @@ module io_stream_converters {
       .then(sinkOnPush)
       .then(sinkOnPush)
       .expect(and { invariant, st.queued == MAX_BUFFER + 1, not(st.pulled) })
+
+  run inputStreamAckWithoutCapacityTest =
+    init
+      .then(readerInit)
+      .then(sinkOnPush)
+      .then(sinkOnPush)
+      .then(readerTakeChunk)
+      .then(readerFinishChunk)
+      .then(sinkOnPush)
+      .then(sinkOnPush)
+      .then(stageOnAckWithoutCapacity)
+      .then(readerTakeChunk)
+      .then(readerPartialRead)
+      .expect(and { invariant, st.pendingAcks == 0, not(st.pulled), st.queued == MAX_BUFFER })
 
   run inputStreamCloseCompletesStageTest =
     init

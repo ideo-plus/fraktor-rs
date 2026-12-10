@@ -50,6 +50,7 @@ scenarios:
     - ignoreCompleteKeepsOutboundTest
     - ignoreCancelThenUserFinishClosesOutboundTest
     - peerCloseBeforeUserFinishCompletesTest
+    - ignoreCompletePeerCloseFirstTest
     quint_invariants:
     - ignoreCompleteKeepsOutboundOpen
     - acceptedPlaintextDrainedBeforeClose
