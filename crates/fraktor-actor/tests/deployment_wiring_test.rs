@@ -71,8 +71,16 @@ fn section(dispatcher: &str, mailbox: &str) -> DeploymentSection {
 fn system(deployments: &[(&str, DeploymentSection)]) -> ActorSystem {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox(BOUNDED, MailboxDefinition::bounded(2, 0))
-    .define_dispatcher("bounded-dispatcher", MailboxDefinition::bounded(2, 0))
+    .define_mailbox(
+      BOUNDED,
+      MailboxDefinition::bounded(2, 0)
+        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+    )
+    .define_dispatcher(
+      "bounded-dispatcher",
+      MailboxDefinition::bounded(2, 0)
+        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+    )
     .set_dispatcher_mailbox_kind("bounded-dispatcher", MailboxKind::Bounded);
   let deployer = Deployer::from_sections(deployments.iter().map(|(path, section)| (path.to_string(), section.clone())))
     .expect("the deployments are valid");
@@ -122,9 +130,11 @@ fn a_deployed_dispatcher_overrides_the_dispatcher_of_the_props() {
 }
 
 #[test]
-fn a_dispatcher_same_as_parent_is_refused_until_it_can_be_inherited() {
+fn a_dispatcher_same_as_parent_inherits_from_parent() {
   let mut system = system(&[("/inherit", section("..", ""))]);
-  assert!(is_configuration_error(system.actor_of_named(recorder().0, "inherit")));
+  let (props, received) = recorder();
+  let actor = system.actor_of_named(props, "inherit").expect(".. inherits parent dispatcher");
+  assert_eq!(burst(&mut system, &actor, &received), ["first", "second", "third"]);
 }
 
 struct Parent {
@@ -341,11 +351,7 @@ fn a_consistent_hashing_section_refuses_another_kind_of_router() {
   let pool = creation_panic(&mut system, Props::empty().with_router(pool(2)), "pool");
   let group = creation_panic(
     &mut system,
-    Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::RoundRobin,
-      paths: vec!["/user/a".into()],
-      router_dispatcher: None,
-    }),
+    Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/a".into()])),
     "group",
   );
 

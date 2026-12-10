@@ -46,6 +46,7 @@ use serde::Deserialize;
 struct Snapshot {
   classic_status: String,
   classic_starts: usize,
+  adapted_starts: usize,
   typed_status: String,
   signals: Vec<String>,
   handled: Vec<String>,
@@ -57,6 +58,7 @@ struct Frame {
   action: String,
   classic_status: String,
   classic_starts: usize,
+  adapted_starts: usize,
   typed_status: String,
   signals: Vec<String>,
   handled: Vec<String>,
@@ -90,6 +92,7 @@ struct Shared {
   classic: Mutex<Option<ClassicActorRef>>,
   typed: Mutex<Option<ActorRef<TypedChildMsg>>>,
   classic_starts: AtomicUsize,
+  adapted_starts: AtomicUsize,
   respawn: AtomicBool,
   signals: Mutex<Vec<String>>,
   handled: Mutex<Vec<String>>,
@@ -110,21 +113,29 @@ impl Shared {
 }
 
 /// The classic child: counts its starts, fails on `fail`, and records
-/// `hello`.
+/// `hello` with the number of the incarnation that handled it.
 struct ClassicChild {
   shared: Arc<Shared>,
+  incarnation: usize,
 }
 
 impl Actor for ClassicChild {
   fn pre_start(&mut self, _context: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
-    self.shared.classic_starts.fetch_add(1, Ordering::SeqCst);
+    self.incarnation = self.shared.classic_starts.fetch_add(1, Ordering::SeqCst) + 1;
     Ok(())
   }
 
   fn receive(&mut self, _context: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"fail") => panic_any(TestException::new("classic child fails")),
-      | Some(&"hello") => self.shared.handled("classic:raw"),
+      | Some(&"hello") => {
+        let label = if self.incarnation <= 3 {
+          format!("classic:raw@{}", self.incarnation)
+        } else {
+          String::from("classic:raw@more")
+        };
+        self.shared.handled(&label);
+      },
       | _ => {},
     }
     Ok(())
@@ -133,7 +144,7 @@ impl Actor for ClassicChild {
 
 fn classic_child(shared: &Arc<Shared>) -> ClassicProps {
   let shared = Arc::clone(shared);
-  ClassicProps::new(move || ClassicChild { shared: Arc::clone(&shared) })
+  ClassicProps::new(move || ClassicChild { shared: Arc::clone(&shared), incarnation: 0 })
 }
 
 fn failing_classic_child() -> ClassicProps {
@@ -179,7 +190,15 @@ fn signal_name(shared: &Shared, terminated: &ActorRef<Infallible>, failed: bool)
   (child, format!("{kind}({name})"))
 }
 
+/// The parent counts its starts in `setup`, which a restart runs again.
 fn parent(shared: Arc<Shared>) -> Behavior<ParentCmd> {
+  Behaviors::setup(move |_context| {
+    shared.adapted_starts.fetch_add(1, Ordering::SeqCst);
+    parent_receive(Arc::clone(&shared))
+  })
+}
+
+fn parent_receive(shared: Arc<Shared>) -> Behavior<ParentCmd> {
   let on_signal = Arc::clone(&shared);
   Behaviors::receive_with_signal(
     move |context, command| {
@@ -297,6 +316,7 @@ impl Harness {
     Snapshot {
       classic_status: Self::status(classic),
       classic_starts: self.shared.classic_starts.load(Ordering::SeqCst),
+      adapted_starts: self.shared.adapted_starts.load(Ordering::SeqCst),
       typed_status: Self::status(typed),
       signals: self.shared.signals.lock().unwrap().clone(),
       handled: self.shared.handled.lock().unwrap().clone(),
@@ -322,6 +342,7 @@ fn replay(json: &str) -> Result<(), Divergence> {
       let expected = Snapshot {
         classic_status: frame.classic_status,
         classic_starts: frame.classic_starts,
+        adapted_starts: frame.adapted_starts,
         typed_status: frame.typed_status,
         signals: frame.signals,
         handled: frame.handled,

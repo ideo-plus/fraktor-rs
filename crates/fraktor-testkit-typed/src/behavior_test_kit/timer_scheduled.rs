@@ -16,7 +16,7 @@
 
 //! The effect of starting a timer through `TimerScheduler`.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{any::Any, fmt, sync::Arc, time::Duration};
 
 use fraktor_actor_typed::timer::{TimerKey, TimerMode};
 
@@ -26,7 +26,8 @@ use fraktor_actor_typed::timer::{TimerKey, TimerMode};
 /// overriding)` and ignores the `send` callback, as in Pekko.
 pub struct TimerScheduled<T: 'static> {
   key: TimerKey,
-  msg: T,
+  msg: Option<T>,
+  erased_msg: Option<Arc<dyn Any + Send + Sync>>,
   delay: Duration,
   mode: TimerMode,
   overriding: bool,
@@ -43,14 +44,27 @@ impl<T: 'static> TimerScheduled<T> {
     overriding: bool,
     send: Arc<dyn Fn() + Send + Sync>,
   ) -> Self {
-    Self { key, msg, delay, mode, overriding, send }
+    Self { key, msg: Some(msg), erased_msg: None, delay, mode, overriding, send }
+  }
+
+  /// Creates a recorded `TimerScheduled` effect carrying an erased inner message.
+  pub(crate) fn new_erased(
+    key: TimerKey,
+    msg: Arc<dyn Any + Send + Sync>,
+    delay: Duration,
+    mode: TimerMode,
+    overriding: bool,
+    send: Arc<dyn Fn() + Send + Sync>,
+  ) -> Self {
+    Self { key, msg: None, erased_msg: Some(msg), delay, mode, overriding, send }
   }
 
   /// Transforms the scheduled message type from `T` to `U`.
   pub(crate) fn map_message<U: 'static>(self, map: impl FnOnce(T) -> U) -> TimerScheduled<U> {
     TimerScheduled {
       key: self.key,
-      msg: map(self.msg),
+      msg: self.msg.map(map),
+      erased_msg: self.erased_msg,
       delay: self.delay,
       mode: self.mode,
       overriding: self.overriding,
@@ -64,8 +78,21 @@ impl<T: 'static> TimerScheduled<T> {
   }
 
   /// Returns the scheduled message.
+  ///
+  /// # Panics
+  ///
+  /// Panics when this timer was scheduled from a heterogeneous nested behavior
+  /// with a message type other than `T`. Use [`Self::msg_as`] in that case.
   pub fn msg(&self) -> &T {
-    &self.msg
+    self.msg.as_ref().expect("timer message is not of the outer behavior's message type")
+  }
+
+  /// Borrows the scheduled message as `&U` when it has type `U`.
+  pub fn msg_as<U: 'static>(&self) -> Option<&U> {
+    if let Some(msg) = &self.msg {
+      return (msg as &dyn Any).downcast_ref::<U>();
+    }
+    self.erased_msg.as_ref().and_then(|msg| msg.downcast_ref::<U>())
   }
 
   /// Returns the timer delay or interval.
@@ -98,6 +125,7 @@ impl<T: Clone + 'static> Clone for TimerScheduled<T> {
     Self {
       key: self.key.clone(),
       msg: self.msg.clone(),
+      erased_msg: self.erased_msg.clone(),
       delay: self.delay,
       mode: self.mode,
       overriding: self.overriding,
@@ -108,8 +136,16 @@ impl<T: Clone + 'static> Clone for TimerScheduled<T> {
 
 impl<T: PartialEq + 'static> PartialEq for TimerScheduled<T> {
   fn eq(&self, other: &Self) -> bool {
+    let msg_eq = match (&self.msg, &other.msg) {
+      | (Some(l), Some(r)) => l == r,
+      | (None, None) => match (&self.erased_msg, &other.erased_msg) {
+        | (Some(l), Some(r)) => Arc::ptr_eq(l, r),
+        | _ => false,
+      },
+      | _ => false,
+    };
     self.key == other.key
-      && self.msg == other.msg
+      && msg_eq
       && self.delay == other.delay
       && self.mode == other.mode
       && self.overriding == other.overriding

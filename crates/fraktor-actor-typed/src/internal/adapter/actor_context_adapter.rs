@@ -41,10 +41,11 @@ use crate::{
   internal::{
     adapter::{
       ActorAdapterState, AdaptMessage, AdaptWithRegisteredMessageAdapter, AskSlot, AskTimeoutTask, CarriedMessage,
-      ClassicRef, ErasedClassicRef, KernelActorLogger,
+      ClassicRef, ErasedClassicRef, ErasedWatchMessage, KernelActorLogger,
     },
+    context::{ErasedActorContext, ErasedTimerSchedulerView},
     supervision::SupervisorSignal,
-    timer::{ActorTimers, ActorTimersHandle},
+    timer::{ActorTimers, ActorTimersHandle, ErasedTimerAdapter, ErasedTimerPayload, TimerSchedulerImpl},
   },
   logging::ActorLogger,
   timer::TimerScheduler,
@@ -82,6 +83,36 @@ impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
     Self { classic, current, on_failure, state, logger }
   }
 
+  /// Makes the watched children of the actor's state those the kernel's
+  /// context watches.
+  fn sync_watched_children(&mut self) {
+    let children = self.classic.children();
+    let watched: Vec<ClassicActorRef> =
+      children.iter().filter(|child| self.classic.is_watching(child)).cloned().collect();
+    let unwatched: Vec<ClassicActorRef> =
+      children.into_iter().filter(|child| !self.classic.is_watching(child)).collect();
+    let removed = {
+      let mut refs = self.state.watched_refs.lock();
+      let mut removed = Vec::new();
+      let mut index = 0;
+      while index < refs.len() {
+        if unwatched.contains(&refs[index]) {
+          removed.push(refs.swap_remove(index));
+        } else {
+          index += 1;
+        }
+      }
+      for child in watched {
+        if !refs.contains(&child) {
+          refs.push(child);
+        }
+      }
+      removed
+    };
+    drop(removed);
+    drop(unwatched);
+  }
+
   /// Returns the typed reference to the actor the kernel names `target`.
   fn typed_ref<U: Send + 'static>(&self, target: ClassicActorRef) -> ActorRef<U> {
     ActorRef::new(Arc::new(ClassicRef::new(target, self.classic.dead_letters())))
@@ -97,6 +128,22 @@ impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
     match other.classic_ref() {
       | Some(classic) => classic,
       | None => panic!("Only adapted classic ActorRefs permissible ({other:?})"),
+    }
+  }
+
+  fn ensure_timers(&mut self) -> Arc<ActorTimers<ErasedTimerPayload>> {
+    match &self.state.timers {
+      | Some(timers) => Arc::clone(timers),
+      | None => {
+        let timers = Arc::new(ActorTimers::new(
+          self.classic.self_ref(),
+          self.classic.dead_letters(),
+          self.classic.scheduler(),
+          self.classic.default_task_executor(),
+        ));
+        self.state.timers = Some(Arc::clone(&timers));
+        timers
+      },
     }
   }
 }
@@ -163,13 +210,19 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     Some(child)
   }
 
+  /// Lends the kernel's context, then records the children it left
+  /// watched, so that a child watched or unwatched through the kernel's
+  /// context is signalled as one watched through this context is, with
+  /// `ChildFailed` after a failure (`ActorAdapter.scala:272-277` asks the
+  /// cell whether it watches the child).
   fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
     use_classic(self.classic);
+    self.sync_watched_children();
     true
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
-    let own = self.self_ref();
+    let own = ActorContext::self_ref(self);
     if child.path().parent() == *own.path() {
       let classic = Self::to_classic(child);
       if self.classic.try_remove_function_ref(&classic) {
@@ -217,13 +270,13 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   where
     T: PartialEq,
   {
-    let target = Self::to_classic(other);
-    self.classic.watch_with(&target, CarriedMessage::new(message));
-    let removed = {
-      let mut watched = self.state.watched_refs.lock();
-      watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
-    };
-    drop(removed);
+    fn eq_typed<T: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
+      match (left.downcast_ref::<T>(), right.downcast_ref::<T>()) {
+        | (Some(l), Some(r)) => l == r,
+        | _ => false,
+      }
+    }
+    self.watch_ref_with_eq(other, Box::new(message), eq_typed::<T>);
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -244,9 +297,11 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
 
   fn forget_behavior_on_failure(&mut self) {
     *self.on_failure = None;
+    self.state.nested_on_failure.clear();
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
+    self.state.nested_on_failure.clear();
     self.on_failure.take()
   }
 
@@ -284,22 +339,8 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   where
     T: Clone + Send + Sync,
   {
-    // Pekko's `ActorContextImpl.timer` makes one `TimerSchedulerImpl` for the
-    // actor the first time it is asked for, and every `withTimers` shares it.
-    let timers = match &self.state.timers {
-      | Some(timers) => Arc::clone(timers),
-      | None => {
-        let timers: Arc<dyn ActorTimersHandle<T>> = Arc::new(ActorTimers::new(
-          self.classic.self_ref(),
-          self.classic.dead_letters(),
-          self.classic.scheduler(),
-          self.classic.default_task_executor(),
-        ));
-        self.state.timers = Some(Arc::clone(&timers));
-        timers
-      },
-    };
-    TimerScheduler::new(timers.as_scheduler())
+    let erased = ErasedActorContext::timer_scheduler_erased(self, ErasedTimerSchedulerView::<T>::clone_message);
+    TimerScheduler::new(Arc::new(ErasedTimerSchedulerView::<T>::new(erased)))
   }
 
   fn schedule_once_erased(
@@ -328,6 +369,137 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     adapt: ErasedMessageAdapter<T>,
     name: Option<&str>,
   ) -> ActorRef<Box<dyn Any + Send>> {
+    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
+      Arc::new(move |msg| crate::internal::context::ErasedContextView::<T>::erase_message(adapt(msg)));
+    ErasedActorContext::spawn_message_adapter_erased(self, erased_adapt, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<T>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let erased_adapt: ErasedMessageAdapter<Box<dyn Any + Send>> =
+      Arc::new(move |msg| crate::internal::context::ErasedContextView::<T>::erase_message(adapt(msg)));
+    ErasedActorContext::message_adapter_erased(self, message_type, message_type_name, erased_adapt)
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<T>) {
+    ErasedActorContext::ask_erased(
+      self,
+      request.map_target(crate::internal::context::ErasedContextView::<T>::erase_message),
+    );
+  }
+
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    Some(self)
+  }
+}
+
+impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
+  fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
+    ActorRef::new(Arc::new(ErasedClassicRef::new(self.classic.self_ref(), self.classic.dead_letters(), tell_erased)))
+  }
+
+  fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
+    self.classic.unhandled(CarriedMessage::new(message));
+  }
+
+  fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
+    let own = self.classic.self_ref();
+    let letter = DeadLetter::new(CarriedMessage::new(message), own.clone(), own.clone());
+    self.classic.dead_letters().tell(letter, own);
+  }
+
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    ActorContext::children(self)
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    ActorContext::child(self, name)
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    ActorContext::spawn_child(self, behavior, name)
+  }
+
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    ActorContext::classic_actor_of(self, props, name)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    ActorContext::lend_classic(self, use_classic)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    ActorContext::stop_child(self, child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    ActorContext::watch_ref(self, other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    ActorContext::unwatch_ref(self, other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
+    fn never_eq(_: &(dyn Any + Send), _: &(dyn Any + Send)) -> bool {
+      false
+    }
+    self.watch_ref_with_eq(other, message, never_eq);
+  }
+
+  fn watch_ref_with_eq(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+  ) {
+    let target = Self::to_classic(other);
+    self.classic.watch_with(&target, ErasedWatchMessage::new(message, eq_fn));
+    let removed = {
+      let mut watched = self.state.watched_refs.lock();
+      watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
+    };
+    drop(removed);
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    ActorContext::log(self)
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    ActorContext::set_logger_name(self, name);
+  }
+
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    let timers = self.ensure_timers();
+    Arc::new(ErasedTimerAdapter::new(timers, clone_message))
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    payload: Box<dyn ScheduleOncePayload>,
+  ) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_once_erased(self, delay, target, payload)
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
     let self_classic = self.classic.self_ref();
     let no_sender = self.classic.dead_letters();
     let no_sender_handler = no_sender.clone();
@@ -346,7 +518,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     &mut self,
     message_type: TypeId,
     _message_type_name: &'static str,
-    adapt: ErasedMessageAdapter<T>,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
   ) -> ActorRef<Box<dyn Any + Send>> {
     self.state.message_adapters.retain(|(ty, _)| *ty != message_type);
     self.state.message_adapters.insert(0, (message_type, adapt));
@@ -368,7 +540,7 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     created
   }
 
-  fn ask_erased(&mut self, request: AskRequest<T>) {
+  fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
     let self_classic = self.classic.self_ref();
     let no_sender = self.classic.dead_letters();
     let target = request.target().clone();
@@ -463,5 +635,80 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     // so the time to make the request counts, and a request that panics still
     // completes by the timeout, which removes the reply reference.
     drop(request.send(reply_ref));
+  }
+
+  fn cancel_all_timers(&mut self) {
+    ActorContext::cancel_all_timers(self);
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    ActorContext::now_monotonic(self)
+  }
+
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_supervisor_signal(self, delay, signal)
+  }
+
+  fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
+    Some(Box::new(self.current.clone()))
+  }
+
+  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn Any>) -> bool {
+    match behavior.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    }
+  }
+
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    nested_layers: Vec<(usize, Box<dyn Any + Send>)>,
+    outer: Box<dyn Any + Send>,
+  ) -> bool {
+    let kept_outer = match outer.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    };
+    if kept_outer {
+      self.state.nested_on_failure = nested_layers;
+      true
+    } else {
+      false
+    }
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    ActorContext::forget_behavior_on_failure(self);
+  }
+
+  fn take_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any>> {
+    if expected_type != TypeId::of::<Behavior<T>>() {
+      return None;
+    }
+    ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
+  }
+
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    expected_type: TypeId,
+    expected_depth: usize,
+  ) -> Option<Box<dyn Any + Send>> {
+    let index = self
+      .state
+      .nested_on_failure
+      .iter()
+      .position(|(depth, b)| *depth == expected_depth && (**b).type_id() == expected_type)?;
+    let (_, matched) = self.state.nested_on_failure.swap_remove(index);
+    self.state.nested_on_failure.clear();
+    *self.on_failure = None;
+    Some(matched)
+  }
+
+  fn publish_dropped(&mut self, reason: &str) {
+    ActorContext::publish_dropped(self, reason);
+  }
+
+  fn restart_stash_capacity(&self) -> usize {
+    ActorContext::restart_stash_capacity(self)
   }
 }

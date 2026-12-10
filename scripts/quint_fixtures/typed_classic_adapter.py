@@ -24,9 +24,10 @@ FIXTURE = Fixture(
         "restartsClassicChildAndKeepsDeferredMessageTest",
         "stopsFailingClassicAndTypedChildrenTest",
         "restartedParentStopsItsTypedChildTest",
+        "restartedParentRestartsClassicChildAndForgetsFailuresTest",
         "respawnsInsideTerminatedSignalTest",
     ),
-    fields=("classicStatus", "classicStarts", "typedStatus", "signals", "handled"),
+    fields=("classicStatus", "classicStarts", "adaptedStarts", "typedStatus", "signals", "handled"),
     project=project,
     mutants=(
         # The typed parent before #1882: every child is stopped, a classic
@@ -65,10 +66,6 @@ FIXTURE = Fixture(
                 (
                     "      watched' = if (respawn) afterTermination.union(Set(Classic)) else afterTermination,",
                     "      watched' = afterTermination,",
-                ),
-                (
-                    "      respawnWatched' = if (respawn) afterTermination.union(Set(Classic)).contains(Classic) else respawnWatched,",
-                    "      respawnWatched' = if (respawn) afterTermination.contains(Classic) else respawnWatched,",
                 ),
             ),
             runs=("respawnsInsideTerminatedSignalTest",),

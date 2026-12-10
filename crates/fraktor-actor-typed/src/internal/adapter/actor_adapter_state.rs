@@ -19,6 +19,7 @@
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
+  marker::PhantomData,
   mem,
 };
 
@@ -33,7 +34,7 @@ use crate::{
   context::ErasedMessageAdapter,
   internal::{
     supervision::{SupervisorSignal, TypedActorFailedError},
-    timer::ActorTimersHandle,
+    timer::{ActorTimers, ActorTimersHandle, ErasedTimerPayload},
   },
 };
 
@@ -45,13 +46,15 @@ use crate::{
 /// (`ActorContextImpl.scala:109-126`), and the `failures` that
 /// `ActorAdapter` records for its children (`ActorAdapter.scala:272-277`).
 pub(crate) struct ActorAdapterState<T: 'static> {
-  pub(crate) message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
+  pub(crate) message_adapters: Vec<(TypeId, ErasedMessageAdapter<Box<dyn Any + Send>>)>,
   pub(crate) message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
-  pub(crate) timers: Option<Arc<dyn ActorTimersHandle<T>>>,
+  pub(crate) timers: Option<Arc<ActorTimers<ErasedTimerPayload>>>,
   pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
   pub(crate) pending_supervisor_signals: Arc<Mutex<Vec<SupervisorSignal>>>,
   pub(crate) child_failures: Arc<Mutex<Vec<(ClassicActorRef, FailureCause)>>>,
   typed_children: Arc<Mutex<Vec<ClassicActorRef>>>,
+  pub(crate) nested_on_failure: Vec<(usize, Box<dyn Any + Send>)>,
+  _message: PhantomData<fn(T)>,
 }
 
 impl<T: 'static> ActorAdapterState<T> {
@@ -72,6 +75,8 @@ impl<T: 'static> ActorAdapterState<T> {
       pending_supervisor_signals: Arc::new(Mutex::new(Vec::new())),
       child_failures: Arc::new(Mutex::new(Vec::new())),
       typed_children,
+      nested_on_failure: Vec::new(),
+      _message: PhantomData,
     }
   }
 
@@ -129,18 +134,31 @@ impl<T: 'static> ActorAdapterState<T> {
     drop(removed);
   }
 
-  /// Takes out the typed children that `forget` picks and the ones that
+  /// Removes the typed children that `forget` picks and the ones that
   /// have stopped, whose `Terminated` an earlier incarnation or another
   /// actor of the same recipe may not have handled, and gives them back so
   /// that they are dropped after the lock is released.
   ///
-  /// `forget` runs with no lock held. The actors of one recipe share the
-  /// list, so a child another of them remembers in between is kept.
+  /// The actors of one recipe share the list, and a decider may read it at
+  /// any time, so a live child never leaves the list: the candidates are
+  /// chosen on a copy, with no lock held, and only they are removed.
   fn forget_typed_children(&self, forget: impl Fn(&ClassicActorRef) -> bool) -> Vec<ClassicActorRef> {
-    let all = mem::take(&mut *self.typed_children.lock());
-    let (removed, kept): (Vec<_>, Vec<_>) =
-      all.into_iter().partition(|existing| forget(existing) || existing.is_terminated());
-    self.typed_children.lock().extend(kept);
+    let snapshot = self.typed_children.lock().clone();
+    let doomed: Vec<ClassicActorRef> =
+      snapshot.into_iter().filter(|existing| forget(existing) || existing.is_terminated()).collect();
+    let mut removed = Vec::new();
+    {
+      let mut typed = self.typed_children.lock();
+      let mut index = 0;
+      while index < typed.len() {
+        if doomed.contains(&typed[index]) {
+          removed.push(typed.swap_remove(index));
+        } else {
+          index += 1;
+        }
+      }
+    }
+    drop(doomed);
     removed
   }
 }

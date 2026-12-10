@@ -65,8 +65,9 @@ module typed_classic_adapter {
   var lastClassicFailure: str
   var lastClassicDirective: str
   var lastTypedDirective: str
-  var respawnWatched: bool
+  var respawned: bool
   var typedTracked: bool
+  var adaptedStarts: int
 
   // `ActorAdapter.supervisorStrategy`: a typed child stops; a classic child
   // restarts after an exception and stops after a failure to start.
@@ -78,6 +79,14 @@ module typed_classic_adapter {
   pure def signalOf(child: str, failed: bool): str =
     if (child == Classic) { if (failed) "ChildFailed(classic)" else "Terminated(classic)" }
     else { if (failed) "ChildFailed(typed)" else "Terminated(typed)" }
+
+  // What the classic child records for a message: its incarnation, so the
+  // replay tells which incarnation handled the message.
+  pure def classicLabel(incarnation: int): str =
+    if (incarnation == 1) "classic:raw@1"
+    else if (incarnation == 2) "classic:raw@2"
+    else if (incarnation == 3) "classic:raw@3"
+    else "classic:raw@more"
 
   pure def countOf(entries: List[str], entry: str): int =
     entries.foldl(0, (acc, x) => if (x == entry) acc + 1 else acc)
@@ -96,8 +105,9 @@ module typed_classic_adapter {
     lastClassicFailure' = NoFailure,
     lastClassicDirective' = NoDirective,
     lastTypedDirective' = NoDirective,
-    respawnWatched' = true,
+    respawned' = false,
     typedTracked' = true,
+    adaptedStarts' = 1,
   }
 
   // The classic child has stopped. A watched child is signalled, with
@@ -114,8 +124,9 @@ module typed_classic_adapter {
       watched' = if (respawn) afterTermination.union(Set(Classic)) else afterTermination,
       classicStatus' = if (respawn) Running else Stopped,
       classicStarts' = if (respawn) 1 else if (failedAtStart) 0 else classicStarts,
-      respawnWatched' = if (respawn) afterTermination.union(Set(Classic)).contains(Classic) else respawnWatched,
+      respawned' = respawn,
       typedTracked' = typedTracked,
+      adaptedStarts' = adaptedStarts,
     }
   }
 
@@ -144,8 +155,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = false,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   // `actorOf` of a classic child that throws in its constructor, then
@@ -164,8 +176,9 @@ module typed_classic_adapter {
         watched' = if (respawnArmed) watched.exclude(Set(Classic)).union(Set(Classic)) else watched.exclude(Set(Classic)),
         classicStatus' = if (respawnArmed) Running else Stopped,
         classicStarts' = if (respawnArmed) 1 else 0,
-        respawnWatched' = if (respawnArmed) true else respawnWatched,
+        respawned' = respawnArmed,
         typedTracked' = typedTracked,
+        adaptedStarts' = adaptedStarts,
       },
       typedStatus' = typedStatus,
       handled' = handled,
@@ -191,8 +204,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = true,
+    adaptedStarts' = adaptedStarts,
   }
 
   action watch(child: str): bool = all {
@@ -211,8 +225,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   action armRespawn: bool = all {
@@ -230,8 +245,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   // A classic actor tells `adapted` through `toClassic` (raw), or a typed
@@ -250,8 +266,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   // A `toTyped` reference to `adapted` sends a message and is dropped before
@@ -270,13 +287,14 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   action tellClassic: bool = all {
     classicStatus == Running,
-    handled' = handled.append("classic:raw"),
+    handled' = handled.append(classicLabel(classicStarts)),
     adaptedCrashed' = adaptedCrashed,
     watched' = watched,
     recorded' = recorded,
@@ -289,8 +307,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   action tellTypedCarried: bool = all {
@@ -308,8 +327,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   // The typed child fails: on a raw message it cannot read, or by its
@@ -333,8 +353,9 @@ module typed_classic_adapter {
       droppedSent' = droppedSent,
       lastClassicFailure' = lastClassicFailure,
       lastClassicDirective' = lastClassicDirective,
-      respawnWatched' = respawnWatched,
+      respawned' = respawned,
       typedTracked' = typedTracked,
+      adaptedStarts' = adaptedStarts,
     }
   }
 
@@ -352,9 +373,10 @@ module typed_classic_adapter {
         recorded' = if (isWatched) recorded.union(Set(Classic)) else recorded,
         watched' = watched,
         signals' = signals,
-        handled' = handled.append("classic:raw"),
-        respawnWatched' = respawnWatched,
+        handled' = handled.append(classicLabel(classicStarts + 1)),
+        respawned' = respawned,
         typedTracked' = typedTracked,
+        adaptedStarts' = adaptedStarts,
       } else all {
         handled' = handled,
         signals' = if (isWatched) signals.append(signalOf(Classic, true)) else signals,
@@ -362,8 +384,9 @@ module typed_classic_adapter {
         watched' = watched.exclude(Set(Classic)),
         classicStatus' = Stopped,
         classicStarts' = classicStarts,
-        respawnWatched' = respawnWatched,
+        respawned' = false,
         typedTracked' = typedTracked,
+        adaptedStarts' = adaptedStarts,
       },
       typedStatus' = typedStatus,
       respawnArmed' = respawnArmed,
@@ -374,15 +397,18 @@ module typed_classic_adapter {
   }
 
   // A raw message of another type fails `adapted`; its supervisor, the
-  // user guardian, restarts it. A restart leaves the children running, and
-  // the parent still knows which of them are typed, as Pekko tells them by
-  // the class of their actor.
+  // user guardian, restarts it. The children keep running and are restarted
+  // with it, as a recreated cell restarts its surviving children; the
+  // parent still knows which of them are typed, as Pekko tells them by the
+  // class of their actor; the failures it recorded belong to the instance
+  // and end with it, while the cell keeps its watches.
   action restartAdapted: bool = all {
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts + 1,
     watched' = watched,
-    recorded' = recorded,
+    recorded' = Set(),
     classicStatus' = classicStatus,
-    classicStarts' = classicStarts,
+    classicStarts' = if (classicStatus == Running) classicStarts + 1 else classicStarts,
     typedStatus' = typedStatus,
     signals' = signals,
     handled' = handled,
@@ -392,7 +418,7 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
   }
 
   action stopClassic: bool = all {
@@ -420,8 +446,9 @@ module typed_classic_adapter {
     lastClassicFailure' = lastClassicFailure,
     lastClassicDirective' = lastClassicDirective,
     lastTypedDirective' = lastTypedDirective,
-    respawnWatched' = respawnWatched,
+    respawned' = respawned,
     typedTracked' = typedTracked,
+    adaptedStarts' = adaptedStarts,
   }
 
   action step = any {
@@ -461,7 +488,7 @@ module typed_classic_adapter {
     // A dropped `toTyped` reference does not take back what it sent.
     countOf(handled, "adapted:dropped") == droppedSent,
     // A watch made inside the `Terminated` signal survives the termination.
-    respawnWatched,
+    respawned implies watched.contains(Classic),
   }
 
   run deliversRawAndCarriedTest =
@@ -488,7 +515,7 @@ module typed_classic_adapter {
       .then(stopClassic)
       .expect(
         classicStarts == 2
-          and handled == ["classic:raw", "classic:raw"]
+          and handled == ["classic:raw@2", "classic:raw@2"]
           and classicStatus == Stopped
           and signals == ["ChildFailed(classic)"]
       )
@@ -513,7 +540,16 @@ module typed_classic_adapter {
       .then(spawnTyped)
       .then(restartAdapted)
       .then(failTypedChild(false))
-      .expect(typedStatus == Stopped and signals == [] and lastTypedDirective == Stop)
+      .expect(typedStatus == Stopped and signals == [] and lastTypedDirective == Stop and adaptedStarts == 2)
+
+  run restartedParentRestartsClassicChildAndForgetsFailuresTest =
+    init
+      .then(spawnClassic)
+      .then(watch(Classic))
+      .then(failClassicThenTell)
+      .then(restartAdapted)
+      .then(stopClassic)
+      .expect(classicStarts == 3 and adaptedStarts == 2 and signals == ["Terminated(classic)"])
 
   run respawnsInsideTerminatedSignalTest =
     init
@@ -527,6 +563,6 @@ module typed_classic_adapter {
         signals == ["Terminated(classic)", "Terminated(classic)"]
           and classicStatus == Running
           and classicStarts == 1
-          and handled == ["classic:raw"]
+          and handled == ["classic:raw@1"]
       )
 }

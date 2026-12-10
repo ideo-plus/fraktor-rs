@@ -224,7 +224,7 @@ struct PassThroughInterceptor {
   seen_signals: Arc<AtomicUsize>,
 }
 
-impl<T: 'static> BehaviorInterceptor<T> for PassThroughInterceptor {
+impl<T: Send + 'static> BehaviorInterceptor<T> for PassThroughInterceptor {
   fn around_receive(
     &self,
     ctx: &mut dyn ActorContext<T>,

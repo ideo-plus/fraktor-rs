@@ -23,7 +23,7 @@ use crate::kernel::{
   actor::supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy},
   actor::{PoolKind, Props},
   dispatch::DEFAULT_DISPATCHER_ID,
-  routing::Resizer,
+  routing::{ConsistentHashMapping, Resizer},
   sync::Arc,
 };
 
@@ -56,6 +56,7 @@ pub struct RouterConfig {
   resizer: Option<Arc<dyn Resizer>>,
   supervisor_strategy: Option<SupervisorStrategy>,
   use_pool_dispatcher: bool,
+  hash_mapping: Option<ConsistentHashMapping>,
 }
 
 impl RouterConfig {
@@ -72,6 +73,7 @@ impl RouterConfig {
       resizer: None,
       supervisor_strategy: None,
       use_pool_dispatcher: false,
+      hash_mapping: None,
     }
   }
 
@@ -114,6 +116,22 @@ impl RouterConfig {
   pub fn with_pool_dispatcher(mut self, use_pool_dispatcher: bool) -> Self {
     self.use_pool_dispatcher = use_pool_dispatcher;
     self
+  }
+
+  /// Returns a copy of this configuration with `hash_mapping` for consistent
+  /// hashing pools.
+  ///
+  /// Mirrors `ConsistentHashingPool.hashMapping` / `withHashMapper`.
+  #[must_use]
+  pub fn with_hash_mapping(mut self, hash_mapping: ConsistentHashMapping) -> Self {
+    self.hash_mapping = Some(hash_mapping);
+    self
+  }
+
+  /// Returns the consistent hash mapping, when one is set.
+  #[must_use]
+  pub fn hash_mapping(&self) -> Option<&ConsistentHashMapping> {
+    self.hash_mapping.as_ref()
   }
 
   /// Returns the resizer, when one is set.
@@ -214,6 +232,7 @@ impl PartialEq for RouterConfig {
       && self.router_dispatcher == other.router_dispatcher
       && <dyn Resizer>::options_equal_as_pekko(self.resizer(), other.resizer())
       && self.use_pool_dispatcher == other.use_pool_dispatcher
+      && self.hash_mapping == other.hash_mapping
       && self.routee_supervisor_strategy().equals_as_pekko(&other.routee_supervisor_strategy())
   }
 }

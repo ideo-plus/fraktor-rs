@@ -49,7 +49,7 @@ fn executor_with(settings: SchedulerSettings) -> Executor {
   )
 }
 
-fn install_event_stream(executor: &Executor, handle: &Arc<GatedExecutor>) {
+fn install_event_stream(executor: &Executor, handle: &Arc<Executor>) {
   let stream = EventStream::new(
     WeakActorSystem::new(
       "TickDuration".to_string(),
@@ -90,7 +90,7 @@ fn a_raised_tick_warns_once_when_the_event_stream_is_installed() {
   executor.set_event_sink(sink.clone());
   assert!(sink.warnings.lock().unwrap().is_empty());
 
-  let handle = Arc::new(GatedExecutor::new(Executor { shared: executor.shared.clone() }));
+  let handle = Arc::new(Executor { shared: executor.shared.clone() });
   install_event_stream(&executor, &handle);
   install_event_stream(&executor, &handle);
 
@@ -106,7 +106,7 @@ fn a_supported_tick_does_not_warn() {
 
   let sink = Arc::new(WarningSink::default());
   executor.set_event_sink(sink.clone());
-  let handle = Arc::new(GatedExecutor::new(Executor { shared: executor.shared.clone() }));
+  let handle = Arc::new(Executor { shared: executor.shared.clone() });
   install_event_stream(&executor, &handle);
 
   assert!(sink.warnings.lock().unwrap().is_empty());

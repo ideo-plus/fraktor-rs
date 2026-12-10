@@ -22,8 +22,14 @@
 //!   (`ActorAdapter.scala:244-265`).
 //! - A typed actor started through the adapter stops itself when its
 //!   behavior fails, without failing to its classic parent, as
-//!   `rethrowTypedFailure = false` makes it (`ActorAdapter.scala:172-176`).
+//!   `rethrowTypedFailure = false` makes it (`ActorAdapter.scala:172-176`),
+//!   and the behavior a failed unstash left behind is the one sent
+//!   `PostStop`.
+//! - A classic child a typed parent watches through its classic context is
+//!   signalled with `ChildFailed` after a failure, as one watched through the
+//!   typed context is (`ActorAdapter.scala:272-277`).
 
+use std::panic::panic_any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -33,11 +39,12 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext as ClassicActorCon
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_typed::actor_ref::ActorRef;
 use fraktor_actor_typed::adapter::{
-  ClassicActorContextOps, ClassicActorRefOps, ClassicActorSystemOps, TypedActorRefOps,
+  ClassicActorContextOps, ClassicActorRefOps, ClassicActorSystemOps, TypedActorContextOps, TypedActorRefOps,
 };
-use fraktor_actor_typed::behavior::{Behavior, Behaviors};
+use fraktor_actor_typed::behavior::{Behavior, Behaviors, Signal};
 use fraktor_actor_typed::props::Props;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_kit::TestProbe;
 use fraktor_testkit_typed::TestException;
 
 #[derive(Clone, Copy, Debug)]
@@ -142,4 +149,88 @@ fn an_anonymous_adapted_typed_child_stops_itself_without_failing_to_its_classic_
 #[test]
 fn a_named_adapted_typed_child_stops_itself_without_failing_to_its_classic_parent() {
   typed_child_of_classic_parent_stops_itself(true);
+}
+
+#[test]
+fn an_adapted_typed_actor_that_stops_itself_sends_post_stop_to_the_behavior_a_failed_unstash_left() {
+  let mut spec = FraktorSpec::new("AdapterUnstashFailure");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let signal_ref = probe.ref_handle().to_typed::<&'static str>();
+  let behavior = Behaviors::with_stash::<&'static str, _>(4, move |stash| {
+    let signal_outer = signal_ref.clone();
+    let signal_stop = signal_ref.clone();
+    let stash_outer = stash.clone();
+    Behaviors::try_receive_with_signal(
+      move |context, message| {
+        if message == "go" {
+          let signal_inner = signal_outer.clone();
+          let active = Behaviors::try_receive_with_signal(
+            move |_context, inner: &'static str| {
+              if inner == "boom" {
+                return Err(ActorError::from(TestException::new("unstash boom")));
+              }
+              Ok(Behaviors::same())
+            },
+            move |_context, signal| {
+              if matches!(signal, Signal::PostStop) {
+                signal_inner.tell("active_post_stop");
+              }
+              Ok(Behaviors::same())
+            },
+          );
+          stash_outer.try_unstash_all(context, active)
+        } else {
+          stash_outer.stash(message);
+          Ok(Behaviors::same())
+        }
+      },
+      move |_context, signal| {
+        if matches!(signal, Signal::PostStop) {
+          signal_stop.tell("outer_post_stop");
+        }
+        Ok(Behaviors::same())
+      },
+    )
+  });
+  let actor = spec.system_mut().spawn_anonymous(behavior, &Props::empty());
+  actor.tell("boom");
+  actor.tell("go");
+  probe.expect_msg("active_post_stop");
+  spec.terminate();
+}
+
+/// A classic actor that fails to start.
+struct FailsToStart;
+
+impl Actor for FailsToStart {
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
+}
+
+#[test]
+fn a_classic_child_watched_through_the_classic_context_is_signalled_with_child_failed() {
+  let mut spec = FraktorSpec::new("AdapterClassicWatch");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let reports = probe.ref_handle().to_typed::<&'static str>();
+  let parent = Behaviors::receive_with_signal(
+    |context, _: ()| {
+      let props = ClassicProps::new(|| -> FailsToStart { panic_any(TestException::new("no start")) });
+      let child = context.actor_of(props).expect("a kernel actor runs the behavior");
+      context.to_classic(|classic| classic.watch(&child)).expect("a kernel actor runs the behavior");
+      Behaviors::same()
+    },
+    move |_context, signal| {
+      match signal {
+        | Signal::ChildFailed(_) => reports.tell("child_failed"),
+        | Signal::Terminated(_) => reports.tell("terminated"),
+        | _ => return Behaviors::unhandled(),
+      }
+      Behaviors::same()
+    },
+  );
+  let parent_ref = spec.system_mut().spawn_anonymous(parent, &Props::empty());
+  parent_ref.tell(());
+  probe.expect_msg("child_failed");
+  spec.terminate();
 }

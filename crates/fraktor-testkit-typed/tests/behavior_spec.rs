@@ -19,9 +19,8 @@
 //
 // The original mixes each group of cases into one spec class per way of
 // building the behavior. Here each case is one test that runs every variant
-// whose original class mixes in the case's group (`VARIANTS`). The variants
-// that need `transformMessages`, `supervise` or the Java DSL are not here yet
-// (#1311).
+// whose original class mixes in the case's group (`VARIANTS`). The six Java
+// DSL variants are folded into their matching Scala variants.
 
 use std::sync::{Arc, Mutex};
 
@@ -29,7 +28,8 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{
-    Behavior, BehaviorInterceptor, Behaviors, ExtensibleBehavior, ReceiveTarget, Signal, SignalTarget, Terminated,
+    Behavior, BehaviorInterceptor, Behaviors, ExtensibleBehavior, ReceiveTarget, Signal, SignalTarget,
+    SupervisorStrategy, Terminated,
   },
   context::ActorContext,
 };
@@ -104,19 +104,24 @@ enum Tapped {
 enum Aux {
   None,
   Deferred(TestInbox<Done>),
+  Siphon(TestInbox<Command>),
   SignalSiphon(TestInbox<Tapped>),
 }
 
 impl Aux {
   fn check_command(&self, command: &Command, variant: &str) {
-    if let Self::SignalSiphon(inbox) = self {
-      assert_eq!(inbox.receive_all(), vec![Tapped::Command(command.clone())], "{variant}");
+    match self {
+      | Self::Siphon(inbox) => assert_eq!(inbox.receive_all(), vec![command.clone()], "{variant}"),
+      | Self::SignalSiphon(inbox) => {
+        assert_eq!(inbox.receive_all(), vec![Tapped::Command(command.clone())], "{variant}");
+      },
+      | Self::None | Self::Deferred(_) => {},
     }
   }
 
   fn check_signal(&self, signal: &Signal, variant: &str) {
     match self {
-      | Self::None => {},
+      | Self::None | Self::Siphon(_) => {},
       | Self::Deferred(inbox) => assert_eq!(inbox.receive_all(), vec![Done], "{variant}"),
       | Self::SignalSiphon(inbox) => assert_eq!(inbox.receive_all(), vec![Tapped::Signal(signal.clone())], "{variant}"),
     }
@@ -172,8 +177,14 @@ const VARIANTS: &[Variant] = &[
   Variant { name: "ImmutableWithSignalScalaBehaviorSpec", suites: WITH_LIFECYCLE, behavior: immutable_with_signal },
   Variant { name: "ImmutableScalaBehaviorSpec", suites: WITHOUT_LIFECYCLE, behavior: immutable },
   Variant { name: "MutableScalaBehaviorSpec", suites: WITHOUT_LIFECYCLE, behavior: mutable },
+  Variant {
+    name: "TransformMessagesScalaBehaviorSpec",
+    suites: WITH_LIFECYCLE_AND_REUSE,
+    behavior: transform_messages,
+  },
   Variant { name: "DeferredScalaBehaviorSpec", suites: WITH_LIFECYCLE, behavior: deferred },
   Variant { name: "InterceptScalaBehaviorSpec", suites: WITH_LIFECYCLE_AND_REUSE, behavior: intercept },
+  Variant { name: "RestarterScalaBehaviorSpec", suites: WITH_LIFECYCLE_AND_REUSE, behavior: restarter },
 ];
 
 /// Runs `case` once for each variant that mixes in `suite`.
@@ -403,6 +414,21 @@ fn intercept(monitor: ActorRef<Event>) -> (Behavior<Command>, Aux) {
   let listener = inbox.actor_ref().clone();
   let behavior = Behaviors::intercept(move || Tap { listener: listener.clone() }, with_signal(monitor, State::A));
   (behavior, Aux::SignalSiphon(inbox))
+}
+
+fn transform_messages(monitor: ActorRef<Event>) -> (Behavior<Command>, Aux) {
+  let inbox = TestInbox::named("transformMessagesListener");
+  let listener = inbox.actor_ref().clone();
+  let behavior = with_signal(monitor, State::A).transform_messages(move |cmd: Command| {
+    listener.tell(cmd.clone());
+    Some(cmd)
+  });
+  (behavior, Aux::Siphon(inbox))
+}
+
+fn restarter(monitor: ActorRef<Event>) -> (Behavior<Command>, Aux) {
+  let behavior = Behaviors::supervise(with_signal(monitor, State::A)).on_failure_any(SupervisorStrategy::restart());
+  (behavior, Aux::None)
 }
 
 // Lifecycle must "must react to PostStop".

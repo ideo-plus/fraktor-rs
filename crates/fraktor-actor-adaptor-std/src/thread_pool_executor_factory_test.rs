@@ -57,3 +57,17 @@ fn default_dispatcher_uses_pekko_reference_conf_bounds() {
   assert_eq!(threads, scaled_pool_size(8, 1.0, 64));
   assert!((8..=64).contains(&threads));
 }
+
+#[test]
+fn internal_dispatcher_uses_pekko_reference_conf_bounds() {
+  let factory = ThreadPoolExecutorFactory::internal_dispatcher();
+  let threads = factory.threads().get();
+  assert_eq!(threads, scaled_pool_size(4, 1.0, 64));
+  assert!((4..=64).contains(&threads));
+}
+
+#[test]
+fn default_blocking_io_dispatcher_uses_fixed_pool_size_16() {
+  let factory = ThreadPoolExecutorFactory::default_blocking_io_dispatcher();
+  assert_eq!(factory.threads().get(), 16);
+}

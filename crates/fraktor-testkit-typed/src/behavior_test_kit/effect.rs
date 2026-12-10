@@ -24,6 +24,7 @@ use crate::behavior_test_kit::{
   ask_initiated::AskInitiated, message_adapter::MessageAdapter, scheduled::Scheduled, spawned::Spawned,
   spawned_adapter::SpawnedAdapter, spawned_anonymous::SpawnedAnonymous,
   spawned_anonymous_adapter::SpawnedAnonymousAdapter, timer_scheduled::TimerScheduled,
+  watched_with_erased::WatchedWithErased,
 };
 
 /// Something observable a behavior did through its context, which a
@@ -66,6 +67,9 @@ pub enum Effect<T: 'static> {
   ///
   /// Mirrors `Effect.WatchedWith`.
   WatchedWith(ActorRef<Infallible>, T),
+  /// A nested heterogeneous behavior started watching the actor with a message
+  /// whose type differs from the outer test kit's message type `T`.
+  WatchedWithErased(WatchedWithErased),
   /// The behavior scheduled a one-shot message through `schedule_once`.
   ///
   /// Mirrors `Effect.Scheduled`.
@@ -105,12 +109,13 @@ impl<T: 'static> Effect<T> {
       | Self::SpawnedAnonymous(spawned) => Effect::SpawnedAnonymous(spawned),
       | Self::SpawnedAdapter(spawned) => Effect::SpawnedAdapter(spawned),
       | Self::SpawnedAnonymousAdapter(spawned) => Effect::SpawnedAnonymousAdapter(spawned),
-      | Self::MessageAdapter(adapter) => Effect::MessageAdapter(adapter.map_target(map)),
-      | Self::AskInitiated(ask) => Effect::AskInitiated(ask.map_target(map)),
+      | Self::MessageAdapter(adapter) => Effect::MessageAdapter(adapter.retype()),
+      | Self::AskInitiated(ask) => Effect::AskInitiated(ask.retype()),
       | Self::Stopped(name) => Effect::Stopped(name),
       | Self::Watched(other) => Effect::Watched(other),
       | Self::Unwatched(other) => Effect::Unwatched(other),
       | Self::WatchedWith(other, message) => Effect::WatchedWith(other, map(message)),
+      | Self::WatchedWithErased(watched) => Effect::WatchedWithErased(watched),
       | Self::Scheduled(scheduled) => Effect::Scheduled(scheduled),
       | Self::TimerScheduled(timer) => Effect::TimerScheduled(timer.map_message(map)),
       | Self::TimerCancelled(key) => Effect::TimerCancelled(key),

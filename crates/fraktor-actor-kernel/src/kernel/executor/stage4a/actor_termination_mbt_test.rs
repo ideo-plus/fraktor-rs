@@ -806,7 +806,7 @@ impl World {
   }
 
   fn fault(&self, actor: &ActorRef) -> Option<Fault> {
-    let mailbox = self.system.executor_for_test().executor().mailbox_of(actor)?;
+    let mailbox = self.system.executor_for_test().mailbox_of(actor)?;
     let suspend = i64::try_from(mailbox.suspend_count()).expect("a suspend count fits in i64");
     mailbox.with_cell(|cell| Fault {
       suspend,
@@ -816,7 +816,7 @@ impl World {
   }
 
   fn holds(&self, parent: &ActorRef, child: &str) -> bool {
-    self.system.executor_for_test().executor().child_of(parent, child).is_some()
+    self.system.executor_for_test().child_of(parent, child).is_some()
   }
 
   fn observe(&self) -> Observed {

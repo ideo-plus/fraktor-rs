@@ -31,6 +31,9 @@ impl ActorSystem {
     let end = self.terminate();
     self.scheduler.fire_due_tasks();
     self.drain_end_until_idle();
+    while self.is_terminated() && !end.is_completed() && !self.executor.is_in_deferred_completion() {
+      core::hint::spin_loop();
+    }
     end
   }
 }

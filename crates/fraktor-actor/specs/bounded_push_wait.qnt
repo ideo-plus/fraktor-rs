@@ -27,29 +27,71 @@ module bounded_push_wait {
 
   // LateEnqueue: a woken sender offers again without looking at the closed bit.
   // CloseNoWake: closing drains the queue but wakes no waiting sender.
-  type Mode = Normal | LateEnqueue | CloseNoWake
+  // ImmediateWaits: pushTimeOut = 0 wrongly blocks when full.
+  // InfiniteTimesOut: negative pushTimeOut wrongly times out when full.
+  type Mode = Normal | LateEnqueue | CloseNoWake | ImmediateWaits | InfiniteTimesOut
+  type TimeoutKind = Immediate | Finite | Infinite
+  type OptTimeout = NoneTimeout | SomeTimeout(TimeoutKind)
+
+  // Mirrors `PushTimeout::from_signed_nanos` (reference.conf:689-694).
+  pure def fromSignedNanos(nanos: int): TimeoutKind =
+    if (nanos < 0) Infinite
+    else if (nanos == 0) Immediate
+    else Finite
+
+  // Mirrors `PushTimeout::resolve` (Mailboxes.scala:220-226, reference.conf:694):
+  // `bounded-capacity:N` is always Immediate; otherwise explicit wins, then
+  // default-mailbox, then Finite (10s default).
+  pure def resolvePushTimeout(
+    explicit: OptTimeout,
+    defaultMailbox: OptTimeout,
+    isBoundedCapacityId: bool
+  ): TimeoutKind =
+    if (isBoundedCapacityId) Immediate
+    else match explicit {
+      | SomeTimeout(t) => t
+      | NoneTimeout => match defaultMailbox {
+        | SomeTimeout(t) => t
+        | NoneTimeout => Finite
+      }
+    }
   type Phase = Idle | Gap | Blocked | Retrying | Done
   type Sender = { phase: Phase, epoch: int }
   type State = {
     mode: Mode,
+    timeout: TimeoutKind,
     queue: List[str],
     closed: bool,
     epoch: int,
+    timedOut: bool,
     senders: str -> Sender,
     delivered: List[str],
     dead: List[str],
   }
   var s: State
 
-  action initWith(mode: Mode): bool = s' = {
-    mode: mode, queue: List(), closed: false, epoch: 0,
+  action initWithTimeout(mode: Mode, timeout: TimeoutKind): bool = s' = {
+    mode: mode, timeout: timeout, queue: List(), closed: false, epoch: 0, timedOut: false,
     senders: Senders.mapBy(_ => { phase: Idle, epoch: 0 }),
     delivered: List(), dead: List(),
+  }
+
+  action initWith(mode: Mode): bool = {
+    nondet timeout = Set(Immediate, Finite, Infinite).oneOf()
+    initWithTimeout(mode, timeout)
   }
 
   action init = initWith(Normal)
   action initLateEnqueue = initWith(LateEnqueue)
   action initCloseNoWake = initWith(CloseNoWake)
+  action initImmediateWaits = {
+    nondet timeout = Set(Immediate).oneOf()
+    initWithTimeout(ImmediateWaits, timeout)
+  }
+  action initInfiniteTimesOut = {
+    nondet timeout = Set(Infinite).oneOf()
+    initWithTimeout(InfiniteTimesOut, timeout)
+  }
 
   pure def setPhase(st: State, who: str, phase: Phase): State =
     { ...st, senders: st.senders.set(who, { ...st.senders.get(who), phase: phase }) }
@@ -76,11 +118,13 @@ module bounded_push_wait {
   }
 
   // Outside the gate, under the queue's own lock: a sender that finds room
-  // goes back to the gate at once; otherwise it blocks at the current epoch.
+  // goes back to the gate at once; otherwise it blocks at the current epoch
+  // unless pushTimeOut is Immediate (0s).
   action enterWait = {
     val gap = Senders.filter(w => s.senders.get(w).phase == Gap)
     all {
       gap != Set(),
+      hasRoom(s) or s.timeout != Immediate or s.mode == ImmediateWaits,
       nondet who = gap.oneOf()
       s' = if (hasRoom(s)) setPhase(s, who, Retrying)
         else { ...s, senders: s.senders.set(who, { phase: Blocked, epoch: s.epoch }) },
@@ -110,14 +154,16 @@ module bounded_push_wait {
   }
 
   // Outside the gate, a sender that finds no room and whose push time-out is
-  // used up gets its envelope back, and it goes to dead letters.
+  // used up (or Immediate) gets its envelope back, and it goes to dead letters.
+  // An Infinite push time-out never times out.
   action timeOut = {
     val waiting = Senders.filter(w => s.senders.get(w).phase == Gap)
     all {
       waiting != Set(),
       not(hasRoom(s)),
+      s.timeout != Infinite or s.mode == InfiniteTimesOut,
       nondet who = waiting.oneOf()
-      s' = setPhase({ ...s, dead: s.dead.append(who) }, who, Done),
+      s' = setPhase({ ...s, timedOut: true, dead: s.dead.append(who) }, who, Done),
     }
   }
 
@@ -153,7 +199,9 @@ module bounded_push_wait {
     placed(s, w) == (if (s.senders.get(w).phase == Done) 1 else 0))
   val closeWakesWaiters = s.closed implies Senders.forall(w => blocked(w) implies notified(w))
   val roomWakesWaiters = hasRoom(s) implies Senders.forall(w => blocked(w) implies notified(w))
-  val invariant = withinCapacity and noLateEnqueue and noLossNoDuplication and closeWakesWaiters and roomWakesWaiters
+  val immediateNeverBlocks = s.timeout == Immediate implies Senders.forall(w => not(blocked(w)))
+  val infiniteNeverTimesOut = s.timeout == Infinite implies not(s.timedOut)
+  val invariant = withinCapacity and noLateEnqueue and noLossNoDuplication and closeWakesWaiters and roomWakesWaiters and immediateNeverBlocks and infiniteNeverTimesOut
 
   pure def sender(st: State, who: str): Sender = st.senders.get(who)
 
@@ -170,33 +218,61 @@ module bounded_push_wait {
 
   // The consumer makes room while b waits: b is woken and its envelope is taken.
   run roomWakesTheWaiterTest =
-    init.then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(dequeue)
+    initWithTimeout(Normal, Finite).then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(dequeue)
       .then(wakeBy("b")).then(offerBy("b"))
       .expect(invariant and s.queue == List("b") and s.delivered == List("a") and sender(s, "b").phase == Done)
 
   // Closing wakes b; b looks at the closed bit inside the gate and goes to dead letters.
   run closeWakesTheWaiterTest =
-    init.then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
+    initWithTimeout(Normal, Finite).then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
       .then(wakeBy("b")).then(offerBy("b"))
       .expect(invariant and s.queue == List() and s.dead == List("a", "b"))
 
   // Woken by a dequeue, c finds the room already taken by a at the gate, and
   // waits again.
   run takenRoomWaitsAgainTest =
-    init.then(offerBy("b")).then(offerBy("c")).then(enterWaitBy("c")).then(dequeue)
+    initWithTimeout(Normal, Finite).then(offerBy("b")).then(offerBy("c")).then(enterWaitBy("c")).then(dequeue)
       .then(offerBy("a")).then(wakeBy("c")).then(offerBy("c")).then(enterWaitBy("c"))
       .expect(invariant and sender(s, "c") == { phase: Blocked, epoch: 1 })
 
   run timedOutSenderIsADeadLetterTest =
-    init.then(offerBy("a")).then(offerBy("b")).then(timeOut)
+    initWithTimeout(Normal, Finite).then(offerBy("a")).then(offerBy("b")).then(timeOut)
       .expect(invariant and s.dead == List("b") and s.queue == List("a"))
 
+  run immediateRefusesWithoutBlockingTest =
+    initWithTimeout(Normal, Immediate).then(offerBy("a")).then(offerBy("b")).then(timeOut)
+      .expect(invariant and s.dead == List("b") and s.queue == List("a"))
+
+  run infiniteWaitsUntilCloseTest =
+    initWithTimeout(Normal, Infinite).then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
+      .then(wakeBy("b")).then(offerBy("b"))
+      .expect(invariant and s.queue == List() and s.dead == List("a", "b") and not(s.timedOut))
+
   run lateEnqueueBreaksTheGateTest =
-    initLateEnqueue.then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
+    initWithTimeout(LateEnqueue, Finite).then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
       .then(wakeBy("b")).then(offerBy("b"))
       .expect(not(noLateEnqueue) and s.queue == List("b"))
 
   run closeWithoutWakeStrandsTheWaiterTest =
-    initCloseNoWake.then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
+    initWithTimeout(CloseNoWake, Finite).then(offerBy("a")).then(offerBy("b")).then(enterWaitBy("b")).then(close)
       .expect(not(closeWakesWaiters) and blocked("b"))
+
+  run immediateWaitsBreaksInvariantTest =
+    initImmediateWaits.then(offerBy("a")).then(offerBy("b")).then(enterWait)
+      .expect(not(immediateNeverBlocks) and blocked("b"))
+
+  run infiniteTimesOutBreaksInvariantTest =
+    initInfiniteTimesOut.then(offerBy("a")).then(offerBy("b")).then(timeOut)
+      .expect(not(infiniteNeverTimesOut) and s.timedOut)
+
+  run pushTimeoutConfigResolutionTest =
+    init.expect(
+      fromSignedNanos(-1) == Infinite
+        and fromSignedNanos(0) == Immediate
+        and fromSignedNanos(500) == Finite
+        and resolvePushTimeout(SomeTimeout(Infinite), SomeTimeout(Finite), true) == Immediate
+        and resolvePushTimeout(SomeTimeout(Immediate), SomeTimeout(Finite), false) == Immediate
+        and resolvePushTimeout(NoneTimeout, SomeTimeout(Infinite), false) == Infinite
+        and resolvePushTimeout(NoneTimeout, NoneTimeout, false) == Finite
+    )
 }
