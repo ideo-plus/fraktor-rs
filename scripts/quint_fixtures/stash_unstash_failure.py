@@ -33,8 +33,12 @@ FIXTURE = Fixture(
         "failByErrorWhileUnstashingTest",
         "failByErrorInNestedUnstashTest",
         "failByErrorWhileUnstashingRestartTest",
+        "resumeWhileUnstashingTest",
+        "resumeInNestedUnstashTest",
+        "resumeAfterUnstashTest",
+        "resumeByErrorWhileUnstashingTest",
     ),
-    fields=("frames", "handlers", "postStop", "preRestart"),
+    fields=("frames", "handlers", "postStop", "preRestart", "stashed", "resumedTo"),
     project=project,
     mutants=(
         # Before #1713: the actor sends PostStop/PreRestart to the behavior it
@@ -72,6 +76,42 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("failByErrorWhileUnstashingTest", "failByErrorWhileUnstashingRestartTest"),
+        ),
+        # #1295: under resume the actor goes back to the behavior the delivery
+        # began with instead of the behavior the stash kept.
+        Mutant(
+            "resume_ignores_the_kept_behavior",
+            (
+                (
+                    "    val installedResume = if (kept != 0) kept else behavior",
+                    "    val installedResume = behavior",
+                ),
+            ),
+            runs=("resumeWhileUnstashingTest",),
+        ),
+        # #1295: under resume the stash loses the messages the failed unstash
+        # did not hand out.
+        Mutant(
+            "resume_drops_the_stash",
+            (
+                (
+                    "    stashed' = stashed,\n    postStop' = postStop,",
+                    "    stashed' = 0,\n    postStop' = postStop,",
+                ),
+            ),
+            runs=("resumeInNestedUnstashTest",),
+        ),
+        # #1295: a restart keeps the old stash instead of the new, empty one
+        # the initial behavior builds.
+        Mutant(
+            "restart_keeps_the_stash",
+            (
+                (
+                    "  pure def stashAfter(restart: bool, left: int): int = if (restart) 0 else left",
+                    "  pure def stashAfter(restart: bool, left: int): int = left",
+                ),
+            ),
+            runs=("failWhileUnstashingRestartTest",),
         ),
     ),
 )

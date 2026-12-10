@@ -37,6 +37,8 @@ use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 
 /// Sentinel context ID meaning no context can be identified, matching
 /// `GatedExecutor::NO_HOLDER`.
+use core::hint;
+use core::mem;
 const NO_CONTEXT: usize = usize::MAX;
 
 /// Bounded wait slice when waiting for another pool worker's in-flight work.
@@ -106,7 +108,7 @@ impl Drop for InFlightGuard<'_> {
     let waiters = self.state.with(|state| {
       InternalTaskState::remove_one(&mut state.in_flight, self.context);
       state.completed_epoch = state.completed_epoch.wrapping_add(1);
-      core::mem::take(&mut state.waiters)
+      mem::take(&mut state.waiters)
     });
     for waiter in waiters {
       waiter.notify();
@@ -127,7 +129,7 @@ impl Drop for DeferredCompletionGuard {
     let waiters = self.executor.state.with(|state| {
       InternalTaskState::remove_one(&mut state.deferred_completions, self.context);
       state.completed_epoch = state.completed_epoch.wrapping_add(1);
-      core::mem::take(&mut state.waiters)
+      mem::take(&mut state.waiters)
     });
     for waiter in waiters {
       waiter.notify();
@@ -205,7 +207,7 @@ impl InternalTaskExecutor {
     let current = self.effective_context();
     let Some(signals) = self.signals.get() else {
       if self.drain_decision(observed_epoch) == PoolDrainDecision::WaitForWorkers {
-        core::hint::spin_loop();
+        hint::spin_loop();
       }
       return;
     };
@@ -251,8 +253,8 @@ impl InternalTaskExecutor {
   /// Drops queued tasks that have not started yet, outside the queue lock.
   pub(crate) fn clear_pending(&self) {
     let (pending, waiters) = self.state.with(|state| {
-      let pending = core::mem::take(&mut state.tasks);
-      let waiters = core::mem::take(&mut state.waiters);
+      let pending = mem::take(&mut state.tasks);
+      let waiters = mem::take(&mut state.waiters);
       (pending, waiters)
     });
     for waiter in waiters {
@@ -270,7 +272,7 @@ impl TaskExecutor for InternalTaskExecutor {
     };
     let waiters = self.state.with(|state| {
       state.tasks.push_back(task);
-      core::mem::take(&mut state.waiters)
+      mem::take(&mut state.waiters)
     });
     for waiter in waiters {
       waiter.notify();

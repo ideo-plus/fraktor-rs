@@ -120,6 +120,12 @@
 //   whose `Debug` form the settings render, and the JVM's `user.name` and
 //   `user.home` are the environment variables that name them.
 
+use core::any;
+use core::error;
+use fraktor_actor::adaptor;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use std::thread;
 mod support {
   mod split_mix64;
 
@@ -164,7 +170,7 @@ const TERMINATION_WAIT: Duration = Duration::from_secs(10);
 fn kit(setup: ActorSystemSetup) -> TestKit {
   let system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
   system.set_event_sink(Arc::new(EventSinkRegistry::new()));
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   TestKit::new(system)
 }
 
@@ -179,16 +185,12 @@ struct Dying {
 }
 
 impl Actor for Dying {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.stopped.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -234,7 +236,7 @@ fn allows_configuration_of_the_guardian_supervisor_strategy() {
 
   let target = a.clone();
   let sender = kit.system().dead_letters();
-  EventFilter::typed(core::any::type_name::<&str>())
+  EventFilter::typed(any::type_name::<&str>())
     .with_message("hello")
     .with_occurrences(1)
     .intercept(kit.system_mut(), move || target.tell("die", sender));
@@ -256,7 +258,7 @@ fn shuts_down_when_user_escalates() {
   let a = kit.system_mut().actor_of(dying(&stopped));
   let sender = kit.system().dead_letters();
 
-  EventFilter::typed(core::any::type_name::<&str>())
+  EventFilter::typed(any::type_name::<&str>())
     .with_message("hello")
     .with_occurrences(1)
     .intercept(kit.system_mut(), move || a.tell("die", sender));
@@ -332,14 +334,14 @@ fn logs_dead_letters_sent_without_sender_reference() {
 #[test]
 fn runs_termination_callbacks_in_order() {
   let mut system = ActorSystem::new("TerminationCallbacks", Arc::new(ChannelBoundary::new()));
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   let order = Arc::new(Mutex::new(Vec::new()));
 
   for index in 1..=10_u64 {
     let order = Arc::clone(&order);
     system
       .register_on_termination(move || {
-        std::thread::sleep(Duration::from_millis(index % 3));
+        thread::sleep(Duration::from_millis(index % 3));
         order.lock().expect("order lock").push(index);
       })
       .expect("live system accepts termination callback");
@@ -359,7 +361,7 @@ fn runs_termination_callbacks_in_order() {
 #[test]
 fn completes_termination_after_termination_callbacks() {
   let mut system = ActorSystem::new("AwaitTermination", Arc::new(ChannelBoundary::new()));
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   let when_terminated = system.when_terminated();
   let callback_was_run = Arc::new(AtomicBool::new(false));
   let completed_during_callback = Arc::new(AtomicBool::new(true));
@@ -369,7 +371,7 @@ fn completes_termination_after_termination_callbacks() {
 
   system
     .register_on_termination(move || {
-      std::thread::sleep(Duration::from_millis(50));
+      thread::sleep(Duration::from_millis(50));
       seen.store(future.is_completed(), Ordering::SeqCst);
       flag.store(true, Ordering::SeqCst);
     })
@@ -400,7 +402,7 @@ fn rejects_termination_callback_when_already_terminated() {
   });
 
   let error = result.expect_err("terminated system must reject registration");
-  let _: &dyn core::error::Error = &error;
+  let _: &dyn error::Error = &error;
   assert_eq!(error.to_string(), "ActorSystem already terminated.");
   assert!(!ran.load(Ordering::SeqCst), "rejected callback must not run");
 }
@@ -413,7 +415,7 @@ fn rejects_termination_callback_when_already_terminated() {
 #[test]
 fn runs_or_rejects_termination_callback_when_shutting_down() {
   let mut system = ActorSystem::new("RejectedExecution-2", Arc::new(ChannelBoundary::new()));
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   let count = Arc::new(AtomicUsize::new(0));
 
   system.terminate();
@@ -441,7 +443,7 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
 #[test]
 fn returns_is_terminated_status_correctly() {
   let mut system = ActorSystem::new("IsTerminatedStatus", Arc::new(ChannelBoundary::new()));
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   let root = ActorPath::from_string("pekko://IsTerminatedStatus").expect("the root path parses");
   let wt = system.when_terminated();
   assert!(!wt.is_completed(), "the end must not be complete while the system runs");
@@ -467,11 +469,7 @@ struct Terminator {
 }
 
 impl Actor for Terminator {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "run" {
       let me = context.self_ref();
       context.stop(&me);
@@ -479,7 +477,7 @@ impl Actor for Terminator {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.stopped.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -506,11 +504,7 @@ struct Waves {
 }
 
 impl Actor for Waves {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&count) = message.downcast_ref::<i32>() {
       self.master = Some(context.sender());
       let system = context.system();
@@ -543,9 +537,9 @@ impl Actor for Waves {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    reason: &FailureCause,
     message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     if let Some(master) = &self.master {
       let cause = reason.message().unwrap_or("<panic>");
       master.tell(format!("failed with {cause} while processing {message:?}"), context.self_ref());

@@ -42,3 +42,14 @@ import StreamDomain
 #print axioms StreamDomain.Proofs.buffer_selection_small_uses_fixed
 #print axioms StreamDomain.Proofs.modulo_rebase_preserves_used_and_residue
 #print axioms StreamDomain.Proofs.ring_bounds_valid_implies_power_of_two_and_ordered
+#print axioms StreamDomain.Proofs.recover_budget_negative_unlimited
+#print axioms StreamDomain.Proofs.recover_budget_bounded_stops_at_max
+#print axioms StreamDomain.Proofs.recover_budget_within_bound_increments
+#print axioms StreamDomain.Proofs.cancel_cause_normal_iff_not_failure
+#print axioms StreamDomain.Proofs.delayed_cancel_suppressed_after_terminal
+#print axioms StreamDomain.Proofs.first_element_gate_fires_once
+#print axioms StreamDomain.Proofs.buffer_fail_strategy_fails_when_full
+#print axioms StreamDomain.Proofs.buffer_backpressure_stops_pull_when_reaching_cap
+#print axioms StreamDomain.Proofs.buffer_drop_strategies_never_fail
+#print axioms StreamDomain.Proofs.batch_budget_defers_when_cost_exceeds_left
+#print axioms StreamDomain.Proofs.batch_flush_restores_budget_after_emit

@@ -14,151 +14,220 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/traversal_builder.qnt`
-//! driving `TraversalBuilder`, `StreamMaterializer::materialize_traversal`, `KeepPlan`,
-//! and `MatStackDelta` (#1888).
+//! Replays Quint traversal compilation and materialized-value evaluation.
+
+mod support {
+  mod stream_mbt;
+
+  pub(super) use stream_mbt::{load, mismatch};
+}
 
 use std::sync::{
-  atomic::{AtomicU32, Ordering},
-  Arc,
+  atomic::{AtomicUsize, Ordering},
+  Arc, Mutex,
 };
 
 use fraktor_stream_kernel::kernel::{
   attributes::Attributes,
+  error::StreamError,
   materializer::StreamMaterializer,
   traversal::{MatValue, NotUsed, TraversalBuilder, TraversalStep},
 };
-use fraktor_stream_kernel_domain::traversal::{KeepKind, KeepPlan, MatOpKind, MatStackDelta};
+use fraktor_stream_kernel_domain::traversal::KeepKind;
+use serde::Deserialize;
+use support::{load, mismatch};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Action {
+  CreateBuilder,
+  RejectIncomplete,
+  WireOut,
+  RewireFirst,
+  CompleteTraversal,
+  AppendSecond,
+  KeepLeft,
+  KeepRight,
+  KeepBoth,
+  KeepNone,
+  AppendTransform,
+  WrapAsyncIsland,
+  MaterializePlan,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Instruction {
+  Atomic,
+  PushAttributes,
+  EnterIsland,
+  ExitIsland,
+  PopAttributes,
+  Transform,
+  Compose,
+  Pop,
+  PushNotUsed,
+}
+
+impl From<&TraversalStep> for Instruction {
+  fn from(step: &TraversalStep) -> Self {
+    match step {
+      | TraversalStep::MaterializeAtomic { .. } => Self::Atomic,
+      | TraversalStep::PushAttributes(_) => Self::PushAttributes,
+      | TraversalStep::EnterIsland(_) => Self::EnterIsland,
+      | TraversalStep::ExitIsland => Self::ExitIsland,
+      | TraversalStep::PopAttributes => Self::PopAttributes,
+      | TraversalStep::Transform(_) => Self::Transform,
+      | TraversalStep::Compose { .. } => Self::Compose,
+      | TraversalStep::Pop => Self::Pop,
+      | TraversalStep::PushNotUsed => Self::PushNotUsed,
+    }
+  }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+struct Snapshot {
+  state: State,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct State {
+  unwired_outs: usize,
+  complete: bool,
+  acquire_error: bool,
+  linear_default_offset: isize,
+  rewired_first_to: bool,
+  first_atomic_offset: isize,
+  wires: Vec<usize>,
+  ops: Vec<Instruction>,
+  materialized: bool,
+  materialization_error: bool,
+  result: Vec<i32>,
+  transform_hits: usize,
+  atomic_name: String,
+}
+
+struct Harness {
+  builder: TraversalBuilder,
+  next_wire: usize,
+  acquire_error: bool,
+  result: Option<Result<Vec<i32>, StreamError>>,
+  transform_hits: Arc<AtomicUsize>,
+  atomic_name: Arc<Mutex<String>>,
+}
+
+impl Harness {
+  fn new() -> Self {
+    let atomic_name = Arc::new(Mutex::new(String::new()));
+    let name_probe = atomic_name.clone();
+    let builder = TraversalBuilder::atomic(1, 1, 2, move |attrs| {
+      *name_probe.lock().unwrap() = attrs.name_lifted().unwrap_or_default();
+      Ok(MatValue::new(1_i32))
+    });
+    Self { builder, next_wire: 0, acquire_error: false, result: None, transform_hits: Arc::default(), atomic_name }
+  }
+
+  fn apply(&mut self, action: Action) -> Snapshot {
+    match action {
+      | Action::CreateBuilder => *self = Self::new(),
+      | Action::RejectIncomplete => self.acquire_error = self.builder.build_traversal().is_err(),
+      | Action::WireOut => {
+        self.builder.wire_out(self.next_wire, self.next_wire + 1).expect("wire next output");
+        self.next_wire += 1;
+      },
+      | Action::RewireFirst => self.builder.rewire_first_to(1).expect("rewire first atomic"),
+      | Action::CompleteTraversal => self.builder.complete().expect("complete traversal"),
+      | Action::AppendSecond => self.builder.push_atomic(2, 2, 0, |_| Ok(MatValue::new(2_i32))),
+      | Action::KeepLeft => self.builder.add_mat_compose(KeepKind::Left),
+      | Action::KeepRight => self.builder.add_mat_compose(KeepKind::Right),
+      | Action::KeepBoth => self.builder.add_mat_compose(KeepKind::Both),
+      | Action::KeepNone => self.builder.add_mat_compose(KeepKind::None),
+      | Action::AppendTransform => {
+        let hits = self.transform_hits.clone();
+        self.builder.transform_mat(move |value| {
+          hits.fetch_add(1, Ordering::SeqCst);
+          let n = value.downcast::<i32>().expect("transform awaits first atomic's value");
+          Ok(MatValue::new(n + 100))
+        });
+      },
+      | Action::WrapAsyncIsland => {
+        self.builder.set_attributes(Attributes::async_boundary().and(&Attributes::name("island")))
+      },
+      | Action::MaterializePlan => {
+        let traversal = self.builder.build_traversal().expect("completed traversal");
+        self.result = Some(StreamMaterializer::defaults().materialize_traversal(&traversal).map(materialized_values));
+      },
+    }
+    self.observe()
+  }
+
+  fn observe(&self) -> Snapshot {
+    let mut ops = Vec::new();
+    let mut wires = Vec::new();
+    let mut first_atomic_offset = -1;
+    if self.builder.is_complete() {
+      let traversal = self.builder.build_traversal().expect("completed traversal");
+      ops.extend(traversal.steps().iter().map(Instruction::from));
+      for (expected_out, &(out, input)) in traversal.wires().iter().enumerate() {
+        assert_eq!(out, expected_out, "wired output slot");
+        wires.push(input);
+      }
+      first_atomic_offset = traversal
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+          | TraversalStep::MaterializeAtomic { input_offset, .. } => Some(*input_offset),
+          | _ => None,
+        })
+        .expect("first atomic step");
+    }
+    Snapshot {
+      state: State {
+        unwired_outs: self.builder.unwired_outs(),
+        complete: self.builder.is_complete(),
+        acquire_error: self.acquire_error,
+        linear_default_offset: self.builder.linear_default_offset(),
+        rewired_first_to: self.builder.is_rewired_first_to(),
+        first_atomic_offset,
+        wires,
+        ops,
+        materialized: self.result.as_ref().is_some_and(Result::is_ok),
+        materialization_error: self.result.as_ref().is_some_and(Result::is_err),
+        result: self.result.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or_default(),
+        transform_hits: self.transform_hits.load(Ordering::SeqCst),
+        atomic_name: self.atomic_name.lock().unwrap().clone(),
+      },
+    }
+  }
+}
+
+fn materialized_values(value: MatValue) -> Vec<i32> {
+  match value.downcast::<(MatValue, MatValue)>() {
+    | Ok((left, right)) => {
+      let mut values = materialized_values(left);
+      values.extend(materialized_values(right));
+      values
+    },
+    | Err(value) if value.downcast_ref::<NotUsed>().is_some() => Vec::new(),
+    | Err(value) => vec![value.downcast::<i32>().expect("materialized atomic value")],
+  }
+}
 
 #[test]
 fn traversal_builder_runs_replay() {
-  let mat = StreamMaterializer::defaults();
-
-  // Witness 1 (SCN-STB-001): wireCompleteAndKeepLeftTest
-  let mut b1 = TraversalBuilder::new(2);
-  assert_eq!(b1.unwired_outs(), 2);
-  assert!(!b1.is_complete());
-  assert_eq!(b1.linear_default_offset(), -1);
-  // acquireTraversalWhenIncomplete
-  assert!(b1.build_traversal().is_err());
-  assert!(!b1.is_complete());
-  // wireOutSlot
-  b1.wire_out(0, 1).expect("wire 1");
-  assert_eq!(b1.unwired_outs(), 1);
-  // rewireCompositeInput
-  b1.rewire_first_to(1).expect("rewire");
-  assert_eq!(b1.linear_default_offset(), 1);
-  assert!(b1.is_rewired_first_to());
-  // wireOutSlot
-  b1.wire_out(1, 2).expect("wire 2");
-  assert_eq!(b1.unwired_outs(), 0);
-  // emitMaterializeAtomic x2 + applyKeepLeft
-  b1.push_atomic(1, 0, 1, |_| Ok(MatValue::new(1u32)));
-  b1.push_atomic(2, 1, 0, |_| Ok(MatValue::new(2u32)));
-  b1.add_mat_compose(KeepKind::Left);
-  // completeBuilder
-  b1.complete().expect("complete");
-  assert!(b1.is_complete());
-  let t1 = b1.build_traversal().expect("traversal");
-  let res1 = mat.materialize_traversal(&t1).expect("materialize");
-  assert_eq!(res1.downcast::<u32>().expect("u32"), 1u32);
-
-  // Witness 2 (SCN-STB-002): keepRightBothNoneAndTransformTest
-  let transform_count = Arc::new(AtomicU32::new(0));
-  let tc = transform_count.clone();
-  let mut b2 = TraversalBuilder::new(2);
-  b2.wire_out(0, 1).unwrap();
-  b2.wire_out(1, 2).unwrap();
-  b2.push_atomic(1, 0, 1, |_| Ok(MatValue::new(10u32)));
-  b2.transform_mat(move |v| {
-    tc.fetch_add(1, Ordering::SeqCst);
-    let n = v.downcast::<u32>().expect("u32");
-    Ok(MatValue::new(n + 1))
-  });
-  b2.push_atomic(2, 1, 1, |_| Ok(MatValue::new(20u32)));
-  b2.add_mat_compose(KeepKind::Right);
-  b2.push_atomic(3, 1, 1, |_| Ok(MatValue::new(30u32)));
-  b2.add_mat_compose(KeepKind::Both);
-  b2.push_atomic(4, 1, 0, |_| Ok(MatValue::new(40u32)));
-  b2.add_mat_compose(KeepKind::None);
-  b2.complete().unwrap();
-  let t2 = b2.build_traversal().unwrap();
-  let res2 = mat.materialize_traversal(&t2).expect("materialize");
-  assert_eq!(res2.downcast::<NotUsed>().expect("NotUsed"), NotUsed);
-  assert_eq!(transform_count.load(Ordering::SeqCst), 1);
-
-  // Witness 3 (SCN-STB-003): asyncIslandNestingBalancedTest
-  let mut b3 = TraversalBuilder::new(2);
-  b3.wire_out(0, 1).unwrap();
-  b3.wire_out(1, 2).unwrap();
-  b3.push_atomic(1, 0, 0, |_| Ok(MatValue::new(77u32)));
-  b3.set_attributes(Attributes::async_boundary());
-  b3.complete().unwrap();
-  let t3 = b3.build_traversal().unwrap();
-  assert!(matches!(t3.steps()[0], TraversalStep::PushAttributes(_)));
-  assert!(matches!(t3.steps()[1], TraversalStep::EnterIsland(_)));
-  assert!(matches!(t3.steps()[t3.steps().len() - 2], TraversalStep::ExitIsland));
-  assert!(matches!(t3.steps()[t3.steps().len() - 1], TraversalStep::PopAttributes));
-  let res3 = mat.materialize_traversal(&t3).expect("materialize");
-  assert_eq!(res3.downcast::<u32>().expect("u32"), 77u32);
+  for (run, rows) in load(include_str!("traversal_builder_traces.json")) {
+    let mut harness = Harness::new();
+    assert_eq!(mismatch(&rows, |action| harness.apply(action)), None, "{run}");
+  }
 }
 
 #[test]
 fn traversal_builder_rejects_broken_modes() {
-  let mat = StreamMaterializer::defaults();
-
-  // Negative control 1 (bugAcquireIncompleteTraversalTest)
-  let mut incomplete = TraversalBuilder::new(2);
-  assert!(incomplete.complete().is_err());
-  assert!(!incomplete.is_complete());
-  assert!(incomplete.build_traversal().is_err());
-
-  // Negative control 2 (bugLinearOffsetWithoutCompositeRewireTest)
-  let linear = TraversalBuilder::linear();
-  assert_eq!(linear.linear_default_offset(), -1);
-  assert!(!linear.is_rewired_first_to());
-
-  // Negative control 3 (bugKeepLeftRightSwappedTest)
-  let mut b_left = TraversalBuilder::linear();
-  b_left.push_atomic(1, 0, 1, |_| Ok(MatValue::new(1u32)));
-  b_left.push_atomic(2, 1, 0, |_| Ok(MatValue::new(2u32)));
-  b_left.add_mat_compose(KeepKind::Left);
-  b_left.complete().unwrap();
-  let left_val = mat.materialize_traversal(&b_left.build_traversal().unwrap()).unwrap().downcast::<u32>().unwrap();
-  assert_eq!(left_val, 1u32);
-  assert_ne!(left_val, 2u32);
-
-  // Negative control 4 (bugFinishWithWrongStackDepthTest)
-  let mut b_wrong_depth = TraversalBuilder::linear();
-  b_wrong_depth.push_atomic(1, 0, 1, |_| Ok(MatValue::new(1u32)));
-  b_wrong_depth.push_atomic(2, 1, 0, |_| Ok(MatValue::new(2u32)));
-  b_wrong_depth.complete().unwrap();
-  assert!(mat.materialize_traversal(&b_wrong_depth.build_traversal().unwrap()).is_err());
-  assert_eq!(MatStackDelta::apply_delta(0, MatOpKind::Pop), None);
-  assert_eq!(KeepPlan::linear_stack_effect(2, KeepKind::Left), Some(1));
-
-  // Negative control 5 & 6 (bugDropTransformBeforeEvalTest, bugDoubleExecuteTransformTest)
-  let hits = Arc::new(AtomicU32::new(0));
-  let h = hits.clone();
-  let mut b_tr = TraversalBuilder::linear();
-  b_tr.push_atomic(1, 0, 1, |_| Ok(MatValue::new(5u32)));
-  b_tr.transform_mat(move |v| {
-    h.fetch_add(1, Ordering::SeqCst);
-    Ok(v)
-  });
-  b_tr.push_atomic(2, 1, 0, |_| Ok(MatValue::new(6u32)));
-  b_tr.add_mat_compose(KeepKind::Right);
-  b_tr.complete().unwrap();
-  let right_val = mat.materialize_traversal(&b_tr.build_traversal().unwrap()).unwrap().downcast::<u32>().unwrap();
-  assert_eq!(right_val, 6u32);
-  assert_eq!(hits.load(Ordering::SeqCst), 1, "transform must execute exactly once even when discarded");
-
-  // Negative control 7 (bugEnterIslandBeforePushAttributesTest)
-  let mut b_async = TraversalBuilder::linear();
-  b_async.push_atomic(1, 0, 0, |_| Ok(MatValue::not_used()));
-  b_async.set_attributes(Attributes::async_boundary());
-  b_async.complete().unwrap();
-  let t = b_async.build_traversal().unwrap();
-  assert!(matches!(t.steps()[0], TraversalStep::PushAttributes(_)));
-  assert!(matches!(t.steps()[1], TraversalStep::EnterIsland(_)));
+  let traces = load(include_str!("traversal_builder_keep_left_selects_right_traces.json"));
+  let rows = &traces["keepLeftTraversalReplayTest"];
+  let mut harness = Harness::new();
+  let diff = mismatch(rows, |action| harness.apply(action)).expect("Keep.left selecting right must diverge");
+  assert_eq!((diff.step, diff.action, diff.actual.state.result.as_slice()), (8, Action::MaterializePlan, &[1][..]));
+  assert_eq!(diff.expected.state, State { result: vec![2], ..diff.actual.state });
 }

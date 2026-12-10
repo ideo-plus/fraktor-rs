@@ -148,7 +148,7 @@ module test_actor_ref {
     queue.indices().exists(i => queue[i].probe)
 
   pure def removeAt(queue: List[Item], at: int): List[Item] =
-    range(0, queue.length()).foldl(List(), (acc, j) => if (j == at) acc else acc.append(queue[j]))
+    range(0, MaxQueue + 2).foldl(List(), (acc, j) => if (j < queue.length() and j != at) acc.append(queue[j]) else acc)
 
   val readReady = reading and (processedSeq >= target or terminated)
 

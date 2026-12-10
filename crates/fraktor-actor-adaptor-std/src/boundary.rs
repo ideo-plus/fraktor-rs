@@ -39,6 +39,8 @@ mod tests;
 /// The value type stays generic, so this crate knows nothing of the kernel's
 /// envelopes; the crate that assembles the actor system carries them through it
 /// (#946, design §2.5).
+use std::process;
+use std::sync::MutexGuard;
 pub struct ChannelBoundary<E> {
   queue: Mutex<VecDeque<E>>,
   arrived: Condvar,
@@ -78,14 +80,14 @@ impl<E> ChannelBoundary<E> {
     let mut stderr = io::stderr().lock();
     drop(writeln!(stderr, "fraktor: exiting the process after a fatal actor system failure"));
     drop(stderr.flush());
-    std::process::exit(-1)
+    process::exit(-1)
   }
 
-  fn lock_queue(&self) -> std::sync::MutexGuard<'_, VecDeque<E>> {
+  fn lock_queue(&self) -> MutexGuard<'_, VecDeque<E>> {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  fn lock_open(&self) -> std::sync::MutexGuard<'_, bool> {
+  fn lock_open(&self) -> MutexGuard<'_, bool> {
     self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 

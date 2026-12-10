@@ -36,6 +36,7 @@ mod tests;
 ///
 /// `wait` blocks the calling thread and needs no runtime. Do not call it from
 /// a worker thread of a runtime: it would stop that worker's tasks.
+use tokio::time::timeout;
 #[derive(Debug, Default)]
 pub struct TokioSignal {
   raised: AtomicBool,
@@ -84,7 +85,7 @@ impl WakeSignal for TokioSignal {
 impl AsyncWakeSignal for TokioSignal {
   async fn wait_async(&self, limit: Option<Duration>) {
     if let Some(limit) = limit {
-      tokio::time::timeout(limit, self.next_notification()).await.ok();
+      timeout(limit, self.next_notification()).await.ok();
     } else {
       self.next_notification().await;
     }

@@ -32,6 +32,9 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_examples::run_example;
+use std::mem;
 #[derive(Clone)]
 struct MsgEnvelope {
   topic: String,
@@ -59,11 +62,7 @@ struct RecorderActor {
 }
 
 impl Actor for RecorderActor {
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let entry = if let Some(text) = message.downcast_ref::<String>() {
       format!("{}:{text}", self.name)
     } else if let Some(msg) = message.downcast_ref::<PrefixAbc>() {
@@ -87,11 +86,7 @@ impl Actor for RecorderActor {
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(
-    &mut self,
-    _ctx: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _ctx: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -103,7 +98,7 @@ fn spawn_recorder(system: &mut ActorSystem, name: &'static str, log: &Arc<Mutex<
 
 fn drain_log(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
   match log.lock() {
-    | Ok(mut guard) => std::mem::take(&mut *guard),
+    | Ok(mut guard) => mem::take(&mut *guard),
     | Err(_) => Vec::new(),
   }
 }
@@ -232,5 +227,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

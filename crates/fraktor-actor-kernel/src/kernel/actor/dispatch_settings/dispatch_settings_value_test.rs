@@ -27,6 +27,8 @@ use super::super::{
 use super::{DispatchSettings, DEFAULT_MAILBOX_ID};
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 
+use alloc::format;
+use core::time::Duration;
 fn limited(bound: usize) -> CapacityLimit {
   CapacityLimit::Limited(NonZeroUsize::new(bound).expect("a positive bound"))
 }
@@ -77,7 +79,7 @@ fn builtin_bounded_mailbox_inherits_default_capacity_and_push_timeout() {
   assert_eq!(settings.resolve_push_timeout(None, Some("bounded")), Ok(PushTimeout::DEFAULT));
 
   let mut custom_default = DispatchSettings::new();
-  let half_sec = PushTimeout::from_duration(core::time::Duration::from_millis(500));
+  let half_sec = PushTimeout::from_duration(Duration::from_millis(500));
   custom_default.define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(12, 0).with_push_timeout(half_sec));
   assert_eq!(
     custom_default.resolve_mailbox("bounded"),
@@ -143,7 +145,7 @@ fn alias_cycle_and_unknown_target_and_depth_are_errors() {
   let mut settings = DispatchSettings::new();
   settings.define_dispatcher("d0", MailboxDefinition::bounded(1, 1));
   for i in 0..25 {
-    settings.alias_dispatcher(&alloc::format!("a{i}"), &alloc::format!("a{}", i + 1));
+    settings.alias_dispatcher(&format!("a{i}"), &format!("a{}", i + 1));
   }
   settings.alias_dispatcher("a25", "d0");
   assert!(matches!(settings.resolve_dispatcher("a0"), Err(DispatchResolutionError::AliasTooDeep { .. })));

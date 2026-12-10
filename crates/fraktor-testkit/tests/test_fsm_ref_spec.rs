@@ -45,6 +45,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefSpec";
 
 /// How long a case waits for the machine to process what it was sent.
@@ -137,11 +138,7 @@ fn guardian(spec: &FraktorSpec) -> ActorRef {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::routing::AskTimeoutException;
 use fraktor_actor_port::Clock;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelRequest {
@@ -68,11 +69,7 @@ struct CapturedReplyActor {
 }
 
 impl Actor for CapturedReplyActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.asked.fetch_add(1, Ordering::SeqCst);
     self.reply_senders.lock().unwrap().push(context.sender());
     Ok(())

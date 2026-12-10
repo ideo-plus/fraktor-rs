@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -177,6 +179,62 @@ class SingleFileGateTests(unittest.TestCase):
         output.unlink()
         self.assertEqual(mbt_registry.main([*command, "crates/none/specs/none.qnt"]), 1)
         self.assertFalse(output.exists())
+
+
+class EvidenceUrlTests(unittest.TestCase):
+    """`check` fails on an evidence `url` that shows no result, as each of these did."""
+
+    # The reach records as they were written, with the commit that wrote each.
+    PAST_MISTAKES = {
+        "bug-1564": ("fbe43b28d", "https://github.com/ideo-plus/fraktor-rs/issues/1564"),
+        "bug-1754": ("dceb9dfe0", "https://github.com/ideo-plus/fraktor-rs/issues/1754"),
+        "bug-1565": ("0bc6143b9", "https://github.com/ideo-plus/fraktor-rs/pull/1843"),
+    }
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        add_registration(self.root, "base")
+
+    def check_with(self, kind, url):
+        row = target_row("crates/c/specs/base.qnt", "base-replay")
+        row["evidence"] = {kind: {"detail": "d", "url": url}, "pending": {"quint": "マージ後に埋める"}}
+        write(self.root, f"{mbt_registry.TARGETS_DIR}/bug-base.json", row)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status = mbt_registry.main(["--root", str(self.root), "check"])
+        return status, stderr.getvalue()
+
+    def test_the_urls_of_past_mistakes_fail_and_name_the_fix(self):
+        for name, (commit, url) in self.PAST_MISTAKES.items():
+            with self.subTest(target=name, commit=commit):
+                status, stderr = self.check_with("reach", url)
+                self.assertEqual(status, 1)
+                self.assertIn("evidence.pending.reach", stderr)
+                self.assertIn("actions/runs/<run>/job/<job>", stderr)
+
+    def test_a_ci_job_and_a_file_pinned_to_a_commit_pass(self):
+        for url in (
+            "https://github.com/ideo-plus/fraktor-rs/actions/runs/47917227027/job/146970313924",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/crates/c/tests/t.json",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/.github/workflows/ci.yml",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.check_with("quint", url), (0, ""))
+
+    def test_a_run_without_its_job_or_a_moving_branch_fails(self):
+        for url in (
+            "https://github.com/ideo-plus/fraktor-rs/actions/runs/47917227027",
+            "https://github.com/ideo-plus/fraktor-rs/blob/main/crates/c/tests/t.json",
+            "",
+            # A browser normalizes these to blob/main/README.md (PR #2312 review).
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/../main/README.md",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/%2e%2e/main/README.md",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe//../main/README.md",
+            "https://github.com/ideo-plus/fraktor-rs/blob/a3c7e2ea2f6938384dbfe5bbf603166a3ef14abe/crates/./c.json",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.check_with("rust", url)[0], 1)
 
 
 class ParallelBranchTests(unittest.TestCase):

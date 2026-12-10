@@ -40,6 +40,8 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{ActorCreationError, ConfigurationException, PoolKind, Props, RouterConfig};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 
+use core::time::Duration;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 const SPEC_SYSTEM_NAME: &str = "ActorConfigurationVerificationSpec";
 
 fn system_with_dispatchers() -> ActorSystem {
@@ -59,9 +61,7 @@ fn router(pool: PoolKind, router_dispatcher: Option<&str>) -> RouterConfig {
   }
 }
 
-fn expect_configuration_error(
-  result: Result<fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef, ActorCreationError>,
-) -> ConfigurationException {
+fn expect_configuration_error(result: Result<ActorRef, ActorCreationError>) -> ConfigurationException {
   match result {
     | Err(ActorCreationError::Configuration(error)) => error,
     | Err(other) => panic!("expected a configuration error, got {other}"),
@@ -114,7 +114,7 @@ fn fails_verification_when_a_balancing_dispatcher_is_configured_with_a_smallest_
 #[test]
 fn fails_verification_when_a_balancing_dispatcher_is_configured_with_a_scatter_gather_first_completed_pool() {
   let mut system = system_with_dispatchers();
-  let pool = PoolKind::ScatterGatherFirstCompleted { within: core::time::Duration::from_secs(2) };
+  let pool = PoolKind::ScatterGatherFirstCompleted { within: Duration::from_secs(2) };
   let props = Props::empty().with_router(router(pool, Some("balancing-dispatcher")));
   let _ = expect_configuration_error(system.try_actor_of(props, None));
   system.terminate();

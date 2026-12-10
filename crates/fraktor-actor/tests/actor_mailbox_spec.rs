@@ -46,6 +46,9 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::sync::LockFactory;
 
+use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
 const DEFAULT: &str = "pekko.actor.default-mailbox";
 const BOUNDED: &str = "pekko.actor.mailbox.bounded-queue-based";
 const UNBOUNDED_DEQUE: &str = "pekko.actor.mailbox.unbounded-deque-based";
@@ -115,11 +118,7 @@ impl<N: QueueNeed> Actor for Recorder<N> {
     N::REQUIREMENT
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Control>() {
       self.received.lock().unwrap().push("control");
     } else if let Some(probe) = message.downcast_ref::<StashProbe>() {
@@ -152,7 +151,7 @@ fn fixture() -> DispatchSettings {
 
 fn system(settings: DispatchSettings, dispatchers: Dispatchers) -> ActorSystem {
   let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(dispatchers).with_setup(
-    fraktor_actor_kernel::kernel::actor::logging::LoggersSetup::defaults()
+    LoggersSetup::defaults()
       .with_loggers(vec![fraktor_actor_kernel::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
   );
   let system = ActorSystem::with_setup("ActorMailboxSpec", Arc::new(ChannelBoundary::new()), setup);
@@ -182,7 +181,7 @@ fn deliver(system: &mut ActorSystem, actor: &ActorRef, received: &Mutex<Vec<&'st
   actor.tell(Control, actor.clone());
   actor.tell("last", actor.clone());
   system.run_until_idle();
-  std::mem::take(&mut *received.lock().unwrap())
+  mem::take(&mut *received.lock().unwrap())
 }
 
 fn first_dead_letter(system: &mut ActorSystem, actor: &ActorRef, attempts: usize) -> usize {

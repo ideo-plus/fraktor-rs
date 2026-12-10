@@ -19,5 +19,9 @@
 mod chase_budget;
 mod event_budget;
 
+#[cfg(test)]
+#[path = "interpreter_test.rs"]
+mod tests;
+
 pub use chase_budget::ChaseBudget;
 pub use event_budget::EventBudget;

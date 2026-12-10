@@ -48,6 +48,8 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_value, run_mbt, StdLockFactory, TraceMutant},
 };
 
+use core::any::Any;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/lock_owner.qnt";
 const SEED: &str = "0x1294";
 const SAMPLES: usize = 60;
@@ -111,7 +113,7 @@ enum Exit {
 /// `resume_unwind`, which skips the panic hook.
 struct Unwinding;
 
-fn panic_text(payload: &(dyn core::any::Any + Send)) -> String {
+fn panic_text(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()
@@ -192,8 +194,8 @@ impl Worker {
   }
 }
 
-fn mismatch(message: String) -> std::io::Error {
-  std::io::Error::other(message)
+fn mismatch(message: String) -> io::Error {
+  io::Error::other(message)
 }
 
 // How often a replay took the steps the owner record is for: a re-entry of

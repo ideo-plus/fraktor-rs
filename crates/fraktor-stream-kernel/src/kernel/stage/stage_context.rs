@@ -16,23 +16,28 @@
 
 //! Execution context lent to stage handlers during `GraphInterpreter` event processing.
 
-use alloc::{boxed::Box, collections::VecDeque};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::any::Any;
 
 use fraktor_stream_kernel_domain::{
   interpreter::ChaseBudget,
-  lifecycle::{CancelCauseKind, CancellationStrategyKind, EmittingLifecycleState, ShutdownCounter, StageOutcome},
+  lifecycle::{CancelCauseKind, EmittingLifecycleState, ShutdownCounter, StageOutcome},
   port::{PortPhase, PortProtocolError},
 };
 
-use super::stage_logic::{EmitIter, StagePartsMut};
+use super::{
+  deferred_cancel::DeferredCancel,
+  stage_logic::{EmitIter, StagePartsMut},
+  CancellationStrategy,
+};
 use crate::kernel::{
-  error::StreamError,
+  error::{NoMoreElementsNeededError, StreamError},
   interpreter::Connection,
   shape::{InletId, OutletId},
 };
 
 /// Context lent to [`InHandler`](super::InHandler) and [`OutHandler`](super::OutHandler) calls.
+use core::iter;
 pub struct StageContext<'a> {
   connections: &'a mut [Connection],
   event_queue: &'a mut VecDeque<usize>,
@@ -45,6 +50,8 @@ pub struct StageContext<'a> {
   emitting: &'a mut [EmittingLifecycleState],
   emit_heads: &'a mut [Option<Box<dyn Any + Send>>],
   emit_iters: &'a mut [VecDeque<EmitIter>],
+  cancellation_strategy: CancellationStrategy,
+  deferred_cancels: &'a mut Vec<DeferredCancel>,
   pending_finalizations: &'a mut usize,
 }
 
@@ -59,7 +66,16 @@ impl<'a> StageContext<'a> {
     parts: StagePartsMut<'a>,
     pending_finalizations: &'a mut usize,
   ) -> Self {
-    let (in_connections, out_connections, shutdown, emitting, emit_heads, emit_iters) = parts;
+    let (
+      in_connections,
+      out_connections,
+      shutdown,
+      emitting,
+      emit_heads,
+      emit_iters,
+      cancellation_strategy,
+      deferred_cancels,
+    ) = parts;
     Self {
       connections,
       event_queue,
@@ -72,6 +88,8 @@ impl<'a> StageContext<'a> {
       emitting,
       emit_heads,
       emit_iters,
+      cancellation_strategy,
+      deferred_cancels,
       pending_finalizations,
     }
   }
@@ -133,7 +151,7 @@ impl<'a> StageContext<'a> {
       if self.emit_heads[idx].is_none() {
         self.emit_heads[idx] = Some(boxed);
       } else {
-        self.emit_iters[idx].push_back(Box::new(core::iter::once(boxed)));
+        self.emit_iters[idx].push_back(Box::new(iter::once(boxed)));
       }
       if let Some(next) = self.emitting[idx].start_emitting() {
         self.emitting[idx] = next;
@@ -162,7 +180,7 @@ impl<'a> StageContext<'a> {
             self.emit_heads[idx] = Some(second_box);
             self.emit_iters[idx].push_back(Box::new(rest));
           } else {
-            self.emit_iters[idx].push_back(Box::new(core::iter::once(second_box).chain(rest)));
+            self.emit_iters[idx].push_back(Box::new(iter::once(second_box).chain(rest)));
           }
           if let Some(next) = self.emitting[idx].start_emitting() {
             self.emitting[idx] = next;
@@ -281,9 +299,39 @@ impl<'a> StageContext<'a> {
     }
   }
 
-  /// Cancels `inlet` with optional `cause`, aborting `chasedPull`
-  /// (`GraphInterpreter.scala:920-935`).
+  /// Cancels `inlet` with optional `cause` (`None` means `NoMoreElementsNeeded`).
+  ///
+  /// Under `CancellationStrategy::AfterDelay` the cancellation is deferred until
+  /// [`fire_deferred_cancellation`](Self::fire_deferred_cancellation) and pushes on `inlet` are
+  /// ignored meanwhile (`GraphStage.scala:775-789`).
   pub fn cancel(&mut self, inlet: InletId, cause: Option<StreamError>) {
+    if self.cancellation_strategy.delay().is_some() {
+      let index = inlet.index();
+      if !self.is_closed_in(inlet) && !self.deferred_cancels.iter().any(|d| d.inlet() == index) {
+        self.deferred_cancels.push(DeferredCancel::new(index, cause));
+      }
+      return;
+    }
+    self.cancel_now(inlet, cause);
+  }
+
+  /// Runs the `AfterDelay` cancellation of `inlet` once its own timer elapsed and returns whether
+  /// it reached upstream (`GraphStage.scala:779-784`). Each deferred inlet has its own timer.
+  pub fn fire_deferred_cancellation(&mut self, inlet: InletId) -> bool {
+    let Some(index) = self.deferred_cancels.iter().position(|d| d.inlet() == inlet.index()) else {
+      return false;
+    };
+    match self.deferred_cancels[index].fire() {
+      | Some(cause) => {
+        self.cancel_now(inlet, cause);
+        true
+      },
+      | None => false,
+    }
+  }
+
+  /// Cancels `inlet` immediately, aborting `chasedPull` (`GraphInterpreter.scala:920-935`).
+  fn cancel_now(&mut self, inlet: InletId, cause: Option<StreamError>) {
     let conn_id = self.in_connections[inlet.index()];
     let chase_state = self.connections[conn_id].port_chase_state();
     let tr = chase_state.cancel_in_with_chase();
@@ -315,42 +363,54 @@ impl<'a> StageContext<'a> {
   /// Cancels all inlets, completes all outlets (respecting pending `Emitting`), and clears
   /// `keepGoing` (`GraphStage.scala:925-926,963-979`).
   pub fn complete_stage(&mut self) {
-    for index in 0..self.in_connections.len() {
-      self.cancel(InletId::new(index), None);
-    }
-    for index in 0..self.out_connections.len() {
-      self.complete(OutletId::new(index));
-    }
-    self.set_keep_going(false);
+    self.finish_stage(None, None);
   }
 
   /// Cancels all inlets, fails all open outlets, aborts pending emits, and clears `keepGoing`
   /// (`GraphStage.scala:957-979`).
   pub fn fail_stage(&mut self, error: StreamError) {
-    for index in 0..self.in_connections.len() {
-      self.cancel(InletId::new(index), Some(error.clone()));
-    }
-    for index in 0..self.out_connections.len() {
-      self.fail(OutletId::new(index), error.clone());
-    }
-    self.set_keep_going(false);
+    self.finish_stage(Some(error.clone()), Some(error));
   }
 
-  /// Resolves `strategy` against `cause_kind` and executes `complete_stage` or `fail_stage`
-  /// (`GraphStage.scala:932-951`).
-  pub fn cancel_stage(
-    &mut self,
-    strategy: CancellationStrategyKind,
-    cause_kind: CancelCauseKind,
-    cause: Option<StreamError>,
-  ) {
-    match strategy.resolve(cause_kind) {
-      | StageOutcome::Complete => self.complete_stage(),
+  /// Terminates the stage after downstream cancelled with `cause`, resolving the stage's
+  /// [`CancellationStrategy`] (`GraphStage.scala:932-951`).
+  ///
+  /// `CompleteStage` completes outlets and cancels inlets with `cause`; `FailStage` fails with
+  /// `cause` (or `NoMoreElementsNeeded`); `PropagateFailure` completes only on normal causes.
+  pub fn cancel_stage(&mut self, cause: Option<StreamError>) {
+    let cause_kind = Self::cancel_cause_kind(cause.as_ref());
+    match self.cancellation_strategy.resolution_kind().resolve(cause_kind) {
+      | StageOutcome::Complete => self.finish_stage(cause, None),
       | StageOutcome::Fail => {
-        let error = cause.unwrap_or_else(|| StreamError::from_message("stage cancelled with failure"));
-        self.fail_stage(error);
+        let error = cause.unwrap_or_else(|| StreamError::from_error(NoMoreElementsNeededError));
+        self.finish_stage(Some(error.clone()), Some(error));
       },
     }
+  }
+
+  /// Classifies a downstream cancel cause (`None` is `NoMoreElementsNeeded`).
+  #[must_use]
+  pub fn cancel_cause_kind(cause: Option<&StreamError>) -> CancelCauseKind {
+    match cause {
+      | None => CancelCauseKind::NoMoreElementsNeeded,
+      | Some(error) if error.downcast_ref::<NoMoreElementsNeededError>().is_some() => {
+        CancelCauseKind::NoMoreElementsNeeded
+      },
+      | Some(_) => CancelCauseKind::Failure,
+    }
+  }
+
+  fn finish_stage(&mut self, cancel_cause: Option<StreamError>, failure: Option<StreamError>) {
+    for index in 0..self.in_connections.len() {
+      self.cancel(InletId::new(index), cancel_cause.clone());
+    }
+    for index in 0..self.out_connections.len() {
+      match &failure {
+        | Some(error) => self.fail(OutletId::new(index), error.clone()),
+        | None => self.complete(OutletId::new(index)),
+      }
+    }
+    self.set_keep_going(false);
   }
 
   /// Returns `true` when `outlet` is ready to be pushed (`GraphStage.scala:1005`).

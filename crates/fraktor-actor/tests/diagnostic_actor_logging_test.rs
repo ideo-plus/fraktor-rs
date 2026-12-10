@@ -27,6 +27,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct Recorder {
   log: LogPublisher,
   delivery: u32,
@@ -43,11 +44,7 @@ impl Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>().copied() {
       | Some("push") => context.push_behavior(|context, _message| {
         context.pop_behavior();
@@ -60,7 +57,7 @@ impl Actor for Recorder {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.warn("post_stop");
     Ok(())
   }

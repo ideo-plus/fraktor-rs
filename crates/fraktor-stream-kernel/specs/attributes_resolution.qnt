@@ -301,16 +301,19 @@ module attributes_resolution {
       .then(pushGraphAttributes)
       .then(pushStageAttributes)
       .then(fromMaterializerMerge)
-      .then(all { assert(invariant), assert(resolvedMostDisp == 4), assert(resolvedLeastDisp == 1), assert(nameFirst == 2 and nameSecond == 3), popAttributes })
-      .then(all { assert(invariant), assert(resolvedMostDisp == 3), popAttributes })
-      .then(all { assert(invariant), assert(resolvedMostDisp == 2), assert(nameFirst == 2 and nameSecond == 0), popAttributes })
-      .then(all { assert(invariant), assert(resolvedMostDisp == 1), assert(not(sectionIsAsync)), idle })
+      .expect(invariant and resolvedMostDisp == 4 and resolvedLeastDisp == 1 and nameFirst == 2 and nameSecond == 3)
+      .then(popAttributes)
+      .expect(invariant and resolvedMostDisp == 3)
+      .then(popAttributes)
+      .expect(invariant and resolvedMostDisp == 2 and nameFirst == 2 and nameSecond == 0)
+      .then(popAttributes)
+      .expect(invariant and resolvedMostDisp == 1 and not(sectionIsAsync))
 
   run asyncBoundaryOnlyAndMandatoryQueryTest =
     init
       .then(pushGraphAsyncBoundaryOnly)
       .then(queryMissingMandatory)
-      .then(all { assert(invariant), assert(sectionIsAsync), assert(mandatoryMissingError), assert(resolvedMandatoryBuf == 1), idle })
+      .expect(invariant and sectionIsAsync and mandatoryMissingError and resolvedMandatoryBuf == 1)
 
   // --- Negative control runs (mutants) ---
 

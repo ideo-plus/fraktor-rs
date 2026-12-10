@@ -43,6 +43,7 @@ use fraktor_actor_kernel::kernel::collections::index::Index;
 // this crate defines; the binary links it only when it names the crate.
 use fraktor_actor as _;
 
+use std::panic;
 struct SplitMix64(u64);
 
 impl SplitMix64 {
@@ -189,7 +190,7 @@ fn reentrant_calls_from_snapshot_closures_neither_deadlock_nor_change_the_snapsh
   });
   match receiver.recv_timeout(Duration::from_secs(30)) {
     | Ok(Ok(())) => {},
-    | Ok(Err(payload)) => std::panic::resume_unwind(payload),
+    | Ok(Err(payload)) => panic::resume_unwind(payload),
     | Err(RecvTimeoutError::Timeout) => panic!("the re-entrant test did not finish within 30 seconds"),
     | Err(RecvTimeoutError::Disconnected) => panic!("the watchdog thread ended without a result"),
   }

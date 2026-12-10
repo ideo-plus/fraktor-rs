@@ -6,6 +6,19 @@
 
 ## 結論
 
+（追記、#1295 の完了）残る8件（表の T4・T5 と T3・T4・T5 の行）を `stash_spec.rs` に移し、19件すべてが通る。台帳の `StashSpec` は green にした。移す途中で見つけた原典との差は次の2つで、同じ変更で直した。
+
+- 監督のログの文面：原典は `Supervisor <クラス名> saw failure[ [回数]]: <getMessage>`（`Supervision.scala:103-107`、回数は backoff だけ、`:359-360`）。fraktor は `Supervisor saw failure, restarting: …` のように独自の文面だった。`FailureMatcher::log_failure` を原典の形にし、3つの supervisor がクラス名（`StopSupervisor`・`ResumeSupervisor`・`RestartSupervisor`）を渡す。`failure during PreRestart` は原典どおり監督の文面を付けずに出す。
+- panic の payload の文面：監督が捕まえた panic の `ActorError` は文面が `<panic>` だった。系の `FailureDescriptions` で読む `WeakActorSystem::describe_failure` を kernel に足し、`ActorLogger::describe_failure`（`KernelActorLogger` が系に問い合わせる）を通して、監督のログの文面と cause の型名を原典の `getMessage` とクラスに揃えた。
+
+slow stopping child の2件は、原典が子を `CountDownLatch` で `PostStop` に止め、試験のスレッドが外す。テストキットは系を試験のスレッドで回すので、latch では外す側も止まる。`timer_spec.rs` と同じく、子が `PostStop` で一定時間（200ms）止まる形で写した。試験が確かめるのは、原典と同じく `get-current` に再起動後の振る舞いが `current-00` と答え、stash が空であることまでで、系をひとつのスレッドで回すので、`get-current` が監督の stash を通ったかどうかは確かめていない（監督の stash の順は `typed_supervision.qnt` の `receiveWhileRestarting` と `childTerminated` が受け持つ）。
+
+stop 監督で失敗したとき、親の user guardian が `TypedActorFailedError` をもう一度ログに出す差は、`internal/adapter/` を変える必要があるので #2278 に分けた。
+
+`StashBufferTest` は、2026-12-06 のオーナーの決定（`StashBufferSpec` に畳む）のままで、台帳の承認済みの `excluded` 2件と畳み先の2件（`stash_buffer_spec.rs` の `a_stash_buffer_must_process_elements_in_the_right_order`・`a_stash_buffer_must_answer_exists_and_contains_correctly`）を確かめた。変更はない。
+
+形式検証は `crates/fraktor-actor-typed/specs/stash_unstash_failure.qnt` を広げた。resume（`resumeFailure`・`crashResume`・`failErrorResume`）と stash に残る数（`stashed`）を足し、不変条件 `resumeAsPekko`・`stashKeepsTheRest`・`restartEmptiesStash` を加えた。MBT（`stash_unstash_failure_mbt_test.rs`）は、restart と resume を `Behaviors::supervise` で、stash を初めの振る舞いの `Behaviors::with_stash` で作るようにし、負の対照を3つ（resume が保った振る舞いを無視する・resume が stash を捨てる・restart が古い stash を残す）足した。
+
 （追記、#1394）T1 の束（#1394）で typed の系・`ActorTestKit`・`TestProbe` を足し、下の表で T1 だけを待つ8件を `crates/fraktor-testkit-typed/tests/stash_spec.rs` に移した。残る11件の待ち先は、T4 が #1397、T5 が #1395、T7 が #1396 である。以下はこの PR の時点の記録である。
 
 `scaladsl/StashSpec`（19件）は、この PR では1件も移さない。どのケースも系に actor を spawn し、`TestProbe` で確かめる。typed にはまだ系も `TestProbe` も `Behaviors.supervise` も無い。`BehaviorTestKit` に書き換えると、試す対象が本物の actor cell ではなく stub の context になる。そのため #1273 の `ActorContextSpec` と同じく書き換えず、待つ束と理由を台帳に残す（中将の判断、2026-12-06）。

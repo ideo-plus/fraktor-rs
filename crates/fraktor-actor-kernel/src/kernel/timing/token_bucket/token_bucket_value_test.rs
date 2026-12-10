@@ -38,12 +38,13 @@ mod token_bucket_mbt_test;
 // time while the bucket holds the other clone (design re-review N2). The
 // nanoseconds are kept as the bits of an `i64`, so negative times and times
 // that wrap over the `i64` range are representable.
+use alloc::sync::Arc;
 #[derive(Clone)]
-struct ManualClock(alloc::sync::Arc<AtomicU64>);
+struct ManualClock(Arc<AtomicU64>);
 
 impl ManualClock {
   fn new(time: i64) -> Self {
-    Self(alloc::sync::Arc::new(AtomicU64::new(time as u64)))
+    Self(Arc::new(AtomicU64::new(time as u64)))
   }
 
   fn set(&self, time: i64) {

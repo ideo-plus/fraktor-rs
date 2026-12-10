@@ -24,7 +24,7 @@ ledger:
 
 scenarios:
   SCN-SGI-001:
-    quint_runs: [eventLimitSuspendsAndResumesFairlyTest]
+    quint_runs: [eventLimitSuspendsAndResumesFairlyTest, budgetSuspendsAndResumesReplayTest]
     quint_invariants: [boundedEventExecution, boundedChasing, nonBlockingRequest]
     quint_actions: [initStage0, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, deliverChasedPush, deliverChasedPull, deliverChasedPullReenqueuesPush, resetBudget]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -39,7 +39,7 @@ scenarios:
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreterSpec.scala:280-316
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterStressSpec.scala:37-134
   SCN-SGI-002:
-    quint_runs: [chasedTerminalReenqueuesSafelyTest]
+    quint_runs: [chasedTerminalReenqueuesSafelyTest, chasedTerminalReenqueuesReplayTest]
     quint_invariants: [chasedTerminalPreserved, asyncBoundaryDispatch, nonBlockingCancel]
     quint_actions: [initStage0, initStage1, enqueueEvent, chasePushStep, chasePullStep, abortChaseOnTerminal, executeOneQueued]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -50,7 +50,11 @@ scenarios:
       - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/GraphInterpreter.scala:884-935
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala:101-129
   SCN-SGI-003:
-    quint_runs: [handlerFailureAbortsChaseAndPropagatesTest, preStartFailureContinuesInitTest]
+    quint_runs:
+      - handlerFailureAbortsChaseAndPropagatesTest
+      - preStartFailureContinuesInitTest
+      - handlerFailureCancelsReplayTest
+      - preStartFailureContinuesReplayTest
     quint_invariants: [failureAbortsChasing, upstreamErrorPropagatesDownstream, singleIslandSerialized, happensBeforePreserved]
     quint_actions: [initStage0, initStage0Fail, initStage1, enqueueEvent, executeOneQueued, chasePushStep, chasePullStep, reportStageErrorAction, propagateUpstreamFailure, finalizeStage0, finalizeStage1]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]
@@ -88,7 +92,7 @@ scenarios:
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/LifecycleInterpreterSpec.scala:31-104
       - stream-tests/src/test/scala/org/apache/pekko/stream/impl/GraphStageLogicSpec.scala:219-241
   SCN-SGI-006:
-    quint_runs: [postStopFailureIsolatedAndFinishReleasesAllTest]
+    quint_runs: [postStopFailureIsolatedAndFinishReleasesAllTest, postStopFailureAndFinishReplayTest]
     quint_invariants: [postStopFailureIsolated, completedRequiresIdleAndNoRunning]
     quint_actions: [initStage0, initStage1, markStage0PendingFinalize, finalizeStage0WithPostStopError, finishInterpreter]
     mbt_replays: [mbt-replays/stream-graph-interpreter.json]

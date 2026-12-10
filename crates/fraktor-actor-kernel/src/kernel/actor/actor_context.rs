@@ -56,6 +56,11 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::actor_path;
+use crate::kernel::actor::logging::LogLevel;
+use crate::kernel::executor::FsmClockSource;
+use crate::kernel::executor::FsmTimerRequest;
 /// What an actor may do while it handles a message: address itself, name its
 /// sender, send messages, start children, swap behaviour, and stop itself after
 /// a reply.
@@ -70,6 +75,10 @@ use alloc::vec::Vec;
 /// borrowing the actor table twice. The context also borrows the running
 /// actor's behaviour stack, which `change_behavior`, `push_behavior`, and
 /// `pop_behavior` update while a frame runs.
+use alloc::string;
+use core::any::Any;
+use core::mem;
+use core::time::Duration;
 pub struct ActorContext<'a> {
   self_ref: &'a ActorRef,
   sender: ActorRef,
@@ -128,7 +137,7 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Sends a message to `target`, naming this actor as the sender.
-  pub fn tell<M: core::any::Any + Send + Sync>(&mut self, target: &ActorRef, message: M) {
+  pub fn tell<M: Any + Send + Sync>(&mut self, target: &ActorRef, message: M) {
     let sender = self.self_ref();
     target.send_message(Message::new(message), sender);
   }
@@ -150,7 +159,7 @@ impl<'a> ActorContext<'a> {
   ///
   /// Panics with the [`DeathPactException`] message when `message` is a
   /// [`Terminated`](crate::kernel::actor::Terminated).
-  pub fn unhandled<M: core::any::Any + Send + Sync>(&mut self, message: M) {
+  pub fn unhandled<M: Any + Send + Sync>(&mut self, message: M) {
     let message = Message::new(message);
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let exception = DeathPactException::new(terminated.target().clone());
@@ -190,7 +199,7 @@ impl<'a> ActorContext<'a> {
   /// does, reached from inside an actor that is running in the system.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
-  pub fn resolve_actor_ref(&self, path: &crate::kernel::actor::actor_path::ActorPath) -> ActorRef {
+  pub fn resolve_actor_ref(&self, path: &actor_path::ActorPath) -> ActorRef {
     self.shared.resolve_actor_ref(path)
   }
 
@@ -227,7 +236,7 @@ impl<'a> ActorContext<'a> {
   ///
   /// Mirrors `context.system.eventStream.publish(event)`, which is how an
   /// actor reports a [`Dropped`](crate::kernel::actor::Dropped) message.
-  pub fn publish_event<E: core::any::Any + Send + Sync>(&mut self, event: E) {
+  pub fn publish_event<E: Any + Send + Sync>(&mut self, event: E) {
     self.shared.publish_event(event);
   }
 
@@ -381,7 +390,7 @@ impl<'a> ActorContext<'a> {
   /// If the notice overflows a bounded deque and goes to dead letters, the
   /// record lets the actor receive a later `Terminated` for the same target.
   pub fn unstash_all(&mut self) {
-    let stash = core::mem::take(&mut self.local.stash);
+    let stash = mem::take(&mut self.local.stash);
     self.shared.unstash_envelopes(self.self_ref, &mut self.local.death_watch, self.local.capacities, stash);
   }
 
@@ -530,6 +539,16 @@ impl<'a> ActorContext<'a> {
     self.shared.spawn_pool_routee(&head, props)
   }
 
+  /// Starts an anonymous child of this actor using this actor's strategy.
+  ///
+  /// Mirrors `ActorContext.actorOf(props)`: the kernel generates a name such
+  /// as `$a`, and the child is placed under the strategy that this actor
+  /// reports through `Actor::supervisor_strategy`.
+  pub fn actor_of_anonymous(&mut self, props: Props) -> ActorRef {
+    let parent = self.self_ref();
+    self.shared.spawn_anonymous_child(&parent, props)
+  }
+
   /// Starts a child of this actor under `name`, using this actor's strategy.
   ///
   /// Mirrors `ActorContext.actorOf(props, name)`. The child is placed under the
@@ -607,10 +626,7 @@ impl<'a> ActorContext<'a> {
   /// formats a debug line, so a line that would not be published is not
   /// built.
   pub(crate) fn is_debug_enabled(&self) -> bool {
-    self
-      .event_stream()
-      .and_then(|stream| stream.log_level())
-      .is_some_and(|level| level >= crate::kernel::actor::logging::LogLevel::Debug)
+    self.event_stream().and_then(|stream| stream.log_level()).is_some_and(|level| level >= LogLevel::Debug)
   }
 
   /// Publishes a debug event that names this actor as its source, when
@@ -631,13 +647,13 @@ impl<'a> ActorContext<'a> {
 
   /// Returns the monotonic elapsed time from the system clock, when available.
   #[must_use]
-  pub fn monotonic_time(&self) -> Option<core::time::Duration> {
+  pub fn monotonic_time(&self) -> Option<Duration> {
     self.shared.fsm_clock_source().now_opt()
   }
 
   /// Returns the time source a handler reads to record when it asked
   /// for a timer, so the deadline counts from the call.
-  pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {
+  pub(crate) fn fsm_clock_source(&self) -> FsmClockSource {
     self.shared.fsm_clock_source()
   }
 
@@ -645,7 +661,7 @@ impl<'a> ActorContext<'a> {
   ///
   /// The timers this actor arms are measured against it, as Pekko's
   /// scheduler rejects a delay whose ticks do not fit in an `Int`.
-  pub(crate) fn scheduler_tick_duration(&self) -> core::time::Duration {
+  pub(crate) fn scheduler_tick_duration(&self) -> Duration {
     self.shared.scheduler_tick_duration()
   }
   /// Registers a named FSM timer of this actor with the executor.
@@ -658,8 +674,8 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn schedule_fsm_named_timer(
     &mut self,
     name: &str,
-    request: crate::kernel::executor::FsmTimerRequest,
-  ) -> Result<(), alloc::string::String> {
+    request: FsmTimerRequest,
+  ) -> Result<(), string::String> {
     let key = self.self_ref.key();
     self.shared.schedule_fsm_named_timer(key, name, request)
   }
@@ -671,9 +687,9 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn schedule_fsm_state_timer(
     &mut self,
     generation: u64,
-    delay: core::time::Duration,
+    delay: Duration,
     instance_id: u64,
-  ) -> Result<(), alloc::string::String> {
+  ) -> Result<(), string::String> {
     let key = self.self_ref.key();
     self.shared.schedule_fsm_state_timer(key, generation, delay, instance_id)
   }
@@ -684,9 +700,9 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn schedule_fsm_state_timer_additional(
     &mut self,
     generation: u64,
-    delay: core::time::Duration,
+    delay: Duration,
     instance_id: u64,
-  ) -> Result<(), alloc::string::String> {
+  ) -> Result<(), string::String> {
     let key = self.self_ref.key();
     self.shared.schedule_fsm_state_timer_additional(key, generation, delay, instance_id)
   }
@@ -736,7 +752,7 @@ impl<'a> ActorContext<'a> {
   /// # Panics
   ///
   /// Panics when the pair already carries a different notice.
-  pub fn watch_with<M: core::any::Any + Send + Sync + PartialEq>(&mut self, target: &ActorRef, message: M) -> ActorRef {
+  pub fn watch_with<M: Any + Send + Sync + PartialEq>(&mut self, target: &ActorRef, message: M) -> ActorRef {
     self.watch_inner(target, Some(WatchNotice::new(message)));
     target.clone()
   }
@@ -903,7 +919,7 @@ impl<'a> ActorContext<'a> {
   /// watcher is not guaranteed to have finished handling its `Terminated`
   /// before or after the reply arrives, because the two run in their own
   /// mailboxes.
-  pub fn stop_and_reply_after_termination<M: core::any::Any + Send + Sync>(&mut self, reply_to: ActorRef, message: M) {
+  pub fn stop_and_reply_after_termination<M: Any + Send + Sync>(&mut self, reply_to: ActorRef, message: M) {
     let self_ref = self.self_ref();
     self.local.deferred_replies.push(DeferredReply { reply_to, message: Message::new(message) });
     self.shared.stop(&self_ref);
@@ -926,12 +942,12 @@ impl<'a> ActorContext<'a> {
 /// it was taken from, and the stack outlives both.
 struct RunningRestore {
   stack: *mut BehaviorStack,
-  running: core::mem::ManuallyDrop<Running>,
+  running: mem::ManuallyDrop<Running>,
 }
 
 impl RunningRestore {
   fn new(stack: *mut BehaviorStack, running: Running) -> Self {
-    Self { stack, running: core::mem::ManuallyDrop::new(running) }
+    Self { stack, running: mem::ManuallyDrop::new(running) }
   }
 
   fn running(&mut self) -> &mut Running {
@@ -942,7 +958,7 @@ impl RunningRestore {
 impl Drop for RunningRestore {
   fn drop(&mut self) {
     // SAFETY: `drop` runs once and `self.running` is never accessed after this take.
-    let running = unsafe { core::mem::ManuallyDrop::take(&mut self.running) };
+    let running = unsafe { mem::ManuallyDrop::take(&mut self.running) };
     // SAFETY: the pointer names the stack of the context this guard
     // was taken from, which outlives the guard, and no other borrow
     // of that stack is alive here.

@@ -18,6 +18,10 @@
 
 use super::TailChoppingStep;
 
+#[cfg(test)]
+#[path = "tail_chopping_schedule_test.rs"]
+mod tests;
+
 /// Pure state machine tracking candidate indices and single-winner completion
 /// for `org.apache.pekko.routing.TailChoppingRoutees` (`TailChopping.scala:544-575`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1,6 +1,7 @@
 use std::{fmt, io, path::PathBuf};
 
 /// Why a run could not start.
+use std::error;
 #[derive(Debug)]
 pub enum RunError {
   UnknownRule(String),
@@ -16,4 +17,4 @@ impl fmt::Display for RunError {
   }
 }
 
-impl std::error::Error for RunError {}
+impl error::Error for RunError {}

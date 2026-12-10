@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn record(log: &Log, entry: &str) {
@@ -71,11 +72,7 @@ struct TerminatesFromReceive {
 }
 
 impl Actor for TerminatesFromReceive {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     record(&self.log, "receive");
     let future = self.system.lock().unwrap().as_mut().expect("the shared system").terminate();
     record(&self.log, if future.is_completed() { "terminate:completed" } else { "terminate:pending" });
@@ -83,7 +80,7 @@ impl Actor for TerminatesFromReceive {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     record(&self.log, "postStop");
     Ok(())
   }

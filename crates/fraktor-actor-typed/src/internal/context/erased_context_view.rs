@@ -24,7 +24,10 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::actor::{
+  actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+  ActorCreationError, Props as ClassicProps,
+};
 
 use crate::{
   actor_ref::ActorRef,
@@ -35,7 +38,10 @@ use crate::{
   timer::TimerScheduler,
 };
 
+use crate::internal::supervision::SupervisorSignal;
+use crate::internal::timer::TimerSchedulerImpl;
 /// Re-wraps a nested `Behavior<U>` into an outer intercepted behavior erased as `Box<dyn Any + Send>`.
+use alloc::vec;
 #[doc(hidden)]
 pub type RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any + Send>;
 
@@ -148,6 +154,18 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     self.erased.spawn_child(behavior, name)
   }
 
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    self.erased.classic_actor_of(props, name)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    self.erased.lend_classic(use_classic)
+  }
+
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
     self.erased.stop_child(child);
   }
@@ -229,18 +247,14 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     self.erased.now_monotonic()
   }
 
-  fn schedule_supervisor_signal(
-    &mut self,
-    delay: Duration,
-    signal: crate::internal::supervision::SupervisorSignal,
-  ) -> Arc<dyn Cancellable> {
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     self.erased.schedule_supervisor_signal(delay, signal)
   }
 
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
     if let Some(rewrap) = self.rewrap_on_failure {
       let outer = rewrap(behavior);
-      let layers: Vec<(usize, Box<dyn Any + Send>)> = alloc::vec![(self.depth, Box::new(behavior.clone()))];
+      let layers: Vec<(usize, Box<dyn Any + Send>)> = vec![(self.depth, Box::new(behavior.clone()))];
       return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
     }
     self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
@@ -304,6 +318,18 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.spawn_child(behavior, name)
   }
 
+  fn classic_actor_of(
+    &mut self,
+    props: ClassicProps,
+    name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    self.erased.classic_actor_of(props, name)
+  }
+
+  fn lend_classic(&mut self, use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    self.erased.lend_classic(use_classic)
+  }
+
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {
     self.erased.stop_child(child);
   }
@@ -340,7 +366,7 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
   fn timer_scheduler_erased(
     &mut self,
     clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
-  ) -> Arc<dyn crate::internal::timer::TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
     self.erased.timer_scheduler_erased(clone_message)
   }
 
@@ -382,11 +408,7 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.now_monotonic()
   }
 
-  fn schedule_supervisor_signal(
-    &mut self,
-    delay: Duration,
-    signal: crate::internal::supervision::SupervisorSignal,
-  ) -> Arc<dyn Cancellable> {
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     self.erased.schedule_supervisor_signal(delay, signal)
   }
 
@@ -414,7 +436,7 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     if let Some(rewrap) = self.rewrap_on_failure {
       if let Ok(typed) = behavior.downcast::<Behavior<U>>() {
         let outer = rewrap(&typed);
-        let layers: Vec<(usize, Box<dyn Any + Send>)> = alloc::vec![(self.depth, typed)];
+        let layers: Vec<(usize, Box<dyn Any + Send>)> = vec![(self.depth, typed)];
         return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
       }
       return false;

@@ -43,6 +43,7 @@ use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, ThreadFactory, WakeSignal};
 
+use std::thread;
 const SYSTEM_NAME: &str = "BuiltinDispatcherSpec";
 const CUSTOM_DISPATCHER: &str = "myapp.custom-dispatcher";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,7 +61,7 @@ struct TestNode;
 impl Actor for TestNode {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(ProbeThread(tx)) = message.downcast_ref::<ProbeThread>() {
-      let name = std::thread::current().name().unwrap_or("").to_string();
+      let name = thread::current().name().unwrap_or("").to_string();
       tx.lock().unwrap().send(name).unwrap();
     } else if let Some(cmd) = message.downcast_ref::<SpawnChild>() {
       let res = context.actor_of(cmd.props.clone(), cmd.name);

@@ -9,5 +9,5 @@
   "job": "quint",
   "step": "quint-connect MBT",
   "role": "negative",
-  "test": "kernel_crate::kernel::collections::double_linked_list::double_linked_list_value::tests::double_linked_list_mbt_test::rust_rejects_a_model_whose_append_puts_the_node_first"
+  "test": "kernel_crate::kernel::collections::double_linked_list::double_linked_list_value::tests::double_linked_list_mbt_test::rust_rejects_a_foreign_handle_lookup"
 }

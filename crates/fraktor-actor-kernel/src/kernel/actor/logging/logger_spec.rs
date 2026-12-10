@@ -29,6 +29,7 @@ use crate::kernel::actor::{logging::DefaultLogger, Actor, Props};
 /// `/system/log<N>-<name>` path (`event/Logging.scala:222`).
 ///
 /// [`StandardOutLogger`]: crate::kernel::actor::logging::StandardOutLogger
+use core::any;
 #[derive(Clone)]
 pub struct LoggerSpec {
   name: String,
@@ -101,7 +102,7 @@ impl fmt::Debug for LoggerSpec {
 /// arguments, matching the role of `Logging.simpleName(clazz)` in logger
 /// actor names (`event/Logging.scala:222`).
 fn simple_type_name<A>() -> String {
-  let full = core::any::type_name::<A>();
+  let full = any::type_name::<A>();
   let without_generics = full.split('<').next().unwrap_or(full);
   let simple = without_generics.rsplit("::").next().unwrap_or(without_generics);
   String::from(simple)

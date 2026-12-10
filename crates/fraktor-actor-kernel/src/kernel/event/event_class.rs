@@ -32,6 +32,7 @@ use core::hash::{Hash, Hasher};
 /// explicitly declared under that channel. [`EventClass::any`] is the class
 /// every other class is a subclass of, which is Pekko's `classOf[Any]`. The name
 /// is kept for diagnostics only; it takes no part in equality.
+use core::any;
 #[derive(Clone, Copy)]
 pub struct EventClass {
   type_id: Option<TypeId>,
@@ -44,7 +45,7 @@ impl EventClass {
   /// `T` may be unsized, as a trait object such as `dyn LogEvent` is, so one
   /// channel can name every event type the stream declares below it.
   pub fn of<T: ?Sized + 'static>() -> Self {
-    Self { type_id: Some(TypeId::of::<T>()), name: core::any::type_name::<T>() }
+    Self { type_id: Some(TypeId::of::<T>()), name: any::type_name::<T>() }
   }
 
   /// Returns the class `type_id` names.

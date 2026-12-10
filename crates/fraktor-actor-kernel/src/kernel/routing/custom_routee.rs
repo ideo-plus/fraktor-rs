@@ -29,6 +29,7 @@ use crate::kernel::message::Message;
 /// carries a user destination in
 /// [`Routee::Custom`](crate::kernel::routing::Routee::Custom). Two user
 /// destinations are equal when they are the same object.
+use core::ptr;
 pub trait CustomRoutee: Send + Sync {
   /// Delivers `message` from `sender`.
   ///
@@ -49,7 +50,7 @@ pub trait CustomRoutee: Send + Sync {
 
 impl PartialEq for dyn CustomRoutee {
   fn eq(&self, other: &Self) -> bool {
-    core::ptr::addr_eq(self, other)
+    ptr::addr_eq(self, other)
   }
 }
 

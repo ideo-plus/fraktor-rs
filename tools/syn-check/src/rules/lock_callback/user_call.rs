@@ -3,6 +3,7 @@ use syn::{BinOp, Expr, ExprBinary, ExprCall, ExprMethodCall, Member};
 use super::fn_context::FnContext;
 
 /// The methods that clone the element type.
+use core::iter;
 const CLONE_METHODS: [&str; 5] = ["clone", "cloned", "clone_from", "to_vec", "to_owned"];
 
 /// The methods that compare with the element type, keyed by the trait whose
@@ -28,7 +29,7 @@ pub(super) fn method(call: &ExprMethodCall, cx: &FnContext<'_>) -> Option<String
     return Some(format!("`{name}`（`Clone` の実装）"));
   }
   let (trait_name, _) = COMPARE_METHODS.iter().find(|(_, methods)| methods.contains(&name.as_str()))?;
-  let operands = core::iter::once(call.receiver.as_ref()).chain(call.args.iter());
+  let operands = iter::once(call.receiver.as_ref()).chain(call.args.iter());
   operands
     .into_iter()
     .any(|operand| param_with(operand, trait_name, cx))

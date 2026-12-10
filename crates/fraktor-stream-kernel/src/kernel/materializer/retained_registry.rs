@@ -21,6 +21,7 @@ use core::any::Any;
 
 use crate::kernel::sync::{Arc, LockCell};
 
+use core::mem;
 pub(crate) type CleanupFn = Box<dyn FnOnce() + Send>;
 pub(crate) type TimeoutFn = Arc<dyn Fn(u64) + Send + Sync>;
 
@@ -107,7 +108,7 @@ impl RetainedRegistry {
   pub(crate) fn shutdown_all(&self) {
     let entries = self.state.with(|st| {
       st.shutdown = true;
-      core::mem::take(&mut st.entries)
+      mem::take(&mut st.entries)
     });
     let mut hooks: Vec<CleanupFn> = Vec::new();
     let mut releases: Vec<CleanupFn> = Vec::new();
@@ -148,7 +149,7 @@ impl RetainedRegistry {
 
 impl Drop for RetainedRegistry {
   fn drop(&mut self) {
-    let entries = self.state.with(|st| core::mem::take(&mut st.entries));
+    let entries = self.state.with(|st| mem::take(&mut st.entries));
     drop(entries);
   }
 }

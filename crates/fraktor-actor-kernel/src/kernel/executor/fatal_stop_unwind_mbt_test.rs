@@ -35,7 +35,13 @@ use serde::Deserialize;
 use super::*;
 use crate::kernel::{actor::actor_path::RootActorPath, actor::address::Address};
 
-type DropLog = std::sync::Arc<std::sync::Mutex<std::vec::Vec<&'static str>>>;
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::executor::ShardBoundary;
+use crate::kernel::message::Envelope;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::vec::Vec;
+type DropLog = Arc<Mutex<Vec<&'static str>>>;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "tag")]
@@ -92,16 +98,16 @@ struct LoggingBoundary {
   log: DropLog,
 }
 
-impl crate::kernel::executor::ShardBoundary for LoggingBoundary {
-  fn post(&self, envelope: crate::kernel::message::Envelope) {
+impl ShardBoundary for LoggingBoundary {
+  fn post(&self, envelope: Envelope) {
     self.channel.post(envelope);
   }
 
-  fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+  fn poll(&self) -> Option<Envelope> {
     self.channel.poll()
   }
 
-  fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
     self.channel.poll_within(max)
   }
 
@@ -130,11 +136,7 @@ impl Drop for DroppedActor {
 }
 
 impl Actor for DroppedActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }

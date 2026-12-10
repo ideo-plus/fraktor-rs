@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SAMPLES: usize = 200;
 
 /// Sends every message it receives on to `to`.
@@ -42,11 +43,7 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     context.tell(&self.to, message);
     Ok(())
   }

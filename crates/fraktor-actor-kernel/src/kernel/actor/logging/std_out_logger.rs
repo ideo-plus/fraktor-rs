@@ -42,6 +42,7 @@ use crate::kernel::text::helpers;
 /// original's behaviour as their default. The kernel has no standard output,
 /// so the implementor gives [`println`](Self::println), which Pekko's trait
 /// takes from `Console.out`.
+use alloc::format;
 pub trait StdOutLogger {
   /// Writes `line` and a line break, as Scala's `println` writes to
   /// `Console.out`.
@@ -101,13 +102,13 @@ pub trait StdOutLogger {
 /// `WarningFormat`, `InfoFormat` and `DebugFormat` of `StdOutLogger`, and
 /// their `WithMarker` forms.
 fn line(level: &str, timestamp: &str, event: &dyn LogEvent) -> String {
-  let mut line = alloc::format!("[{level}] ");
+  let mut line = format!("[{level}] ");
   if let Some(marker) = event.marker_name() {
     line.push('[');
     line.push_str(marker);
     line.push(']');
   }
-  line.push_str(&alloc::format!(
+  line.push_str(&format!(
     "[{timestamp}] [{}] [{}]{} {}",
     event.thread_name().unwrap_or_default(),
     event.log_source(),
@@ -128,8 +129,8 @@ fn line(level: &str, timestamp: &str, event: &dyn LogEvent) -> String {
 fn stack_trace_for(event: &dyn LogEvent) -> String {
   match (event.cause_name().filter(|name| *name != Error::NO_CAUSE_NAME), event.cause_message()) {
     | (None, _) => String::new(),
-    | (Some(name), Some(message)) => alloc::format!(" ({name}: {message})"),
-    | (Some(name), None) => alloc::format!(" ({name})"),
+    | (Some(name), Some(message)) => format!(" ({name}: {message})"),
+    | (Some(name), None) => format!(" ({name})"),
   }
 }
 
@@ -141,8 +142,8 @@ fn format_mdc(mdc: &Mdc) -> String {
   let mut text = String::new();
   for (key, value) in mdc {
     match value.downcast_ref::<String>() {
-      | Some(value) => text.push_str(&alloc::format!("[{key}:{value}]")),
-      | None => text.push_str(&alloc::format!("[{key}:{value:?}]")),
+      | Some(value) => text.push_str(&format!("[{key}:{value}]")),
+      | None => text.push_str(&format!("[{key}:{value:?}]")),
     }
   }
   text

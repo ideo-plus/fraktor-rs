@@ -27,6 +27,7 @@ use super::ReentrantCell;
 use crate::kernel::sync::{OwnerRecord, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 
+use core::mem;
 const PATIENCE: Duration = Duration::from_secs(5);
 const WINDOW: Duration = Duration::from_millis(100);
 
@@ -157,5 +158,5 @@ fn a_level_given_back_by_a_context_that_does_not_hold_the_lock_panics() {
   assert!(cell.try_take(1, Some(other)), "another context holds the lock while it is suspended");
   let given_back = panic::catch_unwind(AssertUnwindSafe(|| drop(outer)));
   assert!(given_back.is_err(), "the outer level is not this context's while the lock is suspended");
-  core::mem::forget(suspended);
+  mem::forget(suspended);
 }

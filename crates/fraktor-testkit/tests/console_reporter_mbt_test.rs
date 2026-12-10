@@ -43,7 +43,7 @@
 // Before each step the test performs, before each step that lets the thread's
 // report go on (`wakeToStop`, `finishPrinting(ReporterThread)`), and at the
 // end of the run, the test waits, with a limit, until what it observes equals
-// the model, and checks it again a moment later (200 ms while the model still
+// the model, and checks it again a moment later (20 ms while the model still
 // runs a call): for each caller, whether its stop (or drop) is idle, running,
 // or has returned; how many of the thread's reports have printed; and how many
 // caller reports have printed. A call the model still runs is held by the
@@ -65,6 +65,7 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
+use std::env;
 use std::fmt::{self, Debug};
 use std::io::{self, Write};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -76,14 +77,18 @@ use fraktor_testkit::metrics_kit::{ConsoleReporterSettings, MetricsKit, MetricsK
 use serde::Deserialize;
 
 /// The interval of the scheduled reports.
+use std::mem;
 const INTERVAL: Duration = Duration::from_millis(10);
 /// How long the kit may take to reach the model's state.
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
+/// How long the final check of a negative-control replay waits for an expected
+/// divergence to hold before reporting it.
+const MUTANT_END_SETTLE_LIMIT: Duration = Duration::from_millis(250);
 /// How long a state that matched must keep matching.
-const STEADY: Duration = Duration::from_millis(50);
+const STEADY: Duration = Duration::from_millis(5);
 /// How long a call the model still runs must keep running: a call that
 /// returns at once has returned well before this.
-const STEADY_IN_CALL: Duration = Duration::from_millis(200);
+const STEADY_IN_CALL: Duration = Duration::from_millis(20);
 /// How long one replay, its teardown included, may take before the test
 /// reports where it stopped.
 const REPLAY_LIMIT: Duration = Duration::from_secs(60);
@@ -91,6 +96,15 @@ const CALLERS: [&str; 3] = ["A", "B", "D"];
 /// The steps the test performs; the kit takes the others itself.
 const INPUTS: [&str; 7] =
   ["construct", "wakeToReport", "beginReport", "holdTheWriter", "releaseTheWriter", "beginShutdown", "beginDrop"];
+
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
 
 #[derive(Deserialize)]
 struct Row {
@@ -227,7 +241,7 @@ impl Gate {
 
   /// Waits until the thread has taken `count` tickets.
   fn await_tickets(&self, count: u32) -> Result<(), Failure> {
-    let deadline = Instant::now() + SETTLE_LIMIT;
+    let deadline = Instant::now() + dilated(SETTLE_LIMIT);
     let mut state = lock(&self.state);
     while state.arrived < count {
       let Some(left) = deadline.checked_duration_since(Instant::now()) else {
@@ -472,10 +486,10 @@ impl Replay {
   }
 
   /// Waits until the kit shows the model's state, and shows it again after
-  /// `STEADY`.
-  fn settle(&self, step: &str, model: &Observed) -> Result<(), Failure> {
-    let deadline = Instant::now() + SETTLE_LIMIT;
-    let steady = if model.calls.values().any(|call| call == "InCall") { STEADY_IN_CALL } else { STEADY };
+  /// `STEADY` (or `steady_in_call` while a call is still running).
+  fn settle(&self, step: &str, model: &Observed, limit: Duration, steady_in_call: Duration) -> Result<(), Failure> {
+    let deadline = Instant::now() + dilated(limit);
+    let steady = dilated(if model.calls.values().any(|call| call == "InCall") { steady_in_call } else { STEADY });
     loop {
       if self.observe() == *model {
         thread::sleep(steady);
@@ -498,7 +512,7 @@ impl Replay {
     let sent = self.sent.entry(who.to_owned()).or_default();
     *sent += 1;
     let sent = *sent;
-    let deadline = Instant::now() + SETTLE_LIMIT;
+    let deadline = Instant::now() + dilated(SETTLE_LIMIT);
     while lock(&self.board).begun.get(who).copied().unwrap_or_default() < sent {
       if Instant::now() >= deadline {
         return Err(Failure::Stuck(format!("the caller {who} did not begin its command")));
@@ -525,7 +539,7 @@ impl Replay {
   }
 
   fn await_holding(&self, who: &str, holding: bool) -> Result<(), Failure> {
-    let deadline = Instant::now() + SETTLE_LIMIT;
+    let deadline = Instant::now() + dilated(SETTLE_LIMIT);
     while lock(&self.board).holding.get(who) != Some(&holding) {
       if Instant::now() >= deadline {
         return Err(Failure::Stuck(format!("the caller {who} did not change its hold of the writer")));
@@ -580,7 +594,7 @@ impl Replay {
           self.final_released = true;
         }
         let accept = self.stop_begun && !self.final_released;
-        let release = u32::from(!std::mem::take(&mut self.released_early));
+        let release = u32::from(!mem::take(&mut self.released_early));
         self.gate.update(|state| {
           state.released += release;
           state.accept = accept;
@@ -623,8 +637,7 @@ impl Drop for Replay {
     self.shared.mark("teardown: joining the callers".to_owned());
     self.gate.update(|state| state.open = true);
     // Every caller first lets go of the writer, so no join waits on a hold.
-    let threads: Vec<JoinHandle<()>> =
-      std::mem::take(&mut self.callers).into_values().map(|caller| caller.thread).collect();
+    let threads: Vec<JoinHandle<()>> = mem::take(&mut self.callers).into_values().map(|caller| caller.thread).collect();
     for thread in threads {
       drop(thread.join());
     }
@@ -633,14 +646,19 @@ impl Drop for Replay {
   }
 }
 
-fn replay(rows: &[Row], shared: &Arc<Shared>) -> Result<(), Failure> {
+fn replay(
+  rows: &[Row],
+  shared: &Arc<Shared>,
+  end_settle_limit: Duration,
+  end_steady_in_call: Duration,
+) -> Result<(), Failure> {
   let mut replay = Replay::new(Arc::clone(shared));
   let mut previous: Option<&Row> = None;
   for row in rows {
     if let Some(before) = previous {
       if replay.compares_before(row) {
         shared.mark(format!("before {}", row.action));
-        replay.settle(&row.action, &before.expected())?;
+        replay.settle(&row.action, &before.expected(), SETTLE_LIMIT, STEADY_IN_CALL)?;
       }
     }
     shared.mark(format!("step {}", row.action));
@@ -649,26 +667,29 @@ fn replay(rows: &[Row], shared: &Arc<Shared>) -> Result<(), Failure> {
   }
   shared.mark("the end".to_owned());
   match previous {
-    | Some(last) => replay.settle("the end", &last.expected()),
+    | Some(last) => replay.settle("the end", &last.expected(), end_settle_limit, end_steady_in_call),
     | None => Err(Failure::Stuck("an empty run".to_owned())),
   }
 }
 
 /// Replays `rows` on a thread of its own, and reports where the replay is if
 /// it has not ended, teardown included, within `REPLAY_LIMIT`.
-fn replay_within_limit(rows: Vec<Row>) -> Result<(), Failure> {
+fn replay_within_limit(
+  rows: Vec<Row>,
+  end_settle_limit: Duration,
+  end_steady_in_call: Duration,
+) -> Result<(), Failure> {
   let shared = Arc::new(Shared::default());
   let (done, outcome) = mpsc::channel();
   let replaying = Arc::clone(&shared);
   thread::Builder::new()
     .name("console-reporter-replay".to_owned())
-    .spawn(move || drop(done.send(replay(&rows, &replaying))))
+    .spawn(move || drop(done.send(replay(&rows, &replaying, end_settle_limit, end_steady_in_call))))
     .expect("spawn the replay");
-  match outcome.recv_timeout(REPLAY_LIMIT) {
+  let limit = dilated(REPLAY_LIMIT);
+  match outcome.recv_timeout(limit) {
     | Ok(result) => result,
-    | Err(RecvTimeoutError::Timeout) => {
-      Err(Failure::Stuck(format!("no end within {REPLAY_LIMIT:?}: {}", shared.report())))
-    },
+    | Err(RecvTimeoutError::Timeout) => Err(Failure::Stuck(format!("no end within {limit:?}: {}", shared.report()))),
     | Err(RecvTimeoutError::Disconnected) => {
       Err(Failure::Stuck(format!("the replay thread ended without a result: {}", shared.report())))
     },
@@ -678,7 +699,7 @@ fn replay_within_limit(rows: Vec<Row>) -> Result<(), Failure> {
 #[test]
 fn console_reporter_replays_the_selected_runs() {
   for (run, rows) in runs(include_str!("console_reporter_traces.json")) {
-    if let Err(failure) = replay_within_limit(rows) {
+    if let Err(failure) = replay_within_limit(rows, SETTLE_LIMIT, STEADY_IN_CALL) {
       panic!("{run}: {failure}");
     }
   }
@@ -694,7 +715,7 @@ fn console_reporter_rejects_each_mutant() {
   ];
   for (mutant, json) in mutants {
     for (run, rows) in runs(json) {
-      match replay_within_limit(rows) {
+      match replay_within_limit(rows, MUTANT_END_SETTLE_LIMIT, MUTANT_END_SETTLE_LIMIT) {
         // Each mutant changes where its run ends, not a state before.
         | Err(Failure::Diverged { step, model, kit }) if step == "the end" && model.calls != kit.calls => {},
         | Ok(()) => panic!("{mutant} {run}: the kit follows the mutant"),

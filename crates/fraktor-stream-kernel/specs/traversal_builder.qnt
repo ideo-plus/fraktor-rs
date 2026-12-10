@@ -632,3 +632,184 @@ module traversal_builder {
       })
       .expect(not(islandAlwaysInsideAttributes))
 }
+
+
+// A completed builder publishes a traversal program. The materialized value
+// and transform effects become observable when the whole program is evaluated.
+module traversal_builder_replay {
+  type Snapshot = {
+    unwiredOuts: int,
+    complete: bool,
+    acquireError: bool,
+    linearDefaultOffset: int,
+    rewiredFirstTo: bool,
+    firstAtomicOffset: int,
+    wires: List[int],
+    ops: List[str],
+    materialized: bool,
+    materializationError: bool,
+    result: List[int],
+    transformHits: int,
+    atomicName: str,
+  }
+  var state: Snapshot
+  var values: List[List[int]]
+  var scopeName: str
+
+  action createBuilder = all {
+    state' = {
+      unwiredOuts: 2, complete: false, acquireError: false, linearDefaultOffset: -1, rewiredFirstTo: false,
+      firstAtomicOffset: -1, wires: [], ops: [], materialized: false, materializationError: false,
+      result: [], transformHits: 0, atomicName: "",
+    },
+    values' = [[1]],
+    scopeName' = "",
+  }
+
+  action rejectIncomplete = all {
+    state.unwiredOuts > 0,
+    state' = { ...state, acquireError: true },
+    values' = values,
+    scopeName' = scopeName,
+  }
+
+  action wireOut = all {
+    state.unwiredOuts > 0,
+    state' = { ...state, unwiredOuts: state.unwiredOuts - 1 },
+    values' = values,
+    scopeName' = scopeName,
+  }
+
+  action rewireFirst = all {
+    not(state.complete),
+    state' = { ...state, linearDefaultOffset: 1, rewiredFirstTo: true },
+    values' = values,
+    scopeName' = scopeName,
+  }
+
+  action completeTraversal = all {
+    state.unwiredOuts == 0,
+    state' = { ...state, complete: true, firstAtomicOffset: state.linearDefaultOffset, wires: [1, 2], ops: ["atomic"] },
+    values' = values,
+    scopeName' = scopeName,
+  }
+
+  action appendSecond = all {
+    state.complete,
+    state' = { ...state, ops: state.ops.append("atomic") },
+    values' = values.append([2]),
+    scopeName' = scopeName,
+  }
+
+  action keepLeft = all {
+    values.length() == 2,
+    state' = { ...state, ops: state.ops.append("pop") },
+    values' = [values[0]],
+    scopeName' = scopeName,
+  }
+
+  action keepRight = all {
+    values.length() == 2,
+    state' = { ...state, ops: state.ops.append("compose") },
+    values' = [values[1]],
+    scopeName' = scopeName,
+  }
+
+  action keepBoth = all {
+    values.length() == 2,
+    state' = { ...state, ops: state.ops.append("compose") },
+    values' = [values[0].concat(values[1])],
+    scopeName' = scopeName,
+  }
+
+  action keepNone = all {
+    values.length() == 2,
+    state' = { ...state, ops: state.ops.concat(["pop", "pop", "pushNotUsed"]) },
+    values' = [[]],
+    scopeName' = scopeName,
+  }
+
+  action appendTransform = all {
+    values.length() == 1,
+    state' = { ...state, ops: state.ops.append("transform") },
+    values' = [[values[0][0] + 100]],
+    scopeName' = scopeName,
+  }
+
+  action wrapAsyncIsland = all {
+    state.complete,
+    state' = {
+      ...state,
+      ops: ["pushAttributes", "enterIsland"].concat(state.ops).concat(["exitIsland", "popAttributes"]),
+    },
+    values' = values,
+    scopeName' = "island",
+  }
+
+  action materializePlan = all {
+    state.complete,
+    val success = values.length() == 1
+    all {
+      state' = {
+        ...state,
+        materialized: success,
+        materializationError: not(success),
+        result: if (success) values[0] else [],
+        transformHits: state.ops.foldl(0, (hits, op) => if (op == "transform") hits + 1 else hits),
+        atomicName: scopeName,
+      },
+      values' = values,
+      scopeName' = scopeName,
+    }
+  }
+
+  action prepareTraversal =
+    createBuilder
+      .then(rejectIncomplete)
+      .then(wireOut)
+      .then(rewireFirst)
+      .then(wireOut)
+      .then(completeTraversal)
+
+  run keepLeftTraversalReplayTest =
+    prepareTraversal
+      .then(appendSecond)
+      .then(keepLeft)
+      .then(materializePlan)
+      .expect(state.materialized and state.result == [1])
+
+  run keepRightTraversalReplayTest =
+    prepareTraversal
+      .then(appendTransform)
+      .then(appendSecond)
+      .then(keepRight)
+      .then(materializePlan)
+      .expect(state.materialized and state.result == [2] and state.transformHits == 1)
+
+  run keepBothTraversalReplayTest =
+    prepareTraversal
+      .then(appendTransform)
+      .then(appendSecond)
+      .then(keepBoth)
+      .then(materializePlan)
+      .expect(state.materialized and state.result == [101, 2] and state.transformHits == 1)
+
+  run keepNoneTraversalReplayTest =
+    prepareTraversal
+      .then(appendSecond)
+      .then(keepNone)
+      .then(materializePlan)
+      .expect(state.materialized and state.result == [])
+
+  run asyncIslandTraversalReplayTest =
+    prepareTraversal
+      .then(wrapAsyncIsland)
+      .then(materializePlan)
+      .expect(state.materialized and state.result == [1] and state.atomicName == "island")
+
+  run wrongStackDepthTraversalReplayTest =
+    prepareTraversal
+      .then(appendSecond)
+      .then(materializePlan)
+      .expect(state.materializationError and not(state.materialized))
+}

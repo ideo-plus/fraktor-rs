@@ -68,6 +68,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 /// How many times the subscriber resends. The last resend carries the final
 /// number, so the subscriber expects `RESENDS + 1` letters, numbered 0 to
 /// `RESENDS`.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const RESENDS: u32 = 1000;
 
 /// The stack the resends run on. Small enough that 1000 nested deliveries
@@ -78,11 +80,7 @@ const STACK_BYTES: usize = 512 * 1024;
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -113,7 +111,7 @@ fn subscribe_resender(system: &mut ActorSystem, target: ActorRef, final_number: 
       return;
     };
     sink.lock().unwrap().numbers.push(number);
-    sink.lock().unwrap().threads.push(std::thread::current().id());
+    sink.lock().unwrap().threads.push(thread::current().id());
     if number < final_number {
       target.tell(number + 1, letter.sender().clone());
     }
@@ -150,19 +148,19 @@ fn a_thousand_resends_to_a_stopped_actor_finish_flat_on_the_senders_thread() {
   let log = subscribe_resender(&mut system, target.clone(), RESENDS);
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
-  let outer_thread = std::thread::current().id();
+  let outer_thread = thread::current().id();
   let seen = {
     let target = target.clone();
     let log = Arc::clone(&log);
     let sender = sender.clone();
-    std::thread::Builder::new()
+    thread::Builder::new()
       .name(String::from("trampoline-resends"))
       .stack_size(STACK_BYTES)
       .spawn(move || {
         // The outermost send. If the trampoline works, every nested resend is
         // run by this call's loop, on this thread, before it returns.
         target.tell(0u32, sender);
-        (std::thread::current().id(), log.lock().unwrap().clone())
+        (thread::current().id(), log.lock().unwrap().clone())
       })
       .expect("the resend thread")
       .join()
@@ -208,16 +206,16 @@ fn a_thousand_resends_finish_flat_with_the_sender_thread_trampoline() {
   let log = subscribe_resender(&mut system, target.clone(), RESENDS);
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
-  let outer_thread = std::thread::current().id();
+  let outer_thread = thread::current().id();
   let seen = {
     let target = target.clone();
     let log = Arc::clone(&log);
     let sender = sender.clone();
-    std::thread::Builder::new()
+    thread::Builder::new()
       .name(String::from("trampoline-resends"))
       .stack_size(STACK_BYTES)
       .spawn(move || {
-        let sending_thread = std::thread::current().id();
+        let sending_thread = thread::current().id();
         target.tell(0u32, sender);
         (sending_thread, log.lock().unwrap().clone())
       })

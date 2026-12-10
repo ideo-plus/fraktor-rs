@@ -14,11 +14,12 @@ use port_v0_99_0 as port;
 use port::{ExecutionHost, PanicPayload};
 
 /// The host of a build on the standard library.
+use std::thread_local;
 pub struct StdExecutionHost;
 
 static NEXT_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 
-std::thread_local! {
+thread_local! {
   static CONTEXT: usize = NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed);
 }
 

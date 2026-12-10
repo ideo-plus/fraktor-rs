@@ -22,6 +22,7 @@ use core::fmt;
 #[path = "id_generation_error_test.rs"]
 mod tests;
 
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// The reason an identifier could not be produced.
 ///
@@ -40,4 +41,4 @@ impl fmt::Display for IdGenerationError {
   }
 }
 
-impl core::error::Error for IdGenerationError {}
+impl error::Error for IdGenerationError {}

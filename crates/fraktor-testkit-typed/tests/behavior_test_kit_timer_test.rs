@@ -30,6 +30,8 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, Effect};
 
+use std::fmt;
+use std::time::Instant;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Msg {
   StartSingle(&'static str),
@@ -471,8 +473,8 @@ fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_eff
   let releaser = thread::spawn(move || {
     let entered_cancel = cancel_entered_wait.0.lock().unwrap();
     drop(cancel_entered_wait.1.wait_timeout_while(entered_cancel, Duration::from_secs(5), |flag| !*flag).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while timers_for_releaser.is_timer_active("k") && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while timers_for_releaser.is_timer_active("k") && Instant::now() < deadline {
       thread::yield_now();
     }
     let done = unwatch_done_wait.0.lock().unwrap();
@@ -503,8 +505,8 @@ struct ReentrantCloneMsg {
   cancel_on_clone: Option<Arc<Mutex<Option<ReentrantSchedulerPair>>>>,
 }
 
-impl std::fmt::Debug for ReentrantCloneMsg {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ReentrantCloneMsg {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("ReentrantCloneMsg").finish()
   }
 }

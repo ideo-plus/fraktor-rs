@@ -44,6 +44,8 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_examples::run_example;
 type EventLog = Arc<Mutex<Vec<String>>>;
 type TaskResult = Result<(), Box<dyn Error + Send + Sync>>;
 
@@ -65,16 +67,12 @@ struct ManagedWorker {
 }
 
 impl Actor for ManagedWorker {
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     record(&self.log, "service-unbind:worker:post_stop");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<StopWorker>().is_some() {
       record(&self.log, "service-unbind:worker:received_stop");
       ctx.stop(&ctx.self_ref());
@@ -199,5 +197,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

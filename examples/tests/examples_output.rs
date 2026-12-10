@@ -4,11 +4,14 @@
 //! against `examples/expected/<example>.out`.
 
 use std::{
-  collections::BTreeSet,
+  collections::{BTreeMap, BTreeSet},
   fs,
   path::{Path, PathBuf},
   process::Command,
+  thread,
 };
+
+use fraktor_examples::verify_output;
 
 fn manifest_dir() -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -29,13 +32,77 @@ fn stems_with_extension(dir: &Path, extension: &str) -> BTreeSet<String> {
     .collect()
 }
 
-fn run_example_binary(example: &str) -> String {
-  let workspace_root = manifest_dir().parent().expect("examples crate sits under workspace root").to_path_buf();
+fn json_string(value: &str) -> Option<String> {
+  let mut chars = value.strip_prefix('"')?.chars();
+  let mut decoded = String::new();
+  loop {
+    let character = match chars.next()? {
+      | '"' => return Some(decoded),
+      | '\\' => match chars.next()? {
+        | escaped @ ('"' | '\\' | '/') => escaped,
+        | 'b' => '\x08',
+        | 'f' => '\x0c',
+        | 'n' => '\n',
+        | 'r' => '\r',
+        | 't' => '\t',
+        | 'u' => {
+          let codepoint = u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok()?;
+          char::from_u32(codepoint)?
+        },
+        | _ => return None,
+      },
+      | character => character,
+    };
+    decoded.push(character);
+  }
+}
+
+fn example_executable(message: &str) -> Option<PathBuf> {
+  if !message.starts_with(r#"{"reason":"compiler-artifact","#) || !message.contains(r#""kind":["example"]"#) {
+    return None;
+  }
+  let (_, value) = message.split_once(r#","executable":"#)?;
+  json_string(value).map(PathBuf::from)
+}
+
+fn build_examples(workspace_root: &Path) -> BTreeMap<String, PathBuf> {
   let output = Command::new(env!("CARGO"))
-    .current_dir(&workspace_root)
-    .args(["run", "--quiet", "--locked", "-p", "fraktor-examples", "--example", example])
+    .current_dir(workspace_root)
+    .args([
+      "build",
+      "--examples",
+      "--quiet",
+      "--locked",
+      "-p",
+      "fraktor-examples",
+      "--profile",
+      "test",
+      "--message-format=json-render-diagnostics",
+    ])
     .output()
-    .unwrap_or_else(|err| panic!("failed to execute example `{example}`: {err}"));
+    .expect("failed to start Cargo to build the examples");
+
+  assert!(
+    output.status.success(),
+    "building the examples exited with {}\nstderr:\n{}",
+    output.status,
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let messages = String::from_utf8(output.stdout).expect("Cargo build messages must be UTF-8");
+  let mut executables = BTreeMap::new();
+  for path in messages.lines().filter_map(example_executable) {
+    let name = path.file_stem().and_then(|stem| stem.to_str()).expect("example executable must have a UTF-8 name");
+    assert!(!executables.contains_key(name), "Cargo built more than one executable for example `{name}`");
+    executables.insert(name.to_owned(), path);
+  }
+  executables
+}
+
+fn run_example_binary(workspace_root: &Path, executable: &Path, example: &str) -> String {
+  let output = Command::new(executable)
+    .current_dir(workspace_root)
+    .output()
+    .unwrap_or_else(|err| panic!("failed to execute {}: {err}", executable.display()));
 
   assert!(
     output.status.success(),
@@ -81,20 +148,33 @@ fn every_example_matches_its_expected_stdout() {
   let examples = stems_with_extension(&root.join("examples"), "rs");
   assert!(!examples.is_empty(), "expected at least one runnable example under examples/examples/");
 
-  for example in examples {
-    let expected_path = root.join("expected").join(format!("{example}.out"));
-    let expected = fs::read_to_string(&expected_path)
-      .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
-    let actual = run_example_binary(&example);
-    fraktor_examples::verify_output(&example, &actual, &expected).unwrap_or_else(|err| panic!("{err}"));
-  }
+  let workspace_root = root.parent().expect("examples crate sits under workspace root");
+  let executables = build_examples(workspace_root);
+  let expected_dir = &root.join("expected");
+  thread::scope(|scope| {
+    for example in &examples {
+      let executable = executables.get(example).unwrap_or_else(|| panic!("Cargo did not build example `{example}`"));
+      scope.spawn(move || {
+        let expected_path = expected_dir.join(format!("{example}.out"));
+        let expected = fs::read_to_string(&expected_path)
+          .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
+        let actual = run_example_binary(workspace_root, executable, example);
+        verify_output(example, &actual, &expected).unwrap_or_else(|err| panic!("{err}"));
+      });
+    }
+  });
+}
+
+#[test]
+fn cargo_example_executable_path_keeps_windows_separators() {
+  let message = r#"{"reason":"compiler-artifact","target":{"kind":["example"]},"executable":"C:\\build root\\x86_64-pc-windows-msvc\\debug\\examples\\smoke_hello.exe"}"#;
+  let expected = Path::new(r"C:\build root\x86_64-pc-windows-msvc\debug\examples\smoke_hello.exe");
+  assert_eq!(example_executable(message).as_deref(), Some(expected));
 }
 
 #[test]
 fn broken_expected_output_fails_verification() {
-  let actual = run_example_binary("smoke_hello");
-  let broken_expected = "hello, broken\n";
-  let result = fraktor_examples::verify_output("smoke_hello", &actual, broken_expected);
+  let result = verify_output("smoke_hello", "hello, fraktor\n", "hello, broken\n");
   let err = result.expect_err("corrupted expected output must fail verification");
   assert!(err.contains("hello, broken"), "error should include expected output: {err}");
   assert!(err.contains("hello, fraktor"), "error should include actual output: {err}");

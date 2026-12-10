@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 mod support {
   mod split_mix64;
 
@@ -40,19 +41,12 @@ enum Creation {
 }
 struct Child(Creation);
 impl Actor for Child {
-  fn pre_start(
-    &mut self,
-    _: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
     assert_ne!(self.0, Creation::BadStart, "injected pre_start failure");
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -65,11 +59,7 @@ struct Observations {
 struct Parent(Arc<Mutex<Observations>>);
 struct Query;
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    ctx: &mut ActorContext<'_>,
-    msg: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, msg: Message) -> Result<(), ActorError> {
     if let Some(&(slot, mode)) = msg.downcast_ref::<(usize, Creation)>() {
       let props = Props::new(move || {
         assert_ne!(mode, Creation::BadFactory, "injected factory failure");

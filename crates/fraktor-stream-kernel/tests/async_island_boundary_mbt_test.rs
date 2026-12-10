@@ -14,9 +14,13 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/async_island_boundary.qnt`
-//! driving `IslandTracking`, `ActorGraphInterpreter`, `GraphInterpreterShell`,
-//! `StreamMaterializer::shutdown`, `DetacherLogic`, and `SendBox` (#1888).
+//! Replays Quint island wiring, short-circuit scheduling, termination, and detachment.
+
+mod support {
+  mod stream_mbt;
+
+  pub(super) use stream_mbt::{load, mismatch};
+}
 
 use core::cell::Cell;
 
@@ -29,143 +33,202 @@ use fraktor_stream_kernel::kernel::{
   traversal::{IslandTracking, Traversal},
 };
 use fraktor_stream_kernel_domain::traversal::WireLocality;
+use serde::Deserialize;
+use support::{load, mismatch};
+
+const LIMIT: u32 = 2;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Action {
+  Init,
+  EnterIsland,
+  ExitIsland,
+  WireInSlot,
+  WireOutSameIsland,
+  WireOutCrossIsland,
+  StartIslandActor,
+  RegisterSubShell,
+  FinishShellReg,
+  CompleteShell,
+  EnqueueAndProcessShortCircuit,
+  HandleResume,
+  ReceiveAndDrainBatch,
+  DeliverFromBatch,
+  FailBatchBoundary,
+  ProbeFailedBatch,
+  ActorPostStop,
+  ShutdownMaterializer,
+  AttemptMaterializeAfterShutdown,
+  DetacherReceiveElem,
+  DetacherUpstreamComplete,
+  DetacherDownstreamPull,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct State {
+  global_offset: u32,
+  in_child_island: bool,
+  parent_skipped: u32,
+  parent_local_slots: u32,
+  child_base_offset: u32,
+  child_local_slots: u32,
+  last_wire_fused: bool,
+  wired_count: usize,
+  island_actor_started: bool,
+  active_shells: usize,
+  new_shells: usize,
+  actor_stopped: bool,
+  abrupt_stop: bool,
+  aborted_shells: usize,
+  current_limit: u32,
+  short_circuit_len: usize,
+  resume_pending: bool,
+  batch_buffered: usize,
+  batch_demand: usize,
+  batch_failed: bool,
+  mat_shutdown: bool,
+  mat_rejected: bool,
+  detacher_holding: bool,
+  detacher_upstream_done: bool,
+  detacher_completed: bool,
+}
+
+struct Harness {
+  tracking: IslandTracking,
+  parent_skipped_at_enter: u32,
+  actor: Option<ActorGraphInterpreter>,
+  materializer: StreamMaterializer,
+  mat_rejected: bool,
+  detacher: DetacherLogic<u32>,
+}
+
+impl Harness {
+  fn new() -> Self {
+    Self {
+      tracking: IslandTracking::new(),
+      parent_skipped_at_enter: 0,
+      actor: None,
+      materializer: StreamMaterializer::defaults(),
+      mat_rejected: false,
+      detacher: DetacherLogic::new(InletId::new(0), OutletId::new(0)),
+    }
+  }
+
+  fn apply(&mut self, action: Action) -> State {
+    match action {
+      | Action::Init => *self = Self::new(),
+      | Action::EnterIsland => {
+        self.parent_skipped_at_enter = self.tracking.current_island().skipped_slots;
+        self.tracking.enter_island(1);
+      },
+      | Action::ExitIsland => {
+        self.tracking.exit_island().expect("exit child island");
+      },
+      | Action::WireInSlot => {
+        let next_slot = self.tracking.local_slot_count(self.tracking.current_island().island_id);
+        assert_eq!(self.tracking.wire_in().expect("wire inlet"), next_slot);
+      },
+      | Action::WireOutSameIsland => {
+        self.tracking.wire_out(self.tracking.global_offset() - 1).expect("wire latest inlet");
+      },
+      | Action::WireOutCrossIsland => {
+        self.tracking.wire_out(0).expect("wire root inlet from child island");
+      },
+      | Action::StartIslandActor => {
+        self.actor = Some(ActorGraphInterpreter::new("default-disp", LIMIT, GraphInterpreterShell::new(1, "initial")));
+      },
+      | Action::RegisterSubShell => self.actor().register_shell(GraphInterpreterShell::new(2, "subfused")),
+      | Action::FinishShellReg => assert!(self.actor().finish_shell_registration()),
+      | Action::CompleteShell => assert!(self.actor().complete_oldest_shell()),
+      | Action::EnqueueAndProcessShortCircuit => self.actor().enqueue_short_circuit(10),
+      | Action::HandleResume => self.actor().handle_resume(),
+      | Action::ReceiveAndDrainBatch => {
+        let actor = self.actor();
+        let element = 100 + actor.batch_buffered_len() as u64;
+        actor.receive_batch(vec![element], 1);
+      },
+      | Action::DeliverFromBatch => assert_eq!(self.actor().deliver_from_batch(), Some(100)),
+      | Action::FailBatchBoundary => self.actor().fail_batch_boundary(),
+      | Action::ProbeFailedBatch => assert_eq!(self.actor().deliver_from_batch(), None),
+      | Action::ActorPostStop => {
+        for shell in self.actor().post_stop() {
+          assert!(shell.is_post_stop_invoked());
+          assert!(shell.aborted_with().and_then(|error| error.downcast_ref::<AbruptTerminationError>()).is_some());
+        }
+      },
+      | Action::ShutdownMaterializer => self.materializer.shutdown(),
+      | Action::AttemptMaterializeAfterShutdown => {
+        self.mat_rejected = self.materializer.materialize_traversal(&Traversal::empty()).is_err();
+      },
+      | Action::DetacherReceiveElem => self.detacher.receive_elem(42),
+      | Action::DetacherUpstreamComplete => self.detacher.on_upstream_complete_standalone(),
+      | Action::DetacherDownstreamPull => assert_eq!(self.detacher.on_downstream_pull_standalone(), Some(42)),
+    }
+    self.observe()
+  }
+
+  fn actor(&mut self) -> &mut ActorGraphInterpreter {
+    self.actor.as_mut().expect("island actor has started")
+  }
+
+  fn observe(&self) -> State {
+    let actor = self.actor.as_ref();
+    let cursor = self.tracking.current_island();
+    let in_child_island = self.tracking.nesting_depth() > 0;
+    State {
+      global_offset: self.tracking.global_offset(),
+      in_child_island,
+      parent_skipped: if in_child_island { self.parent_skipped_at_enter } else { cursor.skipped_slots },
+      parent_local_slots: self.tracking.local_slot_count(0),
+      child_base_offset: cursor.global_base,
+      child_local_slots: if in_child_island { self.tracking.local_slot_count(1) } else { 0 },
+      last_wire_fused: self.tracking.last_wire_locality() != Some(WireLocality::CrossIslandBoundary),
+      wired_count: self.tracking.wired_count(),
+      island_actor_started: actor.is_some(),
+      active_shells: actor.map_or(0, ActorGraphInterpreter::active_shell_count),
+      new_shells: actor.map_or(0, ActorGraphInterpreter::new_shell_count),
+      actor_stopped: actor.is_some_and(ActorGraphInterpreter::is_stopped),
+      abrupt_stop: actor.is_some_and(ActorGraphInterpreter::is_abrupt_stop),
+      aborted_shells: actor.map_or(0, ActorGraphInterpreter::aborted_shell_count),
+      current_limit: actor.map_or(LIMIT, ActorGraphInterpreter::current_limit),
+      short_circuit_len: actor.map_or(0, ActorGraphInterpreter::short_circuit_len),
+      resume_pending: actor.is_some_and(ActorGraphInterpreter::is_resume_pending),
+      batch_buffered: actor.map_or(0, ActorGraphInterpreter::batch_buffered_len),
+      batch_demand: actor.map_or(0, ActorGraphInterpreter::batch_demand),
+      batch_failed: actor.is_some_and(ActorGraphInterpreter::is_batch_failed),
+      mat_shutdown: self.materializer.is_shutdown(),
+      mat_rejected: self.mat_rejected,
+      detacher_holding: self.detacher.is_holding(),
+      detacher_upstream_done: self.detacher.is_upstream_finished(),
+      detacher_completed: self.detacher.is_completed(),
+    }
+  }
+}
 
 #[test]
 fn async_island_boundary_runs_replay() {
-  // Witness 1 (SCN-SAI-001): islandNestingAndWiringLocalityTest
-  let mut tracking = IslandTracking::new();
-  assert_eq!(tracking.wire_in().unwrap(), 0);
-  tracking.enter_island(1);
-  assert_eq!(tracking.wire_in().unwrap(), 0);
-  assert_eq!(tracking.wire_out(1).unwrap(), WireLocality::SameIslandFused);
-  assert_eq!(tracking.wire_out(0).unwrap(), WireLocality::CrossIslandBoundary);
-  let _exited = tracking.exit_island().unwrap();
-  // Parent's next local slot must be 1 (not 2!), because child consumed 1 global slot.
-  assert_eq!(tracking.wire_in().unwrap(), 1);
-  assert_eq!(tracking.local_slot_count(0), 2);
-  assert_eq!(tracking.local_slot_count(1), 1);
-
-  // Witness 2 (SCN-SAI-002): subfusedShellShortCircuitAndBatchTest
-  let mut actor = ActorGraphInterpreter::new("default-disp", 2, GraphInterpreterShell::new(1, "init"));
-  actor.register_shell(GraphInterpreterShell::new(2, "subfused"));
-  assert_eq!(actor.active_shell_count(), 1);
-  assert_eq!(actor.new_shell_count(), 1);
-  assert!(actor.finish_shell_registration());
-  assert_eq!(actor.active_shell_count(), 2);
-  assert_eq!(actor.new_shell_count(), 0);
-
-  // Short-circuit SyncProcessingLimit=2: 2 steps hit limit, 3rd..5th queue with resumePending.
-  actor.enqueue_short_circuit(10);
-  actor.enqueue_short_circuit(11);
-  assert_eq!(actor.current_limit(), 0);
-  actor.enqueue_short_circuit(12);
-  actor.enqueue_short_circuit(13);
-  actor.enqueue_short_circuit(14);
-  assert!(actor.is_resume_pending());
-  assert_eq!(actor.short_circuit_len(), 3);
-  actor.handle_resume();
-  assert!(actor.is_resume_pending(), "remaining queued item must re-arm resume_pending");
-  assert_eq!(actor.short_circuit_len(), 1);
-  actor.handle_resume();
-  assert!(!actor.is_resume_pending());
-  assert_eq!(actor.short_circuit_len(), 0);
-  assert_eq!(actor.current_limit(), 1);
-
-  // Boundary batching: deliver within demand, fail stops further emission
-  actor.receive_batch(vec![100, 101], 1);
-  assert_eq!(actor.deliver_from_batch(), Some(100));
-  assert_eq!(actor.deliver_from_batch(), None);
-  actor.fail_batch_boundary();
-  assert!(actor.is_batch_failed());
-  assert_eq!(actor.deliver_from_batch(), None);
-
-  // Completing first shell keeps actor alive while second shell active
-  assert!(actor.complete_shell(1));
-  assert!(!actor.is_stopped());
-  assert!(actor.complete_shell(2));
-  assert!(actor.is_stopped());
-
-  // Witness 3 (SCN-SAI-003): abruptStopShutdownAndDetacherTest
-  let mut actor2 = ActorGraphInterpreter::new("default-disp", 2, GraphInterpreterShell::new(10, "active"));
-  actor2.register_shell(GraphInterpreterShell::new(11, "pending-new"));
-  let aborted = actor2.post_stop();
-  assert!(actor2.is_stopped());
-  assert!(actor2.is_abrupt_stop());
-  assert_eq!(actor2.aborted_shell_count(), 2);
-  assert_eq!(aborted.len(), 2);
-  for s in &aborted {
-    assert!(s.is_post_stop_invoked());
-    assert!(s.aborted_with().unwrap().downcast_ref::<AbruptTerminationError>().is_some());
+  for (run, rows) in load(include_str!("async_island_boundary_traces.json")) {
+    let mut harness = Harness::new();
+    assert_eq!(mismatch(&rows, |action| harness.apply(action)), None, "{run}");
   }
-
-  let mat = StreamMaterializer::defaults();
-  assert!(!mat.is_shutdown());
-  mat.shutdown();
-  assert!(mat.is_shutdown());
-  assert!(mat.materialize_traversal(&Traversal::empty()).is_err());
-
-  let detacher = DetacherLogic::<u32>::new(InletId::new(0), OutletId::new(0));
-  detacher.receive_elem(42);
-  assert!(detacher.is_holding());
-  detacher.on_upstream_complete_standalone();
-  assert!(detacher.is_holding());
-  assert!(!detacher.is_completed(), "detacher must hold last element until downstream pulls");
-  assert_eq!(detacher.on_downstream_pull_standalone(), Some(42));
-  assert!(detacher.is_completed());
-
-  // §2.16: !Sync element (`Cell<u32>`) crosses async boundary via SendBox with zero unsafe
-  fn assert_send_sync<T: Send + Sync>(_: &T) {}
-  let cell_box = SendBox::new(Cell::new(99u32));
-  assert_send_sync(&cell_box);
-  assert_eq!(cell_box.take().unwrap().get(), 99u32);
 }
 
 #[test]
 fn async_island_boundary_rejects_broken_modes() {
-  // Negative control 1 (bugExitIslandForgetsSkippedSlotsTest)
-  let mut tracking = IslandTracking::new();
-  assert_eq!(tracking.wire_in().unwrap(), 0);
-  tracking.enter_island(1);
-  assert_eq!(tracking.wire_in().unwrap(), 0);
-  assert_eq!(tracking.wire_in().unwrap(), 1);
-  let _ = tracking.exit_island().unwrap();
-  assert_eq!(tracking.wire_in().unwrap(), 1, "parent skipped slots must account for child slots");
+  let traces = load(include_str!("async_island_boundary_forget_skipped_slots_traces.json"));
+  let rows = &traces["islandNestingAndWiringLocalityTest"];
+  let mut harness = Harness::new();
+  let diff = mismatch(rows, |action| harness.apply(action)).expect("forgotten skipped slots must diverge");
+  assert_eq!((diff.step, diff.action, diff.actual.parent_skipped), (7, Action::ExitIsland, 1));
+  assert_eq!(diff.expected, State { parent_skipped: 0, ..diff.actual });
+}
 
-  // Negative control 2 (bugCrossIslandDirectFuseTest)
-  assert_eq!(WireLocality::classify(0, 1), WireLocality::CrossIslandBoundary);
-  assert_ne!(WireLocality::classify(0, 1), WireLocality::SameIslandFused);
-
-  // Negative control 3 (bugZeroLimitSkipsResumeTest)
-  let mut actor = ActorGraphInterpreter::new("d", 1, GraphInterpreterShell::new(1, "s"));
-  actor.enqueue_short_circuit(1);
-  actor.enqueue_short_circuit(2);
-  assert!(actor.is_resume_pending());
-
-  // Negative control 4 (bugBatchEmitsAfterFailureTest)
-  actor.receive_batch(vec![1, 2], 2);
-  actor.fail_batch_boundary();
-  assert_eq!(actor.deliver_from_batch(), None);
-
-  // Negative control 5 (bugStopActorWithSubfusedShellAliveTest)
-  actor.register_shell(GraphInterpreterShell::new(2, "sub"));
-  assert!(actor.complete_shell(1));
-  assert!(!actor.is_stopped(), "actor must stay alive while new_shells is non-empty");
-
-  // Negative control 6 (bugAbruptStopLeavesNewShellUnabortedTest)
-  let aborted = actor.post_stop();
-  assert_eq!(aborted.len(), 1);
-  assert!(aborted[0].is_post_stop_invoked());
-
-  // Negative control 7 (bugMaterializeAfterShutdownAllowedTest)
-  let mat = StreamMaterializer::defaults();
-  mat.shutdown();
-  assert!(mat.materialize_traversal(&Traversal::empty()).is_err());
-
-  // Negative control 8 (bugDetacherCompletesDroppingLastElemTest)
-  let detacher = DetacherLogic::<u32>::new(InletId::new(0), OutletId::new(0));
-  detacher.receive_elem(7);
-  detacher.on_upstream_complete_standalone();
-  assert!(!detacher.is_completed());
-  assert_eq!(detacher.on_downstream_pull_standalone(), Some(7));
-  assert!(detacher.is_completed());
+#[test]
+fn send_box_transfers_a_non_sync_element() {
+  fn assert_send_sync<T: Send + Sync>(_: &T) {}
+  let cell_box = SendBox::new(Cell::new(99u32));
+  assert_send_sync(&cell_box);
+  assert_eq!(cell_box.take().unwrap().get(), 99u32);
 }

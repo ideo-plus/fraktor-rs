@@ -8,13 +8,15 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 /// The adaptors of the standard library.
+use fraktor_actor_port::define_execution_host;
 #[cfg(feature = "std")]
 pub mod adaptor {
+  use fraktor_actor_adaptor_std::ChannelBoundary as StdChannelBoundary;
   use fraktor_actor_kernel::{Envelope, ShardBoundary};
 
   /// The standard boundary: adaptor-std's channel, carrying envelopes.
   #[derive(Default)]
-  pub struct ChannelBoundary(fraktor_actor_adaptor_std::ChannelBoundary<Envelope>);
+  pub struct ChannelBoundary(StdChannelBoundary<Envelope>);
 
   impl ChannelBoundary {
     /// The public constructor.
@@ -32,12 +34,13 @@ pub mod adaptor {
 }
 
 #[cfg(feature = "std")]
-fraktor_actor_port::define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost);
+define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost);
 
 /// The execution host of a build without std: catches nothing and names no
 /// execution context.
 #[cfg(not(feature = "std"))]
 mod default_host {
+  use fraktor_actor_port::define_execution_host;
   use fraktor_actor_port::{ExecutionHost, PanicPayload};
 
   struct NoopExecutionHost;
@@ -61,5 +64,5 @@ mod default_host {
     }
   }
 
-  fraktor_actor_port::define_execution_host!(NoopExecutionHost);
+  define_execution_host!(NoopExecutionHost);
 }

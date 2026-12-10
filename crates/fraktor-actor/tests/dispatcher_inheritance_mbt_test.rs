@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::dispatch::{
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use std::thread;
 const SYSTEM_NAME: &str = "DispatcherInheritanceMbt";
 const CUSTOM_DISPATCHER: &str = "myapp.custom-dispatcher";
 const MISSING_DISPATCHER: &str = "myapp.missing-dispatcher";
@@ -112,7 +113,7 @@ struct NodeActor;
 impl Actor for NodeActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(ProbeThread(tx)) = message.downcast_ref::<ProbeThread>() {
-      let thread_name = std::thread::current().name().unwrap_or("").to_string();
+      let thread_name = thread::current().name().unwrap_or("").to_string();
       tx.lock().unwrap().send(thread_name).unwrap();
     } else if let Some(cmd) = message.downcast_ref::<SpawnChildCmd>() {
       let props = props_for_tag(&cmd.props_tag);

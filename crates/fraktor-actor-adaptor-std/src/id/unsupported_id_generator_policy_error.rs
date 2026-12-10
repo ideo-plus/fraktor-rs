@@ -26,6 +26,7 @@ use fraktor_actor_port::id::IdGeneratorPolicy;
 /// The original's enhanced double hash generator is not ported, so
 /// `IdGeneratorPolicy::EnhancedDoubleHashRandom` has no generator and is
 /// reported here with its policy.
+use std::error;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedIdGeneratorPolicyError {
   policy: IdGeneratorPolicy,
@@ -48,4 +49,4 @@ impl fmt::Display for UnsupportedIdGeneratorPolicyError {
   }
 }
 
-impl std::error::Error for UnsupportedIdGeneratorPolicyError {}
+impl error::Error for UnsupportedIdGeneratorPolicyError {}

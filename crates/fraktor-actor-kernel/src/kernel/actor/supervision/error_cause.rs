@@ -30,6 +30,7 @@ use crate::kernel::{
 };
 
 /// The boxed panic payload the catcher hands over.
+use core::mem;
 type Payload = Box<dyn Any + Send>;
 
 /// The value a failure threw.
@@ -129,6 +130,23 @@ impl ErrorCause {
     }
   }
 
+  /// Lends the value to `f`, whatever its concrete type, the way
+  /// [`with_ref`](Self::with_ref) lends a value of a known type.
+  pub(crate) fn with_any<R>(&self, f: impl FnOnce(&(dyn Any + Send)) -> R) -> Result<R, CauseReadBusy> {
+    match self {
+      | Self::Shared(cause) => Ok(f(cause.as_ref())),
+      | Self::Captured { slot, .. } => {
+        let Some(payload) = slot.with(Option::take) else {
+          return Err(CauseReadBusy);
+        };
+        let loan = CauseLoan { slot, payload: Some(payload) };
+        let result = loan.payload.as_deref().map(f);
+        drop(loan);
+        result.ok_or(CauseReadBusy)
+      },
+    }
+  }
+
   /// Returns whether both hold the same value, not merely equal ones.
   pub(crate) fn same_value(&self, other: &Self) -> bool {
     match (self, other) {
@@ -189,7 +207,7 @@ impl Drop for CauseLoan<'_> {
     // The slot holds nothing while the loan lives, so the swap puts the
     // payload back and leaves this field empty. The swap never drops an
     // external value under the lock.
-    self.slot.with(|slot| core::mem::swap(slot, &mut self.payload));
+    self.slot.with(|slot| mem::swap(slot, &mut self.payload));
   }
 }
 

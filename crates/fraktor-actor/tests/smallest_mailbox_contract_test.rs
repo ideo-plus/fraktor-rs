@@ -26,6 +26,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoolKind, Props, 
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::routing::{Broadcast, Routee, RoutingLogic, SmallestMailboxRoutingLogic};
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
 }
@@ -33,27 +35,19 @@ fn new_system(name: &str) -> ActorSystem {
 struct IgnoringActor;
 
 impl Actor for IgnoringActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
 
 struct SelectWhileProcessing {
   peers: Arc<Mutex<Vec<Routee>>>,
-  enqueue_before_select: Arc<Mutex<Vec<(fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef, usize)>>>,
+  enqueue_before_select: Arc<Mutex<Vec<(ActorRef, usize)>>>,
   selected: Arc<Mutex<Option<Routee>>>,
 }
 
 impl Actor for SelectWhileProcessing {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"select") {
       let to_enqueue = self.enqueue_before_select.lock().unwrap().clone();
       for (target, count) in to_enqueue {
@@ -74,11 +68,7 @@ struct BroadcastRecorder {
 }
 
 impl Actor for BroadcastRecorder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"hello") {
       self.seen.lock().unwrap().insert(context.self_ref().path().to_string());
     };

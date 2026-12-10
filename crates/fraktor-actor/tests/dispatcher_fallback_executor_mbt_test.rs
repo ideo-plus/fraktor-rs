@@ -36,6 +36,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory};
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const SYSTEM_NAME: &str = "FallbackMbt";
 const BALANCING_DISPATCHER: &str = "myapp.balancing-dispatcher";
 const POOL_DISPATCHER: &str = "pekko.actor.deployment./pool1.pool-dispatcher";
@@ -82,12 +84,8 @@ struct ThreadNameEcho {
 }
 
 impl Actor for ThreadNameEcho {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    let name = std::thread::current().name().unwrap_or("").to_string();
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    let name = thread::current().name().unwrap_or("").to_string();
     self.names.lock().unwrap().send(name).unwrap();
     Ok(())
   }

@@ -29,6 +29,7 @@ use fraktor_actor_port::WakeSignal;
 /// that waits for it waits in `await_envelope`. The count tells that wait a
 /// message has arrived apart from a signal raised for work that is already
 /// done.
+use core::time::Duration;
 pub(crate) struct ArrivalNotice {
   signal: Arc<dyn WakeSignal>,
   count: AtomicU64,
@@ -52,7 +53,7 @@ impl ArrivalNotice {
   }
 
   /// Waits on the system's wake signal for at most `max`.
-  pub(crate) fn wait(&self, max: core::time::Duration) -> bool {
+  pub(crate) fn wait(&self, max: Duration) -> bool {
     self.signal.wait(max)
   }
 }

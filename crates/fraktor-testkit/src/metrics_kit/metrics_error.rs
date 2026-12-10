@@ -19,6 +19,7 @@
 use core::fmt;
 
 /// An error of the metrics kit.
+use std::error;
 #[derive(Debug)]
 pub enum MetricsError {
   /// The key is registered for a different kind of metric.
@@ -63,4 +64,4 @@ impl fmt::Display for MetricsError {
   }
 }
 
-impl std::error::Error for MetricsError {}
+impl error::Error for MetricsError {}

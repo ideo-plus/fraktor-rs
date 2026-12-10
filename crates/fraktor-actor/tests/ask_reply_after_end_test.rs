@@ -35,14 +35,12 @@ use fraktor_actor_kernel::kernel::pattern::AskError;
 use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 
 /// Keeps the sender of the question, the ask's reply address.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 struct KeepsAsker(Arc<Mutex<Option<ActorRef>>>);
 
 impl Actor for KeepsAsker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     *self.0.lock().unwrap() = Some(context.sender());
     Ok(())
   }
@@ -146,7 +144,7 @@ fn a_reply_that_discovers_a_passed_deadline_does_not_go_to_dead_letters() {
   let future = askee.ask_with_timeout("question", Timeout::new(Duration::from_millis(1)));
   system.run_until_idle();
   let address = kept.lock().unwrap().take().expect("the question reached the askee");
-  std::thread::sleep(Duration::from_millis(10));
+  thread::sleep(Duration::from_millis(10));
 
   address.tell("first-past-deadline", askee.clone());
   system.run_until_idle();

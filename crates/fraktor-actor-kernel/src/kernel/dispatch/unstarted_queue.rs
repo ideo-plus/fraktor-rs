@@ -30,6 +30,7 @@ use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::PanicPayload;
 
+use crate::kernel::execution_host::catch_unwind;
 /// The queue of an actor that `attachChild` created, until its guardian
 /// takes the `Supervise` and builds the queue the actor's mailbox type
 /// names (Pekko's `UnstartedCell`, `RepointableActorRef.scala:192-305`).
@@ -39,6 +40,7 @@ use fraktor_actor_port::PanicPayload;
 /// the factory in the guardian's turn, as `newCell` does inside `point`
 /// (`RepointableActorRef.scala:112-121`), and moves the kept envelopes into
 /// the built queue before it takes over (`UnstartedCell.replaceWith`).
+use core::mem;
 pub(crate) struct UnstartedQueue {
   buffer: UnboundedQueue,
   build: Box<dyn Fn() -> Arc<dyn MessageQueue> + Send + Sync>,
@@ -77,7 +79,7 @@ impl UnstartedQueue {
   /// queue without bound and hands back what it threw, as `initWithFailure`
   /// gives the cell an `UnboundedMailbox` (`dungeon/Dispatch.scala:117-125`).
   fn build(&self) -> (Arc<dyn MessageQueue>, Option<PanicPayload>) {
-    match crate::kernel::execution_host::catch_unwind(|| (self.build)()) {
+    match catch_unwind(|| (self.build)()) {
       | Ok(queue) => (queue, None),
       | Err(payload) => {
         self.failed.store(true, Ordering::Release);
@@ -124,13 +126,13 @@ impl UnstartedQueue {
     });
     let mut refusals = Vec::new();
     for envelope in kept {
-      let Ok(classified) = crate::kernel::execution_host::catch_unwind(|| real.classify(envelope)) else {
+      let Ok(classified) = catch_unwind(|| real.classify(envelope)) else {
         continue;
       };
       refusals.extend(offer(real.as_ref(), classified));
     }
     in_gate(&mut || {
-      let late = self.late.with(core::mem::take);
+      let late = self.late.with(mem::take);
       refusals.extend(late.into_iter().filter_map(|classified| real.enqueue_classified(classified).err()));
       self.moving.store(false, Ordering::Release);
     });
@@ -181,7 +183,7 @@ impl MessageQueue for UnstartedQueue {
 
   fn drain(&self) -> Vec<Envelope> {
     let mut drained = self.current().drain();
-    let late = self.late.with(core::mem::take);
+    let late = self.late.with(mem::take);
     drained.extend(late.into_iter().map(ClassifiedEnvelope::into_envelope));
     drained
   }

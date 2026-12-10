@@ -47,6 +47,10 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::any;
+use std::time::Instant;
 const TICK: Duration = Duration::from_millis(10);
 
 struct ManualClock {
@@ -226,11 +230,7 @@ struct RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<String>() {
       self.messages.lock().unwrap().push(text.clone());
     } else if let Some(text) = message.downcast_ref::<&'static str>() {
@@ -498,11 +498,7 @@ fn slice_c_weak_actor_system_scheduler_is_reentrant_safe_inside_receive() {
   }
 
   impl Actor for ReentrantActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       // Calling WeakActorSystem::scheduler() AND ActorContext::scheduler()
       // inside `receive` must not panic with `already borrowed`.
       let sched_from_weak = self.weak.scheduler();
@@ -607,7 +603,7 @@ impl EventSink for ErrorSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -646,7 +642,7 @@ fn terminate_logs_a_failing_task_run_on_close_to_the_system_log_and_runs_the_res
   let errors = sink.0.lock().unwrap();
   let logged: Vec<_> =
     errors.iter().map(|error| (error.source.as_str(), error.message.as_str(), error.cause.as_deref())).collect();
-  let expected = (root.as_str(), "exception while executing timer task", Some(std::any::type_name::<&'static str>()));
+  let expected = (root.as_str(), "exception while executing timer task", Some(any::type_name::<&'static str>()));
   assert_eq!(logged, vec![expected, expected]);
 }
 
@@ -656,7 +652,7 @@ fn slice_c_revolver_scheduler_driver_executes_real_time_task_and_stops_cleanly()
   let scheduler = Arc::new(LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(5)), clock));
   let driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
 
-  let (tx, rx) = std::sync::mpsc::channel();
+  let (tx, rx) = mpsc::channel();
   let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   scheduler
     .schedule_once(
@@ -815,11 +811,7 @@ fn schedule_once_never_fires_prematurely() {
   }
 
   impl Actor for PrematureCheckActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(&target_ns) = message.downcast_ref::<u64>() {
         let now_ns = self.clock.monotonic().as_nanos() as u64;
         if now_ns < target_ns {
@@ -929,11 +921,7 @@ fn check_schedule_more_than_once(mode: RepeatMode) {
   }
 
   impl Actor for CountingTickActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       if self.ticks < 3 {
         self.tocks.fetch_add(1, Ordering::AcqRel);
         self.ticks += 1;
@@ -1266,11 +1254,7 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
   }
 
   impl Actor for RestartableActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(&msg) = message.downcast_ref::<&'static str>() {
         match msg {
           | "Ping" => {
@@ -1283,11 +1267,7 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.restarted.fetch_add(1, Ordering::AcqRel);
       Ok(())
     }
@@ -1300,10 +1280,7 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
   }
 
   impl Actor for SupervisorActor {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let pings = Arc::clone(&self.pings);
       let restarted = Arc::clone(&self.restarted);
       let child = context
@@ -1320,11 +1297,7 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
       SupervisorStrategy::all_for_one(3, RestartWindow::Within(Duration::from_secs(1)))
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -1640,7 +1613,7 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
   // The original closes while the other thread is still enqueueing; wait for
   // it to have run more than 10 rounds so a slow thread start cannot skew the
   // count it reports.
-  let deadline = std::time::Instant::now() + Duration::from_secs(30);
+  let deadline = Instant::now() + Duration::from_secs(30);
   while progress.load(Ordering::Acquire) <= 10 {
     assert!(std::time::Instant::now() < deadline, "the enqueueing thread made no progress");
     thread::sleep(Duration::from_millis(1));

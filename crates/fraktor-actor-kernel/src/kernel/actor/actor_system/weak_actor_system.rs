@@ -27,7 +27,7 @@ use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor::actor_system::RejectedExecutionException;
 use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
-use crate::kernel::actor::supervision::SupervisorStrategy;
+use crate::kernel::actor::supervision::{ActorError, SupervisorStrategy};
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
@@ -43,6 +43,7 @@ use crate::kernel::sync::Weak;
 #[cfg(feature = "test-support")]
 use fraktor_actor_port::supervision::RunOutcome;
 
+use crate::kernel::actor::actor_path::ActorPath;
 /// A handle to an actor system that does not keep it alive.
 ///
 /// Mirrors the way a test probe reaches the system it runs in: the probe must
@@ -67,6 +68,12 @@ use fraktor_actor_port::supervision::RunOutcome;
 /// the boundary names the caller's execution context
 /// (`ShardBoundary::reentry_context_id`); otherwise it takes the permit
 /// again and is refused in the same way (#689).
+use crate::kernel::actor::InvalidActorNameException;
+use crate::kernel::event::EventStreamBusWeak;
+#[cfg(feature = "test-support")]
+use crate::kernel::sync;
+#[cfg(feature = "test-support")]
+use crate::kernel::sync::LockCell;
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<Executor>,
@@ -99,6 +106,18 @@ impl WeakActorSystem {
   /// Panics when the system is gone.
   pub fn uid(&self) -> i64 {
     self.upgrade().system_uid()
+  }
+
+  /// Returns `error` with the type name and the text that the system's
+  /// `FailureDescriptions` give its panic payload, or `None` when they do not
+  /// describe it or the system is gone.
+  ///
+  /// A typed supervisor logs the `getMessage` of the failure it handles
+  /// (`Supervision.scala:103-107`); the payload of a panic it caught has no
+  /// text until the system describes it, as the system does for the
+  /// failures it logs itself.
+  pub fn describe_failure(&self, error: &ActorError) -> Option<ActorError> {
+    self.executor.upgrade()?.describe_failure(error)
   }
 
   fn upgrade(&self) -> Arc<Executor> {
@@ -181,7 +200,7 @@ impl WeakActorSystem {
   ) -> Result<ActorRef, ActorCreationError> {
     match name.into_option() {
       | Some(name) => Executor::lend(&self.upgrade(), |executor| executor.try_spawn_system_actor(props, name)),
-      | None => Err(crate::kernel::actor::InvalidActorNameException::null_name().into()),
+      | None => Err(InvalidActorNameException::null_name().into()),
     }
   }
 
@@ -251,7 +270,7 @@ impl WeakActorSystem {
     target: &ActorRef,
     ack: &portable_atomic::AtomicBool,
     message: Message,
-    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
+    reply: sync::Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
@@ -263,7 +282,7 @@ impl WeakActorSystem {
     &self,
     target: &ActorRef,
     message: Message,
-    reply: crate::kernel::sync::Arc<crate::kernel::sync::LockCell<SyncSetStateReply>>,
+    reply: sync::Arc<LockCell<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
   }
@@ -275,7 +294,7 @@ impl WeakActorSystem {
   /// A call from inside `receive` on the same thread reuses that call's
   /// permit with `std`. See the type documentation for the re-entry
   /// boundary.
-  pub fn resolve_actor_ref(&self, path: &crate::kernel::actor::actor_path::ActorPath) -> ActorRef {
+  pub fn resolve_actor_ref(&self, path: &ActorPath) -> ActorRef {
     Executor::lend(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
 
@@ -329,12 +348,7 @@ impl WeakActorSystem {
   /// handle like [`function_ref`](Self::function_ref), and records the
   /// table in the same borrow, so the executor knows which notices the
   /// unsubscriber waits for before it watches any subscriber.
-  pub(crate) fn unsubscriber_ref<H>(
-    &self,
-    name: &str,
-    bus: &crate::kernel::event::EventStreamBusWeak,
-    handler: H,
-  ) -> ActorRef
+  pub(crate) fn unsubscriber_ref<H>(&self, name: &str, bus: &EventStreamBusWeak, handler: H) -> ActorRef
   where
     H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {

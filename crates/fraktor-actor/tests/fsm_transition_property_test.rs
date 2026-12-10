@@ -33,6 +33,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::time::Duration;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_testkit::test_kit::ReceiveWhile;
 struct SplitMix64(u64);
 
 impl SplitMix64 {
@@ -50,11 +53,7 @@ struct Forwarder {
 }
 
 impl Actor for Forwarder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.target.lock().unwrap().push(message);
     Ok(())
   }
@@ -171,16 +170,13 @@ fn fsm_listeners_match_the_reference_model() {
 
     // Compare: the probe's queue and the forwarders' inboxes.
     let mut probe_seen: Vec<String> = Vec::new();
-    let drained = probe.receive_while(
-      fraktor_testkit::test_kit::ReceiveWhile::new().idle(core::time::Duration::from_millis(50)),
-      |message| {
-        message.downcast_ref::<CurrentState<i32>>().map(|current| format!("current:{}", current.state)).or_else(|| {
-          message
-            .downcast_ref::<Transition<i32>>()
-            .map(|transition| format!("transition:{}->{}", transition.from, transition.to))
-        })
-      },
-    );
+    let drained = probe.receive_while(ReceiveWhile::new().idle(Duration::from_millis(50)), |message| {
+      message.downcast_ref::<CurrentState<i32>>().map(|current| format!("current:{}", current.state)).or_else(|| {
+        message
+          .downcast_ref::<Transition<i32>>()
+          .map(|transition| format!("transition:{}->{}", transition.from, transition.to))
+      })
+    });
     probe_seen.extend(drained);
     assert_eq!(probe_seen, expected[0], "seed {seed}: probe notices differ; steps {steps:?}");
     for (index, inbox) in [inbox_a, inbox_b].iter().enumerate() {

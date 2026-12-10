@@ -48,6 +48,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const WAIT: Duration = Duration::from_secs(5);
 const END_TERMINATED: i64 = 5;
 
@@ -117,11 +118,7 @@ struct HoldActor {
 }
 
 impl Actor for HoldActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "fatal_now", "post-termination fatal delivery attempt");
     if message != "hold" {
       return Ok(());

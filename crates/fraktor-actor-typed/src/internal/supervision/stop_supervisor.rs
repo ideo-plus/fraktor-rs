@@ -32,6 +32,8 @@ use crate::{
 /// Stops the actor with `Behavior::failed(err)` when a matching failure occurs.
 ///
 /// Mirrors `org.apache.pekko.actor.typed.internal.StopSupervisor`.
+use crate::internal::context::ErasedContextView;
+use crate::internal::context::RewrapBehaviorFn;
 pub(crate) struct StopSupervisor<T: 'static> {
   matcher: FailureMatcher,
   logging_enabled: bool,
@@ -46,7 +48,7 @@ impl<T: 'static> StopSupervisor<T> {
 
   fn handle_error(&self, ctx: &mut dyn ActorContext<T>, error: ActorError) -> Result<Behavior<T>, ActorError> {
     if self.matcher.matches(&error) {
-      FailureMatcher::log_failure(ctx, self.logging_enabled, self.log_level, "saw failure, stopping", &error);
+      FailureMatcher::log_failure(ctx, self.logging_enabled, self.log_level, "StopSupervisor", None, &error);
       Ok(Behavior::failed(error))
     } else {
       Err(error)
@@ -95,10 +97,10 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
     ctx: &mut dyn ActorContext<T>,
     signal: SupervisorSignal,
     target: &Behavior<T>,
-    rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
+    rewrap: Option<RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
     let result = if let Some(erased) = ctx.as_erased_context() {
-      let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
+      let mut view = ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
       FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, signal))
     } else {
       FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal))

@@ -40,17 +40,15 @@ use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::hint;
 const MESSAGES: usize = 200_000;
 const RUNS: usize = 7;
 
 struct Noop;
 
 impl Actor for Noop {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -61,11 +59,7 @@ struct SelfSender {
 }
 
 impl Actor for SelfSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.handled += 1;
     if self.handled < MESSAGES {
       let me = context.self_ref();
@@ -82,11 +76,7 @@ struct PingPong {
 }
 
 impl Actor for PingPong {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     if self.handled.fetch_add(1, Ordering::Relaxed) + 1 < MESSAGES {
       let me = context.self_ref();
       context.sender().tell(1_u32, me);
@@ -197,7 +187,7 @@ fn bench_control() -> f64 {
     for i in 0..MESSAGES as u64 {
       acc = acc.wrapping_add(i ^ acc.rotate_left(7));
     }
-    std::hint::black_box(acc);
+    hint::black_box(acc);
     samples.push(started.elapsed().as_nanos() as f64 / MESSAGES as f64);
   }
   median_ns_per_message(samples)

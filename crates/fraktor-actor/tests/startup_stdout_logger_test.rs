@@ -35,6 +35,20 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, LoggingSettings, Props, SchedulerSettings};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor;
+use fraktor_actor_kernel::kernel::actor::logging;
+use fraktor_actor_kernel::kernel::actor::logging::Debug;
+use fraktor_actor_kernel::kernel::actor::logging::LogLevel;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::ActorIdentity;
+use fraktor_actor_kernel::kernel::actor::Identify;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message;
+use std::env;
+use std::panic;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 const CHILD_ENV: &str = "FRAKTOR_TEST_RUN_STARTUP_STDOUT_CHILD";
 
 fn expected_warning_fragment() -> &'static str {
@@ -47,7 +61,7 @@ fn expected_warning_fragment() -> &'static str {
 
 #[test]
 fn startup_tick_warning_reaches_stdout_via_standard_out_logger() {
-  if std::env::var_os(CHILD_ENV).is_some() {
+  if env::var_os(CHILD_ENV).is_some() {
     let settings =
       SchedulerSettings::new(Duration::from_nanos(1)).with_error_on_tick_duration_verification_failed(false);
     let setup = ActorSystemSetup::empty().with_setup(settings);
@@ -57,7 +71,7 @@ fn startup_tick_warning_reaches_stdout_via_standard_out_logger() {
     return;
   }
 
-  let output = Command::new(std::env::current_exe().expect("test executable"))
+  let output = Command::new(env::current_exe().expect("test executable"))
     .arg("--exact")
     .arg("startup_tick_warning_reaches_stdout_via_standard_out_logger")
     .arg("--nocapture")
@@ -83,7 +97,7 @@ fn startup_tick_warning_reaches_stdout_via_standard_out_logger() {
 /// Runs `case` in a child process of this test binary and returns what it
 /// printed to its standard output.
 fn stdout_of(test: &str, case: &str) -> String {
-  let output = Command::new(std::env::current_exe().expect("test executable"))
+  let output = Command::new(env::current_exe().expect("test executable"))
     .arg("--exact")
     .arg(test)
     .arg("--nocapture")
@@ -102,7 +116,7 @@ const AFTER_TERMINATION: &str = "a warning published while the system shuts down
 // printed by it.
 #[test]
 fn the_standard_out_logger_leaves_once_the_system_has_started() {
-  if std::env::var_os(CHILD_ENV).is_some() {
+  if env::var_os(CHILD_ENV).is_some() {
     let mut system = ActorSystem::new("StdoutAfterStart", Arc::new(ChannelBoundary::new()));
     system.event_stream().publish(Warning::new("test".to_string(), 0, AFTER_START));
     drop(system.terminate());
@@ -116,7 +130,7 @@ fn the_standard_out_logger_leaves_once_the_system_has_started() {
 // down (`event/Logging.scala:183-205`): a warning published then is printed.
 #[test]
 fn the_standard_out_logger_returns_while_the_system_shuts_down() {
-  if std::env::var_os(CHILD_ENV).is_some() {
+  if env::var_os(CHILD_ENV).is_some() {
     let mut system = ActorSystem::new("StdoutAfterTermination", Arc::new(ChannelBoundary::new()));
     let stream = system.event_stream();
     drop(system.terminate_and_run());
@@ -133,16 +147,12 @@ fn the_standard_out_logger_returns_while_the_system_shuts_down() {
 #[test]
 fn start_default_loggers_must_publish_logger_started_and_default_loggers_started_debug() {
   struct DebugRecorder {
-    seen: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
   }
 
-  impl fraktor_actor_kernel::kernel::actor::Actor for DebugRecorder {
-    fn receive(
-      &mut self,
-      _context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
-      message: fraktor_actor_kernel::kernel::message::Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-      if let Some(debug) = message.downcast_ref::<fraktor_actor_kernel::kernel::actor::logging::Debug>() {
+  impl actor::Actor for DebugRecorder {
+    fn receive(&mut self, _context: &mut actor::ActorContext<'_>, message: message::Message) -> Result<(), ActorError> {
+      if let Some(debug) = message.downcast_ref::<Debug>() {
         self.seen.lock().unwrap().push((debug.log_source().to_string(), debug.message().to_string()));
       };
       Ok(())
@@ -150,40 +160,25 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
   }
 
   struct InitLogger;
-  impl fraktor_actor_kernel::kernel::actor::Actor for InitLogger {
-    fn receive(
-      &mut self,
-      context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
-      message: fraktor_actor_kernel::kernel::message::Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-      if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
-        context.sender().tell(fraktor_actor_kernel::kernel::actor::logging::LoggerInitialized, context.self_ref());
+  impl actor::Actor for InitLogger {
+    fn receive(&mut self, context: &mut actor::ActorContext<'_>, message: message::Message) -> Result<(), ActorError> {
+      if message.is::<logging::InitializeLogger>() {
+        context.sender().tell(logging::LoggerInitialized, context.self_ref());
       };
       Ok(())
     }
   }
 
   let mut system = ActorSystem::new("LoggerStartDebug", Arc::new(ChannelBoundary::new()));
-  let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let seen = Arc::new(Mutex::new(Vec::new()));
   let slot = Arc::clone(&seen);
   let recorder = system
-    .actor_of_named(
-      fraktor_actor_kernel::kernel::actor::Props::new(move || DebugRecorder { seen: Arc::clone(&slot) }),
-      "debug-recorder",
-    )
+    .actor_of_named(actor::Props::new(move || DebugRecorder { seen: Arc::clone(&slot) }), "debug-recorder")
     .unwrap();
-  system.event_stream().subscribe(
-    Some(recorder),
-    fraktor_actor_kernel::kernel::event::EventClass::of::<fraktor_actor_kernel::kernel::actor::logging::Debug>(),
-  );
+  system.event_stream().subscribe(Some(recorder), EventClass::of::<Debug>());
 
-  let logger = system
-    .actor_of_named(fraktor_actor_kernel::kernel::actor::Props::new(|| InitLogger), "log1-DefaultLogger")
-    .unwrap();
-  system
-    .event_stream()
-    .start_default_loggers(&[logger], fraktor_actor_kernel::kernel::actor::logging::LogLevel::Debug)
-    .expect("the logger starts");
+  let logger = system.actor_of_named(actor::Props::new(|| InitLogger), "log1-DefaultLogger").unwrap();
+  system.event_stream().start_default_loggers(&[logger], LogLevel::Debug).expect("the logger starts");
   system.run_until_idle();
 
   let expected_source = format!("EventStream({})", system.dead_letters().path().root().address());
@@ -203,33 +198,25 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
 #[test]
 fn start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start() {
   struct WrongLogger;
-  impl fraktor_actor_kernel::kernel::actor::Actor for WrongLogger {
-    fn receive(
-      &mut self,
-      context: &mut fraktor_actor_kernel::kernel::actor::ActorContext<'_>,
-      message: fraktor_actor_kernel::kernel::message::Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-      if message.is::<fraktor_actor_kernel::kernel::actor::logging::InitializeLogger>() {
+  impl actor::Actor for WrongLogger {
+    fn receive(&mut self, context: &mut actor::ActorContext<'_>, message: message::Message) -> Result<(), ActorError> {
+      if message.is::<logging::InitializeLogger>() {
         context.sender().tell("not-initialized", context.self_ref());
       };
       Ok(())
     }
   }
 
-  if std::env::var_os(CHILD_ENV).is_some() {
+  if env::var_os(CHILD_ENV).is_some() {
     let mut system = ActorSystem::new("LoggerStartStderr", Arc::new(ChannelBoundary::new()));
-    let logger = system
-      .actor_of_named(fraktor_actor_kernel::kernel::actor::Props::new(|| WrongLogger), "log1-WrongLogger")
-      .unwrap();
-    let result = system
-      .event_stream()
-      .start_default_loggers(&[logger], fraktor_actor_kernel::kernel::actor::logging::LogLevel::Info);
+    let logger = system.actor_of_named(actor::Props::new(|| WrongLogger), "log1-WrongLogger").unwrap();
+    let result = system.event_stream().start_default_loggers(&[logger], LogLevel::Info);
     assert!(result.is_err(), "expected start_default_loggers to fail");
     drop(system.terminate());
     return;
   }
 
-  let output = Command::new(std::env::current_exe().expect("test executable"))
+  let output = Command::new(env::current_exe().expect("test executable"))
     .arg("--exact")
     .arg("start_default_loggers_must_write_error_to_stderr_when_a_logger_fails_to_start")
     .arg("--nocapture")
@@ -265,13 +252,12 @@ fn actor_system_startup_must_start_default_logger_automatically() {
   system.run_until_idle();
 
   let selection = system.actor_selection_from_string("/system/log1-*");
-  let ask = selection.ask(fraktor_actor_kernel::kernel::actor::Identify::new(1_u32));
+  let ask = selection.ask(Identify::new(1_u32));
   system.run_until_idle();
 
   let response = ask.try_await_result(Duration::from_secs(1));
-  let started_logger = response.ok().and_then(|msg| {
-    msg.downcast_ref::<fraktor_actor_kernel::kernel::actor::ActorIdentity>().and_then(|id| id.actor_ref().cloned())
-  });
+  let started_logger =
+    response.ok().and_then(|msg| msg.downcast_ref::<ActorIdentity>().and_then(|id| id.actor_ref().cloned()));
   assert!(
     started_logger.is_some(),
     "ActorSystem startup did not start any default logger actor under /system/log1-* (#2024)"
@@ -283,30 +269,26 @@ fn actor_system_startup_must_start_default_logger_automatically() {
 fn actor_system_startup_failure_terminates_half_started_system() {
   struct StopTracker {
     reply: bool,
-    stopped: Arc<std::sync::atomic::AtomicBool>,
+    stopped: Arc<AtomicBool>,
   }
 
   impl Actor for StopTracker {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.is::<InitializeLogger>() && self.reply {
         context.tell(&context.sender(), LoggerInitialized);
       };
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-      self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    fn post_stop(&mut self) -> Result<(), ActorError> {
+      self.stopped.store(true, Ordering::SeqCst);
       Ok(())
     }
   }
 
-  let first_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-  let second_stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-  let make_setup = |first: &Arc<std::sync::atomic::AtomicBool>, second: &Arc<std::sync::atomic::AtomicBool>| {
+  let first_stopped = Arc::new(AtomicBool::new(false));
+  let second_stopped = Arc::new(AtomicBool::new(false));
+  let make_setup = |first: &Arc<AtomicBool>, second: &Arc<AtomicBool>| {
     let first = Arc::clone(first);
     let second = Arc::clone(second);
     ActorSystemSetup::empty()
@@ -329,9 +311,9 @@ fn actor_system_startup_failure_terminates_half_started_system() {
     "try_with_setup must terminate the half-started system on failure",
   );
 
-  let first_stopped_panic = Arc::new(std::sync::atomic::AtomicBool::new(false));
-  let second_stopped_panic = Arc::new(std::sync::atomic::AtomicBool::new(false));
-  let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let first_stopped_panic = Arc::new(AtomicBool::new(false));
+  let second_stopped_panic = Arc::new(AtomicBool::new(false));
+  let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
     let _system = ActorSystem::with_setup(
       "FailingWithSetup",
       Arc::new(ChannelBoundary::new()),

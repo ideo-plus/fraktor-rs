@@ -38,6 +38,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::{expected_messages::ClassOf, AutoPilot, AutoPilotControl, TestProbe};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
 const CUSTOM_SPEC_SYSTEM_NAME: &str = "PekkoCustomSpec";
 
 fn zero() -> Duration {
@@ -95,8 +97,8 @@ impl Drop for TestProbeSpecCase {
 // The original helper `assertFailureMessageContains`: the block must fail with
 // an assertion whose message contains the hint. Pekko's AssertionError becomes
 // a Rust panic, so the message is read from the panic payload.
-fn assert_failure_message_contains(expected_hint: &str, block: impl FnOnce() + std::panic::UnwindSafe) {
-  let outcome = std::panic::catch_unwind(block);
+fn assert_failure_message_contains(expected_hint: &str, block: impl FnOnce() + panic::UnwindSafe) {
+  let outcome = panic::catch_unwind(block);
   let payload = outcome.expect_err("expected the block to fail, but it returned");
   let message = payload
     .downcast_ref::<String>()
@@ -112,11 +114,7 @@ fn assert_failure_message_contains(expected_hint: &str, block: impl FnOnce() + s
 struct EmptyActor;
 
 impl Actor for EmptyActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -194,19 +192,11 @@ fn restart_a_failing_child_if_the_given_supervisor_says_so() {
   }
 
   impl Actor for FailingActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       panic!("simulated failure");
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.restarts.fetch_add(1, Ordering::SeqCst);
       Ok(())
     }
@@ -238,7 +228,7 @@ fn throw_assertion_error_containing_hint_if_max_await_time_is_exceeded() {
 
   assert_failure_message_contains(
     hint,
-    std::panic::AssertUnwindSafe(|| {
+    panic::AssertUnwindSafe(|| {
       probe.expect_msg_hint(zero(), hint, "hello");
     }),
   );
@@ -256,7 +246,7 @@ fn throw_assertion_error_containing_hint_if_received_message_does_not_match() {
 
   assert_failure_message_contains(
     hint,
-    std::panic::AssertUnwindSafe(|| {
+    panic::AssertUnwindSafe(|| {
       probe.expect_msg_hint(zero(), hint, "bye");
     }),
   );

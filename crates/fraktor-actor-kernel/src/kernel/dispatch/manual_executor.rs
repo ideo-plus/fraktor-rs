@@ -48,6 +48,7 @@ mod tests;
 /// takes it out and runs it. A mailbox reaches this only through its `Weak`
 /// back-edge (condition 2 of the ownership model's revision). Once its system
 /// terminates, it takes no more work.
+use core::ptr;
 pub(crate) struct ManualExecutor<C> {
   tasks: LockCell<Option<ManualQueue<C>>>,
   user_guardian: Option<(u64, u32)>,
@@ -629,7 +630,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
 /// Returns the address of `mailbox`, which tells it apart from every other
 /// mailbox while a run in the list holds it alive.
 fn mailbox_address<C>(mailbox: &Mailbox<C>) -> usize {
-  core::ptr::from_ref(mailbox) as usize
+  ptr::from_ref(mailbox) as usize
 }
 
 struct ManualQueue<C> {

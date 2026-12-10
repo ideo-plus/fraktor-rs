@@ -24,7 +24,13 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, routing::TimeoutException};
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+    ActorCreationError, Props as ClassicProps,
+  },
+  routing::TimeoutException,
+};
 
 use crate::{
   actor_ref::ActorRef,
@@ -40,6 +46,7 @@ use crate::{
 };
 
 /// Erased message adapter function (`U -> T`).
+use core::any;
 pub type ErasedMessageAdapter<T> = Arc<dyn Fn(Box<dyn Any + Send>) -> T + Send + Sync>;
 
 /// What a behavior can ask of the actor that runs it.
@@ -103,6 +110,35 @@ pub trait ActorContext<T: 'static> {
   /// `InvalidActorNameException`. The returned reference panics when it is
   /// told a message that is not of the child's message type.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Starts a classic child of this actor that `props` describe, under
+  /// `name` or under a name the kernel generates, or answers `None` when no
+  /// kernel actor runs the behavior, as in the test kit.
+  ///
+  /// Mirrors `ActorContextAdapter.toClassic(ctx).actorOf(props)` and
+  /// `actorOf(props, name)`. The child is supervised by this actor's
+  /// strategy, which decides a classic child's failure with the classic
+  /// default decider. Behaviors call `TypedActorContextOps::actor_of` of the
+  /// `adapter` module.
+  fn classic_actor_of(
+    &mut self,
+    _props: ClassicProps,
+    _name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    None
+  }
+
+  /// Lends the kernel's context of this actor to `use_classic`, and answers
+  /// whether a kernel actor runs the behavior, which the test kit's context
+  /// does not.
+  ///
+  /// Mirrors `ActorContextAdapter.toClassic`. The kernel lends its context
+  /// only for the delivery the actor is handling, so the context is lent to a
+  /// function instead of being returned. Behaviors call
+  /// `TypedActorContextOps::to_classic` of the `adapter` module.
+  fn lend_classic(&mut self, _use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    false
+  }
 
   /// Stops `child`, a child of this actor.
   ///
@@ -384,7 +420,7 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
       };
       f(msg)
     });
-    self.message_adapter_erased(TypeId::of::<U>(), core::any::type_name::<U>(), adapt).typed()
+    self.message_adapter_erased(TypeId::of::<U>(), any::type_name::<U>(), adapt).typed()
   }
 
   /// Sends a request created by `create_request` to `target` and adapts the

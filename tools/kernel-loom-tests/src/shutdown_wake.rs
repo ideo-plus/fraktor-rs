@@ -30,6 +30,9 @@ use crate::kernel::sync::Arc;
 use crate::loom_lock_factory::LoomLockFactory;
 
 /// How the completer of the task's future wakes it.
+use loom::sync::MutexGuard;
+use loom::thread;
+use loom::thread::ThreadId;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Version {
   /// It records the result, releases the future's lock, then wakes, as the
@@ -54,17 +57,17 @@ struct Slot {
 #[derive(Default)]
 struct Shared {
   slot: Mutex<Slot>,
-  holder: Mutex<Option<loom::thread::ThreadId>>,
+  holder: Mutex<Option<ThreadId>>,
 }
 
 impl Shared {
-  fn hold(&self) -> loom::sync::MutexGuard<'_, Slot> {
+  fn hold(&self) -> MutexGuard<'_, Slot> {
     let slot = self.slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    *self.holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(loom::thread::current().id());
+    *self.holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread::current().id());
     slot
   }
 
-  fn release(&self, slot: loom::sync::MutexGuard<'_, Slot>) {
+  fn release(&self, slot: MutexGuard<'_, Slot>) {
     *self.holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     drop(slot);
   }
@@ -158,7 +161,7 @@ pub fn complete_a_task_while_the_run_is_driven(version: Version) {
   shutdown
     .add_task("only", "wait", move || TaskFuture { shared: task_shared })
     .expect("the phase is defined and the name is not empty");
-  let completer = loom::thread::spawn(move || {
+  let completer = thread::spawn(move || {
     let mut held = shared.hold();
     held.done = true;
     let waker = held.waker.take();

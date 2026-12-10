@@ -29,6 +29,8 @@ use core::fmt;
 /// guardian of its own (`ActorSystem.scala:944-967`): such a system's
 /// top-level actors are the children its guardian creates, so creating one
 /// from outside is refused.
+use core::any::TypeId;
+use core::error;
 #[derive(Clone, PartialEq, Eq)]
 pub struct UnsupportedOperationException {
   cause: String,
@@ -59,7 +61,7 @@ impl UnsupportedOperationException {
   /// concrete error narrows it the same way it would narrow a caught
   /// exception.
   pub fn is<T: Any>(&self) -> bool {
-    core::any::TypeId::of::<T>() == core::any::TypeId::of::<Self>()
+    TypeId::of::<T>() == TypeId::of::<Self>()
   }
 }
 
@@ -75,4 +77,4 @@ impl fmt::Debug for UnsupportedOperationException {
   }
 }
 
-impl core::error::Error for UnsupportedOperationException {}
+impl error::Error for UnsupportedOperationException {}

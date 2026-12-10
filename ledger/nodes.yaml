@@ -730,10 +730,10 @@ nodes:
     module: actor-testkit-typed
     class: TestProbeSpec
     test_cases_approx: 13
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典13件のうち12件を test_probe_spec.rs へ移植し、12件すべて通る（fishForMessage・fishForMessagePF・期限付き receiveMessages(n, max) は #1665）。残る1件 L57「allow probing for actor stop when actor has not stopped yet」は typed の Behaviors.withTimers を待つ。'
+    reason: null
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message', 'expect-message', 'receive-message', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -743,13 +743,14 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 12
-    passing: 12
+    ported: 13
+    passing: 13
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/test_probe_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/TestProbeTest.java
   name: actor-testkit-typed:TestProbeTest
   kind: test
@@ -7270,7 +7271,7 @@ nodes:
     module: actor-typed-tests
     class: AdapterSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
     reason: null
@@ -7278,16 +7279,17 @@ nodes:
     testkit: ['test-kit', 'expect-msg', 'test-probe', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
   depends_on_impl:
-    modules: []
+    modules:
+    - actor-typed
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/adapter_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/AdapterTest.java
   name: actor-typed-tests:AdapterTest
@@ -9643,10 +9645,10 @@ nodes:
     module: actor-typed-tests
     class: StashSpec
     test_cases_approx: 19
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典19件のうち、T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）と unhandled・dead letters の probe（#1396）の2件の計10件を stash_spec.rs に移した。LoggingTestKit だけを待っていた signal PostStop to the latest unstashed behavior on failure は #1395 で書き、#1796 で ActorTestKit の系が TestException を FailureDescriptions に載せるようにしたので ignore を外して数える（PostStop は #1713 で届き、文面は #1714 の FailureDescriptions）。11件。残る8件は、監督（#1397）が2件、監督と LoggingTestKit（#1395）が6件（うち backoff の2件は timers の T3 も）（ケースごとの内訳は docs/design/issue-1295-stash-specs.md、T1 の設計は docs/design/actor-typed-t1-system.md、#1396 の設計は docs/design/issue-1396-unhandled-and-dead-letter-probes.md）。'
+    reason: '原典19件をすべて stash_spec.rs に移した。T1（#1394）の8件（AbstractStashSpec の2件は Immutable・Mutable の2変種で回す）、unhandled・dead letters の probe（#1396）の2件、LoggingTestKit（#1395）と #1796 の PostStop の1件に、#1295 で監督（#1397）と LoggingTestKit の8件（stop の2件・stop の PostStop・restart と backoff の PreRestart 各2件・resume）を足した。監督のログの文面を原典の Supervisor <クラス名> saw failure[ [回数]]: <getMessage> に揃え、panic の payload を系の FailureDescriptions で読むようにした。slow stopping child は、テストキットが系をテストのスレッドで回すため、latch の代わりに PostStop で一定時間止まる子で写した（timer_spec.rs と同じ。ケースごとの内訳は docs/design/issue-1295-stash-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -9655,13 +9657,14 @@ nodes:
     coverage: approx
   cases:
     total: 19
-    ported: 11
-    passing: 11
+    ported: 19
+    passing: 19
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/stash_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StopSpec.scala
   name: actor-typed-tests:StopSpec
   kind: test
@@ -9775,11 +9778,10 @@ nodes:
     module: actor-typed-tests
     class: TimerSpec
     test_cases_approx: 5
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典13件のうち9件を timer_spec.rs に移して実際の系で成功した（#1967）。再起動に関わる4件（discard timers from old incarnation after restart の alt 1・alt 2、discard TimerMsg on restart、discard TimerMsg when exception from withTimers block）は typed の Behaviors.supervise を待つ（#1397）。not leak timers when PostStop is used は、実際の系の typed context.log() が何も出さない（#2037）ので、ログの代わりに probe への知らせで停止を待つ。'
-
+    reason: null
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'fish-for-message', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -9788,13 +9790,14 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 9
-    passing: 9
+    ported: 13
+    passing: 13
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/timer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TransformMessagesSpec.scala
   name: actor-typed-tests:TransformMessagesSpec
   kind: test
@@ -27221,7 +27224,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典14件のうち、時刻とスレッドに頼らず主張に届く4件（log info with marker、support null marker、include actorSystem name in sourceActorSystem、log info with marker and properties）を移植した（#1219・#1354）。null の marker は marker の無い事象、null の MDC の値は None として移す。log error with stackTrace、log info with parameters、put custom MDC values when specified、Support null values in custom MDC の4件は、sourceThread を除く照合を同じ試験に書いたが、sourceThread は #304 のスレッド名を待つので未移植と数える。log error with stackTrace のスタックの行（std のバックトレースで移す）と、slf4j の Marker の2件（名前と子を持つ marker で移す）は（pekkoUid は #1238 で照合した）、#1219 の後の PR で移すまで未移植と数える（docs/design/issue-1219-tracing-logger.md）。Logging(system, ...) と Logging(eventStream, ...) の4件は LogSource が無いため未移植である
+    reason: 原典14件のうち7件（log info with parameters、log info with marker、log info with marker and properties、put custom MDC values when specified、support null marker、Support null values in custom MDC、include actorSystem name in sourceActorSystem）を移植済み（#1219・#1354）。sourceThread と pekkoTimestamp を含む照合も完了した。log error with stackTrace は sourceThread・pekkoTimestamp・pekkoUid を照合済みだがスタックの行（std のバックトレースで移す）が未移植のため未移植に数える。slf4j の Marker の2件（名前と子を持つ marker で移す）と Logging(system, ...) / Logging(eventStream, ...) の4件（LogSource 未実装）は未移植である（docs/design/issue-1219-tracing-logger.md）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-cond']
     premise_flags: []
@@ -27230,8 +27233,8 @@ nodes:
     coverage: approx
   cases:
     total: 14
-    ported: 4
-    passing: 4
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
@@ -27241,17 +27244,8 @@ nodes:
       kind: auxiliary
       reason: "#1354 で足した、DeadLetterListener の marker（pekkoDeadLetter）の属性 pekkoMessageClass が tracing の欄に出ることを確かめる補助の試験。原典のケースではない"
     - test: slf4j_logger_must_log_error_with_stack_trace
-      kind: deferred
-      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
-    - test: slf4j_logger_must_log_info_with_parameters
-      kind: deferred
-      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
-    - test: slf4j_logger_must_put_custom_mdc_values_when_specified
-      kind: deferred
-      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
-    - test: slf4j_logger_must_support_null_values_in_custom_mdc
-      kind: deferred
-      reason: "原典の照合のうち sourceThread が、事象のスレッド名（#304）を待つ。差の一覧の #1219 の行が閉じるまで移植済みに数えない"
+      kind: auxiliary
+      reason: "sourceThread・pekkoTimestamp・pekkoUid・cause は照合済みだが、原典のスタックトレース行の照合が未移植のため補助試験扱い（docs/design/issue-1219-tracing-logger.md）"
   goal: null
 - id: slf4j/src/test/scala/org/apache/pekko/event/slf4j/Slf4jLoggingFilterSpec.scala
   name: slf4j:Slf4jLoggingFilterSpec
@@ -27741,10 +27735,10 @@ nodes:
     module: stream-tests
     class: CancellationStrategySpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 4B (#1889) で 11 件中 8 件（CompleteStage・FailStage・PropagateFailure 各 2 件と AfterDelay 2 件、AfterDelay は仮想時間でタイマーを発火）を cancellation_strategy_spec.rs へ移植・緑化。cancellation races with BidiStacks の 3 件は SharedKillSwitch（GAP-SCL-001、#1896）に依存し段 8 で解決"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -27753,12 +27747,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/cancellation_strategy_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/ChasingEventsSpec.scala
   name: stream-tests:ChasingEventsSpec
@@ -28290,7 +28284,7 @@ nodes:
     module: stream-tests
     class: FlowBatchSpec
     test_cases_approx: 16
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28301,14 +28295,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_batch_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowBatchWeightedSpec.scala
   name: stream-tests:FlowBatchWeightedSpec
   kind: test
@@ -28316,7 +28311,7 @@ nodes:
     module: stream-tests
     class: FlowBatchWeightedSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28327,14 +28322,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_batch_weighted_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowBufferSpec.scala
   name: stream-tests:FlowBufferSpec
   kind: test
@@ -28342,7 +28338,7 @@ nodes:
     module: stream-tests
     class: FlowBufferSpec
     test_cases_approx: 9
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28353,14 +28349,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_buffer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowCollectFirstSpec.scala
   name: stream-tests:FlowCollectFirstSpec
   kind: test
@@ -28576,7 +28573,7 @@ nodes:
     module: stream-tests
     class: FlowConflateSpec
     test_cases_approx: 11
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28587,14 +28584,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_conflate_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDelaySpec.scala
   name: stream-tests:FlowDelaySpec
   kind: test
@@ -28681,7 +28679,7 @@ nodes:
     module: stream-tests
     class: FlowDoOnCancelSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28692,14 +28690,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_do_on_cancel_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDoOnFirstSpec.scala
   name: stream-tests:FlowDoOnFirstSpec
   kind: test
@@ -28707,7 +28706,7 @@ nodes:
     module: stream-tests
     class: FlowDoOnFirstSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28718,14 +28717,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_do_on_first_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDropRepeatedSpec.scala
   name: stream-tests:FlowDropRepeatedSpec
   kind: test
@@ -28837,7 +28837,7 @@ nodes:
     module: stream-tests
     class: FlowExpandSpec
     test_cases_approx: 16
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28848,14 +28848,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_expand_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowExtrapolateSpec.scala
   name: stream-tests:FlowExtrapolateSpec
   kind: test
@@ -28863,7 +28864,7 @@ nodes:
     module: stream-tests
     class: FlowExtrapolateSpec
     test_cases_approx: 11
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28874,14 +28875,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 11
+    passing: 11
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_extrapolate_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFilterSpec.scala
   name: stream-tests:FlowFilterSpec
   kind: test
@@ -29730,7 +29732,7 @@ nodes:
     module: stream-tests
     class: FlowMapErrorSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29741,14 +29743,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_map_error_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowMapSpec.scala
   name: stream-tests:FlowMapSpec
   kind: test
@@ -29886,7 +29889,7 @@ nodes:
     module: stream-tests
     class: FlowOnCompleteSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29897,14 +29900,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_on_complete_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowOnErrorCompleteSpec.scala
   name: stream-tests:FlowOnErrorCompleteSpec
   kind: test
@@ -29912,7 +29916,7 @@ nodes:
     module: stream-tests
     class: FlowOnErrorCompleteSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29923,14 +29927,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_on_error_complete_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowOnErrorContinueSpec.scala
   name: stream-tests:FlowOnErrorContinueSpec
   kind: test
@@ -29938,7 +29943,7 @@ nodes:
     module: stream-tests
     class: FlowOnErrorContinueSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29949,14 +29954,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_on_error_continue_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowOrElseSpec.scala
   name: stream-tests:FlowOrElseSpec
   kind: test
@@ -30068,7 +30074,7 @@ nodes:
     module: stream-tests
     class: FlowRecoverSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -30079,14 +30085,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_recover_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowRecoverWithSpec.scala
   name: stream-tests:FlowRecoverWithSpec
   kind: test
@@ -30094,10 +30101,10 @@ nodes:
     module: stream-tests
     class: FlowRecoverWithSpec
     test_cases_approx: 42
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 4B (#1889) で 42 件中 31 件を flow_recover_with_spec.rs へ移植・緑化。残り 11 件は Source.future（GAP-SSR-001、#1893）と Source.fromJavaStream（GAP-SSR-002）に依存し、specs/requirements/supervision_recovery/links.yaml の GAP として追跡"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
@@ -30105,13 +30112,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 42
+    ported: 31
+    passing: 31
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_recover_with_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowReduceSpec.scala
   name: stream-tests:FlowReduceSpec
@@ -30380,10 +30387,10 @@ nodes:
     module: stream-tests
     class: FlowSupervisionSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 4B (#1889) で 5 件中 3 件（Stop・Resume・Restart）を flow_supervision_spec.rs へ移植・緑化。null を emit する 2 件（complete stream with NPE failure when null is emitted / resume stream when null is emitted）は Rust の要素型が null を表せず写せないため未移植。除外にするかはオーナー判断待ち"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -30391,13 +30398,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_supervision_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSwitchSpec.scala
   name: stream-tests:FlowSwitchSpec
@@ -30709,7 +30716,7 @@ nodes:
     module: stream-tests
     class: FlowWireTapSpec
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -30720,14 +30727,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_wire_tap_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowWithContextLogSpec.scala
   name: stream-tests:FlowWithContextLogSpec
   kind: test

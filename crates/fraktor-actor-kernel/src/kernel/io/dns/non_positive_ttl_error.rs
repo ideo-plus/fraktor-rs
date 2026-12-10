@@ -23,6 +23,7 @@ use core::fmt;
 /// Mirrors the `IllegalArgumentException` the original
 /// `org.apache.pekko.io.dns.CachePolicy.Ttl.fromPositive` throws for a
 /// non-positive duration.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NonPositiveTtlError;
 
@@ -32,4 +33,4 @@ impl fmt::Display for NonPositiveTtlError {
   }
 }
 
-impl core::error::Error for NonPositiveTtlError {}
+impl error::Error for NonPositiveTtlError {}
