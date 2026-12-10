@@ -22,6 +22,8 @@ use core::mem;
 use fraktor_actor_kernel::kernel::actor::{actor_ref::ActorRef as ClassicActorRef, supervision::FailureCause};
 use spin::Mutex;
 
+use crate::internal::adapter::TypedChildren;
+
 /// The children a typed actor watches, the failures it recorded for them,
 /// and which of them are typed, shared by every incarnation of the actor.
 ///
@@ -36,7 +38,7 @@ use spin::Mutex;
 pub(crate) struct SupervisionRecords {
   pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
   pub(crate) child_failures: Arc<Mutex<Vec<(ClassicActorRef, FailureCause)>>>,
-  pub(crate) typed_children: Arc<Mutex<Vec<ClassicActorRef>>>,
+  pub(crate) typed_children: Arc<Mutex<TypedChildren>>,
 }
 
 impl SupervisionRecords {
@@ -45,7 +47,7 @@ impl SupervisionRecords {
     Self {
       watched_refs: Arc::new(Mutex::new(Vec::new())),
       child_failures: Arc::new(Mutex::new(Vec::new())),
-      typed_children: Arc::new(Mutex::new(Vec::new())),
+      typed_children: Arc::new(Mutex::new(TypedChildren::new())),
     }
   }
 

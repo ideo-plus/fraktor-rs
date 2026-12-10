@@ -38,6 +38,7 @@ mod lent_message;
 mod pending_supervisor_signals;
 mod supervision_records;
 mod supervision_registry;
+mod typed_children;
 
 pub(crate) use actor_adapter::ActorAdapter;
 pub(crate) use actor_adapter_state::ActorAdapterState;
@@ -57,3 +58,4 @@ pub(crate) use lent_message::LentMessage;
 pub(crate) use pending_supervisor_signals::PendingSupervisorSignals;
 pub(crate) use supervision_records::SupervisionRecords;
 pub(crate) use supervision_registry::SupervisionRegistry;
+pub(crate) use typed_children::TypedChildren;

@@ -33,7 +33,7 @@ use crate::{
   actor_ref::ActorRef,
   context::ErasedMessageAdapter,
   internal::{
-    adapter::{PendingSupervisorSignals, SupervisionRecords},
+    adapter::{PendingSupervisorSignals, SupervisionRecords, TypedChildren},
     supervision::TypedActorFailedError,
     timer::{ActorTimers, ActorTimersHandle, ErasedTimerPayload},
   },
@@ -53,7 +53,7 @@ pub(crate) struct ActorAdapterState<T: 'static> {
   pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
   pub(crate) pending_supervisor_signals: Arc<PendingSupervisorSignals>,
   pub(crate) child_failures: Arc<Mutex<Vec<(ClassicActorRef, FailureCause)>>>,
-  typed_children: Arc<Mutex<Vec<ClassicActorRef>>>,
+  typed_children: Arc<Mutex<TypedChildren>>,
   pub(crate) nested_on_failure: Vec<(usize, Box<dyn Any + Send>)>,
   _message: PhantomData<fn(T)>,
 }
@@ -93,7 +93,7 @@ impl<T: 'static> ActorAdapterState<T> {
     let typed_children = Arc::clone(&self.typed_children);
     let strategy = SupervisorStrategy::stopping_strategy().with_log_filter(|cause| !is_typed_actor_failed(cause));
     strategy.with_decider(move |child: &ClassicActorRef, cause: &FailureCause| {
-      let is_typed = typed_children.lock().iter().any(|typed| typed == child);
+      let is_typed = typed_children.lock().contains(child);
       let is_watched = watched_refs.lock().iter().any(|w| w == child);
       if is_watched {
         let recorded_cause = unwrap_typed_actor_failed(cause).unwrap_or_else(|| cause.clone());
@@ -118,44 +118,8 @@ impl<T: 'static> ActorAdapterState<T> {
 
   /// Remembers `child` as a typed child of the actor.
   pub(crate) fn remember_typed_child(&self, child: ClassicActorRef) {
-    let removed = self.forget_typed_children(|_| false);
-    self.typed_children.lock().push(child);
-    drop(removed);
-  }
-
-  /// Forgets `child` once it has terminated.
-  pub(crate) fn forget_typed_child(&self, child: &ClassicActorRef) {
-    let removed = self.forget_typed_children(|existing| existing == child);
-    drop(removed);
-  }
-
-  /// Removes the typed children that `forget` picks and the ones that
-  /// have stopped, whose `Terminated` an earlier incarnation may not have
-  /// handled, and gives them back so that they are dropped after the lock
-  /// is released.
-  ///
-  /// The incarnations of the actor and the strategies its children were
-  /// started with share the list, and a decider may read it at any time, so
-  /// a live child never leaves the list: the candidates are chosen on a
-  /// copy, with no lock held, and only they are removed.
-  fn forget_typed_children(&self, forget: impl Fn(&ClassicActorRef) -> bool) -> Vec<ClassicActorRef> {
-    let snapshot = self.typed_children.lock().clone();
-    let doomed: Vec<ClassicActorRef> =
-      snapshot.into_iter().filter(|existing| forget(existing) || existing.is_terminated()).collect();
-    let mut removed = Vec::new();
-    {
-      let mut typed = self.typed_children.lock();
-      let mut index = 0;
-      while index < typed.len() {
-        if doomed.contains(&typed[index]) {
-          removed.push(typed.swap_remove(index));
-        } else {
-          index += 1;
-        }
-      }
-    }
-    drop(doomed);
-    removed
+    let stopped = self.typed_children.lock().remember(child);
+    drop(stopped);
   }
 }
 
