@@ -912,6 +912,11 @@ pub(super) struct ExecutorState {
   /// Guard ensuring only one driver enters fatal `finish_termination` at a time.
   fatal_cleanup_in_progress: bool,
   system_termination_callbacks: SystemTerminationCallbacks,
+  /// Callbacks taken by `stop_all` while teardown and boundary close are still
+  /// in progress; only published atomically with `defer_completion` once
+  /// boundary close finishes, and dropped by `mark_fatal` after any unwind is
+  /// caught.
+  pending_stop_callbacks: Vec<SystemTerminationCallback>,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
   dead_letter_listener: Option<ActorRef>,
   /// Parents whose `child_terminated` hook attempted to spawn a child while
@@ -1260,6 +1265,7 @@ impl Executor {
       deferred_completion_contexts: BTreeMap::new(),
       fatal_cleanup_in_progress: false,
       system_termination_callbacks: SystemTerminationCallbacks::new(),
+      pending_stop_callbacks: Vec::new(),
       drained_system_callbacks: Vec::new(),
       dead_letter_listener: None,
       hook_child_creation_refused: BTreeSet::new(),
@@ -6883,7 +6889,7 @@ impl SharedTables {
     let first_timer = self.earliest_timer_deadline();
     let timers_moved = |shared: &Self| shared.earliest_timer_deadline() != first_timer;
     let Some(start) = wait_clock(self) else {
-      while arrivals.wait(Self::arrival_sleep(wait_cap)) {
+      while arrivals.wait(wait_cap) {
         if has_work(self) || timers_moved(self) {
           return has_work(self);
         }
@@ -6906,7 +6912,9 @@ impl SharedTables {
         self.fire_due_timers();
         return has_work(self);
       }
-      let signaled = arrivals.wait(Self::arrival_sleep(deadline - now));
+      let remaining = deadline - now;
+      let slice = Self::arrival_sleep(remaining);
+      let signaled = arrivals.wait(slice);
       self.fire_due_timers();
       if has_work(self) {
         return true;
@@ -6914,18 +6922,16 @@ impl SharedTables {
       if timers_moved(self) {
         return false;
       }
-      if signaled {
-        if wait_clock(self).is_some_and(|reading| reading > now) {
-          unchanged_waits = 0;
-        } else {
-          unchanged_waits += 1;
-          if unchanged_waits >= 128 {
-            return has_work(self);
-          }
-        }
-      }
-      if !signaled {
+      if !signaled && slice >= remaining {
         return has_work(self);
+      }
+      if wait_clock(self).is_some_and(|reading| reading > now) {
+        unchanged_waits = 0;
+      } else {
+        unchanged_waits += 1;
+        if unchanged_waits >= 128 {
+          return has_work(self);
+        }
       }
     }
   }
@@ -7303,23 +7309,28 @@ impl SharedTables {
     self.close_user_guardian_watch();
     let unsubscriber_deaths = self.inner.with(|s| core::mem::take(&mut s.unsubscriber_deaths));
     drop(unsubscriber_deaths);
-    let (pending, taken_callbacks, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) =
-      self.inner.with(|s| {
-        s.lifecycle.end_terminating();
-        let pending = s.system_termination_callbacks.close_and_take();
-        let (dropped_pending, taken_callbacks) =
-          if was_fatal { (pending, Vec::new()) } else { (None, pending.unwrap_or_default()) };
-        let lanes = core::mem::take(&mut s.debug_lanes);
-        s.lifecycle.clear_reservation();
-        s.lifecycle.reset_fatal_delivery();
-        let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
-        let fn_refs = core::mem::take(&mut s.function_refs);
-        let fn_parents = core::mem::take(&mut s.function_parents);
-        let fn_watching = core::mem::take(&mut s.function_watching);
-        let nc_watching = core::mem::take(&mut s.non_cell_watching);
-        let entries = core::mem::take(&mut s.actors);
-        (dropped_pending, taken_callbacks, lanes, waiting_fn, fn_refs, fn_parents, (nc_watching, fn_watching), entries)
-      });
+    let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
+      s.lifecycle.end_terminating();
+      let pending = s.system_termination_callbacks.close_and_take();
+      let dropped_pending = if was_fatal {
+        pending
+      } else {
+        if let Some(callbacks) = pending {
+          s.pending_stop_callbacks.extend(callbacks);
+        }
+        None
+      };
+      let lanes = core::mem::take(&mut s.debug_lanes);
+      s.lifecycle.clear_reservation();
+      s.lifecycle.reset_fatal_delivery();
+      let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
+      let fn_refs = core::mem::take(&mut s.function_refs);
+      let fn_parents = core::mem::take(&mut s.function_parents);
+      let fn_watching = core::mem::take(&mut s.function_watching);
+      let nc_watching = core::mem::take(&mut s.non_cell_watching);
+      let entries = core::mem::take(&mut s.actors);
+      (dropped_pending, lanes, waiting_fn, fn_refs, fn_parents, (nc_watching, fn_watching), entries)
+    });
     let mut unsent = Vec::with_capacity(lanes.len());
     for lane in &mut lanes {
       unsent
@@ -7377,19 +7388,20 @@ impl SharedTables {
     // leaves nothing half done. On such an unwind the end still completes,
     // but the boundary is not polled again: a `poll` or an envelope's `Drop`
     // that panicked during the unwind would abort the process.
-    let finish = CompleteOnUnwind { shared: self, callbacks: taken_callbacks, armed: true };
+    let finish = CompleteOnUnwind { shared: self, armed: true };
     self.close_boundary_once();
     while self.boundary.poll().is_some() {}
-    let taken_callbacks = finish.disarm();
-    self.publish_or_complete_termination(taken_callbacks);
+    finish.disarm();
+    self.publish_or_complete_termination();
   }
 
-  fn publish_or_complete_termination(&self, taken_callbacks: Vec<SystemTerminationCallback>) {
+  fn publish_or_complete_termination(&self) {
     let complete_now = self.inner.with(|s| {
-      if taken_callbacks.is_empty() && s.drained_system_callbacks.is_empty() {
+      let pending = core::mem::take(&mut s.pending_stop_callbacks);
+      if pending.is_empty() && s.drained_system_callbacks.is_empty() {
         true
       } else {
-        s.drained_system_callbacks.extend(taken_callbacks);
+        s.drained_system_callbacks.extend(pending);
         s.lifecycle.defer_completion();
         false
       }
@@ -7459,7 +7471,11 @@ impl SharedTables {
       return;
     }
     self.fatal.store(true, Ordering::Release);
-    let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
+    let dropped = self.inner.with(|s| {
+      let mut all = core::mem::take(&mut s.pending_stop_callbacks);
+      all.extend(core::mem::take(&mut s.drained_system_callbacks));
+      all
+    });
     for callback in dropped {
       crate::kernel::execution_host::ignore_unwind(|| drop(callback));
     }
@@ -9421,22 +9437,19 @@ impl Drop for SyncFrameGuard<'_> {
 // the end of `stop_all`, without polling the boundary during the unwind.
 struct CompleteOnUnwind<'a> {
   shared: &'a SharedTables,
-  callbacks: Vec<SystemTerminationCallback>,
   armed: bool,
 }
 
 impl CompleteOnUnwind<'_> {
-  fn disarm(mut self) -> Vec<SystemTerminationCallback> {
+  fn disarm(mut self) {
     self.armed = false;
-    core::mem::take(&mut self.callbacks)
   }
 }
 
 impl Drop for CompleteOnUnwind<'_> {
   fn drop(&mut self) {
     if self.armed {
-      let callbacks = core::mem::take(&mut self.callbacks);
-      self.shared.publish_or_complete_termination(callbacks);
+      self.shared.publish_or_complete_termination();
     }
   }
 }
