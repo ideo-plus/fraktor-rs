@@ -27,7 +27,9 @@ use core::time::Duration;
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError};
+use crate::kernel::pattern::{
+  AskDeadline, AskError, AskFailure, AskHandle, AskTimer, NonPositiveAskTimeoutError, StopOnUnwind,
+};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::Arc;
 use crate::kernel::timing::timeout::Timeout;
@@ -182,10 +184,12 @@ impl ActorRef {
     let (handle, built) =
       self.start_ask_returning(&prefix, deadline, AskTimer::LINKED, |replier| (build(replier.clone()), replier));
     if let Some((message, replier)) = built {
+      let unwind = StopOnUnwind::new(replier.clone());
       if message.payload_type_name() != deadline_type {
         handle.name_question(self, timeout, message.payload_type_name());
       }
       self.tell(message, replier);
+      unwind.disarm();
     }
     AskFuture::new(handle)
   }
@@ -269,10 +273,12 @@ impl ActorSelection {
         (build(replier.clone()), replier)
       });
     if let Some((message, replier)) = built {
+      let unwind = StopOnUnwind::new(replier.clone());
       if message.payload_type_name() != deadline_type {
         handle.name_question(self, timeout, message.payload_type_name());
       }
       self.tell(message, replier);
+      unwind.disarm();
     }
     AskFuture::new(handle)
   }

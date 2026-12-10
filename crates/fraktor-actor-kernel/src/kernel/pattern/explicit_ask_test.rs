@@ -20,6 +20,7 @@ use core::any::type_name;
 use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_ref::ActorRef;
@@ -280,6 +281,48 @@ fn a_panicking_factory_that_keeps_the_address_still_closes_it() {
     assert!(registered.is_none(), "the kept temporary address {path} stays registered");
   }
   assert_eq!(*received.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_recipient_that_panics_on_the_question_closes_the_kept_address() {
+  let mut system = system();
+  let target = system.function_ref("panicking", |_: Option<&ActorRef>, _: Message| panic!("the recipient fails"));
+  let kept = Arc::new(Mutex::new(None));
+  let keeping = kept.clone();
+  let result = catch_unwind(AssertUnwindSafe(|| {
+    target.ask_with_reply_to(
+      move |reply_to: ActorRef| {
+        *keeping.lock().unwrap() = Some(reply_to.clone());
+        Request { text: "hello", reply_to }
+      },
+      Timeout::new(POSITIVE),
+    )
+  }));
+  assert!(result.is_err(), "the recipient's panic reaches the caller through tell");
+  system.run_until_idle();
+  let reply_to = kept.lock().unwrap().clone().expect("the factory kept the address");
+  let path = reply_to.path();
+  let registered = system.dead_letters().actor_tree().and_then(|tree| tree.temp_actor(path.name()));
+  assert!(registered.is_none(), "the kept temporary address {path} stays registered");
+}
+
+#[test]
+fn a_question_built_after_the_deadline_times_out_unnamed() {
+  let mut system = system();
+  let (target, _) = silent(&mut system);
+  let timeout = Duration::from_millis(50);
+  let future = target.ask_with_reply_to(
+    move |reply_to: ActorRef| {
+      thread::sleep(timeout * 3);
+      Request { text: "hello", reply_to }
+    },
+    Timeout::new(timeout),
+  );
+  let expected = AskTimeoutException::timed_out(&target, timeout, "unknown");
+  match future.try_await_result(POSITIVE) {
+    | Err(AskError::AskTimedOut(cause)) => assert_eq!(cause, expected),
+    | other => panic!("unexpected result {other:?}"),
+  }
 }
 
 #[test]

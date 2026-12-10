@@ -51,7 +51,7 @@ use crate::kernel::timing::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/explicit_ask.qnt";
 const SEED: &str = "0x1776";
-const RUNS: [&str; 12] = [
+const RUNS: [&str; 13] = [
   "refRepliedTest",
   "selectionRepliedTest",
   "lateReplyGoesToDeadLettersTest",
@@ -62,6 +62,7 @@ const RUNS: [&str; 12] = [
   "expiryNamesTheBuiltQuestionTest",
   "reentrantReplyCompletesBeforeTheQuestionTest",
   "reentrantReplyAfterTheDeadlineTimesOutTest",
+  "slowFactoryTimesOutUnnamedTest",
   "panickingFactoryClosesTheAddressTest",
   "selectionAfterTerminationSkipsTheFactoryTest",
 ];
@@ -211,6 +212,19 @@ impl Fixture {
           move |reply_to: ActorRef| {
             thread::sleep(timeout * 3);
             reply_to.tell(EARLY, reply_to.clone());
+            factory(reply_to)
+          },
+          Timeout::new(timeout),
+        );
+        self.timeout = timeout;
+        self.future = Some(future);
+      },
+      | "AskSlowFactory" => {
+        let factory = self.factory();
+        let timeout = dilated(LATE);
+        let future = self.recipient.ask_with_reply_to(
+          move |reply_to: ActorRef| {
+            thread::sleep(timeout * 3);
             factory(reply_to)
           },
           Timeout::new(timeout),
@@ -449,7 +463,7 @@ fn an_explicit_ask_rejects_each_mutant_of_its_spec() {
     |model, rust| model.built_for != rust.built_for || model.factory_calls != rust.factory_calls;
   let temp: fn(&ExplicitAskState, &ExplicitAskState) -> bool = |model, rust| model.temp_open != rust.temp_open;
   let delivered: fn(&ExplicitAskState, &ExplicitAskState) -> bool = |model, rust| model.delivered != rust.delivered;
-  let mutants: [RunMutant<'_, ExplicitAskState>; 8] = [
+  let mutants: [RunMutant<'_, ExplicitAskState>; 9] = [
     // A zero timeout hands the factory the temporary address.
     RunMutant {
       name: "zero-timeout-builds-for-the-temporary-address",
@@ -511,6 +525,15 @@ fn an_explicit_ask_rejects_each_mutant_of_its_spec() {
       to: "{ ...started(r), outcome: RepliedInFactory, tempOpen: false,",
       run: "reentrantReplyAfterTheDeadlineTimesOutTest",
       at: "AskReentrantLate",
+      differs: outcome,
+    },
+    // A question built after the deadline still names its type.
+    RunMutant {
+      name: "slow-factory-names-the-question",
+      from: "outcome: TimedOutUnnamed, named: false,",
+      to: "outcome: TimedOut, named: true,",
+      run: "slowFactoryTimesOutUnnamedTest",
+      at: "AskSlowFactory",
       differs: outcome,
     },
     // A selection refused by a stopped scheduler still builds the question.

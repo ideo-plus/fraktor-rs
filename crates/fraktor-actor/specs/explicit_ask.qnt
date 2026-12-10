@@ -47,7 +47,7 @@ module explicit_ask {
   type Address = NotBuilt | DeadLettersAddress | TempAddress
   type Outcome = NotAsked | Pending | Replied | RepliedInFactory | Failed | RecipientTerminated | NotSent | TimedOut
     | TimedOutUnnamed | Refused | FactoryPanicked | NoReplyRecipient
-  type Action = InitLive | InitUnsupported | Stop | TerminateSystem | AskZero | AskPositive | AskReentrant | AskReentrantLate | AskPanicking | SelectZero
+  type Action = InitLive | InitUnsupported | Stop | TerminateSystem | AskZero | AskPositive | AskReentrant | AskReentrantLate | AskSlowFactory | AskPanicking | SelectZero
     | SelectPositive | Reply | ReplyFailure | Expire
   type AskState = {
     recipient: Recipient,
@@ -113,6 +113,13 @@ module explicit_ask {
   pure def askReentrantLate(r: AskState): AskState =
     { ...started(r), outcome: TimedOutUnnamed, tempOpen: false, delivered: r.delivered + 1, expiredInFactory: true }
 
+  // The deadline passed while the factory built the question and nothing
+  // replied: the question is still sent, its type is not named, and the ask
+  // is seen timed out with "unknown" (AskSupport.scala L728-735 reads the
+  // class name when the timeout fires).
+  pure def askSlowFactory(r: AskState): AskState =
+    { ...started(r), outcome: TimedOutUnnamed, named: false, tempOpen: false, delivered: r.delivered + 1, expiredInFactory: true }
+
   pure def askPanicking(r: AskState): AskState =
     { ...r, outcome: FactoryPanicked, builtFor: TempAddress, factoryCalls: r.factoryCalls + 1 }
 
@@ -140,6 +147,11 @@ module explicit_ask {
     s.outcome == NotAsked,
     s.recipient == Live,
     transition(askReentrantLate(s), AskReentrantLate),
+  }
+  action askSlowFactoryAction: bool = all {
+    s.outcome == NotAsked,
+    s.recipient == Live,
+    transition(askSlowFactory(s), AskSlowFactory),
   }
   action askPanickingAction: bool = all {
     s.outcome == NotAsked,
@@ -172,7 +184,7 @@ module explicit_ask {
   }
   action expire: bool = all { s.outcome == Pending, transition(expired(s), Expire) }
   action step: bool = any {
-    stop, terminateSystem, askZero, askPositive, askReentrantAction, askReentrantLateAction, askPanickingAction, selectZero, selectPositive,
+    stop, terminateSystem, askZero, askPositive, askReentrantAction, askReentrantLateAction, askSlowFactoryAction, askPanickingAction, selectZero, selectPositive,
     reply, replyFailure, expire,
   }
 
@@ -206,6 +218,10 @@ module explicit_ask {
     s.outcome == NotAsked,
     transition({ ...askReentrantLate(s), outcome: RepliedInFactory }, AskReentrantLate),
   }
+  action askBugSlowFactoryNamed: bool = all {
+    s.outcome == NotAsked,
+    transition({ ...askSlowFactory(s), outcome: TimedOut, named: true }, AskSlowFactory),
+  }
   action selectBugRefusedCallsFactory: bool = all {
     s.systemTerminated,
     transition({ ...s, outcome: Refused, builtFor: TempAddress, factoryCalls: s.factoryCalls + 1 }, SelectPositive),
@@ -222,7 +238,7 @@ module explicit_ask {
     (s.outcome == NotSent or s.outcome == RecipientTerminated) implies s.builtFor == DeadLettersAddress,
     s.outcome == NotSent implies s.delivered + s.deadLetters == 0,
     s.outcome == RecipientTerminated implies (s.delivered == 0 and s.deadLetters == 1),
-    (s.builtFor == TempAddress and s.outcome != FactoryPanicked) implies (s.named and s.delivered == 1),
+    (s.builtFor == TempAddress and s.outcome != FactoryPanicked) implies ((s.named or s.expiredInFactory) and s.delivered == 1),
     s.outcome == FactoryPanicked implies s.delivered == 0,
     s.tempOpen == (s.outcome == Pending),
     (s.outcome == TimedOutUnnamed) == s.expiredInFactory,
@@ -271,6 +287,10 @@ module explicit_ask {
     .then(askReentrantLateAction).expect(s.outcome == TimedOutUnnamed and s.delivered == 1 and invariant)
     .then(reply).expect(s.deadLetters == 1 and invariant)
 
+  run slowFactoryTimesOutUnnamedTest = initLive
+    .then(askSlowFactoryAction).expect(s.outcome == TimedOutUnnamed and s.delivered == 1 and not(s.named) and invariant)
+    .then(reply).expect(s.deadLetters == 1 and invariant)
+
   run panickingFactoryClosesTheAddressTest = initLive
     .then(askPanickingAction).expect(s.outcome == FactoryPanicked and not(s.tempOpen) and s.delivered == 0 and invariant)
 
@@ -307,6 +327,9 @@ module explicit_ask {
 
   run bugLateReplyInFactorySucceedsTest = initLive
     .then(askBugLateReplyInFactorySucceeds).expect(not(invariant))
+
+  run bugSlowFactoryNamedTest = initLive
+    .then(askBugSlowFactoryNamed).expect(not(invariant))
 
   run bugSelectionRefusedCallsFactoryTest = initLive
     .then(terminateSystem)
