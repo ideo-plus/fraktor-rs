@@ -177,7 +177,6 @@ module stash_buffer {
 
   action stepUnstash = all {
     remaining > 0,
-    nextId <= MaxId,
     buffer.length() > 0,
     nondet r = Reactions.oneOf()
     val start = { store: current, delivered: delivered, remaining: remaining, taken: taken }
