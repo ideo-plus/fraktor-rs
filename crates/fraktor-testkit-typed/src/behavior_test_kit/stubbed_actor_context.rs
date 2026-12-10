@@ -32,6 +32,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::{Behavior, Behaviors},
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
@@ -40,6 +41,7 @@ use fraktor_actor_typed::{
 };
 
 use crate::behavior_test_kit::{
+  actor_system_stub::ActorSystemStub,
   actor_thread_guard::ActorThreadGuard,
   any_inbox_ref::AnyInboxRef,
   ask_initiated::AskInitiated,
@@ -75,6 +77,7 @@ use fraktor_actor_typed::internal::supervision;
 use fraktor_actor_typed::internal::supervision::SupervisorSignal;
 use std::sync;
 pub struct StubbedActorContext<T: 'static> {
+  system: ActorSystemStub,
   self_inbox: TestInbox<T>,
   dead_letters: TestInbox<T>,
   current: Option<Behavior<T>>,
@@ -112,8 +115,10 @@ impl<T: Send + 'static> StubbedActorContext<T> {
 
   /// Creates the context of the actor whose own inbox is `self_inbox`.
   pub(crate) fn with_inbox(self_inbox: TestInbox<T>) -> Self {
+    let system = ActorSystemStub::default();
     let dead_letters = TestInbox::at(Self::dead_letters_path(), next_uid());
     Self {
+      system,
       self_inbox,
       dead_letters,
       current: None,
@@ -131,6 +136,13 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       nested_on_failure: Vec::new(),
       monotonic_now: Duration::ZERO,
     }
+  }
+
+  /// Returns the stubbed actor system backing this context.
+  ///
+  /// Mirrors `StubbedActorContext.system`.
+  pub fn system(&self) -> &ActorSystemStub {
+    &self.system
   }
 
   /// Advances the stubbed monotonic clock used by supervision retry windows.
@@ -402,6 +414,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
     self.effects.forward_into(effects.clone(), typed.clone());
     let message_adapters = self.message_adapters;
     StubbedActorContext {
+      system: self.system,
       unhandled: self.unhandled.into_iter().map(&typed).collect(),
       erased_unhandled: self.erased_unhandled,
       effects,
@@ -438,6 +451,10 @@ fn base64(mut number: u64) -> String {
 impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   fn self_ref(&self) -> ActorRef<T> {
     self.self_inbox.actor_ref().clone()
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    &self.system
   }
 
   fn current_behavior(&self) -> Behavior<T> {
@@ -613,6 +630,10 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
       self.self_inbox.actor_ref().uid(),
       self.self_inbox.queue(),
     )))
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    &self.system
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {

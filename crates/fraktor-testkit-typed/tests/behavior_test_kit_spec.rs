@@ -26,10 +26,14 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{actor::scheduler::Cancellable, routing::TimeoutException};
+use fraktor_actor_kernel::kernel::{
+  actor::{address::Address, scheduler::Cancellable},
+  routing::TimeoutException,
+};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal, Terminated},
+  context::ActorContext,
   logging::LogLevel,
   timer::{TimerKey, TimerMode},
 };
@@ -72,8 +76,9 @@ struct CookiesForYou {
 
 /// The commands of the original `Parent` that the typed context supports so
 /// far: spawning, stopping, watching children (#1333), message adapters and ask
-/// (#1334), timers and `schedule_once` (#1335), and logging (#1336). The
-/// others come with the context operations they need (#1337, #1338, #1363).
+/// (#1334), timers and `schedule_once` (#1335), logging (#1336), and system
+/// address (#1363). The others come with the context operations they need
+/// (#1337, #1338).
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
   SpawnChild,
@@ -296,6 +301,16 @@ fn behavior_test_kit_must_allow_assertions_using_partial_functions_match_on_no_e
     | _ => None,
   });
   assert!(!has_effects);
+}
+
+// BehaviorTestKit must "return default address" (BehaviorTestKitSpec.scala:288).
+#[test]
+fn behavior_test_kit_must_return_default_address() {
+  let testkit = BehaviorTestKit::new(parent_init());
+  let expected = Address::new("pekko", "StubbedActorContext");
+  assert_eq!(testkit.context().system().address(), &expected);
+  let context: &dyn ActorContext<Command> = testkit.context();
+  assert_eq!(context.system().address(), &expected);
 }
 
 // BehaviorTestKit's spawn must "create children when no props specified".

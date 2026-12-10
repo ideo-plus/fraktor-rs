@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::actor::{
 
 use crate::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   context::{AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{supervision::SupervisorSignal, timer::TimerSchedulerImpl},
   logging::ActorLogger,
@@ -53,6 +54,9 @@ use crate::{
 pub trait ErasedActorContext {
   /// Returns the reference of the actor, whose messages are boxed.
   fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>>;
+
+  /// Returns the actor system this actor belongs to.
+  fn system(&self) -> &dyn ActorSystemView;
 
   /// Records that the behavior left `message` unhandled.
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>);

@@ -26,6 +26,7 @@ use std::{
 use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::scheduler::Cancellable};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
@@ -99,6 +100,10 @@ impl StartingChild {
 impl ErasedActorContext for StartingChild {
   fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
     self.actor_ref.clone()
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.context.system()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {

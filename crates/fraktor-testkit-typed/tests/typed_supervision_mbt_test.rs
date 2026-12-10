@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::actor::{
 };
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::{Behavior, Behaviors, Signal, SupervisorStrategy, Terminated},
   context::ActorContext,
   internal::supervision::SupervisorSignal,
@@ -331,6 +332,10 @@ impl ActorContext<Cmd> for ReplayContext {
 impl internal_context::ErasedActorContext for ReplayContext {
   fn self_ref(&self) -> ActorRef<Box<dyn any::Any + Send>> {
     ActorContext::self_ref(&self.inner).unsafe_upcast()
+  }
+
+  fn system(&self) -> &dyn ActorSystemView {
+    self.inner.system()
   }
 
   fn on_unhandled(&mut self, message: Box<dyn any::Any + Send>) {

@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::{
 
 use crate::{
   actor_ref::ActorRef,
+  actor_system::ActorSystemView,
   behavior::Behavior,
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
   internal::{
@@ -67,6 +68,18 @@ pub trait ActorContext<T: 'static> {
   ///
   /// Mirrors `ActorContext.self`.
   fn self_ref(&self) -> ActorRef<T>;
+
+  /// Returns the actor system this actor belongs to.
+  ///
+  /// Mirrors `ActorContext.system` (`scaladsl/ActorContext.scala:81`).
+  ///
+  /// # Panics
+  ///
+  /// Panics on context implementations that do not yet expose an actor
+  /// system view.
+  fn system(&self) -> &dyn ActorSystemView {
+    panic!("ActorContext::system is not implemented for this context")
+  }
 
   /// Returns the behavior the actor runs now.
   ///

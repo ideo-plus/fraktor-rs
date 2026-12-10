@@ -209,6 +209,13 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
     self.context.self_inbox()
   }
 
+  /// Returns a shared reference to the context the behavior runs with.
+  ///
+  /// Mirrors `BehaviorTestKitImpl.context` (`BehaviorTestKitSpec.scala:290`).
+  pub fn context(&self) -> &StubbedActorContext<T> {
+    &self.context
+  }
+
   /// Returns the context the behavior runs with.
   ///
   /// Mirrors `BehaviorTestKitImpl.context`, which `BehaviorSpec` uses to let
