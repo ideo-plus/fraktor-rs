@@ -43,7 +43,8 @@ requirements:
 - id: EARS-SAW-006
   parent: SRS-SAW-003
   pattern: event_driven
-  text: 上流の完了前に監視している対象アクターが終了したとき、Flow.watch は Watch の名前を持つ WatchedActorTerminatedException で失敗し、Flow.ask は名前を ask() に替えた同じ例外で失敗しなければならない。
+  text: 上流の完了前に監視している対象アクターの終了通知を処理したとき、Flow.watch は Watch の名前を持つ WatchedActorTerminatedException で失敗し、Flow.ask は名前を ask()
+    に替えた同じ例外で失敗しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/fusing/Ops.scala:1617-1622
