@@ -30,7 +30,7 @@ impl ActorSystem {
   pub fn terminate_and_run(&mut self) -> TerminationFuture {
     let end = self.terminate();
     self.scheduler.fire_due_tasks();
-    self.drain_executor(|executor| executor.run_end_until_idle());
+    self.drain_end_until_idle();
     end
   }
 }

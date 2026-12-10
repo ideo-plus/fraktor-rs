@@ -20,6 +20,7 @@
 mod calling_thread_lock_decision;
 mod fatal_delivery_state;
 mod permit_acquire_decision;
+mod pool_drain_decision;
 mod termination_settle_decision;
 mod termination_settle_input;
 
@@ -28,10 +29,13 @@ mod calling_thread_lock_decision_test;
 #[cfg(test)]
 mod fatal_delivery_state_test;
 #[cfg(test)]
+mod pool_drain_decision_test;
+#[cfg(test)]
 mod termination_settle_decision_test;
 
 pub use calling_thread_lock_decision::CallingThreadLockDecision;
 pub use fatal_delivery_state::FatalDeliveryState;
 pub use permit_acquire_decision::PermitAcquireDecision;
+pub use pool_drain_decision::PoolDrainDecision;
 pub use termination_settle_decision::TerminationSettleDecision;
 pub use termination_settle_input::TerminationSettleInput;
