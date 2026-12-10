@@ -711,8 +711,9 @@ impl SharedTables {
       },
       | MailboxKind::BoundedControlAware => {
         let table = Arc::clone(control);
-        Arc::new(BoundedControlAwareQueue::new(
+        Arc::new(BoundedControlAwareQueue::with_push_timeout(
           bounded_capacity,
+          push_timeout,
           move |message| table.with(|table| table.contains(&message.payload_type_id())),
           &SpinLockFactory,
         ))

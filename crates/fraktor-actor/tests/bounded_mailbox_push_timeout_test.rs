@@ -337,3 +337,41 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
     dead_letters.lock().unwrap()
   );
 }
+
+#[test]
+fn bounded_control_aware_mailbox_honors_push_timeout_on_overflow() {
+  let push_timeout = Duration::from_millis(80);
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox(
+    "pekko.actor.mailbox.bounded-control-aware-queue-based",
+    MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::from_duration(push_timeout)),
+  );
+  let mut system = pooled_system(settings);
+  let dead_letters = subscribe_dead_letters(&mut system);
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel();
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let target = system.actor_of(
+    gated_props(entered_tx, Arc::new(Mutex::new(release_rx)), Arc::clone(&received))
+      .with_mailbox("pekko.actor.mailbox.bounded-control-aware-queue-based"),
+  );
+  let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
+
+  target.tell("block", sender.clone());
+  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block"));
+  target.tell("fill", sender.clone());
+
+  let started = Instant::now();
+  let caller_thread = thread::current().id();
+  target.tell("overflow-control-aware", sender.clone());
+  let elapsed = started.elapsed();
+
+  assert!(elapsed >= push_timeout, "bounded-control-aware must wait pushTimeOut, took {elapsed:?}");
+  let records = dead_letters.lock().unwrap().clone();
+  assert_eq!(records.len(), 1);
+  assert_eq!(records[0].payload, Some("overflow-control-aware"));
+  assert_eq!(records[0].thread_id, caller_thread);
+
+  release_tx.send(()).unwrap();
+  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("fill"));
+}
