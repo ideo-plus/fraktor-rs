@@ -3,6 +3,17 @@
   "source": "crates/fraktor-actor-kernel/src/kernel/executor/death_watch_mbt_test.rs",
   "manifest": "tools/kernel-source-tests/Cargo.toml",
   "target": "kernel_source_tests",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor-kernel",
+  "role": "positive",
+  "mode": "fixture",
+  "negative_controls": [
+    "death-watch-mutants",
+    "death-watch-drop-external-watchers-on-stop",
+    "death-watch-external-dwn-when-not-watching",
+    "death-watch-deliver-external-dwn-while-terminated-queued",
+    "death-watch-drop-terminated-on-deliver-dwn"
+  ],
   "job": "kernel-no-std",
   "step": "kernel unit tests with the blocking waits (#950)",
   "generator": "scripts/quint_run_fixtures.py",

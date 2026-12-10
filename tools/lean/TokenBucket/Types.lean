@@ -30,7 +30,7 @@ structure fraktor_actor_port.time.Clock (Self : Type _) where
   monotonic : Self → Result core.time.Duration
 
 /-- [fraktor_actor_kernel::kernel::timing::token_bucket::token_bucket_error::TokenBucketError]
-    Source: 'crates/fraktor-actor-kernel/src/kernel/timing/token_bucket/token_bucket_error.rs', lines 28:0-44:1
+    Source: 'crates/fraktor-actor-kernel/src/kernel/timing/token_bucket/token_bucket_error.rs', lines 29:0-45:1
     Visibility: public -/
 @[discriminant isize]
 inductive kernel.timing.token_bucket.token_bucket_error.TokenBucketError where

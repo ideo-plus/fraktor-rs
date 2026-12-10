@@ -46,6 +46,7 @@ mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
 #[cfg(feature = "blocking-api")]
 mod temporary_reply_mbt_test;
+mod termination_drive_handoff_mbt_test;
 mod tick_duration_warning_test;
 mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
@@ -9743,7 +9744,7 @@ mod stage4c2_tests {
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     // A fatal delivery interrupted the end that had started.
     shared.inner.with(|s| {
-      s.lifecycle.begin_terminating();
+      s.lifecycle.begin_terminating(shared.effective_context_id());
       s.lifecycle.mark_delivery_escaped();
       s.lifecycle.claim_escaped_delivery();
       s.lifecycle.request_fatal_shutdown();
@@ -10467,6 +10468,125 @@ mod active_runs_termination_c7_tests {
   fn new_executor(name: &str) -> Executor {
     let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
     Executor::new(root, Arc::new(ChannelBoundary::new()))
+  }
+
+  /// #2317: a settle this context gives up because another context drives
+  /// the end is owed to that drive, which settles once more before it lets
+  /// go; the drive's own settle owes nothing.
+  #[test]
+  fn a_settle_turned_away_by_another_drive_is_owed_to_it() {
+    let executor = new_executor("TurnedAwaySettleOwed");
+    let own = executor.effective_context_id();
+    let other = own.map(|own| own.wrapping_add(1));
+    executor.inner.with(|s| {
+      s.lifecycle.request_end();
+      s.lifecycle.begin_terminating(other);
+    });
+
+    executor.settle_after_run();
+    assert!(executor.inner.with(|s| s.lifecycle.is_terminating()), "the other context still drives the end");
+    assert!(executor.inner.with(|s| s.lifecycle.finish_drive()), "the turned-away settle is owed to the drive");
+
+    executor.inner.with(|s| s.lifecycle.begin_terminating(own));
+    executor.settle_after_run();
+    assert!(!executor.inner.with(|s| s.lifecycle.finish_drive()), "the drive's own settle owes nothing");
+
+    // A host that names no context has one context alone driving the
+    // system: an unnamed settle during an unnamed drive is a call back from
+    // the drive's own stack, and owing it would keep the drive going round.
+    executor.inner.with(|s| {
+      s.lifecycle.begin_terminating(None);
+      s.lifecycle.owe_drive(None);
+      assert!(!s.lifecycle.finish_drive(), "a settle of the unnamed driving context owes nothing");
+      s.lifecycle.begin_terminating(None);
+      s.lifecycle.owe_drive(Some(1));
+      assert!(s.lifecycle.finish_drive(), "a settle of a named context during an unnamed drive is owed");
+    });
+  }
+
+  /// Holds the thread that asks `has_pending` once, at the `Hooks` stage of
+  /// the end, while `hold` runs (#2317).
+  struct HoldAtHooks {
+    channel: ChannelBoundary,
+    hold: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    executor: Mutex<Option<sync::Weak<SharedTables>>>,
+  }
+
+  impl ShardBoundary for HoldAtHooks {
+    fn post(&self, envelope: Envelope) {
+      self.channel.post(envelope);
+    }
+
+    fn poll(&self) -> Option<Envelope> {
+      self.channel.poll()
+    }
+
+    fn poll_within(&self, max: Duration) -> Option<Envelope> {
+      self.channel.poll_within(max)
+    }
+
+    fn has_pending(&self) -> bool {
+      let at_hooks = self
+        .executor
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(sync::Weak::upgrade)
+        .is_some_and(|shared| shared.inner.with(|s| s.lifecycle.end().map(|end| end.stage)) == Some(EndStage::Hooks));
+      if at_hooks {
+        let hold = self.hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+          hold();
+        }
+      }
+      self.channel.has_pending()
+    }
+
+    fn close(&self) {
+      self.channel.close();
+    }
+  }
+
+  /// #2317: while this thread drives the end and has found the `Hooks` stage
+  /// incomplete, another thread completes the stage and settles; its settle
+  /// is turned away by the drive. The drive settles once more before it lets
+  /// go, so the end moves past the stage without another call into the
+  /// system.
+  #[test]
+  fn the_drive_settles_again_for_a_settle_it_turned_away() {
+    let root =
+      ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "TurnedAwaySettleRedrive")));
+    let boundary =
+      Arc::new(HoldAtHooks { channel: ChannelBoundary::new(), hold: Mutex::new(None), executor: Mutex::new(None) });
+    let executor = Executor::new(root, boundary.clone());
+    let shared = executor.shared_arc();
+    *boundary.executor.lock().unwrap() = Some(sync::Arc::downgrade(&shared));
+    // A hook whose `TerminationHook` waits at the boundary, so the stage
+    // waits for it with nothing in the manual queue.
+    let hook = executor.dead_letters();
+    executor.inner.with(|s| s.termination_hooks.push(hook));
+    let other = sync::Arc::clone(&shared);
+    *boundary.hold.lock().unwrap() = Some(Box::new(move || {
+      thread::spawn(move || {
+        other.inner.with(|s| s.termination_hooks.clear());
+        other.settle_after_run();
+        assert!(
+          other.inner.with(|s| s.lifecycle.end().map(|end| end.stage)) == Some(EndStage::Hooks),
+          "the drive held at the stage turns the other thread's settle away"
+        );
+      })
+      .join()
+      .unwrap();
+    }));
+
+    executor.begin_termination();
+    executor.settle_after_run();
+
+    assert!(boundary.hold.lock().unwrap().is_none(), "the drive was held at the `Hooks` stage");
+    assert!(
+      executor.inner.with(|s| s.lifecycle.end().map(|end| end.stage)) != Some(EndStage::Hooks),
+      "the drive settled again and moved the end past the stage the other thread completed"
+    );
   }
 
   /// C7 (#1224, #2209): `finish_if_ready` uses `TerminationSettleDecision` and

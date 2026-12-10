@@ -1055,6 +1055,23 @@ impl ExecutorState {
     })
   }
 
+  /// Decides a settle as [`termination_settle_decision`](Self::termination_settle_decision)
+  /// does, and records one that `context` gives up only because another
+  /// context drives the end, so that the driver looks again before it lets
+  /// go (#2317).
+  fn settle_decision_from(
+    &mut self,
+    context: Option<usize>,
+    start_now: bool,
+    manual_empty: bool,
+  ) -> TerminationSettleDecision {
+    let decision = self.termination_settle_decision(start_now, manual_empty);
+    if decision == TerminationSettleDecision::Idle && self.can_settle_termination() {
+      self.lifecycle.owe_drive(context);
+    }
+    decision
+  }
+
   fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
     [
       self.receive_timeout_index.keys().next().map(|&key| (key, ExecutorTimer::ReceiveTimeout)),
@@ -1364,6 +1381,12 @@ impl Executor {
     if let Some(prerequisites) = prerequisites {
       internal_task_executor.set_signals(Arc::clone(prerequisites.signals()));
     }
+    let settler = self_handle.clone();
+    internal_task_executor.set_settle(Box::new(move || {
+      if let Some(executor) = settler.upgrade() {
+        Executor::lend(&executor, |_| ());
+      }
+    }));
     let shared = Arc::new_cyclic(|weak_shared| {
       owner.call_once(|| weak_shared.clone());
       let log_owner = weak_shared.clone();
@@ -6547,7 +6570,7 @@ impl SharedTables {
     // The end moves on outside the delivery's guard: a panic in a stage's
     // own work, such as a watcher a guardian tells, is not a delivery that
     // escaped, and the stage's guard marks it as the drive of the end does.
-    self.advance_termination();
+    self.settle_termination();
     if (user_ready || run_ready) && !self.is_terminated() {
       self.manual.notify();
     }
@@ -6558,13 +6581,15 @@ impl SharedTables {
   /// actor is back in its mailbox, and the next stages of the end.
   fn settle_after_run(&self) {
     self.finish_requested_fatal_shutdown();
-    self.advance_termination();
+    self.settle_termination();
   }
 
   /// Drives a requested fatal shutdown once no actor's cell is out.
   fn finish_requested_fatal_shutdown(&self) {
-    let fatal_shutdown =
-      self.inner.with(|s| s.termination_settle_decision(false, false) == TerminationSettleDecision::DriveFatalShutdown);
+    let context = self.effective_context_id();
+    let fatal_shutdown = self
+      .inner
+      .with(|s| s.settle_decision_from(context, false, false) == TerminationSettleDecision::DriveFatalShutdown);
     if fatal_shutdown {
       self.finish_fatal_termination();
     }
@@ -6998,15 +7023,31 @@ impl SharedTables {
   /// Mirrors Pekko's `terminate()`, which only starts the end and answers
   /// `whenTerminated` (`ActorSystem.scala:1120-1148`): the end is recorded,
   /// and the ordinary drive of the system (`run_one`, `run_until_idle`, the
-  /// waits that drive it) takes it from there, stage by stage. Wherever it
-  /// is called from - outside every run, inside an actor's `receive`, or
-  /// inside a termination callback - the call itself never stops an actor,
-  /// runs a hook or closes the system.
+  /// waits that drive it) takes it from there, stage by stage. With a pool,
+  /// the call also hands the pool an internal task, so a thread of the pool
+  /// drives the end as Pekko's dispatcher threads do, even when no further
+  /// run or call into the system follows (#2317). The task goes to the
+  /// executor of the default dispatcher. Without one (a pool that runs only
+  /// other dispatchers), or with one that runs a task on the thread that
+  /// hands it over and so has no thread of its own, the task is left for the
+  /// caller's drive, as every internal task is there (#1229), and the end
+  /// goes on as the caller drives the system.
+  /// Wherever it is called
+  /// from - outside every run, inside an actor's `receive`, or inside a
+  /// termination callback - the call itself never stops an actor, runs a
+  /// hook or closes the system.
   pub(crate) fn begin_termination(&self) {
     if self.is_terminated() {
       return;
     }
     self.inner.with(|s| s.lifecycle.request_end());
+    // With a pool, a thread of the pool drives the end from here, as Pekko's
+    // dispatcher threads complete `terminate`; without a further run or call
+    // into the system nothing else would (#2317). An executor that runs the
+    // task inline leaves it to the caller's drive (#1229).
+    if self.manual.pool().is_some() {
+      self.internal_task_executor.execute(Box::new(|| {}));
+    }
   }
 
   /// Reserves the end of the system once a guardian has stopped: it starts
@@ -7028,22 +7069,58 @@ impl SharedTables {
   /// Pekko's mailbox clean-up delivers it before the branch teardown stops
   /// those subscribers.
   fn advance_termination(&self) {
-    self.advance_end(false);
+    self.advance_end(false, false);
+  }
+
+  /// Moves the end on as [`advance_termination`](Self::advance_termination)
+  /// does, where a run or a call into the system returns. A settle that the
+  /// drive of another context turns away there is owed to that drive, which
+  /// settles once more before it lets go (#2317). The loops that drive the
+  /// system until it is idle call `advance_termination` instead: they look
+  /// again by themselves, and owing their every turn would keep the drive
+  /// going round for as long as they wait.
+  fn settle_termination(&self) {
+    self.advance_end(false, true);
   }
 
   /// Moves the end on as [`advance_termination`](Self::advance_termination)
   /// does. A requested end starts outside every run and every termination
   /// callback; `start_now` starts it without waiting for the queued work, as
-  /// a call made there does.
-  fn advance_end(&self, start_now: bool) {
+  /// a call made there does. `owe` records a settle that another context's
+  /// drive turns away, as [`settle_termination`](Self::settle_termination)
+  /// does.
+  ///
+  /// Only one context drives the end at a time. A settle another context
+  /// gives up while this one drives may follow the very change that
+  /// completes the stage this drive has just found incomplete, so the driver
+  /// settles again before it lets go instead of leaving the end to a drive
+  /// that may never come (#2317).
+  fn advance_end(&self, start_now: bool, owe: bool) {
+    let mut start_now = start_now;
+    while self.advance_end_once(start_now, owe) {
+      start_now = false;
+      self.finish_requested_fatal_shutdown();
+    }
+  }
+
+  /// Drives the end once, as far as it can go, and returns whether another
+  /// context gave up a settle while this one drove.
+  fn advance_end_once(&self, start_now: bool, owe: bool) -> bool {
     // A run nested in an actor's `receive` or in a termination callback
     // leaves the end to the run that holds them, as no stage may stop what
     // the caller still runs.
     if self.is_terminated() {
-      return;
+      return false;
     }
+    let context = self.effective_context_id();
     let started = self.inner.with(|s| {
-      if s.termination_settle_decision(start_now, self.manual.is_empty()) != TerminationSettleDecision::AdvanceEnd {
+      let manual_empty = self.manual.is_empty();
+      let decision = if owe {
+        s.settle_decision_from(context, start_now, manual_empty)
+      } else {
+        s.termination_settle_decision(start_now, manual_empty)
+      };
+      if decision != TerminationSettleDecision::AdvanceEnd {
         return None;
       }
       if s.lifecycle.end().is_none() {
@@ -7055,14 +7132,14 @@ impl SharedTables {
           | SystemGuardianPhase::Stopped => (EndStage::SystemBranch(SystemDown::AfterHooks), None),
         };
         s.lifecycle.start_end(first, order);
-        s.lifecycle.begin_terminating();
+        s.lifecycle.begin_terminating(context);
         return Some(listener.map(|listener| (listener, s.event_stream.clone())));
       }
-      s.lifecycle.begin_terminating();
+      s.lifecycle.begin_terminating(context);
       Some(None)
     });
     let Some(listener) = started else {
-      return;
+      return false;
     };
     let fatal = FatalOnUnwind::new(self);
     if let Some((listener, stream)) = listener {
@@ -7104,8 +7181,9 @@ impl SharedTables {
         | None => break,
       }
     }
-    self.inner.with(|s| s.lifecycle.end_terminating());
+    let owed = self.inner.with(|s| s.lifecycle.finish_drive());
     fatal.disarm();
+    owed
   }
 
   /// Starts `stage`: a branch is asked to stop, and the last stage marks the
@@ -7580,7 +7658,7 @@ impl SharedTables {
       true
     } else if let Err(payload) = catch_unwind(|| {
       self.begin_termination();
-      self.advance_end(true);
+      self.advance_end(true, false);
       self.run_end_until_idle();
     }) {
       execution_host::ignore_unwind(|| drop(payload));

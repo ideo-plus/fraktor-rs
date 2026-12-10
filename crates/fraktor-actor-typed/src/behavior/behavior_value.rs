@@ -23,6 +23,7 @@ use core::{
 };
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_typed_domain::behavior::{BehaviorTag, CanonicalStep};
 
 use crate::{
   behavior::{
@@ -135,6 +136,23 @@ impl<T: 'static> Behavior<T> {
     matches!(self.kind, Kind::Same)
   }
 
+  /// Returns the kind of this behavior.
+  ///
+  /// Mirrors `Behavior._tag`.
+  pub(crate) fn tag(&self) -> BehaviorTag {
+    match &self.kind {
+      | Kind::Extensible(_) => BehaviorTag::Extensible,
+      | Kind::Intercepted(_) => BehaviorTag::Intercepted,
+      | Kind::Deferred(_) => BehaviorTag::Deferred,
+      | Kind::Empty => BehaviorTag::Empty,
+      | Kind::Ignore => BehaviorTag::Ignore,
+      | Kind::Unhandled => BehaviorTag::Unhandled,
+      | Kind::Same => BehaviorTag::Same,
+      | Kind::Stopped => BehaviorTag::Stopped,
+      | Kind::Failed(_) => BehaviorTag::Failed,
+    }
+  }
+
   /// Returns whether this behavior is built by a factory when it starts.
   ///
   /// Mirrors `Behavior.isDeferred`.
@@ -168,9 +186,9 @@ impl<T: 'static> Behavior<T> {
     let mut behavior = self;
     let mut current = current.clone();
     loop {
-      match &behavior.kind {
-        | Kind::Same | Kind::Unhandled => return Ok(current),
-        | Kind::Deferred(factory) => {
+      match (CanonicalStep::of(behavior.tag()), &behavior.kind) {
+        | (CanonicalStep::ReturnCurrent, _) => return Ok(current),
+        | (CanonicalStep::Expand, Kind::Deferred(factory)) => {
           let next = factory(ctx)?;
           current = behavior;
           behavior = next;

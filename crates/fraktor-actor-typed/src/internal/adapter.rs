@@ -35,6 +35,7 @@ mod erased_classic_ref;
 mod erased_watch_message;
 mod kernel_actor_logger;
 mod lent_message;
+mod pending_supervisor_signals;
 mod supervision_records;
 mod supervision_registry;
 
@@ -53,5 +54,6 @@ pub(crate) use erased_classic_ref::ErasedClassicRef;
 pub(crate) use erased_watch_message::ErasedWatchMessage;
 pub(crate) use kernel_actor_logger::KernelActorLogger;
 pub(crate) use lent_message::LentMessage;
+pub(crate) use pending_supervisor_signals::PendingSupervisorSignals;
 pub(crate) use supervision_records::SupervisionRecords;
 pub(crate) use supervision_registry::SupervisionRegistry;

@@ -7,6 +7,7 @@ members = [
     "crates/fraktor-actor-kernel-domain",
     "crates/fraktor-actor-port",
     "crates/fraktor-actor-typed",
+    "crates/fraktor-actor-typed-domain",
     "crates/fraktor-stream-kernel",
     "crates/fraktor-stream-kernel-domain",
     "crates/fraktor-stream-testkit",
