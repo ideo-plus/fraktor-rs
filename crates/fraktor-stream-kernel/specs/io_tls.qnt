@@ -154,8 +154,12 @@ module io_tls {
   // TlsGraphStage.scala:256-262 — the peer close_notify ends the inbound side
   action peerCloseNotify: bool = all {
     running, not(st.inboundDone), st.phase != COMPLETED, st.phase != TRANSPORT_OUTPUT_CANCELLED,
+    // TlsGraphStage.scala:256-262, 341-347 — in OutboundClosed a closed inbound side runs
+    // completeOrFlush: completed when the outbound side is done, otherwise flush close_notify
     st' = { ...st, inboundDone: true,
-            phase: if (st.phase == OUTBOUND_CLOSED and st.outboundDone) COMPLETED else st.phase },
+            outboundDone: st.outboundDone or st.phase == OUTBOUND_CLOSED,
+            phase: if (st.phase == OUTBOUND_CLOSED) (if (st.outboundDone) COMPLETED else FLUSHING_OUTBOUND)
+                   else st.phase },
   }
 
   // TlsGraphStage.scala:409-410 — the transport output cancels
@@ -339,8 +343,18 @@ module io_tls {
       .then(handshakeFinished)
       .then(userInFinish)
       .then(closeOutboundOnUserFinish)
-      .then(peerCloseNotify)
       .expect(and { invariant, not(st.outboundDone), st.phase == OUTBOUND_CLOSED })
+
+  run ignoreCompletePeerCloseAfterUserFinishTest =
+    init
+      .then(selectIgnoreComplete)
+      .then(handshakeFinished)
+      .then(userInFinish)
+      .then(closeOutboundOnUserFinish)
+      .then(peerCloseNotify)
+      .then(flushCloseNotify)
+      .then(completeStage)
+      .expect(and { invariant, st.stageClosed, st.outboundDone, st.inboundDone })
 
   run transportCancelReportsTruncationTest =
     init

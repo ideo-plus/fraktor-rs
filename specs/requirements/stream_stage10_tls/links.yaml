@@ -51,6 +51,7 @@ scenarios:
     - ignoreCancelThenUserFinishClosesOutboundTest
     - peerCloseBeforeUserFinishCompletesTest
     - ignoreCompletePeerCloseFirstTest
+    - ignoreCompletePeerCloseAfterUserFinishTest
     quint_invariants:
     - ignoreCompleteKeepsOutboundOpen
     - acceptedPlaintextDrainedBeforeClose
@@ -64,6 +65,7 @@ scenarios:
     - userInFinish
     - closeOutboundOnUserFinish
     - peerCloseNotify
+    - flushCloseNotify
     - completeStage
     mbt_replays:
     - mbt-replays/stream-io-tls.json
