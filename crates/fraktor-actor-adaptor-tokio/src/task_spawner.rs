@@ -21,6 +21,10 @@ use fraktor_actor_port::TaskSpawner;
 use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 
+#[cfg(test)]
+#[path = "task_spawner_test.rs"]
+mod tests;
+
 /// Places a task on the Tokio runtime selected by the caller.
 #[derive(Clone)]
 pub struct TokioSpawner(Handle);

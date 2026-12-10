@@ -29,6 +29,8 @@ mod calling_thread_lock_decision_test;
 #[cfg(test)]
 mod fatal_delivery_state_test;
 #[cfg(test)]
+mod permit_acquire_decision_test;
+#[cfg(test)]
 mod pool_drain_decision_test;
 #[cfg(test)]
 mod termination_settle_decision_test;
