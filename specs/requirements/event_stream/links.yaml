@@ -389,7 +389,7 @@ scenarios:
     quint_actions: [event_bus_classification::subscribe, event_bus_classification::unsubscribe]
     mbt_replays: [mbt-replays/event-bus-classification.json]
     rust_tests:
-      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_mbt_test.rs::event_bus_classification_rejects_the_quint_mutants
+      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_mbt_test.rs::event_bus_classification_replays_the_quint_runs
       - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_pbt_test.rs::event_bus_classification_pbt_matches_the_reference
       - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_not_allow_to_unsubscribe_non_existing_subscriber
       - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_not_allow_for_the_same_subscriber_to_unsubscribe_to_the_same_channel_twice
@@ -422,7 +422,7 @@ scenarios:
     quint_actions: [event_bus_classification::publish]
     mbt_replays: [mbt-replays/event-bus-classification.json]
     rust_tests:
-      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_mbt_test.rs::event_bus_classification_rejects_the_quint_mutants
+      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_mbt_test.rs::event_bus_classification_replays_the_quint_runs
       - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_have_a_problem_publishing_events_without_any_subscribers
       - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_publish_the_given_event_to_the_only_subscriber
       - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_publish_to_the_only_subscriber_multiple_times
