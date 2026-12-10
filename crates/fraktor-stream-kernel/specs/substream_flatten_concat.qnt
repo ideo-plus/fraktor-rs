@@ -171,14 +171,16 @@ module substream_flatten_concat {
   }
 
   // StreamOfStreams.scala:188-196 & FlattenConcat.scala:57-68 —
-  // head PendingFuture completes with Success(null): pops head and shifts slot1 -> slot0!
-  // If slot1 was F2 (SLOT_PENDING_FUTURE), slot0' stays SLOT_PENDING_FUTURE so S3 cannot overtake F2.
+  // PendingFuture completes with Success(null):
+  // - Head slot0 pops and shifts slot1 -> slot0 (preserving F2 head order in Concat)
+  // - In Merge mode (concatOrderMode == 0), tail slot1 PendingFuture can also complete independently
   action inflightFutureSuccessNullCompletesSlot: bool = all {
     not(stageCompleted),
     not(stageFailed),
-    slot0 == SLOT_PENDING_FUTURE,
+    (slot0 == SLOT_PENDING_FUTURE or (concatOrderMode == 0 and slot1 == SLOT_PENDING_FUTURE)),
+    val clearHead = (slot0 == SLOT_PENDING_FUTURE)
     val activeBefore = slotOccupancy(slot0, slot1)
-    val nextS0 = slot1
+    val nextS0 = if (clearHead) slot1 else slot0
     val nextS1 = SLOT_EMPTY
     val activeAfter = slotOccupancy(nextS0, nextS1)
     val resumePull = not(upstreamClosed) and shouldResumePullAfterRemove(activeBefore, CAPACITY)
@@ -202,7 +204,10 @@ module substream_flatten_concat {
   }
 
   // StreamOfStreams.scala:74-86, 217-224 & FlattenConcat.scala:57-70 —
-  // emit element from head slot0 (in Concat mode, strictly slot0; in Merge mode, slot0 or ready slot1)
+  // emit element:
+  // - In Concat mode (concatOrderMode == 1), strictly head slot0 (slot1 never overtakes slot0)
+  // - In Merge mode (concatOrderMode == 0), if slot0 is pending Future and slot1 is ready SubSink,
+  //   slot1 can emit immediately while slot0 remains pending
   // Perspective 3: requires downstreamAvailable and clears it immediately so re-entry cannot double-push
   action emitFromActiveSource: bool = all {
     not(stageCompleted),
@@ -210,11 +215,10 @@ module substream_flatten_concat {
     downstreamAvailable,
     emittedCount < 3,
     (slot0 != SLOT_EMPTY),
-    // In FlattenConcat mode, only head slot0 may emit (slot1 never overtakes slot0)
     val emitSlot =
       if (concatOrderMode == 1) 0
-      else if (slot0 == SLOT_SUBSINK or slot0 == SLOT_PENDING_FUTURE) 0
-      else 1
+      else if (slot0 == SLOT_PENDING_FUTURE and slot1 == SLOT_SUBSINK) 1
+      else 0
     val activeBefore = slotOccupancy(slot0, slot1)
     val nextS0 = if (emitSlot == 0) slot1 else slot0
     val nextS1 = SLOT_EMPTY

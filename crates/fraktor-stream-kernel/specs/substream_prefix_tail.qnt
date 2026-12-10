@@ -315,11 +315,16 @@ module substream_prefix_tail {
   }
 
   // FlatMapPrefix.scala:87-95 & StreamOfStreams.scala:361-366 —
-  // upstream failure before materialization fails matPromise with NeverMaterializedException (state 2)
+  // - Before materialization: fails matPromise with NeverMaterializedException (state 2) and fails stage
+  // - After FlatMapPrefix materialization: delegates failure to subSource (closes nestedInputOpen only)
+  //   so independent nestedOutputOpen can still continue until nestedFlowFinishPort
   action onUpstreamFailure: bool = all {
     not(stageCompleted),
     not(stageFailed),
+    not(upstreamClosed),
     val isFlatMap = (opMode == 1 or opMode == 2)
+    val postMatFlatMap = isFlatMap and prefixComplete
+    val keepNestedOut = postMatFlatMap and nestedOutputOpen
     all {
       opMode' = opMode,
       prefixLeft' = prefixLeft,
@@ -330,12 +335,12 @@ module substream_prefix_tail {
       keepGoing' = false,
       timerActive' = false,
       nestedInputOpen' = false,
-      nestedOutputOpen' = false,
+      nestedOutputOpen' = keepNestedOut,
       deferredDownstreamCancel' = false,
       matPromiseState' = if (isFlatMap and matPromiseState == 0) 2 else matPromiseState,
       upstreamClosed' = true,
-      stageCompleted' = false,
-      stageFailed' = true,
+      stageCompleted' = (postMatFlatMap and not(keepNestedOut)),
+      stageFailed' = not(postMatFlatMap),
     }
   }
 

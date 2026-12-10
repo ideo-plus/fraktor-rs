@@ -291,8 +291,7 @@ source_cases:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: propagate flow failures
-  scenarios:
-  - SCN-SPT-006
+  scenarios: []
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
@@ -363,14 +362,12 @@ source_cases:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: early downstream failure is deferred until prefix completion
-  scenarios:
-  - SCN-SPT-006
+  scenarios: []
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala
   case: downstream failure is propagated via the materialized flow
-  scenarios:
-  - SCN-SPT-006
+  scenarios: []
   gaps:
   - GAP-SPT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowFlatMapPrefixSpec.scala

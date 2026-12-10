@@ -186,14 +186,16 @@ module substream_groupby_split {
   }
 
   // StreamOfStreams.scala:642-675, 729-755 — Split normal rollover: closes current substream
-  // and hands over to next substream without consuming GroupBy's cumulative closedSubstreams budget
+  // only after its first element and any held element have been delivered, then opens next substream
+  // without consuming GroupBy's cumulative closedSubstreams budget
   action splitRolloverToNextSubstream: bool = all {
     (opMode == 1 or opMode == 2),
     not(stageCompleted),
     not(stageFailed),
     not(upstreamClosed),
     not(downstreamClosed),
-    sub0 != SUB_CLOSED,
+    sub0 == SUB_ACTIVE,
+    nextElemOwner == -1,
     splitRolloverCount < 4,
     opMode' = opMode,
     allowRecreation' = allowRecreation,
@@ -638,8 +640,11 @@ module substream_groupby_split {
     init
       .then(configureSplitAfter)
       .then(openSubstream)
+      .then(substreamPullDeliversPending)
       .then(splitRolloverToNextSubstream)
+      .then(substreamPullDeliversPending)
       .then(splitRolloverToNextSubstream)
+      .then(substreamPullDeliversPending)
       .then(splitRolloverToNextSubstream)
       .then(substreamPullDeliversPending)
       .then(onUpstreamFinish)
