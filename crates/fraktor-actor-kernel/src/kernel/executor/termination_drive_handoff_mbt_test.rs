@@ -16,15 +16,19 @@
 
 //! 1:1 model-based tests replaying `specs/termination_drive_handoff.qnt`
 //! against the drive of the end that [`SystemLifecycle`] holds, with each
-//! settle decided by [`TerminationSettleDecision::decide`] (#2317).
+//! settle decided by [`TerminationSettleDecision::decide`] (#2317, #2336,
+//! #2337).
 //!
-//! The request, the drive, the owed settle and the hand-off run on the real
-//! lifecycle and decision. The pool's work (a run, a drained internal task)
-//! is the driver's bookkeeping: what the pool does with an end request is
-//! checked on a real system by the queued-executor regressions in
+//! The request, the drive, the owed settles (to the drive of the end and to
+//! the drive of the termination callbacks) and the hand-offs run on the real
+//! lifecycle and decision. The pool's work (a run, a drained internal task,
+//! a delivered answer) is the driver's bookkeeping: what the pool does with
+//! an end request and with the boundary is checked on a real system by the
+//! queued-executor regressions in
 //! `crates/fraktor-actor/tests/dispatcher_pool_test.rs`, which reject the
-//! `dropWake` and `dropDrainSettle` mutants of the spec. This replay rejects
-//! `dropOwed`.
+//! `dropWake`, `dropDrainSettle` and `dropBoundaryDrain` mutants of the spec.
+//! This replay rejects `dropOwed`, `dropCallbacksOwed` and
+//! `callbacksOwedFiltered`.
 
 use alloc::{format, string::String};
 
@@ -39,6 +43,7 @@ use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/termination_drive_handoff.qnt";
 const SEED: &str = "0x2317";
 const SAMPLES: usize = 200;
+const NESTED_SAMPLES: usize = 3000;
 const STEPS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -54,6 +59,10 @@ struct TerminationDriveHandoffState {
   runner: i64,
   run_started: bool,
   stage_complete: bool,
+  boundary_reply: bool,
+  reply_ticket: bool,
+  cb_driver: i64,
+  cb_started: bool,
   settle1: bool,
   settle2: bool,
   settle3: bool,
@@ -74,6 +83,9 @@ struct TerminationDriveHandoffDriver {
   runner: i64,
   run_started: bool,
   stage_complete: bool,
+  reply_ticket: bool,
+  cb_driver: i64,
+  cb_started: bool,
   settle: [bool; 3],
   advanced: bool,
   last_action: &'static str,
@@ -93,6 +105,9 @@ impl Default for TerminationDriveHandoffDriver {
       runner: 0,
       run_started: false,
       stage_complete: false,
+      reply_ticket: false,
+      cb_driver: 0,
+      cb_started: false,
       settle: [false; 3],
       advanced: false,
       last_action: "init",
@@ -118,12 +133,13 @@ impl TerminationDriveHandoffDriver {
   }
 
   /// Settles as `ExecutorState::settle_decision_from` does: the domain
-  /// decision, and an owed drive when the decision turns a settle away that
-  /// nothing else holds back.
+  /// decision, and a settle owed to the drive of the callbacks or of the end
+  /// when the decision turns it away and no run holds it back.
   fn settle(&mut self, thread: i64) -> Result<()> {
+    let driving_callbacks = self.cb_driver != 0;
     let decision = TerminationSettleDecision::decide(TerminationSettleInput {
       active_runs: usize::from(self.run_active),
-      driving_callbacks: false,
+      driving_callbacks,
       is_terminating: self.lifecycle.is_terminating(),
       fatal_shutdown_requested: false,
       finish_ready: false,
@@ -138,6 +154,14 @@ impl TerminationDriveHandoffDriver {
         self.entered = true;
         self.checked = false;
         "Drive"
+      },
+      | TerminationSettleDecision::Idle if !self.run_active && driving_callbacks => {
+        self.lifecycle.owe_callbacks(Self::context(thread)?);
+        if self.end_requested() {
+          "CallbacksBusy"
+        } else {
+          "Idle"
+        }
       },
       | TerminationSettleDecision::Idle if !self.run_active && self.lifecycle.is_terminating() => {
         self.lifecycle.owe_drive(Self::context(thread)?);
@@ -165,6 +189,18 @@ impl TerminationDriveHandoffDriver {
     }
   }
 
+  /// The drive of the callbacks lets go, and its context settles once more
+  /// when a settle was owed to it and no drive of the end took the debt.
+  fn finish_callbacks(&mut self) -> Result<()> {
+    let resettle = self.lifecycle.finish_callbacks();
+    if resettle {
+      self.settle[Self::slot(self.cb_driver)?] = true;
+    }
+    self.cb_driver = 0;
+    self.last_decision = if resettle { "Resettle" } else { "Released" };
+    Ok(())
+  }
+
   /// The drive lets go, and settles once more when a settle was owed to it.
   fn let_go(&mut self, thread: i64) -> Result<()> {
     let owed = self.lifecycle.finish_drive();
@@ -182,7 +218,14 @@ impl Driver for TerminationDriveHandoffDriver {
 
   fn step(&mut self, step: &Step) -> Result<()> {
     self.last_action = match step.action_taken.as_str() {
-      | "init" | "initWith" | "initDropWake" | "initDropDrainSettle" | "initDropOwed" => {
+      | "init"
+      | "initWith"
+      | "initDropWake"
+      | "initDropDrainSettle"
+      | "initDropOwed"
+      | "initDropBoundaryDrain"
+      | "initDropCallbacksOwed"
+      | "initCallbacksOwedFiltered" => {
         *self = Self::default();
         return Ok(());
       },
@@ -211,10 +254,26 @@ impl Driver for TerminationDriveHandoffDriver {
       },
       | "finishRun" => {
         self.run_active = false;
-        self.stage_complete = true;
+        self.reply_ticket = true;
         self.settle[Self::slot(self.runner)?] = true;
         self.runner = 0;
         "finishRun"
+      },
+      | "deliverReply" => {
+        self.reply_ticket = false;
+        self.stage_complete = true;
+        self.settle[Self::slot(pick_i64(step, "t")?)?] = true;
+        "deliverReply"
+      },
+      | "startCallbacks" => {
+        self.cb_driver = pick_i64(step, "t")?;
+        self.lifecycle.begin_callbacks(Self::context(self.cb_driver)?);
+        self.cb_started = true;
+        "startCallbacks"
+      },
+      | "finishCallbacks" => {
+        self.finish_callbacks()?;
+        "finishCallbacks"
       },
       | "settle" => {
         self.settle(pick_i64(step, "t")?)?;
@@ -254,6 +313,10 @@ impl State<TerminationDriveHandoffDriver> for TerminationDriveHandoffState {
       runner: driver.runner,
       run_started: driver.run_started,
       stage_complete: driver.stage_complete,
+      boundary_reply: false,
+      reply_ticket: driver.reply_ticket,
+      cb_driver: driver.cb_driver,
+      cb_started: driver.cb_started,
       settle1: driver.settle[0],
       settle2: driver.settle[1],
       settle3: driver.settle[2],
@@ -286,6 +349,20 @@ fn drop_owed_differs(model: &TerminationDriveHandoffState, rust: &TerminationDri
   model.last_action == "letGo" && model.last_decision == "Released" && rust.last_decision == "Redrive"
 }
 
+/// The model before #2336 loses the settle the callbacks turned away; the
+/// lifecycle owes it to their drive, which settles once more or passes it to
+/// the drive of the end.
+fn drop_callbacks_owed_differs(model: &TerminationDriveHandoffState, rust: &TerminationDriveHandoffState) -> bool {
+  (model.last_action == "finishCallbacks" && model.last_decision == "Released" && rust.last_decision == "Resettle")
+    || drop_owed_differs(model, rust)
+}
+
+/// The model that passes the callbacks' debt only to another context's
+/// drive loses it when the callbacks ran nested in the drive itself.
+fn callbacks_owed_filtered_differs(model: &TerminationDriveHandoffState, rust: &TerminationDriveHandoffState) -> bool {
+  drop_owed_differs(model, rust)
+}
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn termination_drive_handoff_rejects_each_mutant() {
@@ -294,11 +371,35 @@ fn termination_drive_handoff_rejects_each_mutant() {
     SPEC,
     None,
     (SEED, SAMPLES, STEPS),
+    &[
+      Mutant {
+        name: "drop-owed",
+        from: "action init = initWith(\"fixed\")",
+        to: "action init = initWith(\"dropOwed\")",
+        differs: drop_owed_differs,
+      },
+      Mutant {
+        name: "drop-callbacks-owed",
+        from: "action init = initWith(\"fixed\")",
+        to: "action init = initWith(\"dropCallbacksOwed\")",
+        differs: drop_callbacks_owed_differs,
+      },
+    ],
+    TerminationDriveHandoffDriver::default,
+  );
+  // Only a drive that starts callbacks after it found its stage incomplete,
+  // while a pool thread completes it, tells this mutant apart: it takes more
+  // traces to reach.
+  assert_rejects_mutants(
+    stringify!(termination_drive_handoff_matches_quint_spec),
+    SPEC,
+    None,
+    (SEED, NESTED_SAMPLES, STEPS),
     &[Mutant {
-      name: "drop-owed",
+      name: "callbacks-owed-filtered",
       from: "action init = initWith(\"fixed\")",
-      to: "action init = initWith(\"dropOwed\")",
-      differs: drop_owed_differs,
+      to: "action init = initWith(\"callbacksOwedFiltered\")",
+      differs: callbacks_owed_filtered_differs,
     }],
     TerminationDriveHandoffDriver::default,
   );

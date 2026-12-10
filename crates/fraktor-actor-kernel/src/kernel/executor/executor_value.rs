@@ -1058,7 +1058,9 @@ impl ExecutorState {
   /// Decides a settle as [`termination_settle_decision`](Self::termination_settle_decision)
   /// does, and records one that `context` gives up only because another
   /// context drives the end, so that the driver looks again before it lets
-  /// go (#2317).
+  /// go (#2317). A settle given up only because the termination callbacks
+  /// are being driven is owed to their drive, which settles once more when
+  /// it ends (#2336).
   fn settle_decision_from(
     &mut self,
     context: Option<usize>,
@@ -1066,8 +1068,12 @@ impl ExecutorState {
     manual_empty: bool,
   ) -> TerminationSettleDecision {
     let decision = self.termination_settle_decision(start_now, manual_empty);
-    if decision == TerminationSettleDecision::Idle && self.can_settle_termination() {
-      self.lifecycle.owe_drive(context);
+    if decision == TerminationSettleDecision::Idle && self.active_runs == 0 {
+      if self.driving_termination_callbacks {
+        self.lifecycle.owe_callbacks(context);
+      } else {
+        self.lifecycle.owe_drive(context);
+      }
     }
     decision
   }
@@ -1384,7 +1390,10 @@ impl Executor {
     let settler = self_handle.clone();
     internal_task_executor.set_settle(Box::new(move || {
       if let Some(executor) = settler.upgrade() {
-        Executor::lend(&executor, |_| ());
+        Executor::lend(&executor, |executor| {
+          executor.settle_after_run();
+          executor.hand_boundary_to_pool();
+        });
       }
     }));
     let shared = Arc::new_cyclic(|weak_shared| {
@@ -5697,11 +5706,13 @@ impl SharedTables {
   }
 
   fn drive_termination_callbacks(&self) -> Option<(Box<dyn Any + Send>, Arc<dyn FailureCatcher>)> {
+    let context = self.effective_context_id();
     let owns_queue = self.inner.with(|s| {
       if s.driving_termination_callbacks || s.termination_callback_queue.is_empty() {
         return false;
       }
       s.driving_termination_callbacks = true;
+      s.lifecycle.begin_callbacks(context);
       true
     });
     if !owns_queue {
@@ -5710,10 +5721,12 @@ impl SharedTables {
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut first_failure = ForgetFailureOnUnwind(None);
+    let mut owed = false;
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
         s.driving_termination_callbacks = false;
+        owed = s.lifecycle.finish_callbacks();
       }
       next
     }) {
@@ -5741,6 +5754,12 @@ impl SharedTables {
       }
     }
     driver.armed = false;
+    // A settle another context gave up while the callbacks ran may follow
+    // the change that lets the end move on; nobody else settles for it
+    // (#2336).
+    if owed {
+      self.settle_after_run();
+    }
     first_failure.0.take().zip(catcher)
   }
 
@@ -6519,6 +6538,33 @@ impl SharedTables {
     } else {
       false
     }
+  }
+
+  /// Hands the envelopes waiting at the boundary to the pool once the end
+  /// of the system has been requested, so a pool thread delivers them.
+  ///
+  /// The stages of the end wait for what reaches the guardians through the
+  /// boundary, as the `TerminationHookDone` a hook answers to `/system`. A
+  /// pool thread polls nothing else; without this the end would wait for a
+  /// caller to drive the system, while Pekko's dispatcher threads complete
+  /// `terminate` (`ActorSystem.scala:1120-1148`, #2337). A pool thread hands
+  /// them over where a run or a drain of the internal tasks returns, so an
+  /// envelope posted while the pool has nothing to run waits for the next
+  /// such return or for a caller's drive. A default executor that runs the
+  /// work on the thread that hands it over leaves the boundary to the
+  /// caller's drive, as it leaves the internal tasks (#1229).
+  fn hand_boundary_to_pool(&self) {
+    let Some(pool) = self.manual.pool() else {
+      return;
+    };
+    if pool.is_default_handing_on_current_context() {
+      return;
+    }
+    let ending = self.inner.with(|s| s.lifecycle.is_end_requested() || s.lifecycle.end().is_some());
+    if !ending {
+      return;
+    }
+    while self.boundary.has_pending() && self.take_one_from_boundary() {}
   }
 
   /// Runs one piece of work and returns whether it handed a normal message to
@@ -9360,6 +9406,7 @@ impl Executor {
     let pending = Self::lend(executor, |executor| {
       executor.run_ticket(slot);
       executor.settle_after_run();
+      executor.hand_boundary_to_pool();
       executor.take_unsubscriber_debug()
     });
     if let Some(publication) = pending {
@@ -9398,7 +9445,12 @@ struct TerminationCallbackDriver<'a> {
 impl Drop for TerminationCallbackDriver<'_> {
   fn drop(&mut self) {
     if self.armed {
-      self.shared.inner.with(|s| s.driving_termination_callbacks = false);
+      self.shared.inner.with(|s| {
+        s.driving_termination_callbacks = false;
+        // The unwinding context does not settle; a drive of the end still
+        // takes the debt.
+        s.lifecycle.finish_callbacks();
+      });
     }
   }
 }

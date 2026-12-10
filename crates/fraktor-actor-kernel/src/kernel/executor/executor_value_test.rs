@@ -10589,6 +10589,74 @@ mod active_runs_termination_c7_tests {
     );
   }
 
+  /// #2336: a settle another context gives up because the termination
+  /// callbacks are being driven is settled once more by their driver, so the
+  /// requested end starts without a later call into the system.
+  #[test]
+  fn a_settle_turned_away_while_termination_callbacks_run_is_settled_after_them() {
+    let executor = new_executor("CallbacksSettleOwed");
+    let other = executor.effective_context_id().map(|own| own.wrapping_add(1));
+    executor.inner.with(|s| s.lifecycle.request_end());
+    let tables = Arc::downgrade(&executor.shared);
+    let started_inside = Arc::new(AtomicBool::new(true));
+    let seen = Arc::clone(&started_inside);
+    let first = AtomicBool::new(true);
+    executor.on_termination(move |_| {
+      let Some(tables) = tables.upgrade() else {
+        return;
+      };
+      if first.swap(false, Ordering::SeqCst) {
+        let decision = tables.inner.with(|s| s.settle_decision_from(other, false, true));
+        assert!(decision == TerminationSettleDecision::Idle, "the other context's settle is turned away");
+        seen.store(tables.inner.with(|s| s.lifecycle.end().is_some()), Ordering::SeqCst);
+      }
+    });
+    let target = executor.user_guardian().clone();
+
+    executor.run_termination_callbacks(&target);
+
+    assert!(!started_inside.load(Ordering::SeqCst), "the settle inside the callbacks is turned away");
+    assert!(executor.inner.with(|s| s.lifecycle.end().is_some()), "the callbacks' driver settles the end on");
+  }
+
+  /// #707, #2336: a settle the callbacks' driver makes from inside a
+  /// callback is not owed: the end waits for a drive outside the callback.
+  #[test]
+  fn a_settle_of_the_callbacks_driver_itself_is_not_owed() {
+    let executor = new_executor("CallbacksOwnSettle");
+    executor.inner.with(|s| s.lifecycle.request_end());
+    let tables = Arc::downgrade(&executor.shared);
+    let first = AtomicBool::new(true);
+    executor.on_termination(move |_| {
+      let Some(tables) = tables.upgrade() else {
+        return;
+      };
+      if first.swap(false, Ordering::SeqCst) {
+        tables.settle_after_run();
+      }
+    });
+    let target = executor.user_guardian().clone();
+
+    executor.run_termination_callbacks(&target);
+
+    assert!(executor.inner.with(|s| s.lifecycle.end().is_none()), "the end waits for a drive outside the callbacks");
+  }
+
+  /// #2336: a settle given up while the callbacks run nested in the drive of
+  /// the end is owed to that drive, also when it is the same context.
+  #[test]
+  fn a_settle_owed_to_the_callbacks_passes_to_the_drive_of_the_end() {
+    let executor = new_executor("CallbacksOwedToDrive");
+    let own = executor.effective_context_id();
+    executor.inner.with(|s| {
+      s.lifecycle.request_end();
+      s.lifecycle.begin_terminating(own);
+      s.lifecycle.owe_callbacks(own.map(|own| own.wrapping_add(1)));
+      assert!(!s.lifecycle.finish_callbacks(), "the callbacks' driver leaves the settle to the drive");
+      assert!(s.lifecycle.finish_drive(), "the drive settles once more");
+    });
+  }
+
   /// C7 (#1224, #2209): `finish_if_ready` uses `TerminationSettleDecision` and
   /// `active_runs`, so it never finishes the system while any run is active.
   #[test]
