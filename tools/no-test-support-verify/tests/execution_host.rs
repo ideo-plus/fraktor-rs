@@ -39,7 +39,7 @@ use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 #[cfg(feature = "std")]
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_actor_port::execution_host;
+use fraktor_actor_port::{execution_context_id, execution_host};
 
 /// A boundary of its own, carrying envelopes in a queue.
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
@@ -150,6 +150,16 @@ mod std_host {
     assert!(there.is_some());
     assert_ne!(there, here);
   }
+
+  /// The direct call names the context the linked host names, on each
+  /// thread (#2324).
+  #[test]
+  fn the_direct_context_id_names_what_the_linked_host_names() {
+    assert_eq!(execution_context_id(), execution_host().context_id());
+    let (direct, linked) = thread::spawn(|| (execution_context_id(), execution_host().context_id())).join().unwrap();
+    assert_eq!(direct, linked);
+    assert_ne!(direct, execution_context_id());
+  }
 }
 
 #[cfg(not(feature = "std"))]
@@ -161,6 +171,7 @@ mod no_std_host {
   #[test]
   fn the_linked_host_catches_nothing_and_names_no_context() {
     assert_eq!(execution_host().context_id(), None);
+    assert_eq!(execution_context_id(), None);
     let escaped = catch_unwind(|| execution_host().catch(&mut || panic!("not caught by the host")));
     assert!(escaped.is_err());
   }

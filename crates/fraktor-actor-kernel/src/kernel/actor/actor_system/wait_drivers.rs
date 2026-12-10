@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use fraktor_actor_port::execution_host;
+use crate::kernel::execution_host::context_id;
 
 use super::{WaitDeadline, WeakActorSystem};
 use crate::kernel::sync::{LockCell, SpinLockFactory};
@@ -91,5 +91,5 @@ impl WaitDrivers {
 
 /// The name of the calling context.
 fn current_context() -> usize {
-  execution_host().context_id().unwrap_or(NO_CONTEXT)
+  context_id().unwrap_or(NO_CONTEXT)
 }

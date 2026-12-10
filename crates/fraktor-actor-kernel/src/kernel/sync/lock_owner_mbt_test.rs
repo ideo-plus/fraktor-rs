@@ -412,6 +412,15 @@ fn lock_owner_mbt_rejects_each_mutant() {
         to: "action unwindFromCell(t: Tid): bool = leaveCell(t, t)",
         differs: |model, rust| model.cell_record != rust.cell_record,
       },
+      // A take of the free cell leaves the record alone (#2324): the holder's
+      // next take would find no holder and wait for itself instead of
+      // panicking.
+      Mutant {
+        name: "take-skips-the-record",
+        from: "      cellHolder' = t,\n      cellRecord' = t,",
+        to: "      cellHolder' = t,\n      cellRecord' = cellRecord,",
+        differs: |model, rust| model.cell_record != rust.cell_record,
+      },
       // A context that waits for the cell writes its name over the holder's.
       Mutant {
         name: "waiter-overwrites-the-record",

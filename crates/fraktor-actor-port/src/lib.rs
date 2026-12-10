@@ -40,7 +40,7 @@ pub use deadline::{deadline_timer, DeadlineDecision, DeadlineJob, DeadlineTimer}
 pub use dispatch::WakeSignal;
 pub use dispatcher_executor::DispatcherExecutor;
 pub use dispatcher_executor_factory::DispatcherExecutorFactory;
-pub use host::{execution_host, ExecutionHost, PanicPayload};
+pub use host::{execution_context_id, execution_host, ExecutionHost, PanicPayload};
 pub use queue_condition::QueueCondition;
 pub use queue_condition_factory::QueueConditionFactory;
 pub use rejected_execution::RejectedExecution;
