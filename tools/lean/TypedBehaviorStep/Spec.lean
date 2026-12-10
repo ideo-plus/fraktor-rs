@@ -2,13 +2,16 @@ import HeavyQueueGuard
 import TypedBehaviorStep.Generated
 /-
 Specification of how a typed actor moves on to the behavior an input returned
-(`crates/fraktor-actor-typed-domain/src/behavior/`, Issue #2321), from Pekko v2.0.0:
-- `ActorAdapter.next` (`actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/adapter/ActorAdapter.scala:168-184`):
-  `UnhandledBehavior` reports the input unhandled, `FailedBehavior` fails the actor,
-  `StoppedBehavior` stops it, and any other behavior goes through `Behavior.canonicalize`.
-- `Behavior.canonicalize` (`actor-typed/src/main/scala/org/apache/pekko/actor/typed/Behavior.scala:194-202`):
-  `SameBehavior` and `UnhandledBehavior` return `current`, `DeferredBehavior` is built and
-  canonicalized again, and any other behavior is returned as it is.
+(`crates/fraktor-actor-typed-domain/src/behavior/`, Issue #2321), translated from the pure
+definitions of `crates/fraktor-actor-typed/specs/typed_actor_adapter_receive.qnt`, which
+Quint Verify checks with the invariant `nextStepAgreesWithCanonicalize`:
+- `canonicalStep` (the `.qnt` `canonicalStep`): `same` and `unhandled` return the current
+  behavior, `deferred` expands, and any other kind returns itself.
+- `nextStep` (the `.qnt` `nextStep`): `unhandled` reports the input unhandled, `failed`
+  fails the actor, `stopped` stops it, and any other kind follows `canonicalStep`
+  (`returnCurrent` keeps the current behavior, `expand` resolves, `returnSelf` replaces).
+- `keepsCurrent` (the `.qnt` `keepsCurrent`): the steps that keep the current behavior.
+The `.qnt` names a kind by its lower-case string; here the kinds are the Rust `BehaviorTag`.
 -/
 
 namespace TypedBehaviorStep.Spec

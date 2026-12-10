@@ -279,6 +279,7 @@ impl Harness {
       | "messageUnhandled" => {
         self.message(Command::Unhandled);
         self.unhandled.receive_message();
+        self.unhandled.expect_no_message();
         self.state.unhandled_count += 1;
       },
       | "messageReplace" => self.message(Command::Replace),
@@ -310,6 +311,7 @@ impl Harness {
         let n = self.state.child_delivered + 1;
         self.actor.tell(Command::TellChild(n));
         assert_eq!(parse(&self.events.receive_message(), "child:"), n);
+        self.events.expect_no_message();
         self.state.child_delivered += 1;
       },
       | other => panic!("unmapped Quint action: {other}"),

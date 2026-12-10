@@ -10,15 +10,15 @@ import TypedBehaviorStep.Spec
 
 | Theorem | Quint invariant / action |
 |---|---|
-| `next_step_refines_spec` | `handle`, `nextVersion` |
-| `canonical_step_refines_spec` | `handle`, `nextVersion` |
+| `next_step_refines_spec` | `nextStep`, `handle` |
+| `canonical_step_refines_spec` | `canonicalStep`, `handle` |
 | `same_keeps_current` | `messageSame`, `sameAndUnhandledKeepBehavior` |
 | `unhandled_keeps_current` | `messageUnhandled`, `sameAndUnhandledKeepBehavior` |
 | `keeps_current_iff_same_or_unhandled` | `keepsCurrent`, `sameAndUnhandledKeepBehavior` |
 | `replace_iff_live_behavior` | `messageReplace`, `sameAndUnhandledKeepBehavior` |
-| `next_agrees_with_canonicalize` | `messageDeferred`, `handle` |
-| `stopped_stops` | — (the actor stops; outside this model) |
-| `failed_fails` | — (the actor fails; outside this model) |
+| `next_agrees_with_canonicalize` | `nextStepAgreesWithCanonicalize`, `messageDeferred` |
+| `stopped_stops` | `nextStepAgreesWithCanonicalize` (`stopped`) |
+| `failed_fails` | `nextStepAgreesWithCanonicalize` (`failed`) |
 -/
 
 namespace TypedBehaviorStep.Proofs

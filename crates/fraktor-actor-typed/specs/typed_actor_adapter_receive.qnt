@@ -58,10 +58,38 @@ module typed_actor_adapter_receive {
   var childSent: int
   var childDelivered: int
 
-  // `ActorAdapter.next` / `Behavior.canonicalize`: whether the actor keeps
-  // the behavior it runs.
+  // The kinds of behavior (`BehaviorTags`).
+  pure val Tags = Set(
+    "extensible", "intercepted", "deferred", "empty", "ignore", "unhandled", "same", "stopped", "failed"
+  )
+
+  // One match of `Behavior.canonicalize`: `same` and `unhandled` resolve to
+  // the current behavior, a deferred one is built and resolved again, and any
+  // other behavior resolves to itself.
+  pure def canonicalStep(tag: str): str =
+    if (tag == "same" or tag == "unhandled") "returnCurrent"
+    else if (tag == "deferred") "expand"
+    else "returnSelf"
+
+  // `ActorAdapter.next` with `canonicalize` folded in: `unhandled` keeps the
+  // behavior and reports the input, a failed behavior fails the actor,
+  // `stopped` stops it, and every other behavior goes through `canonicalize`.
+  pure def nextStep(tag: str): str =
+    if (tag == "unhandled") "unhandled"
+    else if (tag == "failed") "fail"
+    else if (tag == "stopped") "stop"
+    else if (canonicalStep(tag) == "returnCurrent") "keepCurrent"
+    else if (canonicalStep(tag) == "expand") "resolve"
+    else "replace"
+
+  // The kind of the behavior a message action returns.
+  pure def tagOf(result: str): str =
+    if (result == "replace") "extensible" else result
+
+  // Whether the actor keeps the behavior it runs.
   pure def keepsCurrent(result: str): bool =
-    result == "same" or result == "unhandled"
+    val step = nextStep(tagOf(result))
+    step == "keepCurrent" or step == "unhandled"
 
   pure def nextVersion(version: int, result: str): int =
     if (keepsCurrent(result)) version else version + 1
@@ -196,11 +224,24 @@ module typed_actor_adapter_receive {
 
   val childReceivesEveryMessage = childDelivered == childSent
 
+  // What the actor does with a returned behavior is what `canonicalize` does
+  // with it: keeping the current behavior is `returnCurrent`, building a
+  // deferred one is `expand`, and replacing is `returnSelf`; a stopped or
+  // failed behavior stops or fails the actor.
+  val nextStepAgreesWithCanonicalize = Tags.forall(tag => all {
+    (nextStep(tag) == "keepCurrent" or nextStep(tag) == "unhandled") implies canonicalStep(tag) == "returnCurrent",
+    nextStep(tag) == "resolve" implies canonicalStep(tag) == "expand",
+    nextStep(tag) == "replace" implies canonicalStep(tag) == "returnSelf",
+    tag == "stopped" implies nextStep(tag) == "stop",
+    tag == "failed" implies nextStep(tag) == "fail",
+  })
+
   val invariant =
     sameAndUnhandledKeepBehavior
       and signalsBeforeTheNextMessage
       and loggerNameSurvivesFirstUse
       and childReceivesEveryMessage
+      and nextStepAgreesWithCanonicalize
 
   run sameKeepsTheBehaviorTest =
     init
