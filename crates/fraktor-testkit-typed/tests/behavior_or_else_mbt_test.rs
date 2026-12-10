@@ -19,7 +19,6 @@
 //! delegating `BehaviorInterceptor` (#1552).
 
 use std::{
-  any::Any,
   collections::BTreeMap,
   sync::{
     atomic::{AtomicI32, AtomicUsize, Ordering},
@@ -30,7 +29,7 @@ use std::{
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget},
+  behavior::{AnyBehaviorInterceptor, Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
 };
 use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, TestInbox};
@@ -161,8 +160,7 @@ impl BehaviorInterceptor<Ping> for OrElseInterceptor {
     target.apply(ctx, signal)
   }
 
-  fn is_same(&self, other: &dyn BehaviorInterceptor<Ping>) -> bool {
-    let other: &dyn Any = other;
+  fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
     other.is::<OrElseInterceptor>()
   }
 }
