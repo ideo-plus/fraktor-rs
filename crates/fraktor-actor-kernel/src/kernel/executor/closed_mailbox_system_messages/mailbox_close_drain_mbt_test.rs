@@ -253,7 +253,10 @@ fn replay(setup: &Setup) -> Outcome {
   let failures = Arc::new(std::sync::Mutex::new(RecoveryObservations::default()));
   executor.set_event_sink(Arc::new(RecoveryEventSink(failures.clone())));
   let mut settings = DispatchSettings::new();
-  settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
+  settings.define_dispatcher(
+    "bounded3",
+    MailboxDefinition::bounded(3, 20).with_push_timeout(crate::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+  );
   executor.set_dispatch_settings(settings);
   let held = HeldMailbox::default();
   let stop_hooks = Arc::new(AtomicUsize::new(0));
