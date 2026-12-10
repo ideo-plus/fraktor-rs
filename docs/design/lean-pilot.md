@@ -1,43 +1,30 @@
 # Lean による形式検証の試行（#1148）
 
-Rust の純粋な計算1つから Lean 4 の定義を生成し、性質を証明できるかを試した。手間と得られた保証を測り、Lean による検証を広げるかを判断する材料にする。並行と actor の寿命は、これまでどおり Quint と MBT が受け持つ。
-
-試作の workflow と生成物は、作業ブランチ [`probe/1148-lean-pilot`](https://github.com/ideo-plus/fraktor-rs/tree/probe/1148-lean-pilot)（先端 [6137e56](https://github.com/ideo-plus/fraktor-rs/tree/6137e5616cedb5dc8507d58d2ced1dcbacc89eb1)）だけに置いた。main には入れていない。ブランチの `crates/` は main と同じで、製品のコードは変えていない。
+Rust の純粋な計算から Lean 4 の定義を生成し、性質を証明できるかを試した。手間と得られた保証を測り、Lean による検証の対象を選ぶ材料にした。並行と actor の寿命は Quint と MBT で検証する。
 
 ## 結果の要約
 
-- `Bits::ceiling_power_of_two` と `Bits::power_of_two_exponent`（`crates/fraktor-actor-kernel/src/kernel/frequency_sketch/bits.rs`）は、Charon と Aeneas を通すと、手で書いた外部の模型なしで 49 行の Lean になった。
+- `Bits::ceiling_power_of_two` と `Bits::power_of_two_exponent`（`crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs`）は、Charon と Aeneas を通すと、手で書いた外部の模型なしで 49 行の Lean になった。
 - 性質を2つ証明した（`Proofs.lean`、104 行）。使った公理は Lean の標準の3つ（`propext`、`Classical.choice`、`Quot.sound`）だけである。
-- CI の1回は約6分だった。うち `Bits` の Charon と Aeneas は合わせて10秒以内で、残りの大半は Lean のライブラリの取得と build である。
+- 試作の CI は1回約6分だった。`Bits` の抽出と変換は Charon と Aeneas を合わせて10秒以内で、残りの大半は Lean のライブラリの取得とビルドだった。
 - Rust の式を同値に書き換えると、再生成の差分の検査がそれを捉えた。証明の直しは、2回とも10行前後で済んだ。
-- 予備の `round_up` も抽出までは通ったが、`Duration` などの7件が `axiom` のまま残る。証明するには、それらの模型を手で書く必要がある。
+- `round_up` の抽出で残った `Duration` など7件の `axiom` を手書きの模型で置き換え、性質を証明した。
 
-## 対象の候補
+## 試作の候補
 
-port と kernel（#931 の分割後の配置）から、割り当て・並行・外部の状態のない計算を探した。port は trait の定義だけで、計算を持たない。kernel から次の5件を挙げる。
+割り当て・並行・外部の状態のない計算を探し、kernel から次の5件を候補に挙げた。
 
 | # | 関数 | 不変条件の候補 | 過去の bug と issue | 既存の試験（proptest は使っていない。乱数の性質の試験は自前の SplitMix64 で書く） | 道具で扱える見込み |
 |---|---|---|---|---|---|
-| 1 | `kernel::frequency_sketch::bits::Bits::ceiling_power_of_two`、`power_of_two_exponent` | `1 ≤ v ≤ 2^30` なら結果は2の冪で `v ≤ r < 2v`。`power_of_two_exponent` はどの入力でも桁あふれで panic しない | 移植は #177。容量が0以下の扱いは #205 の後に決めた | `bits_test.rs` の試験4件。うち `bits_follow_their_definitions` は、境界値11件と、固定 seed の SplitMix64 で作った20,000件の入力を元の定義と比べる性質の試験。スケッチ全体の MBT（`frequency_sketch_mbt_test.rs`） | **実測で通った。** 使う演算（`wrapping_sub`、`leading_zeros`、`wrapping_shl`、`as`）は全部 Aeneas の標準の模型にある |
-| 2 | `kernel::scheduler::round_up::round_up`、`wheel_deadline_for_ticks`、`fixed_rate_next_deadline` | 関数ごとに分ける。`round_up`：`delay` か `tick` が0なら `delay` をそのまま返す。それ以外では結果は `tick` の倍数で `delay ≤ r < delay + tick`、あふれたら `Duration::MAX`。`wheel_deadline_for_ticks`：`ticks` か `tick` が0なら `at`、それ以外は起点からの tick の境界、あふれたら `None`。`fixed_rate_next_deadline`：`delay < tick` なら `now` に正の遅延を足した期限（tick の倍数とは限らない）。`delay ≥ tick` では、残りの遅延（`delay - drift` を 1ns 以上に切り上げた値）が1 tick 以上なら tick の境界、1 tick 未満なら `now`。どちらでも、計算か期限があふれたら `None` | #777（受信タイムアウトと FSM タイマーの期限を tick に揃える。#526、#587、#588） | `round_up_test.rs` の試験4件（固定の入力の表。乱数の試験はない）。tick を扱う MBT は `fsm_timing.qnt` と `executor_timer_deadline.qnt` にあるが、`round_up` の式を直接表すかは確かめていない（仕様の中の `tick` の grep での判断） | 抽出は通った。`Duration` の型と `MAX`・`new`・`is_zero`・`as_nanos`、`u128::saturating_mul`、`u64::try_from(u128)` の7件が `axiom` で残る |
-| 3 | `kernel::token_bucket::token_bucket_value::TokenBucket::offer` | どの入力でも `0 ≤ available_tokens ≤ capacity`（原典と違えて `saturating_add` にした箇所が守るもの） | 移植は #188 | `token_bucket.qnt` と `token_bucket_mbt_test.rs`、`token_bucket_value_test.rs`。後者の `the_state_stays_within_the_invariants_for_random_offers` は、64 の seed で乱数の `offer` を流して不変条件を確かめる性質の試験 | 未試行。`&mut self` は Aeneas の後ろ向きの関数で扱える見込み。時計の trait の `monotonic()` が返す `Duration` は `axiom` になる見込み |
-| 4 | `kernel::frequency_sketch::counter_matrix::CounterMatrix::locate`、`new` の mask の計算 | `column < row_width`、`slot + bits ≤ 64` | #177（深さ0で行を作らない直し 76d8d22） | `fast_frequency_sketch_test.rs` と上の MBT | 未試行。`Vec` を持つ構造体なので、`locate` だけを起点にする必要がある |
-| 5 | `kernel::scheduler::wheel_state::WheelState` の添字の式（`(future_tick as usize) & wheel_mask`） | `wheel_size` が2の冪なら添字は `wheel_size` 未満。tick の wrapping の算術 | #610、#777、#938 | `wheel_state_test.rs` | 未試行。構造体が `Arc<TaskHolder>` と `VecDeque` を持つので、式を純粋な関数として切り出さない限り抽出は重い |
+| 1 | `Bits::ceiling_power_of_two`、`power_of_two_exponent` | `1 ≤ v ≤ 2^30` なら結果は2の冪で `v ≤ r < 2v`。`power_of_two_exponent` はどの入力でも桁あふれで panic しない | 移植は #177。容量が0以下の扱いは #205 の後に決めた | `bits_test.rs` の試験4件。うち `bits_follow_their_definitions` は、境界値11件と、固定 seed の SplitMix64 で作った20,000件の入力を元の定義と比べる性質の試験。スケッチ全体の MBT（`frequency_sketch_mbt_test.rs`） | **実測で通った。** 使う演算（`wrapping_sub`、`leading_zeros`、`wrapping_shl`、`as`）は全部 Aeneas の標準の模型にある |
+| 2 | `round_up`、`wheel_deadline_for_ticks`、`fixed_rate_next_deadline` | 関数ごとに分ける。`round_up`：`delay` か `tick` が0なら `delay` をそのまま返す。それ以外では結果は `tick` の倍数で `delay ≤ r < delay + tick`、あふれたら `Duration::MAX`。`wheel_deadline_for_ticks`：`ticks` か `tick` が0なら `at`、それ以外は起点からの tick の境界、あふれたら `None`。`fixed_rate_next_deadline`：`delay < tick` なら `now` に正の遅延を足した期限（tick の倍数とは限らない）。`delay ≥ tick` では、残りの遅延（`delay - drift` を 1ns 以上に切り上げた値）が1 tick 以上なら tick の境界、1 tick 未満なら `now`。どちらでも、計算か期限があふれたら `None` | #777（受信タイムアウトと FSM タイマーの期限を tick に揃える。#526、#587、#588） | `round_up_test.rs` の試験4件（固定の入力の表。乱数の試験はない）。tick を扱う MBT は `fsm_timing.qnt` と `executor_timer_deadline.qnt` にあるが、`round_up` の式を直接表すかは確かめていない（仕様の中の `tick` の grep での判断） | 抽出は通った。`Duration` の型と `MAX`・`new`・`is_zero`・`as_nanos`、`u128::saturating_mul`、`u64::try_from(u128)` の7件が `axiom` で残る |
+| 3 | `TokenBucket::offer` | どの入力でも `0 ≤ available_tokens ≤ capacity`（原典と違えて `saturating_add` にした箇所が守るもの） | 移植は #188 | `token_bucket.qnt` と `token_bucket_mbt_test.rs`、`token_bucket_value_test.rs`。後者の `the_state_stays_within_the_invariants_for_random_offers` は、64 の seed で乱数の `offer` を流して不変条件を確かめる性質の試験 | `&mut self` と時計の trait `Clock` を抽出できた。`Duration` と `Duration::as_nanos` が `axiom` として残った |
+| 4 | `CounterMatrix::locate`、`new` の mask の計算 | `column < row_width`、`slot + bits ≤ 64` | #177（深さ0で行を作らない直し 76d8d22） | `fast_frequency_sketch_test.rs` と上の MBT | 未試行。`Vec` を持つ構造体なので、`locate` だけを起点にする必要がある |
+| 5 | `WheelState` の添字の式（`(future_tick as usize) & wheel_mask`） | `wheel_size` が2の冪なら添字は `wheel_size` 未満。tick の wrapping の算術 | #610、#777、#938 | `wheel_state_test.rs` | 未試行。構造体が `Arc<TaskHolder>` と `VecDeque` を持つので、式を純粋な関数として切り出さない限り抽出は重い |
 
 外したもの：`IdAllocator` は critical section を使い、外部の状態を持つ。`pattern::retry` は非同期で、算術を持たない。
 
-**推奨は 1、予備は 2 と 3 とする。** 1 は手書きの模型が要らないので、道具の流れそのものの手間を測れる。ただし、過去に bug の出た箇所ではないので、bug を見つける力は測れない。2 は bug の歴史があり、検証の価値が最も高い。手間の主な部分は `Duration` の模型になる。3 は既存の Quint の仕様と同じ不変条件を全入力で示せるので、MBT と比べられる。
-
-## 道具と版
-
-| 道具 | 版 |
-|---|---|
-| Aeneas | [`nightly-2026.12.04-bdd300b`](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.12.04-bdd300b)（GitHub の release。正式の版番号はなく、毎晩のタグだけがある） |
-| Charon | `0.1.332`（commit `c15e066e`）。Aeneas の release の tarball に同梱され、Aeneas の `charon-pin` と一致する |
-| Charon が使う rustc | `nightly-2026-11-25`（`rustc-dev`、`rust-src`、`llvm-tools`）。repo の `stable` とは別に入れる |
-| Lean | `v4.36.0`。Aeneas の Lean ライブラリは Mathlib `v4.36.0` に依存する |
-
-扱える Rust の機能（試作と道具の文書から）：
+## 試作で調べた Rust の機能
 
 - `no_std` の crate はそのまま通った。`charon cargo --preset=aeneas --start-from=<パス>` で、起点の項目とそこから参照される項目だけを訳す。crate 全体（linkme、spin、portable-atomic を含む）が Charon の nightly で build できればよい。lint は `--rustc-arg=--cap-lints=warn` で落とさない。
 - 起点は関数ごとに書く。構造体のパス（`...::bits::Bits`）だけを渡すと、メソッドは訳されなかった（実測）。
@@ -49,14 +36,7 @@ port と kernel（#931 の分割後の配置）から、割り当て・並行・
 
 ## 試作の結果
 
-試作は作業ブランチに置いた `.github/workflows/lean-pilot.yml` で流した。push で起動し、必須の CI には入れていない。流れは次のとおりである。
-
-1. Aeneas の release から Aeneas、Charon、Aeneas の Lean ライブラリの build 済みの archive を取る。
-2. Charon の nightly の toolchain を入れる。
-3. `crates/fraktor-actor-kernel` で Charon を流し、`Bits` の3つのメソッドを起点に LLBC を作る。同じ crate で `round_up` も抽出する（証明はしない）。
-4. Aeneas で Lean に訳す。
-5. ブランチに置いた `lean-pilot/lean/FraktorBits/Generated.lean` と、再生成した Lean を `diff` で比べる。違えば失敗する。
-6. Mathlib の cache を取り、`lake build` で証明を確かめる。`sorry` が出たら失敗する。
+最初の試作では、`Bits` の3つのメソッドから Lean を生成し、差分の検査と証明を試した。`round_up` は抽出まで行った。
 
 ### run
 
@@ -90,7 +70,7 @@ port と kernel（#931 の分割後の配置）から、割り当て・並行・
 | `lake build` | 231 |
 | job 全体 | 351（5分51秒） |
 
-`lake build` の大半は、Aeneas の Lean ライブラリの 229 モジュールの build だった。release の build 済みの archive を置いたのに、CI では使われなかった。手元（macOS）では同じ手順で archive が使われ、`lake build` は5秒で終わった。原因は調べていない。`.lake` を `actions/cache` に載せれば、2回目からはおよそ4分縮むと見込む（推測、未測）。
+`lake build` の大半は、Aeneas の Lean ライブラリの 229 モジュールの build だった。試作の CI ではリリースのビルド済みアーカイブが使われなかった。手元（macOS）ではアーカイブが使われ、`lake build` は5秒で終わった。原因は調べていない。
 
 ### 得られた保証
 
@@ -110,7 +90,6 @@ port と kernel（#931 の分割後の配置）から、割り当て・並行・
 
 - 道具の下調べと workflow の用意：成功に至るまでに CI の run が2回要った。1回目は、構造体のパスを起点にしてメソッドが訳されず、Aeneas が `-print-unknown-externals` を付けると例外で落ちた（Aeneas の不具合と見られる）。2回目は、ブランチに置いた生成物が手元の仮の抽出のものだったので、差分の検査で落ちた。作業時間は計っていない（未測）。
 - 最初の証明：手元の `lake env lean` で11回ほど直して通した。作業時間は計っていない（未測）。公理の確認（`#print axioms`）は最終版の証明（ブランチの先端）で行った。
-- 手元の Lean の環境：Aeneas の tarball（158 MB）と build 済みの archive（67 MB）を展開し、`lake exe cache get` で Mathlib を取る。手元の build は数秒である。Charon は rustc を呼ぶので、手元では流していない。
 
 ### Rust を変えたときの追従
 
@@ -125,7 +104,7 @@ port と kernel（#931 の分割後の配置）から、割り当て・並行・
 
 再生成の差分の検査は、Rust の変更を2回とも捉えた。Rust の変更が証明に届いたかを人が気にしなくても、CI が知らせる。
 
-ただし、生成物には Rust の行番号（`Source: ... lines 50:2-53:3`）が入る。対象のファイルでコメントだけを変えて行がずれても、差分の検査は落ちる。下の「追従の手間」を数えるときは、定義が変わった差分と行番号だけの差分を分ける。
+生成物には Rust の行番号（`Source: ... lines 50:2-53:3`）が入る。コメントの追加で行番号がずれたときも、生成物に差分が出る。
 
 ## 比較の案：Lean の手書きのモデルと対応の試験
 
@@ -133,18 +112,6 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 
 - 良い点：nightly の rustc と Charon が要らない。`Duration` のように模型のない型も、Lean の側で自由に表せる。CI では Lean だけを build すればよい。
 - 悪い点：Rust とモデルの対応は、試験した入力でしか確かめられない。Rust を変えてもモデルを直し忘れれば、証明は通ったまま古くなる。モデルと Rust の2つを保守する。
-- `Bits` のような短い関数では、Aeneas の生成のほうが手間が少なく、対応も強い。`Duration` の模型が要る `round_up` では、手書きのほうが軽くなる可能性がある（推測）。予備の 2 を試すときに、両方を比べる。
-
-## CI に置く形
-
-必須の CI には入れない。次の形を推奨する。
-
-- 起動：`workflow_dispatch` と週1回の定時に加え、対象のファイル（いまは `bits.rs` と Lean の証明の置き場所）を変えた pull request でだけ、`paths` で絞って起動する。
-- 落ちたときの扱い：必須ではないので merge は止めない。差分の検査が落ちたら、生成物を更新し、証明を直す issue を立てる。
-- 版の固定：Aeneas の release のタグを workflow に固定し、Charon と rustc の版は tarball に同梱のものを使う。版を上げるのは手で行う。Aeneas の release は 2026-03 のものまで残っている（2026-12-05 に一覧で確認）。消さないという約束は見当たらないので、本番に置くときは tarball を自前の置き場所か cache に写す。
-- 時間：1回6分前後。`.lake` を cache に載せれば短くなる見込みである（未測）。
-
-試作の workflow はブランチに置いたままにする。main に入れるかは、次の段の判断に含める。
 
 ## 広げるかを判断する測り方
 
@@ -154,19 +121,17 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 |---|---|
 | 外部の模型の量 | 生成物の `axiom` の数と、置き換えに書いた Lean の行数 |
 | 証明の量 | 証明の行数を、対象の Rust の行数と並べる |
-| CI の時間 | workflow の段ごとの秒（いまの `timings.txt`） |
+| CI の時間 | workflow の各ステップの実行時間 |
 | 得られた保証 | 定理が覆う入力の範囲と、既存の試験が見る入力の数 |
-| 追従の手間 | 対象のファイルを変えた PR のうち、差分の検査が落ちた数と、証明の直しの行数 |
+| 追従の手間 | 生成物の定義に差分が出た PR の数と、証明を直した行数 |
 | 見つけたもの | 証明の途中で見つけた bug、または doc comment と実装の食い違いの数 |
 
-次の段の推奨は、予備の 2（`round_up`）を試すことである。bug の歴史がある箇所で、`Duration` の模型を書く手間と、手書きのモデルの案との差が分かる。その結果で、本番の CI に置くか、対象を増やすかを決める。並行と actor の寿命には広げない。この推奨に沿って試した結果を、次の節に書く。
+## `round_up` の試行
 
-## 予備の 2：`round_up` の試行
-
-`kernel::scheduler::round_up::round_up`（本体 14 行）を、同じ作業ブランチで2つの案で試した。
+`round_up`（本体 14 行）を、同じ作業ブランチで2つの案で試した。
 
 - **Aeneas の案**：Charon と Aeneas で生成した Lean に、`axiom` 7件の模型を手で書いて置き換え、性質を証明する。
-- **手書きのモデルの案**：Lean で `round_up` を自然数のモデルとして手で書き、性質を証明する。Rust との対応は、Lean が出す入力と期待値の表を、Rust の `round_up` に通して比べる試験で確かめる。Rust の側は `lean-pilot/correspondence`（`crates/` の外の小さな bin。`#[path]` で `round_up.rs` を読む）で、CI だけで流す。
+- **手書きのモデルの案**。Lean で `round_up` を自然数のモデルとして手で書き、性質を証明する。`tools/lean/correspondence/` の実行ファイルは、Lean が出す入力に対して Rust の `round_up` を呼び、結果を Lean の期待値と比べる。
 
 最後の run は [47484639670](https://github.com/ideo-plus/fraktor-rs/actions/runs/47484639670)（ブランチの先端 [0489fa5](https://github.com/ideo-plus/fraktor-rs/tree/0489fa506563b4637f432cff8e439a47dae0df28)、6分28秒）である。ブランチの `crates/` は main と同じに戻してある。
 
@@ -216,38 +181,42 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 
 `round_up` の試作で、証明は再生成した Lean に対して確かめる形に変えた。ブランチに置いた生成物との差分の検査は、失敗にせず警告だけにした。これで、行番号だけがずれる変更（コメントの追加など）では落ちず、定義が変わって証明が成り立たなくなったときだけ落ちる。入れた不具合の run は、この形で証明が落ちることを示している。
 
-## 推奨
+## Aeneas と手書きのモデルの使い分け
 
-**本番の CI に置く。必須にはしない。** `Bits` と `round_up` の2件で、生成から証明までが1回6分前後で回った。Rust の意味が変わる変更を、再生成した Lean に対する証明が捉えた。置き方は上の「CI に置く形」のとおりで、`paths` を `bits.rs`、`round_up.rs`、Lean の置き場所に絞り、手動と週1回の定時を足す。置く前に決めることが3つある。Lean の置き場所（main のどこに置くか）、Aeneas の tarball の写し先、`.lake` の cache である。
-
-**対象は1件ずつ増やす。** 次は予備の 3（`TokenBucket::offer`）を勧める。`token_bucket.qnt` が表す不変条件を全入力で示せるので、MBT との比較になる。`&mut self` と時計の trait を Aeneas が扱えるかも、そこで分かる。
-
-**2つの案は使い分ける。** 標準ライブラリの型を使わない整数の計算（`Bits` のようなもの）は、Aeneas の案で模型なしに全入力の保証が取れる。標準ライブラリの型が中心の計算では、Aeneas の案は模型の手間（`round_up` で 52 行）が掛かる。それでも、得られる保証は Rust の式そのものに対する全入力の証明である。手書きのモデルの案は軽いが、Rust との一致は試した入力に限られ、同値な書き換えでは何も知らせない。主には Aeneas の案を使い、手書きのモデルと対応の試験は、Aeneas の模型（`Duration` など）が本物の標準ライブラリと合うかを確かめる補助に使うのがよい。
-
-並行と actor の寿命には広げない。
+標準ライブラリの型を使わない整数の計算（`Bits` のようなもの）は、Aeneas の案で模型なしに全入力の保証が取れる。標準ライブラリの型が中心の計算では、Aeneas の案は模型の手間（`round_up` で 52 行）が掛かる。それでも、得られる保証は Rust の式そのものに対する全入力の証明である。手書きのモデルの案は軽いが、Rust との一致は試した入力に限られ、同値な書き換えでは何も知らせない。主には Aeneas の案を使い、手書きのモデルと対応の試験は、Aeneas の模型（`Duration` など）が本物の標準ライブラリと合うかを確かめる補助に使うのがよい。
 
 ## 本番の CI（#1198）
 
-試行の結果を受けて、Lean の検証を main に置き、`.github/workflows/lean-verify.yml`（Lean Verify）で流す。必須の検査（Fraktor CI Gate）には入れない。
+Lean Verify は PR、マージキュー、main への push で、変更されたファイルをもとに `tools/lean/targets.json` から検証対象を選ぶ。手動実行と週次実行（月曜 03:00 JST）では全対象を検証する。PR とマージキューでは、main の必須チェック `Lean Verify Gate` が結果を判定する。 [.github/workflows/lean-verify.yml](../../.github/workflows/lean-verify.yml)
 
-- 起動：`bits.rs`、`round_up.rs`、`token_bucket_value.rs`、`fraktor-actor-port` の `time.rs`（`Clock`）、選択の値オブジェクト（`actor_ref/` の `actor_uid.rs`・`uid_selector.rs`・`parent_cell.rs`・`single_child.rs`、項目2276）、`tools/lean/**`、workflow 自身を変えた pull request（`paths` で絞る）、手動（`workflow_dispatch`）、週1回の定時（月曜 03:00 JST）。同じ PR の古い run は取り消す。
-- 中身：Charon と Aeneas で Lean を生成し、証明を再生成した Lean に対して `lake build` で確かめる。ブランチに置いた生成物との差分は警告だけにする。続けて、`round_up` の手書きのモデルと Rust の対応の試験を流す。
+Charon と Aeneas で再生成した Lean に対して証明を検査する。コミット済みの生成物との差分は警告として報告する。`RoundUp` または `RoundUpModel` が対象に含まれるときは、手書きのモデルと Rust の対応も確かめる。
 
-置く前に決めることの3つは、次のように決めた。
+### Aeneas の更新手順
 
-| 決めること | 決めたこと | 理由 |
+フォークからの PR は x86_64（amd64）の GitHub ホストランナーで実行し、このリポジトリのミラーからアーカイブを取得する。ARM64（`aarch64`、`arm64`）の Spark ランナーは、アーカイブが必要なときに `AeneasVerif/aeneas` の上流リリースを参照する。
+
+| Linux のアーキテクチャ | リリースのファイル名 | SHA-256 を設定する変数 |
 |---|---|---|
-| Lean の置き場所 | `tools/lean/`（Lean の project と、対応の試験の小さな bin `correspondence/`） | `tools/` には、workspace に入らない検証の道具（`license-headers`、`kernel-source-tests`、`syn-check` など）がすでに並ぶ。新しい最上位のディレクトリを作らずに済む。syn-check とライセンスヘッダーの検査は `crates/` を見るので、Lean の置き場所はその外に置く |
-| Aeneas の tarball の写し先 | この repo の prerelease の release [`aeneas-mirror-nightly-2026.12.04-bdd300b`](https://github.com/ideo-plus/fraktor-rs/releases/tag/aeneas-mirror-nightly-2026.12.04-bdd300b)（latest にしない）。上流の digest と sha256 が一致することを確かめてから置いた。workflow はここから取り、sha256 を固定して検め、`actions/cache` に載せる | 上流の Aeneas の release は毎晩のタグで、消さないという約束が見当たらない。写しは上流が消えても残る。sha256 の固定で、写しや cache の中身が差し替わっても気づける。release とタグの作成は、オーナーの了承を得た（2026-12-05） |
-| `.lake` の cache | `tools/lean/.lake`（Mathlib を含む）と、Aeneas のライブラリの `.lake` を、`actions/cache` に載せる。鍵は Aeneas のタグと、`lean-toolchain`・`lake-manifest.json` の hash | 試行の CI では、`lake build` の 166〜254 秒の大半が Aeneas のライブラリの再 build で、Mathlib の取得にも 67〜91 秒かかった。main の定時の run が作った cache は、どの PR からも読める（PR が作った cache は、その PR からしか読めない） |
+| x86_64 | `aeneas-linux-x86_64.tar.gz` | `AENEAS_SHA256` |
+| x86_64 | `lean-build-aeneas-x86_64-unknown-linux-gnu.tar.gz` | `AENEAS_LEAN_BUILD_SHA256` |
+| ARM64 | `aeneas-linux-aarch64.tar.gz` | `AENEAS_SHA256_ARM64` |
+| ARM64 | `lean-build-aeneas-aarch64-unknown-linux-gnu.tar.gz` | `AENEAS_LEAN_BUILD_SHA256_ARM64` |
 
-Aeneas の版を上げるときは、新しい版の写しの release（タグ `aeneas-mirror-<上流のタグ>`）を先に作り、`AENEAS_TAG` と2つの sha256 を一緒に変える。cache の鍵が変わるので、古い cache は使われない。
+1. 更新する上流タグを選び、表の4ファイルを取得する。`sha256sum`（macOS では `shasum -a 256`）で各ファイルの SHA-256 を計算し、上流リリースに記録されたダイジェストと照合する。 [Aeneas のリリース一覧](https://github.com/AeneasVerif/aeneas/releases)
+2. `aeneas-mirror-<上流タグ>` をタグとするプレリリースをこのリポジトリに作る。x86_64 の2ファイルを上流と同じ名前で置き、SHA-256 がそれぞれ上流と一致することを確認する。
+3. `.github/workflows/lean-verify.yml` の `AENEAS_RELEASE_TAG` に上流タグを設定し、表の4変数を同じリリースの SHA-256 に更新する。
+4. `aeneas-linux-*.tar.gz` に同梱された Charon を使う。アーカイブ内の `rust-toolchain` が指定する Rust nightly に `rustc-dev`、`rust-src`、`llvm-tools` を入れる。Aeneas が要求する Lean や Mathlib のバージョンが変わるときは、`tools/lean/lean-toolchain` と `tools/lean/lake-manifest.json` を合わせる。
+5. 更新した設定で Lean Verify を実行し、再生成した Lean に対する証明が通ることを確認する。
 
-作業ブランチ `probe/1148-lean-pilot` は、この workflow が main に入ったら消す。
+CI はアーカイブを展開する前に、対象アーキテクチャの2ファイルの SHA-256 を検証する。キャッシュキーにはアーキテクチャと `AENEAS_RELEASE_TAG` が入る。アーカイブのキーには対応する2つの SHA-256 が、Lean の依存パッケージとビルドのキーには `lean-toolchain` と `lake-manifest.json` のハッシュが入る。
 
-## 次の対象：`TokenBucket::offer`
+Spark のイメージにバイナリと依存パッケージがそろい、Aeneas のタグと Lean のツールチェーンが設定と一致するときは、その環境を再利用する。タグやツールチェーンが変わると、対応するイメージが用意されるまでアーカイブで検証する。
 
-`kernel::token_bucket::token_bucket_value::TokenBucket::offer`（本体 45 行）を、Lean Verify に足した。`token_bucket.qnt` の不変条件を全入力で示し、MBT と比べる。
+ローカルで検証するときは、実行するマシン向けの Aeneas を `tools/lean/.aeneas` に用意する。Charon、Aeneas、Lake は `tools/lean/scripts/build.sh` を通して実行する。リポジトリのルートで `bash tools/lean/scripts/build.sh lake build` を実行すると証明をビルドできる。 [Lean のローカル実行時の計算資源保護](../guides/lean-aeneas.md#6-ローカル実行時の計算資源保護)
+
+## `TokenBucket::offer` の試行
+
+`TokenBucket::offer`（本体 45 行）を Lean Verify に加え、`token_bucket.qnt` の不変条件に対応する定理を証明した。得られた保証を MBT と比べた。
 
 ### Aeneas が扱えたもの
 
