@@ -91,6 +91,9 @@ use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
 
 /// The listener ids of the model.
+use alloc::string::String;
+use core::any::Any;
+use std::io;
 const LISTENERS: [i64; 2] = [1, 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,11 +276,11 @@ impl World {
   fn listener(&self, l: i64) -> Result<&ActorRef> {
     match l {
       | 1 | 2 => Ok(&self.listeners[(l - 1) as usize]),
-      | _ => Err(std::io::Error::other(format!("unexpected listener `{l}`")).into()),
+      | _ => Err(io::Error::other(format!("unexpected listener `{l}`")).into()),
     }
   }
 
-  fn direct<M: core::any::Any + Send + Sync>(&self, message: M, sender: ActorRef) {
+  fn direct<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
     self.system.downgrade().receive_directly(&self.fsm, Message::new(message), sender);
   }
 }
@@ -318,7 +321,7 @@ impl Action {
       | "stashWork" => Self::StashWork,
       | "unstashAndGoto" => Self::UnstashAndGoto,
       | "deliverUnstashed" => Self::DeliverUnstashed,
-      | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
+      | action => return Err(io::Error::other(format!("unexpected action `{action}`")).into()),
     })
   }
 }
@@ -346,7 +349,7 @@ struct FsmTransitionState {
 /// A variant of the model, read by its tag only.
 #[derive(Deserialize)]
 struct Tagged {
-  tag: alloc::string::String,
+  tag: String,
 }
 
 #[derive(Deserialize)]
@@ -534,7 +537,7 @@ impl FsmTransitionDriver {
       | Action::DeliverUnstashed => {
         if !live.is_empty() || !dead.is_empty() {
           return Err(
-            std::io::Error::other(format!("{action:?} sent a Transition: live to {live:?}, dead to {dead:?}")).into(),
+            io::Error::other(format!("{action:?} sent a Transition: live to {live:?}, dead to {dead:?}")).into(),
           );
         }
       },
@@ -544,7 +547,7 @@ impl FsmTransitionDriver {
     self.world.direct("probe", prober);
     let mut log = self.world.log.lock();
     let (state, count) =
-      log.probe.take().ok_or_else(|| std::io::Error::other(format!("no probe answer after {action:?}")))?;
+      log.probe.take().ok_or_else(|| io::Error::other(format!("no probe answer after {action:?}")))?;
     self.observed.state = i64::from(state);
     self.observed.listener_count = count;
     for (index, read) in self.read.iter_mut().enumerate() {

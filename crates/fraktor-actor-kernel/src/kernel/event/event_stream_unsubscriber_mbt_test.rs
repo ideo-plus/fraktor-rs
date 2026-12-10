@@ -104,6 +104,8 @@ use crate::kernel::{
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
 
+use core::time::Duration;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/event_stream_unsubscriber.qnt";
 const SEED: &str = "0x431";
 const SAMPLES: usize = 60;
@@ -213,7 +215,7 @@ impl HoldingBoundary {
 }
 
 impl ShardBoundary for HoldingBoundary {
-  fn monotonic_time(&self) -> Option<core::time::Duration> {
+  fn monotonic_time(&self) -> Option<Duration> {
     self.inner.monotonic_time()
   }
 
@@ -234,7 +236,7 @@ impl ShardBoundary for HoldingBoundary {
     self.inner.poll()
   }
 
-  fn poll_within(&self, max: core::time::Duration) -> Option<Envelope> {
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
     self.inner.poll_within(max)
   }
 
@@ -330,7 +332,7 @@ impl World {
     usize::try_from(s)
       .ok()
       .and_then(|index| self.subscribers.get(index).cloned())
-      .ok_or_else(|| std::io::Error::other(format!("unexpected subscriber `{s}`")).into())
+      .ok_or_else(|| io::Error::other(format!("unexpected subscriber `{s}`")).into())
   }
 
   fn id_of(&self, subscriber: &ActorRef) -> Result<i64> {
@@ -339,7 +341,7 @@ impl World {
       .iter()
       .position(|candidate| candidate == subscriber)
       .map(|index| index as i64)
-      .ok_or_else(|| std::io::Error::other(format!("unexpected subscriber {}", subscriber.path())).into())
+      .ok_or_else(|| io::Error::other(format!("unexpected subscriber {}", subscriber.path())).into())
   }
 
   fn unsubscriber(&self) -> Option<ActorRef> {
@@ -354,7 +356,7 @@ impl World {
 
   fn deliver_first(&mut self, select: impl Fn(&Message) -> bool) -> Result {
     if !self.boundary.release_first(select) {
-      return Err(std::io::Error::other("the boundary holds nothing to deliver").into());
+      return Err(io::Error::other("the boundary holds nothing to deliver").into());
     }
     self.settle();
     Ok(())
@@ -379,14 +381,14 @@ struct EventStreamUnsubscriberDriver {
 
 impl EventStreamUnsubscriberDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no stream before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no stream before init").into())
   }
 
   fn outbox(&mut self, t: i64) -> Result<&mut Option<(Kind, i64)>> {
     usize::try_from(t - 1)
       .ok()
       .and_then(|index| self.outbox.get_mut(index))
-      .ok_or_else(|| std::io::Error::other(format!("unexpected caller `{t}`")).into())
+      .ok_or_else(|| io::Error::other(format!("unexpected caller `{t}`")).into())
   }
 
   fn start_unsubscriber(&mut self) -> Result {
@@ -430,14 +432,13 @@ impl EventStreamUnsubscriberDriver {
   }
 
   fn post(&mut self, t: i64) -> Result {
-    let (kind, s) =
-      self.outbox(t)?.take().ok_or_else(|| std::io::Error::other(format!("caller `{t}` holds nothing")))?;
+    let (kind, s) = self.outbox(t)?.take().ok_or_else(|| io::Error::other(format!("caller `{t}` holds nothing")))?;
     let world = self.world()?;
     let subscriber = world.subscriber(s)?;
     match kind {
       | Kind::Register => world.stream.register_with_unsubscriber(&subscriber),
       | Kind::Unregister => {
-        let unsubscriber = world.unsubscriber().ok_or_else(|| std::io::Error::other("no unsubscriber to notify"))?;
+        let unsubscriber = world.unsubscriber().ok_or_else(|| io::Error::other("no unsubscriber to notify"))?;
         world.stream.notify_unsubscriber(unsubscriber, &subscriber, false);
       },
     }
@@ -447,7 +448,7 @@ impl EventStreamUnsubscriberDriver {
 
 impl State<EventStreamUnsubscriberDriver> for EventStreamUnsubscriberState {
   fn from_driver(driver: &EventStreamUnsubscriberDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no stream before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no stream before init"))?;
     let unsubscriber = world.unsubscriber();
     let executor = world.system.executor_for_test().executor();
     let mut alive = BTreeSet::new();
@@ -511,12 +512,12 @@ impl Driver for EventStreamUnsubscriberDriver {
         let s = pick_i64(step, "s")?;
         let world = self.world()?;
         let subscriber = world.subscriber(s)?;
-        let index = usize::try_from(s).map_err(|_| std::io::Error::other(format!("unexpected subscriber `{s}`")))?;
+        let index = usize::try_from(s).map_err(|_| io::Error::other(format!("unexpected subscriber `{s}`")))?;
         world.owner_mut(index).stop(&subscriber);
         world.settle();
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected unsubscriber action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected unsubscriber action `{other}`")).into()),
     }
   }
 }

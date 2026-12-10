@@ -54,6 +54,13 @@ use crate::kernel::{
   },
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use alloc::vec;
+use core::mem;
+use core::result;
+use std::env;
+use std::io;
+use std::panic;
 const PROBE_ID: i64 = 999;
 const SPEC: &str = "../../crates/fraktor-actor/specs/function_ref.qnt";
 const NAMED_RUN_SEED: &str = "0x896";
@@ -125,7 +132,7 @@ impl PairMultiset {
 }
 
 impl<'de> Deserialize<'de> for PairMultiset {
-  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
   where
     D: Deserializer<'de>,
   {
@@ -145,11 +152,7 @@ struct SpawnChild {
 struct ParentActor;
 
 impl Actor for ParentActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<SpawnChild>() {
       let child = context.actor_of(Props::new(|| ParentActor), "super").expect("spawn child actor 2");
       *cmd.slot.lock() = Some(child);
@@ -168,11 +171,7 @@ fn lookup_ref_id(ref_ids: &RefIds, target: &ActorRef) -> i64 {
 }
 
 impl Actor for ProbeActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(term) = message.downcast_ref::<Terminated>() {
       let target_id = lookup_ref_id(&self.ref_ids.lock(), term.target());
       self.terminated.lock().record((PROBE_ID, target_id));
@@ -185,7 +184,7 @@ impl Actor for ProbeActor {
 struct NonSelfPairSet(BTreeSet<(i64, i64)>);
 
 impl<'de> Deserialize<'de> for NonSelfPairSet {
-  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
   where
     D: Deserializer<'de>,
   {
@@ -195,7 +194,7 @@ impl<'de> Deserialize<'de> for NonSelfPairSet {
 }
 
 // Compare the number of ends per ref. The model's clock orders ends against message sends.
-fn deserialize_ended_refs<'de, D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Vec<i64>, D::Error> {
+fn deserialize_ended_refs<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Vec<i64>, D::Error> {
   let mut ended_refs: Vec<_> = Vec::<(i64, i64)>::deserialize(deserializer)?.into_iter().map(|(_, id)| id).collect();
   ended_refs.sort_unstable();
   Ok(ended_refs)
@@ -369,7 +368,7 @@ impl FunctionRefDriver {
     match id {
       | 1 => Ok(&self.actor1),
       | 2 => Ok(&self.actor2),
-      | other => Err(std::io::Error::other(format!("unexpected actor id `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected actor id `{other}`")).into()),
     }
   }
 
@@ -407,13 +406,13 @@ impl FunctionRefDriver {
   }
 
   fn stepped_stop(&mut self) -> Result<&mut SteppedStop> {
-    self.stop.as_mut().ok_or_else(|| std::io::Error::other("a stepped-stop action outside a stepped stop").into())
+    self.stop.as_mut().ok_or_else(|| io::Error::other("a stepped-stop action outside a stepped stop").into())
   }
 
   /// Runs the real stop of the parent with the script the model built, and
   /// keeps the callback's failure if it reaches this caller.
   fn finish_stop(&mut self) -> Result {
-    let stop = self.stop.take().ok_or_else(|| std::io::Error::other("finishStop outside a stepped stop"))?;
+    let stop = self.stop.take().ok_or_else(|| io::Error::other("finishStop outside a stepped stop"))?;
     for &r in &stop.before {
       self.remove_ref_now(r as usize)?;
     }
@@ -433,7 +432,7 @@ impl FunctionRefDriver {
     };
     *self.script.lock() = Some(StopScript { after, fail_at: stop.fails.then_some(fail_at) });
     let gate = Arc::clone(&self.gate);
-    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
       Executor::lend(&gate, |executor| {
         executor.stop(&target);
         executor.run_until_idle();
@@ -442,7 +441,7 @@ impl FunctionRefDriver {
     *self.script.lock() = None;
     if let Err(payload) = outcome {
       if !payload.is::<CallbackFailure>() {
-        std::panic::resume_unwind(payload);
+        panic::resume_unwind(payload);
       }
       self.caught_failure = true;
     }
@@ -498,7 +497,7 @@ fn install_stop_script(gate: &Arc<GatedExecutor>, script: &Arc<spin::Mutex<Optio
   gate.executor().on_termination(move |stopped: &ActorRef| {
     let fails = failures.lock().as_mut().is_some_and(|script| script.take_failure(stopped));
     if fails {
-      std::panic::panic_any(CallbackFailure);
+      panic::panic_any(CallbackFailure);
     }
   });
 }
@@ -659,7 +658,7 @@ impl Driver for FunctionRefDriver {
             match stop.ended.last().copied() {
               | Some(ended) => match stop.after.iter().position(|(after, _)| *after == ended) {
                 | Some(index) => stop.after[index].1.push(r),
-                | None => stop.after.push((ended, alloc::vec![r])),
+                | None => stop.after.push((ended, vec![r])),
               },
               | None => stop.before.push(r),
             }
@@ -701,7 +700,7 @@ impl Driver for FunctionRefDriver {
       },
       | "FinishStop" => self.finish_stop()?,
       | "Escape" => {
-        self.escaped = core::mem::take(&mut self.caught_failure);
+        self.escaped = mem::take(&mut self.caught_failure);
       },
       | "StopActor" => {
         let a = pick_i64(step, "a")?;
@@ -817,7 +816,7 @@ impl Driver for FunctionRefDriver {
         self.executor().run_until_idle();
       },
       | other => {
-        return Err(std::io::Error::other(format!("unexpected function_ref action `{other}`")).into());
+        return Err(io::Error::other(format!("unexpected function_ref action `{other}`")).into());
       },
     }
     Ok(())
@@ -830,7 +829,7 @@ fn function_ref_mbt() {
   let driver = FunctionRefDriver::default();
   let immediate_hits = Arc::clone(&driver.immediate_ended_watch_hits);
   run_mbt("function_ref_mbt", SPEC, None, "0x2a05", 120, 30, driver);
-  if std::env::var("QUINT_SEED").is_err() {
+  if env::var("QUINT_SEED").is_err() {
     assert!(
       immediate_hits.load(Ordering::SeqCst) > 0,
       "WatchByRef must exercise immediate Terminated notice on an already-ended ref"

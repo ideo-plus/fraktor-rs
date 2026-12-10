@@ -25,10 +25,13 @@ use core::time::Duration;
 use super::{deadline_timer, DeadlineDecision, DeadlineJob, DeadlineTimer};
 use crate::{ExecutionHost, PanicPayload};
 
+use crate::define_execution_host;
+use alloc::format;
+use alloc::sync::Arc;
 #[test]
 fn the_deadline_link_name_carries_the_crate_version() {
   let version = env!("CARGO_PKG_VERSION").replace('.', "_");
-  let name = alloc::format!("\"__fraktor_actor_port_deadline_timer_v{version}\"");
+  let name = format!("\"__fraktor_actor_port_deadline_timer_v{version}\"");
   assert_eq!(include_str!("deadline.rs").matches(name.as_str()).count(), 1, "the declaration names {name}");
   assert_eq!(include_str!("host.rs").matches(name.as_str()).count(), 1, "the definition names {name}");
 }
@@ -71,12 +74,12 @@ impl DeadlineTimer for TestHost {
 // Gated here as well: the check of the host's definers reads this file on
 // its own, and only a test may define a host in this crate (#999).
 #[cfg(test)]
-crate::define_execution_host!(TestHost, deadlines);
+define_execution_host!(TestHost, deadlines);
 
 #[test]
 fn one_invocation_links_a_timer_whose_marker_matches_the_host() {
-  let delivered = alloc::sync::Arc::new(AtomicUsize::new(0));
-  let counted = alloc::sync::Arc::clone(&delivered);
+  let delivered = Arc::new(AtomicUsize::new(0));
+  let counted = Arc::clone(&delivered);
   let before = DECIDED.load(Ordering::SeqCst);
 
   let stop = deadline_timer().schedule_after(

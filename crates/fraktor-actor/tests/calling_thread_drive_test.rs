@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const WAIT: Duration = Duration::from_secs(5);
 
 /// Signals that it handles a message, then waits until it is let go.
@@ -43,11 +44,7 @@ struct Holds {
 }
 
 impl Actor for Holds {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("the test lets the actor go");
     Ok(())
@@ -104,11 +101,7 @@ struct Counts {
 }
 
 impl Actor for Counts {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "queue_two" {
       context.self_ref().tell(1_i32, context.self_ref());
       context.self_ref().tell(2_i32, context.self_ref());

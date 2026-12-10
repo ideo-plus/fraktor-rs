@@ -43,6 +43,9 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, TraceMutant},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/router_select_reentry.qnt";
 
 /// What the user code observed, shared by the logic and the routees.
@@ -113,11 +116,7 @@ impl RoutingLogic for Selecting {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     Ok(())
   }
 }
@@ -164,7 +163,7 @@ struct EndpointDriver {
 
 impl EndpointDriver {
   fn fixture(&self) -> Result<&Fixture> {
-    self.fixture.as_ref().ok_or_else(|| std::io::Error::other("a step before init").into())
+    self.fixture.as_ref().ok_or_else(|| io::Error::other("a step before init").into())
   }
 }
 
@@ -172,7 +171,7 @@ impl State<EndpointDriver> for EndpointState {
   fn from_driver(driver: &EndpointDriver) -> Result<Self> {
     let fixture = driver.fixture()?;
     if fixture.endpoint.router.try_with(|_| ()).is_none() {
-      return Err(std::io::Error::other("the endpoint's lock is held between steps").into());
+      return Err(io::Error::other("the endpoint's lock is held between steps").into());
     }
     let observed = &fixture.observed;
     Ok(Self {
@@ -212,7 +211,7 @@ impl Driver for EndpointDriver {
         self.fixture()?.endpoint.set_routees(Vec::new());
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected endpoint action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected endpoint action `{other}`")).into()),
     }
   }
 }

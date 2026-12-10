@@ -36,11 +36,12 @@ use crate::kernel::{
   tests::ChannelBoundary,
 };
 
+use crate::kernel::event::EventStream;
 fn debug_setup() -> ActorSystemSetup {
   ActorSystemSetup::empty().with_setup(DebugSettings::defaults().with_event_stream(true))
 }
 
-fn default_filter(stream: &crate::kernel::event::EventStream) -> Arc<dyn LoggingFilter> {
+fn default_filter(stream: &EventStream) -> Arc<dyn LoggingFilter> {
   Arc::from(Box::new(DefaultLoggingFilter::new(stream)) as Box<dyn LoggingFilter>)
 }
 

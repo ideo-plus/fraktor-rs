@@ -65,6 +65,13 @@ use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use serde::Deserialize;
 
+use core::mem;
+use core::slice;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use std::any::Any;
+use std::panic;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefRegression";
 
 /// The setup a test system needs so `TestFsmRef` can start its machine on
@@ -163,7 +170,7 @@ fn creation_with_the_user_guardian_as_supervisor() {
 #[test]
 fn creation_fails_when_the_machine_fails_to_start() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
     let _reference = TestFsmRef::with_name(spec.system_mut(), failing_fsm, "regression-failing-start");
   }));
   assert!(outcome.is_err(), "a machine that fails to start handed out a reference");
@@ -200,7 +207,7 @@ fn too_far() -> String {
     .to_string()
 }
 
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(payload: Box<dyn Any + Send>) -> String {
   if let Some(text) = payload.downcast_ref::<String>() {
     return text.clone();
   }
@@ -639,14 +646,10 @@ struct Reader {
 }
 
 impl Actor for Reader {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let read = if self.from_another_thread {
       let fsm = self.fsm.clone();
-      std::thread::spawn(move || read_timer(&fsm)).join().expect("the reading thread ends")
+      thread::spawn(move || read_timer(&fsm)).join().expect("the reading thread ends")
     } else {
       read_timer(&self.fsm)
     };
@@ -867,17 +870,13 @@ struct StateWriter {
 }
 
 impl Actor for StateWriter {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let &(state, data) = message.downcast_ref::<StateSnapshot>().expect("a set_state input");
     let set_state =
       || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(state), Some(data), None))).map_err(panic_text);
     let result = match self.write {
       | StateWrite::InReceive => set_state(),
-      | StateWrite::OnAnotherThread => std::thread::scope(|scope| scope.spawn(set_state).join().unwrap()),
+      | StateWrite::OnAnotherThread => thread::scope(|scope| scope.spawn(set_state).join().unwrap()),
       | StateWrite::Omitted => Ok(()),
     };
     let snapshot = result.map(|()| (self.target.state_name(), self.target.state_data()));
@@ -947,7 +946,7 @@ fn set_state_while_another_thread_runs_receive_is_refused_until_stage_five() {
 // 10.4 (item 2) and section 10.7 (item 10).
 struct Clockless(ChannelBoundary);
 
-impl fraktor_actor_kernel::kernel::executor::ShardBoundary for Clockless {
+impl ShardBoundary for Clockless {
   fn post(&self, envelope: Envelope) {
     self.0.post(envelope);
   }
@@ -1429,11 +1428,7 @@ struct StrategySupervisor {
 }
 
 impl Actor for StrategySupervisor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -1448,10 +1443,7 @@ struct NestedParentSpawner {
 }
 
 impl Actor for NestedParentSpawner {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let strategy = self.child_strategy.clone();
     let child = context
       .actor_of(Props::new(move || StrategySupervisor { strategy: strategy.clone() }), "nested-parent")
@@ -1460,11 +1452,7 @@ impl Actor for NestedParentSpawner {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -1472,11 +1460,7 @@ impl Actor for NestedParentSpawner {
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -1935,10 +1919,10 @@ fn post_stop_firing_surviving_state_timers_keeps_deadlines_and_senders_across_cl
   for (delta, fires) in [(19, false), (1, true), (19, false), (1, true), (19, false), (1, false)] {
     final_clock.advance(Duration::from_millis(delta));
     spec.system_mut().run_until_idle();
-    let letters = core::mem::take(&mut *dead_letters.lock().unwrap());
+    let letters = mem::take(&mut *dead_letters.lock().unwrap());
     let senders: Vec<_> =
       letters.into_iter().filter(|letter| letter.recipient() == &actor).map(|letter| letter.sender().clone()).collect();
-    let expected = if fires { core::slice::from_ref(&actor) } else { &[] };
+    let expected = if fires { slice::from_ref(&actor) } else { &[] };
     assert_eq!(senders.as_slice(), expected, "wrong new DeadLetter senders at {:?}", final_clock.monotonic());
   }
 

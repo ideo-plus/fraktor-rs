@@ -19,28 +19,28 @@ use super::{
 pub(super) struct FnContext<'a> {
   /// Per generic parameter in scope, its trait bounds with the traits each
   /// implies (`Ord` brings `PartialOrd`, `Eq` and `PartialEq`).
-  by_param:       BTreeMap<String, BTreeSet<String>>,
+  by_param: BTreeMap<String, BTreeSet<String>>,
   /// Per parameter, the traits that bound the generics its declared type holds
   /// by value. `message: &T` with `T: PartialEq` maps `message` to
   /// `PartialEq`.
-  param_traits:   BTreeMap<String, BTreeSet<String>>,
+  param_traits: BTreeMap<String, BTreeSet<String>>,
   /// The traits that bound the generics the return type holds by value.
-  return_traits:  BTreeSet<String>,
-  facts:          &'a FileFacts,
+  return_traits: BTreeSet<String>,
+  facts: &'a FileFacts,
   /// Names bound by a parameter or a pattern in the body. Calling one calls a
   /// closure or a function value. The scan leaves out a name whose binding in
   /// scope is a closure literal, which is written right there.
-  callables:      BTreeSet<String>,
+  callables: BTreeSet<String>,
   /// Parameters whose type is a closure: `impl FnMut(..)`, `&dyn Fn(..)`,
   /// `Box<dyn FnOnce(..)>` or a generic bounded by one of them.
   closure_params: BTreeSet<String>,
   /// Typed identifier parameters of the function, in declaration order.
-  fn_params:      Vec<(String, Type)>,
+  fn_params: Vec<(String, Type)>,
   /// The module and block-local scope where the function is declared.
-  scope:          ResolveScope,
+  scope: ResolveScope,
   /// The struct of the file that the enclosing `impl` is for, which owns the
   /// fields read right on `self`.
-  target:         Option<ImplTarget>,
+  target: Option<ImplTarget>,
 }
 
 impl<'a> FnContext<'a> {
@@ -76,7 +76,17 @@ impl<'a> FnContext<'a> {
     };
     bindings.visit_block(body);
     let callables = bindings.names;
-    Self { by_param, param_traits, return_traits, facts, callables, closure_params, fn_params, scope: scope.clone(), target }
+    Self {
+      by_param,
+      param_traits,
+      return_traits,
+      facts,
+      callables,
+      closure_params,
+      fn_params,
+      scope: scope.clone(),
+      target,
+    }
   }
 
   /// Whether `name` is a parameter whose type holds a generic bounded by

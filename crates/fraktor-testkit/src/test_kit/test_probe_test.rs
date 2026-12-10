@@ -47,7 +47,10 @@ use crate::test_kit::AutoPilot;
 use crate::test_kit::AutoPilotControl;
 use crate::test_kit::ReceiveWhile;
 
-fn failure_text(failure: Box<dyn core::any::Any + Send>) -> String {
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::time::Instant;
+fn failure_text(failure: Box<dyn Any + Send>) -> String {
   match failure.downcast::<String>() {
     | Ok(text) => *text,
     | Err(failure) => failure.downcast::<&'static str>().map(|text| text.to_string()).unwrap_or_default(),
@@ -244,11 +247,7 @@ struct NoiseSender {
 }
 
 impl Actor for NoiseSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<usize>().is_some() {
       self.probe.tell("noise", context.self_ref());
       context.self_ref().tell(1usize, context.self_ref());
@@ -264,7 +263,7 @@ fn fish_for_message_times_out_while_an_actor_keeps_sending_it_noise() {
   let probe_ref = probe.ref_handle();
   let actor = system.actor_of(Props::new(move || NoiseSender { probe: probe_ref.clone() }));
   actor.tell(1usize, actor.clone());
-  let started = std::time::Instant::now();
+  let started = Instant::now();
 
   let outcome = catch_unwind(AssertUnwindSafe(|| {
     probe.fish_for_message(Duration::from_millis(200), |message| *message == "never");
@@ -377,11 +376,7 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
       return Ok(());
     };

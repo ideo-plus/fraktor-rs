@@ -52,6 +52,7 @@ use fraktor_actor_port::Clock;
 use serde::Deserialize;
 
 /// The delay of every task; a multiple of the default tick of 10 ms.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const DELAY: Duration = Duration::from_millis(50);
 /// How far `elapse` moves the clock: past every deadline, with two ticks to
 /// spare for the wheel's rounding.
@@ -74,11 +75,7 @@ struct Payload(u32);
 struct Recorder(Arc<Mutex<Vec<u32>>>);
 
 impl Actor for Recorder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(Start(m)) = message.downcast_ref::<Start>().copied() {
       context.timers().start_single_timer(&format!("t{m}"), Message::new(Payload(m)), DELAY);
     } else if let Some(Payload(m)) = message.downcast_ref::<Payload>().copied() {

@@ -51,6 +51,9 @@ use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use core::time::Duration;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "LocalActorRefProviderSpec";
 
 fn sender(spec: &FraktorSpec) -> ActorRef {
@@ -63,11 +66,7 @@ struct ChildMaker {
 }
 
 impl Actor for ChildMaker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"make") {
       let child = context.actor_of(Props::empty(), &self.child_name).expect("the child is created");
       let reply_to = self.reply_to.clone();
@@ -152,11 +151,7 @@ fn does_not_retain_the_original_props_when_terminated() {
       _held: Arc<AtomicBool>,
     }
     impl Actor for HoldingActor {
-      fn receive(
-        &mut self,
-        _context: &mut ActorContext<'_>,
-        _message: Message,
-      ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
         Ok(())
       }
     }
@@ -176,7 +171,7 @@ fn does_not_retain_the_original_props_when_terminated() {
       released = true;
       break;
     }
-    std::thread::sleep(core::time::Duration::from_millis(10));
+    thread::sleep(Duration::from_millis(10));
   }
   assert!(released, "the stopped actor still holds its original Props' value");
   spec.terminate();
@@ -187,11 +182,7 @@ struct DuplicateMaker {
 }
 
 impl Actor for DuplicateMaker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"go") {
       let first = context.actor_of(Props::empty(), "duplicate");
       let second = context.actor_of(Props::empty(), "duplicate");

@@ -45,6 +45,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
 
 // Original: `GetForwarder(replyTo)`.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::sync;
+use std::sync::Mutex;
 #[derive(Clone, Debug)]
 struct GetForwarder(ActorRef);
 
@@ -62,11 +65,7 @@ struct Forwarded(Message, ActorRef);
 struct Super;
 
 impl Actor for Super {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(get) = message.downcast_ref::<GetForwarder>() {
       let reply_to = get.0.clone();
       let target = reply_to.clone();
@@ -88,20 +87,13 @@ struct SupSuper {
 }
 
 impl Actor for SupSuper {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let child = context.actor_of(Props::new(|| Super), "super").expect("the child name is free");
     self.child = Some(child);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let child = self.child.clone().expect("the child was started in pre_start");
     child.forward(message, _context);
     Ok(())
@@ -259,22 +251,15 @@ fn function_ref_created_by_a_non_toplevel_actor_terminates_when_its_parent_termi
 // post_stop hook ends with its parent instead of staying live.
 struct PostStopCreator {
   probe: ActorRef,
-  created: std::sync::Arc<std::sync::Mutex<Option<FunctionRef>>>,
+  created: sync::Arc<Mutex<Option<FunctionRef>>>,
 }
 
 impl Actor for PostStopCreator {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let probe = self.probe.clone();
     let target = probe.clone();
     let fref = context.add_function_ref(move |sender: Option<&ActorRef>, msg| {
@@ -292,7 +277,7 @@ fn function_ref_created_in_post_stop_ends_with_its_parent() {
   let mut kit = kit();
   let test_actor = kit.test_actor();
   kit.system().event_stream().subscribe(Some(test_actor.clone()), EventClass::of::<DeadLetter>());
-  let created = std::sync::Arc::new(std::sync::Mutex::new(None));
+  let created = sync::Arc::new(Mutex::new(None));
   let actor = kit.system_mut().actor_of(Props::new({
     let probe = test_actor.clone();
     let created = created.clone();

@@ -45,6 +45,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Pool {
@@ -150,11 +151,7 @@ struct TestActor {
 }
 
 impl Actor for TestActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.delivered.fetch_add(1, Ordering::AcqRel);
     Ok(())
   }
@@ -166,11 +163,7 @@ struct SendingParent {
 }
 
 impl Actor for SendingParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let resizer = SendingResizer { system: context.system(), sent: AtomicBool::new(false) };
     let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
     let delivered = Arc::clone(&self.delivered);
@@ -188,19 +181,12 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<Terminated>().is_some() {
       *self.terminated.lock().unwrap() = true;
     };

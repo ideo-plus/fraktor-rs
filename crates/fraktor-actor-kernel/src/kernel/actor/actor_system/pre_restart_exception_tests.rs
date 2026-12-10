@@ -50,8 +50,13 @@ use crate::kernel::{
   tests::{ChannelBoundary, UnwindCatcher},
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::actor::supervision::FailureCause;
 /// One recorded error event: the cause name, the cause's text, the source,
 /// and the message.
+use alloc::format;
+use alloc::vec::Vec;
+use core::any::Any;
 #[derive(Clone, Debug)]
 struct RecordedError {
   cause_name: Option<String>,
@@ -60,7 +65,7 @@ struct RecordedError {
   message: String,
 }
 
-type RecordedErrors = Arc<Mutex<alloc::vec::Vec<RecordedError>>>;
+type RecordedErrors = Arc<Mutex<Vec<RecordedError>>>;
 
 struct RecordingSink {
   errors: RecordedErrors,
@@ -76,7 +81,7 @@ impl EventSink for RecordingSink {
     });
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -86,11 +91,7 @@ impl EventSink for RecordingSink {
 struct Guardian;
 
 impl Actor for Guardian {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -103,20 +104,16 @@ struct Escalating {
 }
 
 impl Actor for Escalating {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     *self.seen_sender.lock().unwrap() = Some(context.sender());
     *self.seen_failure_message.lock().unwrap() = Some(message.is_some_and(|msg| msg.is::<Failure>()));
     panic!("Don't wanna!");
@@ -131,11 +128,7 @@ impl Actor for Escalating {
 struct Failing;
 
 impl Actor for Failing {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "Expected");
     Ok(())
   }
@@ -148,7 +141,7 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
   // parent; the parent's `pre_restart` panics. The text names the class of
   // the decider's panic and the class of `Failed` (the port's `Failure`), and
   // `sender()` in that `pre_restart` is the child.
-  let errors: RecordedErrors = Arc::new(Mutex::new(alloc::vec::Vec::new()));
+  let errors: RecordedErrors = Arc::new(Mutex::new(Vec::new()));
   let mut system = ActorSystem::with_failure_catcher(
     "PreRestartEscalation",
     Arc::new(ChannelBoundary::new()),
@@ -183,10 +176,10 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
   system.run_until_idle();
 
   let recorded = errors.lock().unwrap().clone();
-  let pre_restart: alloc::vec::Vec<&RecordedError> =
+  let pre_restart: Vec<&RecordedError> =
     recorded.iter().filter(|error| error.cause_name.as_deref() == Some("PreRestartException")).collect();
   assert_eq!(pre_restart.len(), 1, "{recorded:?}");
-  let expected = alloc::format!(
+  let expected = format!(
     "{}: exception in preRestart(class {}, class {})",
     parent.path(),
     type_name::<&str>(),
@@ -213,11 +206,7 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
 struct AllForOneGuardian;
 
 impl Actor for AllForOneGuardian {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -230,11 +219,7 @@ impl Actor for AllForOneGuardian {
 struct Leaf;
 
 impl Actor for Leaf {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -244,11 +229,7 @@ impl Actor for Leaf {
 struct RefusingHookParent;
 
 impl Actor for RefusingHookParent {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -264,20 +245,16 @@ impl Actor for RefusingHookParent {
 struct FailingPreRestartSibling;
 
 impl Actor for FailingPreRestartSibling {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     panic!("sibling pre_restart boom");
   }
 }
@@ -289,7 +266,7 @@ fn child_terminated_hook_refusal_reports_illegal_state_exception_as_cause_type()
   // escalated to the grandparent must carry `IllegalStateException` as its
   // `cause_type` (matching Pekko's `Children.attachChild` + `FaultHandling`),
   // not `&str`.
-  let errors: RecordedErrors = Arc::new(Mutex::new(alloc::vec::Vec::new()));
+  let errors: RecordedErrors = Arc::new(Mutex::new(Vec::new()));
   let mut system = ActorSystem::with_failure_catcher(
     "ChildTerminatedHookRefusalCauseType",
     Arc::new(ChannelBoundary::new()),
@@ -320,7 +297,7 @@ fn child_terminated_hook_refusal_reports_illegal_state_exception_as_cause_type()
   system.run_until_idle();
 
   let recorded = errors.lock().unwrap().clone();
-  let hook_errors: alloc::vec::Vec<&RecordedError> = recorded
+  let hook_errors: Vec<&RecordedError> = recorded
     .iter()
     .filter(|error| {
       error.cause_name.as_deref() == Some("IllegalStateException") && error.message == "handleChildTerminated failed"
@@ -328,11 +305,11 @@ fn child_terminated_hook_refusal_reports_illegal_state_exception_as_cause_type()
     .collect();
   assert_eq!(hook_errors.len(), 1, "{recorded:?}");
 
-  let pre_restart: alloc::vec::Vec<&RecordedError> =
+  let pre_restart: Vec<&RecordedError> =
     recorded.iter().filter(|error| error.cause_name.as_deref() == Some("PreRestartException")).collect();
   assert_eq!(pre_restart.len(), 1, "{recorded:?}");
   let expected =
-    alloc::format!("{}: exception in preRestart(class {}, None)", sibling.path(), type_name::<IllegalStateException>());
+    format!("{}: exception in preRestart(class {}, None)", sibling.path(), type_name::<IllegalStateException>());
   assert_eq!(pre_restart[0].cause_message.as_deref(), Some(expected.as_str()));
   assert_eq!(pre_restart[0].log_source, sibling.path().to_string());
   assert_eq!(pre_restart[0].message, "sibling pre_restart boom");

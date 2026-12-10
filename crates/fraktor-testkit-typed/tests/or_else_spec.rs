@@ -147,6 +147,7 @@ mod composition_with_partial_function {
 }
 
 mod composition_with_interceptor {
+  use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
   use std::sync::Mutex;
 
   use super::{Any, Behavior, BehaviorInterceptor, Behaviors, Ping, Pong, ReceiveTarget};
@@ -175,7 +176,7 @@ mod composition_with_interceptor {
       ctx: &mut dyn ActorContext<Ping>,
       message: Ping,
       target: &ReceiveTarget<'_, Ping>,
-    ) -> Result<Behavior<Ping>, fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    ) -> Result<Behavior<Ping>, ActorError> {
       let mut index = 0;
       while let Some(handler) = self.handler(index) {
         let next = handler.interpret_message(ctx, message.clone())?;

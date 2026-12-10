@@ -34,6 +34,8 @@ use fraktor_actor_kernel::kernel::actor::{
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<String>>>);
 
@@ -66,10 +68,7 @@ impl RecordingActor {
 }
 
 impl Actor for RecordingActor {
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.log.push(format!("{}:pre_start", self.name));
     Ok(())
   }
@@ -77,9 +76,9 @@ impl Actor for RecordingActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.log.push(format!("{}:pre_restart", self.name));
     if let Some(child) = context.child("child") {
       context.stop(&child);
@@ -87,25 +86,17 @@ impl Actor for RecordingActor {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.log.push(format!("{}:post_restart", self.name));
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.log.push(format!("{}:post_stop", self.name));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       assert!(!self.fail_on_boom || *text != "boom", "boom");
       self.log.push(format!("{}:msg:{text}", self.name));
@@ -322,11 +313,7 @@ fn external_pool_delivers_buffered_messages_before_later_sends() {
   struct SendToPool;
 
   impl Actor for SendToPool {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       let pool = message.downcast_ref::<ActorRef>().unwrap();
       context.tell(pool, "second");
       Ok(())

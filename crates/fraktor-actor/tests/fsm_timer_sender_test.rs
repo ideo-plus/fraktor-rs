@@ -58,6 +58,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::Clock;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_SYSTEM_NAME: &str = "FsmTimerSenderTest";
 
 /// The delay of every timer that a case lets come due on the manual clock.
@@ -535,15 +536,11 @@ struct ClockAdvancingChild {
 }
 
 impl Actor for ClockAdvancingChild {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.clock.advance(self.advance_by);
     self.stopped.store(true, Ordering::SeqCst);
     Ok(())
@@ -749,18 +746,11 @@ struct UnforwardedPostStopWrapper {
 }
 
 impl Actor for UnforwardedPostStopWrapper {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.fsm.pre_start(context)
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.fsm.receive(context, message)
   }
 }

@@ -10,6 +10,7 @@
 use fraktor_actor_port::{ExecutionHost, PanicPayload};
 
 /// The context every caller is named by on this host.
+use std::panic;
 pub const OLD_CONTEXT: usize = 1003;
 
 /// The host of a bundle built before A2.
@@ -17,11 +18,11 @@ pub struct OldHost;
 
 impl ExecutionHost for OldHost {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+    panic::catch_unwind(panic::AssertUnwindSafe(body))
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {

@@ -37,15 +37,18 @@ use crate::kernel::{
 #[path = "gated_executor_test.rs"]
 mod tests;
 
+use crate::kernel::execution_host;
 /// The value of the holder record while no named execution context holds
 /// the permit. A boundary that names a context with this value is treated
 /// as one that cannot tell contexts apart.
+use core::hint;
+use core::time::Duration;
 const NO_HOLDER: usize = usize::MAX;
 
 /// The longest a waiter sleeps on its signal before it looks again whether
 /// the permit was handed over. The hand-over raises the signal, so this
 /// only bounds the sleep for a signal that cannot take an endless wait.
-const LONGEST_SLEEP: core::time::Duration = core::time::Duration::from_secs(1);
+const LONGEST_SLEEP: Duration = Duration::from_secs(1);
 
 /// How many permits of systems with waiters each execution context holds
 /// (W1 in docs/design/issue-234-multithread-executor.md, 11.14.4). A context
@@ -351,7 +354,7 @@ impl GatedExecutor {
       if waiting.is_none() {
         waiting = Some(CallingThreadWaiter::join(self));
       }
-      core::hint::spin_loop();
+      hint::spin_loop();
     }
   }
 
@@ -421,7 +424,7 @@ impl GatedExecutor {
   /// host names (on `std`, the thread), or else the one the boundary names,
   /// or `None` when neither can tell.
   pub(crate) fn declared_context(&self) -> Option<usize> {
-    crate::kernel::execution_host::context_id()
+    execution_host::context_id()
       .or_else(|| self.executor.boundary_reentry_context_id())
       .filter(|context| *context != NO_HOLDER)
   }

@@ -28,6 +28,7 @@ use fraktor_actor_port::sync::LockFactory;
 /// A first-in, first-out queue without a limit, guarded by a lock.
 ///
 /// Mirrors `org.apache.pekko.dispatch.UnboundedMailbox`.
+use core::mem;
 pub struct UnboundedQueue {
   envelopes: LockCell<VecDeque<Envelope>>,
 }
@@ -61,7 +62,7 @@ impl MessageQueue for UnboundedQueue {
   fn drain(&self) -> Vec<Envelope> {
     // The queue is swapped out whole, so a closed mailbox keeps no buffer
     // and no envelope is dropped inside the lock.
-    Vec::from(self.envelopes.with(core::mem::take))
+    Vec::from(self.envelopes.with(mem::take))
   }
 
   fn enqueue_first(&self, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {

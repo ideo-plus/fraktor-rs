@@ -39,6 +39,7 @@ use crate::{
   logging::LogLevel,
 };
 
+use core::mem;
 static NEXT_SUPERVISOR_OWNER_ID: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Clone, Debug)]
@@ -326,7 +327,7 @@ impl<T: 'static> RestartSupervisor<T> {
     let (reset_schedule, stashed_inputs) = {
       let mut guard = self.state.lock();
       let stashed = match guard.in_progress.as_mut() {
-        | Some(progress) => core::mem::take(&mut progress.stash),
+        | Some(progress) => mem::take(&mut progress.stash),
         | None => VecDeque::new(),
       };
       let reset = if self.config.is_backoff { Some(guard.restart_count) } else { None };

@@ -85,6 +85,11 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, finishes_within, pick_value, run_mbt, TraceMutant},
 };
 
+use alloc::boxed;
+use alloc::vec;
+use core::result;
+use std::env;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/mailbox_scheduling.qnt";
 const SEED: &str = "0x2a07";
 const SAMPLES: usize = 300;
@@ -146,7 +151,7 @@ struct SysEntry {
 }
 
 impl<'de> Deserialize<'de> for SchedulingState {
-  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
   where
     D: Deserializer<'de>,
   {
@@ -209,7 +214,7 @@ fn pick_outside(step: &Step) -> Result<Outside> {
     | "OSystem" => Ok(Outside::System(pick_value::<OSystem>(step, "op")?.value)),
     | "OStop" => Ok(Outside::Stop),
     | "OShutdownPool" => Ok(Outside::ShutdownPool),
-    | other => Err(std::io::Error::other(format!("unknown outside operation {other}")).into()),
+    | other => Err(io::Error::other(format!("unknown outside operation {other}")).into()),
   }
 }
 
@@ -258,7 +263,7 @@ struct Shutter {
 }
 
 impl DispatcherExecutor for Shutter {
-  fn execute(&self, task: alloc::boxed::Box<dyn FnOnce() + Send>) -> core::result::Result<(), RejectedExecution> {
+  fn execute(&self, task: boxed::Box<dyn FnOnce() + Send>) -> result::Result<(), RejectedExecution> {
     if self.open.load(Ordering::Acquire) {
       Ok(())
     } else {
@@ -286,10 +291,10 @@ impl Pool {
     let rejected = Arc::new(AtomicI64::new(0));
     let counted = Arc::clone(&rejected);
     manual.install_pool(DispatcherPool::new(
-      alloc::vec![Arc::clone(&executor) as Arc<dyn DispatcherExecutor>],
+      vec![Arc::clone(&executor) as Arc<dyn DispatcherExecutor>],
       None,
-      alloc::boxed::Box::new(|_| alloc::boxed::Box::new(|| {})),
-      alloc::boxed::Box::new(move || {
+      boxed::Box::new(|_| boxed::Box::new(|| {})),
+      boxed::Box::new(move || {
         counted.fetch_add(1, Ordering::Relaxed);
       }),
     ));
@@ -310,7 +315,7 @@ fn probed_mailbox(pool: &Pool) -> (Arc<Mailbox<Probe>>, Arc<DropLog>) {
     )
     .with_pool_slot(Some(0)),
   );
-  mailbox.put_back_cell(alloc::boxed::Box::new(probe));
+  mailbox.put_back_cell(boxed::Box::new(probe));
   *log.mailbox.lock() = Arc::downgrade(&mailbox);
   (mailbox, log)
 }
@@ -473,7 +478,7 @@ impl SchedulingDriver {
   }
 
   fn take_system(&mut self) -> Result<Kind> {
-    self.sys.pop_front().ok_or_else(|| std::io::Error::other("the system queue is empty").into())
+    self.sys.pop_front().ok_or_else(|| io::Error::other("the system queue is empty").into())
   }
 
   /// The guard of a run that unwinds: the flag goes up again when system
@@ -562,7 +567,7 @@ impl Driver for SchedulingDriver {
         match self.mailbox.acquire_cell_for_run() {
           | AcquireCell::Acquired(cell) => self.run_cell = Some(cell),
           | AcquireCell::Closed => {},
-          | AcquireCell::Occupied => return Err(std::io::Error::other("two runs took the actor").into()),
+          | AcquireCell::Occupied => return Err(io::Error::other("two runs took the actor").into()),
         }
         Self::set(&mut self.workers, &who("w")?, "Running");
       },
@@ -574,7 +579,7 @@ impl Driver for SchedulingDriver {
       | "drainDone" => {},
       | "startInvoke" => {
         if !self.status().should_process_message() {
-          return Err(std::io::Error::other("the model takes a message the status refuses").into());
+          return Err(io::Error::other("the model takes a message the status refuses").into());
         }
         self.queue -= 1;
         Self::set(&mut self.workers, &who("w")?, "Invoking");
@@ -612,17 +617,17 @@ impl Driver for SchedulingDriver {
       // the close; the actor's Drop sends to the mailbox at `dropDone`.
       | "releaseGate" | "wake" | "reenter" => {},
       | "dropCell" => {
-        let cell = self.owed.take().ok_or_else(|| std::io::Error::other("no actor is owed a drop"))?;
+        let cell = self.owed.take().ok_or_else(|| io::Error::other("no actor is owed a drop"))?;
         self.dropping = Some(cell);
       },
       | "dropDone" => {
-        drop(self.dropping.take().ok_or_else(|| std::io::Error::other("no actor is being dropped"))?);
+        drop(self.dropping.take().ok_or_else(|| io::Error::other("no actor is being dropped"))?);
         if !self.log.refused.load(Ordering::Relaxed) {
-          return Err(std::io::Error::other("the actor's Drop found its mailbox open").into());
+          return Err(io::Error::other("the actor's Drop found its mailbox open").into());
         }
         self.drops.fetch_add(1, Ordering::Relaxed);
       },
-      | other => return Err(std::io::Error::other(format!("unexpected mailbox scheduling action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected mailbox scheduling action `{other}`")).into()),
     }
     Ok(())
   }
@@ -637,7 +642,7 @@ fn mailbox_scheduling_mbt() {
     let drops = Arc::clone(&driver.drops);
     let refusals = Arc::clone(&driver.refusals);
     run_mbt("mailbox_scheduling_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
-    if std::env::var("QUINT_SEED").is_err() {
+    if env::var("QUINT_SEED").is_err() {
       assert!(wins.load(Ordering::Relaxed) > 0, "the traces never won a reservation");
       assert!(drops.load(Ordering::Relaxed) > 0, "the traces never dropped the actor");
       assert!(refusals.load(Ordering::Relaxed) > 0, "the traces never had the pool refuse a reservation");

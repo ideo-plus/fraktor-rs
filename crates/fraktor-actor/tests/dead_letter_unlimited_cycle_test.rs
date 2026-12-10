@@ -29,16 +29,14 @@ use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::{DeadLetterJob, DeadLetterTrampoline};
 
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const MAX_JOBS: usize = 64;
 
 struct Sink;
 
 impl Actor for Sink {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -91,7 +89,7 @@ impl Drop for BudgetedGuard<'_> {
     let queued = {
       let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
       state.running = false;
-      core::mem::take(&mut state.queue)
+      mem::take(&mut state.queue)
     };
     drop(queued);
   }
@@ -117,7 +115,7 @@ impl DeadLetterTrampoline for BudgetedTrampoline {
         match state.queue.pop_front() {
           | Some(next) if run_count >= self.max_jobs => {
             self.exceeded.store(true, Ordering::SeqCst);
-            let mut drained = core::mem::take(&mut state.queue);
+            let mut drained = mem::take(&mut state.queue);
             drained.push_front(next);
             state.running = false;
             drop(state);

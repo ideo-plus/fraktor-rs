@@ -37,6 +37,9 @@ use fraktor_actor_kernel::kernel::{
 };
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::thread;
 const WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -82,11 +85,7 @@ struct DeliveryProbe {
 }
 
 impl Actor for DeliveryProbe {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.delivered.lock().unwrap().send(()).unwrap();
     Ok(())
   }
@@ -104,11 +103,7 @@ struct WorkerActor {
 }
 
 impl Actor for WorkerActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<WorkerCommand>() {
       match cmd {
         | WorkerCommand::Hold => {
@@ -118,7 +113,7 @@ impl Actor for WorkerActor {
         | WorkerCommand::SendToTarget(target) => {
           let target = target.clone();
           let sender = context.self_ref();
-          let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+          let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             target.tell("msg", sender);
           }))
           .map_err(|_| String::from("panic"));
@@ -131,7 +126,7 @@ impl Actor for WorkerActor {
 }
 
 struct ExternalWaiter {
-  handle: std::thread::JoinHandle<()>,
+  handle: thread::JoinHandle<()>,
   done_rx: mpsc::Receiver<Result<(), String>>,
 }
 
@@ -331,9 +326,9 @@ impl ReplayHarness {
       let (done_tx, done_rx) = mpsc::channel();
       let target = self.target_b.clone();
       let dead_letters = self.system_b.dead_letters();
-      let handle = std::thread::spawn(move || {
+      let handle = thread::spawn(move || {
         started_tx.send(()).unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
           target.tell("from-external", dead_letters);
         }))
         .map_err(|_| String::from("external tell panicked"));
@@ -404,7 +399,7 @@ impl Drop for ReplayHarness {
       let _ = tx.send(());
     }
     if let Some(waiter) = self.external_waiter.take() {
-      if std::thread::panicking() {
+      if thread::panicking() {
         let _ = waiter.handle.join();
       } else {
         waiter.handle.join().expect("external waiter thread must not panic");

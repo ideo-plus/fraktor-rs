@@ -41,6 +41,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const HELLOS: [&str; 21] = [
   "hello1", "hello2", "hello3", "hello4", "hello5", "hello6", "hello7", "hello8", "hello9", "hello10", "hello11",
   "hello12", "hello13", "hello14", "hello15", "hello16", "hello17", "hello18", "hello19", "hello20", "hello21",
@@ -85,11 +86,7 @@ struct StashingActor {
 }
 
 impl Actor for StashingActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if self.after_world {
       context.stash();
       return Ok(());
@@ -115,11 +112,7 @@ struct StashingActorWithOverflow {
 }
 
 impl Actor for StashingActorWithOverflow {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if !text_of(&message).starts_with("hello") {
       return Ok(());
     }
@@ -259,11 +252,7 @@ fn bounded_stash_resolves_stash_capacity_through_dispatcher_aliases() {
 struct StashingActorThatStops;
 
 impl Actor for StashingActorThatStops {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let text = text_of(&message);
     if text == "die" {
       let me = context.self_ref();
@@ -282,11 +271,7 @@ struct BacklogSender {
 }
 
 impl Actor for BacklogSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if text_of(&message) == "go" {
       context.tell(&self.stasher, "die");
       context.tell(&self.stasher, "late1");

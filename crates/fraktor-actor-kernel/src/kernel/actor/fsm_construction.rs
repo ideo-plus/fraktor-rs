@@ -37,6 +37,7 @@ mod tests;
 /// the initial state, any data displaced by a subsequent `start_with`, the
 /// number of transition handlers registered so far, and the state timeout
 /// defined for the initial state at the call.
+use core::mem;
 pub(super) struct InitialTransition<S, D> {
   pub(super) state: S,
   pub(super) data: Option<D>,
@@ -108,7 +109,7 @@ where
     // cancel follows for each timer that already reached the executor. The
     // values are dropped after the lock is released.
     let (ended, mark) = self.timer_state.with(|timers| {
-      let ended: Vec<(String, FsmTimerEntry)> = core::mem::take(&mut timers.timers);
+      let ended: Vec<(String, FsmTimerEntry)> = mem::take(&mut timers.timers);
       let mark = timers.pending_ops.len();
       for (name, _) in &ended {
         timers.pending_ops.push(FsmTimerOp::Cancel { name: name.clone() });
@@ -252,7 +253,7 @@ where
         let before: Vec<FsmTimerOp> = timers.pending_ops.drain(..mark).collect();
         let (starts, kept): (Vec<FsmTimerOp>, Vec<FsmTimerOp>) =
           before.into_iter().partition(|op| matches!(op, FsmTimerOp::Start { .. }));
-        let after = core::mem::replace(&mut timers.pending_ops, kept);
+        let after = mem::replace(&mut timers.pending_ops, kept);
         timers.pending_ops.extend(after);
         starts
       });
@@ -315,7 +316,7 @@ where
     // reaches the state with no state function, and its mark already in the
     // mailbox no longer matches the generation.
     self.cancel_state_timer_with_context(context);
-    let registered_later = core::mem::replace(&mut self.termination_handler, handler_at_initialize);
+    let registered_later = mem::replace(&mut self.termination_handler, handler_at_initialize);
     if let (Some(handler), Some(reason), Some((state, data))) =
       (self.termination_handler.as_mut(), self.stop_reason.as_ref(), self.current.as_ref())
     {
@@ -325,7 +326,7 @@ where
     // `onTermination` overwrites: one registered after `initialize`
     // replaces the one that heard the failure.
     if registered_later.is_some() {
-      let replaced = core::mem::replace(&mut self.termination_handler, registered_later);
+      let replaced = mem::replace(&mut self.termination_handler, registered_later);
       drop(replaced);
     }
     true

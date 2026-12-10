@@ -43,6 +43,9 @@ use crate::kernel::{
   sync::Arc,
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::iter;
+use core::mem;
 const TRACES: &str = include_str!("../../../../fraktor-actor/tests/fixtures/router_mailbox_selection.json");
 const HEAD: &str = "head-dispatcher";
 const ROUTEE: &str = "routee-dispatcher";
@@ -64,11 +67,7 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
     NEEDS_CONTROL.then_some(MailboxRequirement::ControlAware)
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<GetRoutees>() {
       let sender = context.sender();
       context.tell(&sender, Routees::new(Vec::new()));
@@ -82,11 +81,7 @@ impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
 struct StoppingParent;
 
 impl Actor for StoppingParent {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
@@ -257,7 +252,7 @@ fn observe_mailboxes(system: &mut ActorSystem, head: &ActorRef) -> Vec<MailboxOb
       sink.lock().push(String::from(*reply.correlation_id().downcast_ref::<&'static str>().unwrap()));
     }
   });
-  core::iter::once(head.clone())
+  iter::once(head.clone())
     .chain(routees)
     .map(|actor| {
       let (capacity, stash) = Executor::lend(system.executor_for_test(), |executor| executor.capacities_of(&actor));
@@ -268,7 +263,7 @@ fn observe_mailboxes(system: &mut ActorSystem, head: &ActorRef) -> Vec<MailboxOb
       MailboxObservation {
         mailbox_capacity: capacity.bound().unwrap_or_default(),
         stash_capacity: stash.bound().unwrap_or_default(),
-        delivered: core::mem::take(&mut *delivered.lock()),
+        delivered: mem::take(&mut *delivered.lock()),
       }
     })
     .collect()

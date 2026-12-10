@@ -33,6 +33,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const MESSAGES: usize = 200_000;
 const RUNS: usize = 7;
 const LIMIT: Duration = Duration::from_secs(120);
@@ -43,11 +45,7 @@ struct Counter {
 }
 
 impl Actor for Counter {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.handled.fetch_add(1, Ordering::Relaxed);
     Ok(())
   }
@@ -75,7 +73,7 @@ fn await_count(handled: &AtomicUsize, expected: usize) {
   let started = Instant::now();
   while handled.load(Ordering::Relaxed) < expected {
     assert!(started.elapsed() < LIMIT, "only {} of {expected} messages arrived", handled.load(Ordering::Relaxed));
-    std::thread::yield_now();
+    thread::yield_now();
   }
 }
 
@@ -127,7 +125,7 @@ fn bench_p2() -> f64 {
           .collect();
         let sender = system.dead_letters();
         let started = Instant::now();
-        std::thread::scope(|scope| {
+        thread::scope(|scope| {
           for first in 0..SENDERS {
             let actors = &actors;
             let sender = sender.clone();
@@ -154,11 +152,7 @@ struct Stepper {
 }
 
 impl Actor for Stepper {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"done") {
       self.handled.fetch_add(1, Ordering::Relaxed);
     };

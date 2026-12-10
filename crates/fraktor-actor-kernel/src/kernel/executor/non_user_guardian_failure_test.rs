@@ -23,6 +23,8 @@ use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::LogEvent;
 use crate::kernel::event::EventClass;
 
+use crate::kernel::actor::supervision::RestartWindow;
+use core::any::Any;
 #[derive(Default)]
 struct ProviderTrace {
   messages: Mutex<Vec<String>>,
@@ -46,7 +48,7 @@ impl EventSink for ProviderTrace {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -275,8 +277,8 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
   for under_system in [true, false] {
     let executor = death_watch_executor();
     let guardian = if under_system { &executor.system_guardian } else { &executor.root_guardian };
-    let strategy = SupervisorStrategy::all_for_one(3, crate::kernel::actor::supervision::RestartWindow::Unbounded)
-      .with_decider(|_, _| Directive::Escalate);
+    let strategy =
+      SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded).with_decider(|_, _| Directive::Escalate);
     let child =
       executor.try_spawn_child_from_weak(guardian, Props::new(|| Guardian), Some("failed"), strategy).unwrap();
     let sibling = executor

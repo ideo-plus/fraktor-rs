@@ -59,11 +59,14 @@ use super::{read_name_servers, SystemHostDnsConfiguration};
 // The directory is created exclusively under a fresh random name, so a path
 // that already exists, whoever made it, is never reused or removed; on Unix
 // only the owner can enter it.
+use std::env;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 struct TempDir(PathBuf);
 
 impl TempDir {
   fn new() -> Self {
-    let base = std::env::temp_dir();
+    let base = env::temp_dir();
     for _ in 0..16 {
       let name = format!("fraktor-host-dns-{:016x}", RandomState::new().build_hasher().finish());
       let path = base.join(name);
@@ -99,7 +102,7 @@ fn private_directory_builder() -> DirBuilder {
   #[cfg(unix)]
   let builder = {
     let mut builder = builder;
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    DirBuilderExt::mode(&mut builder, 0o700);
     builder
   };
   builder

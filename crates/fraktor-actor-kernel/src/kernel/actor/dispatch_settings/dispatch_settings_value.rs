@@ -32,6 +32,8 @@ use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 mod tests;
 
 /// The original's `Mailboxes.DefaultMailboxId`.
+use alloc::format;
+use alloc::vec;
 pub(crate) const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
 
 /// The `mailbox-capacity` of `default-mailbox` in Pekko's `reference.conf`.
@@ -246,7 +248,7 @@ impl DispatchSettings {
     if supported {
       Ok(Some(requirement))
     } else {
-      Err(alloc::format!("BalancingDispatcher [{name}] requires multiple consumer semantics, got [{requirement:?}]"))
+      Err(format!("BalancingDispatcher [{name}] requires multiple consumer semantics, got [{requirement:?}]"))
     }
   }
 
@@ -289,10 +291,10 @@ impl DispatchSettings {
       .iter()
       .find_map(|(key, name)| (key == requirement).then_some(name.as_str()))
       .or_else(|| Self::default_mailbox_for(requirement))
-      .ok_or_else(|| alloc::format!("Mailbox Mapping for [{requirement:?}] not configured"))?;
+      .ok_or_else(|| format!("Mailbox Mapping for [{requirement:?}] not configured"))?;
     let definition = self.resolve_mailbox(name).map_err(|error| error.to_string())?;
     if definition.is_none() && name != DEFAULT_MAILBOX_ID {
-      return Err(alloc::format!("Mailbox Type [{name}] not configured"));
+      return Err(format!("Mailbox Type [{name}] not configured"));
     }
     let capacity = definition.and_then(|definition| definition.mailbox_capacity).unwrap_or(CapacityLimit::Unlimited);
     let kind = self.kind_with_capacity(name, capacity);
@@ -326,7 +328,7 @@ impl DispatchSettings {
         if !semantics.satisfies(requirement)
           && !custom_requirements.is_some_and(|capabilities| capabilities.contains(requirement))
         {
-          return Err(alloc::format!(
+          return Err(format!(
             "produced message queue type [{semantics:?}] does not fulfill requirement for {owner} [{requirement:?}]"
           ));
         }
@@ -382,7 +384,7 @@ impl DispatchSettings {
     fallback_exists: impl Fn(&str) -> bool,
   ) -> Result<Option<(&'a str, Option<MailboxDefinition>)>, DispatchResolutionError> {
     let mut current = name;
-    let mut visited: alloc::vec::Vec<&str> = alloc::vec![name];
+    let mut visited: vec::Vec<&str> = vec![name];
     loop {
       if let Some(definition) = self.dispatchers.get(current) {
         return Ok(Some((current, Some(*definition))));

@@ -34,6 +34,9 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{ChannelBoundary, UnwindCatcher};
 
+use crate::kernel::actor::supervision::ActorError;
+use core::error;
+use std::panic;
 #[derive(Debug)]
 struct Boom(&'static str);
 
@@ -50,12 +53,8 @@ struct Unlisted;
 struct Thrower(fn() -> Box<dyn Any + Send>);
 
 impl Actor for Thrower {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
-    std::panic::resume_unwind((self.0)());
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    panic::resume_unwind((self.0)());
   }
 }
 
@@ -116,7 +115,7 @@ fn a_replacing_catcher_describes_a_listed_payload_too() {
 fn a_boxed_error_is_described_without_a_listing() {
   let mut system = ActorSystem::new("boxed-error", Arc::new(ChannelBoundary::new()));
   let errors = published_failures(&mut system, || {
-    let error: Box<dyn core::error::Error + Send + Sync> = Box::from("boxed boom");
+    let error: Box<dyn error::Error + Send + Sync> = Box::from("boxed boom");
     Box::new(error)
   });
   assert_eq!(
@@ -138,13 +137,13 @@ impl fmt::Display for UndisplayableError {
   }
 }
 
-impl core::error::Error for UndisplayableError {}
+impl error::Error for UndisplayableError {}
 
 #[test]
 fn a_description_that_panics_leaves_the_failure_undescribed() {
   let mut system = ActorSystem::new("undisplayable", Arc::new(ChannelBoundary::new()));
   let errors = published_failures(&mut system, || {
-    let error: Box<dyn core::error::Error + Send + Sync> = Box::new(UndisplayableError);
+    let error: Box<dyn error::Error + Send + Sync> = Box::new(UndisplayableError);
     Box::new(error)
   });
   assert_eq!(

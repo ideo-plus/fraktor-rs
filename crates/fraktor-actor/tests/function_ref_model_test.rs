@@ -37,6 +37,7 @@ use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::test_kit::TestKit;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct SplitMix64 {
   state: u64,
 }
@@ -68,11 +69,7 @@ struct Parent {
 }
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(command) = message.downcast_ref::<String>().cloned() else {
       return Ok(());
     };

@@ -43,6 +43,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_mutants, run_mbt, TraceMutant};
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/fsm_transform.qnt";
 const TEST_NAME: &str = "fsm_transform_matches_quint_spec";
 const SEED: &str = "0x1659";
@@ -125,7 +126,7 @@ impl Action {
       | "init" => Self::Init,
       | "sendGo" => Self::SendGo,
       | "sendOther" => Self::SendOther,
-      | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
+      | action => return Err(io::Error::other(format!("unexpected action `{action}`")).into()),
     })
   }
 }

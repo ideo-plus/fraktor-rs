@@ -41,8 +41,10 @@ use crate::kernel::{
   tests::finishes_within,
 };
 
+use crate::kernel::actor::supervision::FailureKind;
 /// Runs `scenario` and fails when it does not finish within 20 seconds:
 /// `released` re-entered the lock it was released under.
+use core::any;
 fn finishes(released: &str, scenario: impl FnOnce() + Send + 'static) {
   finishes_within(Duration::from_secs(20), released, scenario);
 }
@@ -293,10 +295,10 @@ fn stopping_a_parent_drops_its_replaced_restart_wait_reason_outside_the_executor
     locks.of_cause(&cause);
     let failure = Failure {
       child: parent.clone(),
-      kind: crate::kernel::actor::supervision::FailureKind::MessageHandling,
+      kind: FailureKind::MessageHandling,
       cause_name: "RuntimeException",
       message: Some(String::from("boom")),
-      cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
+      cause_type: any::type_name::<Box<dyn any::Any + Send>>(),
       cause_payload: Some(cause),
       original_actor: None,
       initialization_path: None,

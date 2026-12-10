@@ -44,6 +44,7 @@ use fraktor_actor_kernel::kernel::actor::logging::Error;
 use fraktor_actor_kernel::kernel::dispatch::DispatchFailureReporting;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 
+use std::env;
 const CHILD_ENV: &str = "FRAKTOR_DISPATCH_FAILURE_REPORTING_SPEC_CHILD";
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -78,11 +79,11 @@ fn unsubscribe(stream: &EventStream, subscriber: &ActorRef) {
 /// Runs `case` in a child process of this binary and returns the child's
 /// standard output; in the child itself it runs `body` and returns `None`.
 fn standard_out_of(case: &str, body: impl FnOnce()) -> Option<String> {
-  if std::env::var_os(CHILD_ENV).is_some() {
+  if env::var_os(CHILD_ENV).is_some() {
     body();
     return None;
   }
-  let child = Command::new(std::env::current_exe().expect("the path of this test binary"))
+  let child = Command::new(env::current_exe().expect("the path of this test binary"))
     .args(["--exact", case, "--test-threads=1", "--nocapture"])
     .env(CHILD_ENV, "1")
     .output()

@@ -35,6 +35,7 @@
 //! the model; the replay must leave it at the step the broken rule decides,
 //! with the outcome the fixed rule gives.
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 mod support {
   pub mod host;
 }
@@ -193,7 +194,7 @@ impl Actor for Keeper {
   fn pre_start(
     &mut self,
     context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     *self.slot.lock().expect("the kept handle") = Some(context.system());
     Ok(())
   }
@@ -202,7 +203,7 @@ impl Actor for Keeper {
     &mut self,
     _context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -234,7 +235,7 @@ impl Actor for Frame {
     &mut self,
     _context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     WORKER.with(|worker| {
       let worker = worker.get().expect("a frame runs on a worker thread");
       worker.report(Seen::Entered);

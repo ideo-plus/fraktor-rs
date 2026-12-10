@@ -58,6 +58,7 @@ use crate::{
 /// `PostStop`, the actor moves on to the behavior a stash kept while it handed
 /// that behavior a message that failed, as Pekko's `handleUnstashException`
 /// installs it.
+use core::mem;
 pub(crate) struct ActorAdapter<T: 'static> {
   behavior: Behavior<T>,
   on_failure: Option<Behavior<T>>,
@@ -199,7 +200,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
   fn drain_pending_supervisor_signals(&mut self, classic: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
     let signals = {
       let mut guard = self.state.pending_supervisor_signals.lock();
-      core::mem::take(&mut *guard)
+      mem::take(&mut *guard)
     };
     for signal in signals {
       self.handle_supervisor_signal(classic, signal)?;
@@ -334,7 +335,7 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
       let replaced = {
         let mut guard = failures.lock();
         if let Some(existing) = guard.iter_mut().find(|(c, _)| c == child) {
-          Some(core::mem::replace(&mut existing.1, recorded_cause))
+          Some(mem::replace(&mut existing.1, recorded_cause))
         } else {
           guard.push((child.clone(), recorded_cause));
           None

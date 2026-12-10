@@ -39,6 +39,12 @@ use crate::kernel::{
   tests::{assert_rejects_run_mutants, pick_enum, run_mbt, ChannelBoundary, RunMutant},
 };
 
+use core::result;
+use core::slice;
+use core::time::Duration;
+use std::io;
+use std::thread;
+use std::time::Instant;
 const SPEC: &str = "../../crates/fraktor-actor/specs/event_stream_subscriptions.qnt";
 const SEED: &str = "0x888";
 const LATE_HIERARCHY: &str = "lateHierarchyTest";
@@ -49,8 +55,8 @@ const SILENT_LOGGER: &str = "silentLoggerIsNotStartedTest";
 const WRONG_LOGGER: &str = "wrongLoggerIsNotStartedTest";
 const ANSWERING_LOGGER: &str = "answeringLoggerStartsTest";
 const START_LOGGERS_DEBUG: &str = "startLoggersPublishesDebugTest";
-const ANSWERING_STARTUP_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
-const SILENT_STARTUP_TIMEOUT: core::time::Duration = core::time::Duration::from_millis(20);
+const ANSWERING_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const SILENT_STARTUP_TIMEOUT: Duration = Duration::from_millis(20);
 
 struct Parent;
 struct Child;
@@ -130,11 +136,11 @@ impl From<Level> for LogLevel {
 }
 
 impl TryFrom<LogLevel> for Level {
-  type Error = std::io::Error;
+  type Error = io::Error;
 
-  fn try_from(level: LogLevel) -> core::result::Result<Self, std::io::Error> {
+  fn try_from(level: LogLevel) -> result::Result<Self, io::Error> {
     match level {
-      | LogLevel::Off => Err(std::io::Error::other("the model sets no OFF level")),
+      | LogLevel::Off => Err(io::Error::other("the model sets no OFF level")),
       | LogLevel::Error => Ok(Self::Error),
       | LogLevel::Warning => Ok(Self::Warning),
       | LogLevel::Info => Ok(Self::Info),
@@ -174,7 +180,7 @@ enum Answer {
 }
 
 impl Answer {
-  const fn startup_timeout(self) -> core::time::Duration {
+  const fn startup_timeout(self) -> Duration {
     match self {
       | Self::LoggerInitialized | Self::SomethingElse => ANSWERING_STARTUP_TIMEOUT,
       | Self::Nothing => SILENT_STARTUP_TIMEOUT,
@@ -217,7 +223,7 @@ struct World {
   inbox: mpsc::Receiver<(Recipient, Option<ActorRef>)>,
   asks: mpsc::Receiver<Option<ActorRef>>,
   answer: Arc<spin::Mutex<Answer>>,
-  reply_delay: Arc<spin::Mutex<core::time::Duration>>,
+  reply_delay: Arc<spin::Mutex<Duration>>,
   warnings: mpsc::Receiver<()>,
   debugs: mpsc::Receiver<StartDebug>,
   delivered: Vec<Recipient>,
@@ -235,7 +241,7 @@ impl World {
     let (sender, inbox) = mpsc::channel();
     let (ask, asks) = mpsc::channel();
     let answer = Arc::new(spin::Mutex::new(Answer::LoggerInitialized));
-    let reply_delay = Arc::new(spin::Mutex::new(core::time::Duration::ZERO));
+    let reply_delay = Arc::new(spin::Mutex::new(Duration::ZERO));
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
       let ask = ask.clone();
@@ -246,7 +252,7 @@ impl World {
           ask.send(from.cloned()).expect("the replay is still recording asks");
           let delay = *reply_delay.lock();
           if !delay.is_zero() {
-            std::thread::sleep(delay);
+            thread::sleep(delay);
           }
           let reply = *answer.lock();
           if let Some(asker) = from {
@@ -313,7 +319,7 @@ impl World {
     *self.answer.lock() = answer;
     self.stream.set_logger_startup_timeout(answer.startup_timeout());
     let logger = &self.recipients[Recipient::Logger as usize];
-    let started = self.stream.start_default_loggers(core::slice::from_ref(logger), level.into());
+    let started = self.stream.start_default_loggers(slice::from_ref(logger), level.into());
     self.start = if started.is_ok() { Outcome::Started } else { Outcome::NotStarted };
   }
 
@@ -327,7 +333,7 @@ impl World {
       self.senders.insert(match from {
         | None => Sender::NoSender,
         | Some(from) if from == self.recipients[who as usize] => Sender::Subscriber,
-        | Some(from) => return Err(std::io::Error::other(format!("{who:?} received an event from {from}")).into()),
+        | Some(from) => return Err(io::Error::other(format!("{who:?} received an event from {from}")).into()),
       });
     }
     self.delivered.sort_unstable();
@@ -339,7 +345,7 @@ impl World {
       self.asked_from.insert(match from {
         | Some(from) if &from == logger => Asker::LoggerItself,
         | Some(from) if from.path().elements().first().map(String::as_str) == Some("temp") => Asker::TemporaryReply,
-        | other => return Err(std::io::Error::other(format!("the logger was asked from {other:?}")).into()),
+        | other => return Err(io::Error::other(format!("the logger was asked from {other:?}")).into()),
       });
     }
     Ok(())
@@ -362,7 +368,7 @@ impl World {
       | "StartSilentLogger" => self.start_logger(step, Answer::Nothing)?,
       | "StartWrongLogger" => self.start_logger(step, Answer::SomethingElse)?,
       | "PublishLog" => pick_enum::<Level>(step, "level")?.publish(&self.stream),
-      | other => return Err(std::io::Error::other(format!("unexpected event stream action `{other}`")).into()),
+      | other => return Err(io::Error::other(format!("unexpected event stream action `{other}`")).into()),
     }
     self.collect_observations()
   }
@@ -428,7 +434,7 @@ fn answering_logger_starts_survive_scheduling_jitter_past_silent_timeout() {
   assert_eq!(world.start, Outcome::Started);
   assert!(!world.warned);
 
-  *world.reply_delay.lock() = core::time::Duration::from_millis(30);
+  *world.reply_delay.lock() = Duration::from_millis(30);
   world.run_logger_start(Level::Info, Answer::SomethingElse);
   world.collect_observations().unwrap();
   assert_eq!(world.start, Outcome::NotStarted);
@@ -451,7 +457,7 @@ fn silent_logger_still_times_out_and_warns_at_short_timeout() {
   world.run_logger_start(Level::Warning, Answer::LoggerInitialized);
   world.collect_observations().unwrap();
 
-  let started = std::time::Instant::now();
+  let started = Instant::now();
   world.run_logger_start(Level::Info, Answer::Nothing);
   world.collect_observations().unwrap();
   assert_eq!(world.start, Outcome::NotStarted);
@@ -462,11 +468,11 @@ fn silent_logger_still_times_out_and_warns_at_short_timeout() {
 
   // Negative control: when the configured timeout is shorter than the reply delay,
   // even an answering logger times out and publishes the Warning.
-  *world.reply_delay.lock() = core::time::Duration::from_millis(30);
+  *world.reply_delay.lock() = Duration::from_millis(30);
   *world.answer.lock() = Answer::SomethingElse;
-  world.stream.set_logger_startup_timeout(core::time::Duration::from_millis(10));
+  world.stream.set_logger_startup_timeout(Duration::from_millis(10));
   let logger = world.recipients[Recipient::Logger as usize].clone();
-  let outcome = world.stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  let outcome = world.stream.start_default_loggers(slice::from_ref(&logger), LogLevel::Info);
   world.collect_observations().unwrap();
   assert!(outcome.is_err());
   assert!(world.warned);

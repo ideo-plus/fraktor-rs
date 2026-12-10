@@ -25,6 +25,8 @@ use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::{Clock, DispatcherExecutorFactory, ThreadFactory, Transport, WakeSignal};
 
+use fraktor_actor_adaptor_std::user_name;
+use std::process;
 pub(super) struct TokioBoundary {
   transport: TokioChannel<Envelope>,
   wait_clock: SystemClock,
@@ -49,7 +51,7 @@ impl ShardBoundary for TokioBoundary {
     let mut stderr = io::stderr().lock();
     drop(writeln!(stderr, "fraktor: exiting the process after a fatal actor system failure"));
     drop(stderr.flush());
-    std::process::exit(-1)
+    process::exit(-1)
   }
 
   fn thread_factory(&self, system_name: &str) -> Option<Arc<dyn ThreadFactory>> {
@@ -61,7 +63,7 @@ impl ShardBoundary for TokioBoundary {
   }
 
   fn user_name(&self) -> Option<String> {
-    fraktor_actor_adaptor_std::user_name()
+    user_name()
   }
 
   fn monotonic_time(&self) -> Option<Duration> {

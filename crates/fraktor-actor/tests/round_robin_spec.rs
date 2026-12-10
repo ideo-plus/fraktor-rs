@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::routing::{
   AddRoutee, AdjustPoolSize, Broadcast, GetRoutees, RemoveRoutee, RoundRobinRoutingLogic, Routee, Routees, Router,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const CONNECTION_COUNT: usize = 10;
 const ITERATION_COUNT: usize = 10;
 
@@ -75,18 +76,14 @@ struct Latches {
 struct HelloRoutee(Latches);
 
 impl Actor for HelloRoutee {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"hello") {
       self.0.hello.fetch_add(1, Ordering::SeqCst);
     };
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.0.stop.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -105,11 +102,7 @@ struct IdRoutee {
 }
 
 impl Actor for IdRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"hit") => {
         let id = *self.id.get_or_insert_with(|| self.counter.fetch_add(1, Ordering::SeqCst));
@@ -131,11 +124,7 @@ struct NameRoutee {
 }
 
 impl Actor for NameRoutee {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"hit") => {
         let sender = context.sender();
@@ -153,11 +142,7 @@ impl Actor for NameRoutee {
 struct EmptyBehavior;
 
 impl Actor for EmptyBehavior {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -313,11 +298,7 @@ struct RouterInActor {
 }
 
 impl Actor for RouterInActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(props) = message.downcast_ref::<Props>() {
       self.n += 1;
       let child = context.actor_of(props.clone(), &format!("child-{}", self.n)).expect("the child starts");
@@ -340,11 +321,7 @@ impl Actor for RouterInActor {
 struct StoppingChild;
 
 impl Actor for StoppingChild {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"hit") => {
         let sender = context.sender();
@@ -366,19 +343,12 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated.lock().unwrap().push(terminated.target().clone());
     };

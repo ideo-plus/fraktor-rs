@@ -37,6 +37,7 @@ use crate::{
 
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
 /// [`ActorContext`].
+use crate::internal::supervision::SupervisorSignal;
 pub(crate) struct ErasedContextView<'a, U> {
   erased: &'a mut dyn ErasedActorContext,
   _message: PhantomData<fn(U)>,
@@ -158,11 +159,7 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     self.erased.now_monotonic()
   }
 
-  fn schedule_supervisor_signal(
-    &mut self,
-    delay: Duration,
-    signal: crate::internal::supervision::SupervisorSignal,
-  ) -> Arc<dyn Cancellable> {
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     self.erased.schedule_supervisor_signal(delay, signal)
   }
 }

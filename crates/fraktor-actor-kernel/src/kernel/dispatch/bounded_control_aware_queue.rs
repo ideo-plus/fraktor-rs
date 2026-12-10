@@ -38,6 +38,7 @@ use fraktor_actor_port::sync::LockFactory;
 ///
 /// The predicate runs in [`classify`](super::MessageQueue::classify), outside
 /// every lock (invariant I16).
+use core::mem;
 pub struct BoundedControlAwareQueue {
   capacity: usize,
   is_control: Box<dyn Fn(&Message) -> bool + Send + Sync>,
@@ -107,7 +108,7 @@ impl MessageQueue for BoundedControlAwareQueue {
   }
 
   fn drain(&self) -> Vec<Envelope> {
-    let queues = self.queues.with(core::mem::take);
+    let queues = self.queues.with(mem::take);
     queues.control.into_iter().chain(queues.normal).collect()
   }
 }

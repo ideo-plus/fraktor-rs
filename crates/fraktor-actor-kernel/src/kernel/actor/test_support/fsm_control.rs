@@ -40,6 +40,7 @@ use crate::kernel::sync::{Arc, LockCell};
 /// [`FsmHandle`](crate::kernel::actor::test_support::FsmHandle), which is
 /// how a test waits until everything it sent has taken effect. The
 /// firing mark carries no number and never advances it.
+use core::mem;
 pub enum FsmControl<S, D> {
   /// Moves the machine as `setState` does: a `None` element keeps the
   /// current value, and `timeout` arms the state timer.
@@ -150,7 +151,7 @@ impl<S, D> SyncSetState<S, D> {
   /// Records `reply` as the answer of this request. The answer it
   /// replaces is dropped after the slot's lock is released.
   pub(crate) fn answer(&self, reply: SyncSetStateReply) {
-    let replaced = self.reply.with(|slot| core::mem::replace(slot, reply));
+    let replaced = self.reply.with(|slot| mem::replace(slot, reply));
     drop(replaced);
   }
 }

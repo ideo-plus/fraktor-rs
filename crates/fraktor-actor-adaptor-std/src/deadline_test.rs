@@ -11,6 +11,8 @@ use fraktor_actor_port::{DeadlineJob, DeadlineTimer};
 use super::{lock, schedule_cancellable, DeliveryPool};
 use crate::StdExecutionHost;
 
+use std::thread;
+use std::time::Instant;
 #[test]
 fn a_cancel_before_the_deadline_stops_the_job() {
   let runs = Arc::new(AtomicUsize::new(0));
@@ -24,7 +26,7 @@ fn a_cancel_before_the_deadline_stops_the_job() {
   );
 
   assert!(cancel.cancel(), "the job had not run");
-  std::thread::sleep(Duration::from_millis(150));
+  thread::sleep(Duration::from_millis(150));
   assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
@@ -51,9 +53,9 @@ fn a_delivery_runs_off_the_timer_thread_and_a_blocked_one_does_not_delay_the_nex
   let _first = StdExecutionHost.schedule_after(
     Duration::ZERO,
     Box::new(move || {
-      blocking.send(("decide", std::thread::current().name().map(String::from))).expect("the test listens");
+      blocking.send(("decide", thread::current().name().map(String::from))).expect("the test listens");
       Some(Box::new(move || {
-        blocking.send(("deliver", std::thread::current().name().map(String::from))).expect("the test listens");
+        blocking.send(("deliver", thread::current().name().map(String::from))).expect("the test listens");
         let _released = blocked.recv_timeout(Duration::from_secs(5));
       }) as DeadlineJob)
     }),
@@ -151,9 +153,9 @@ fn delivery_pool_reuses_idle_workers_without_spawning_extra_threads() {
   done_rx.recv_timeout(Duration::from_secs(2)).expect("third job should run on an on-demand worker");
   assert_eq!(lock(&pool.state).total_workers, 3);
 
-  let wait_idle_deadline = std::time::Instant::now() + Duration::from_secs(1);
-  while lock(&pool.state).idle_workers < 1 && std::time::Instant::now() < wait_idle_deadline {
-    std::thread::sleep(Duration::from_millis(5));
+  let wait_idle_deadline = Instant::now() + Duration::from_secs(1);
+  while lock(&pool.state).idle_workers < 1 && Instant::now() < wait_idle_deadline {
+    thread::sleep(Duration::from_millis(5));
   }
   let (reused_tx, reused_rx) = mpsc::channel::<()>();
   pool.submit(Box::new(move || {
@@ -178,9 +180,9 @@ fn delivery_pool_retires_excess_idle_workers_after_keep_alive() {
   }));
   done_rx.recv_timeout(Duration::from_secs(2)).expect("third job should run on an on-demand worker");
 
-  let retire_deadline = std::time::Instant::now() + Duration::from_secs(2);
-  while lock(&pool.state).total_workers > 2 && std::time::Instant::now() < retire_deadline {
-    std::thread::sleep(Duration::from_millis(10));
+  let retire_deadline = Instant::now() + Duration::from_secs(2);
+  while lock(&pool.state).total_workers > 2 && Instant::now() < retire_deadline {
+    thread::sleep(Duration::from_millis(10));
   }
   assert_eq!(lock(&pool.state).total_workers, 2, "excess idle worker should exit after keep-alive");
 

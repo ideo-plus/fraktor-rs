@@ -31,14 +31,14 @@ use tokio::runtime::Builder;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use tokio::task::yield_now;
+use tokio::time;
+use tokio::time::timeout;
 struct Echo(mpsc::UnboundedSender<u32>);
 
 impl Actor for Echo {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(value) = message.downcast_ref::<u32>() {
       self.0.send(*value).expect("the receiver is listening");
     };
@@ -57,13 +57,13 @@ fn an_idle_system_wakes_for_mail_and_for_a_new_timer() {
     });
 
   runtime.block_on(async {
-    tokio::task::yield_now().await;
+    yield_now().await;
     actor.tell(1_u32, sender.clone());
     assert_eq!(tokio::time::timeout(Duration::from_secs(1), delivered.recv()).await.unwrap(), Some(1));
-    tokio::task::yield_now().await;
+    yield_now().await;
 
     let delay = Duration::from_millis(40);
-    let since = tokio::time::Instant::now();
+    let since = time::Instant::now();
     scheduler
       .schedule_once_message(delay, actor, Message::new(2_u32), sender, executor)
       .expect("the wheel accepts the timer");
@@ -79,19 +79,12 @@ struct Hook {
 }
 
 impl Actor for Hook {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<TerminationHook>() {
       self.notified.send(()).expect("a task is waiting to answer");
     } else if message == "release" {
@@ -129,7 +122,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
       notice.recv().await.expect("the hook receives its notice");
       hook.tell("release", sender);
     });
-    tokio::time::timeout(Duration::from_secs(5), running.shutdown())
+    timeout(Duration::from_secs(5), running.shutdown())
       .await
       .expect("the driver delivers the answer")
       .expect("the driver joins")
@@ -166,11 +159,7 @@ async fn worst_wake_delay(
 struct BlockingActor(mpsc::UnboundedSender<()>);
 
 impl Actor for BlockingActor {
-  fn receive(
-    &mut self,
-    _: &mut ActorContext<'_>,
-    _: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
     thread::sleep(BLOCKING_STEP);
     self.0.send(()).expect("the probe is waiting");
     Ok(())

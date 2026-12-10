@@ -38,6 +38,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const TICK: Duration = Duration::from_millis(10);
 
 #[derive(Clone)]
@@ -78,21 +79,14 @@ struct ReceiveTimeoutRecorder {
 }
 
 impl Actor for ReceiveTimeoutRecorder {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(setting) = self.initial {
       context.set_receive_timeout(setting);
     };
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(&setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(setting);
     } else if message.is::<ReceiveTimeout>() {

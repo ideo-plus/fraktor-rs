@@ -41,13 +41,14 @@ pub(crate) use reentrant_cell::{Entered, ReentrantCell, Suspended};
 pub(crate) use reentrant_monitor::ReentrantMonitor;
 pub use spin_lock_factory::SpinLockFactory;
 
+use alloc::sync;
 #[cfg(target_has_atomic = "ptr")]
-pub(crate) type Arc<T> = alloc::sync::Arc<T>;
+pub(crate) type Arc<T> = sync::Arc<T>;
 #[cfg(not(target_has_atomic = "ptr"))]
 pub(crate) type Arc<T> = portable_atomic_util::Arc<T>;
 
 #[cfg(target_has_atomic = "ptr")]
-pub(crate) type Weak<T> = alloc::sync::Weak<T>;
+pub(crate) type Weak<T> = sync::Weak<T>;
 #[cfg(not(target_has_atomic = "ptr"))]
 pub(crate) type Weak<T> = portable_atomic_util::Weak<T>;
 

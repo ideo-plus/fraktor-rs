@@ -35,6 +35,9 @@ use crate::default_timeout::DefaultTimeout;
 use crate::event_filter::EventFilter;
 use crate::fraktorspec::FraktorSpec;
 
+use core::any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RestartingActor {
   counter: i64,
@@ -42,11 +45,7 @@ struct RestartingActor {
 }
 
 impl Actor for RestartingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "expected");
     if let Some(value) = message.downcast_ref::<i64>() {
       self.counter += value;
@@ -54,11 +53,7 @@ impl Actor for RestartingActor {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.post_restart_called = true;
     Ok(())
   }
@@ -74,7 +69,7 @@ fn p3_reads_and_handle_state_across_restarts() {
   let sender = spec.test_actor();
   let reference = TestActorRef::new(spec.system_mut(), RestartingActor::default);
   let handle = &reference.handle;
-  let failure = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
+  let failure = EventFilter::typed(any::type_name::<&str>()).with_message("expected").with_occurrences(1);
 
   assert_eq!(handle.generation(), 0);
   assert_eq!(handle.processed_sequence(), 0);
@@ -119,7 +114,7 @@ fn wait_for_start_times_out_within_default_timeout_when_pooled_factory_blocks() 
   let release_rx = Arc::new(Mutex::new(release_rx));
 
   let (done_tx, done_rx) = mpsc::channel();
-  let handle = std::thread::spawn(move || {
+  let handle = thread::spawn(move || {
     let props = Props::new(move || {
       let _ = entered_tx.send(());
       let _ = release_rx.lock().expect("release lock").recv();

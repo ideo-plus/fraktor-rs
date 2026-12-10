@@ -37,8 +37,12 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_enum, pick_value, run_mbt, TraceMutant},
 };
 
+use alloc::vec::Vec;
+use core::time::Duration;
+use std::io;
+use std::thread;
 const SPEC: &str = "../../crates/fraktor-actor/specs/index_reentry.qnt";
-const ACK_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -83,7 +87,7 @@ enum Ack {
   Finished(bool),
   Read(bool),
   Nested(bool),
-  NestedRemoved(Option<alloc::vec::Vec<u8>>),
+  NestedRemoved(Option<Vec<u8>>),
   Cleared,
 }
 
@@ -200,7 +204,7 @@ struct IndexDriver {
   user_code: Arc<UserCode>,
   cmd_tx: Option<Sender<Cmd>>,
   ack_rx: Option<Receiver<Ack>>,
-  worker: Option<std::thread::JoinHandle<()>>,
+  worker: Option<thread::JoinHandle<()>>,
   timed_out: bool,
   phase: Phase,
   holds_lock: bool,
@@ -229,7 +233,7 @@ impl IndexDriver {
     user_code.index.call_once(|| Arc::downgrade(&index));
     let in_worker = Arc::clone(&user_code);
     let worker_index = Arc::clone(&index);
-    let worker = std::thread::spawn(move || {
+    let worker = thread::spawn(move || {
       while let Some(cmd) = in_worker.recv() {
         let answer = match cmd {
           | Cmd::Outer(OpKind::Put, key, value) => worker_index.put(key, value),
@@ -261,17 +265,17 @@ impl IndexDriver {
   fn exchange(&mut self, cmd: Cmd, name: &str) -> Result<Ack> {
     let sent = self.cmd_tx.as_ref().map(|tx| tx.send(cmd).is_ok()).unwrap_or(false);
     if !sent {
-      return Err(std::io::Error::other(format!("the index worker is gone before `{name}`")).into());
+      return Err(io::Error::other(format!("the index worker is gone before `{name}`")).into());
     }
-    let ack_rx = self.ack_rx.as_ref().ok_or_else(|| std::io::Error::other("no ack channel"))?;
+    let ack_rx = self.ack_rx.as_ref().ok_or_else(|| io::Error::other("no ack channel"))?;
     match ack_rx.recv_timeout(ACK_TIMEOUT) {
       | Ok(ack) => Ok(ack),
       | Err(RecvTimeoutError::Timeout) => {
         self.timed_out = true;
-        Err(std::io::Error::other(format!("the index did not answer `{name}` within {ACK_TIMEOUT:?}")).into())
+        Err(io::Error::other(format!("the index did not answer `{name}` within {ACK_TIMEOUT:?}")).into())
       },
       | Err(RecvTimeoutError::Disconnected) => {
-        Err(std::io::Error::other(format!("the index worker ended while answering `{name}`")).into())
+        Err(io::Error::other(format!("the index worker ended while answering `{name}`")).into())
       },
     }
   }
@@ -289,7 +293,7 @@ impl IndexDriver {
         self.last_result = answer;
       },
       | Ack::Read(_) | Ack::Nested(_) | Ack::NestedRemoved(_) | Ack::Cleared => {
-        return Err(std::io::Error::other(format!("`{name}` was answered as a nested call")).into());
+        return Err(io::Error::other(format!("`{name}` was answered as a nested call")).into());
       },
     }
     Ok(())
@@ -299,7 +303,7 @@ impl IndexDriver {
     match self.exchange(cmd, name)? {
       | Ack::Read(answer) | Ack::Nested(answer) => Ok(answer),
       | Ack::InUserCode { .. } | Ack::Finished(_) | Ack::NestedRemoved(_) | Ack::Cleared => {
-        Err(std::io::Error::other(format!("`{name}` was answered unexpectedly")).into())
+        Err(io::Error::other(format!("`{name}` was answered unexpectedly")).into())
       },
     }
   }
@@ -333,7 +337,7 @@ impl State<IndexDriver> for IndexState {
     // lock then. Reading through `try_lock` keeps a held lock from hanging
     // the replay.
     let Some(table) = driver.index.table.try_with(|current| Arc::clone(current)) else {
-      return Err(std::io::Error::other("the index's lock is held between steps").into());
+      return Err(io::Error::other("the index's lock is held between steps").into());
     };
     let entries = table.iter().flat_map(|(key, values)| values.iter().map(move |value| (**key, **value))).collect();
     Ok(Self {
@@ -421,19 +425,19 @@ impl Driver for IndexDriver {
             self.last_nested = false;
             Ok(())
           },
-          | _ => Err(std::io::Error::other("`nestedRemoveKey` was answered unexpectedly").into()),
+          | _ => Err(io::Error::other("`nestedRemoveKey` was answered unexpectedly").into()),
         }
       },
       | "nestedClear" => match self.exchange(Cmd::Clear, "nestedClear")? {
         | Ack::Cleared => Ok(()),
-        | _ => Err(std::io::Error::other("`nestedClear` was answered unexpectedly").into()),
+        | _ => Err(io::Error::other("`nestedClear` was answered unexpectedly").into()),
       },
       // The model says the snapshot is still current (or the put changes
       // nothing): the write must end without calling user code again.
       | "finish" => {
         let ack = self.exchange(Cmd::Return { arm_again: false }, "finish")?;
         if matches!(ack, Ack::InUserCode { .. }) {
-          return Err(std::io::Error::other("`finish` called the comparator again").into());
+          return Err(io::Error::other("`finish` called the comparator again").into());
         }
         self.outer(ack, "finish")
       },
@@ -443,7 +447,7 @@ impl Driver for IndexDriver {
         let ack = self.exchange(Cmd::Return { arm_again: true }, "retry")?;
         self.outer(ack, "retry")
       },
-      | other => Err(std::io::Error::other(format!("unexpected index action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected index action `{other}`")).into()),
     }
   }
 }

@@ -52,6 +52,37 @@ mod unnamed_child_names_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 
+use crate::kernel::actor;
+use crate::kernel::actor::actor_path;
+use crate::kernel::actor::actor_system;
+use crate::kernel::actor::address;
+use crate::kernel::actor::logging;
+use crate::kernel::actor::logging::LoggersSetup;
+use crate::kernel::actor::setup;
+use crate::kernel::actor::supervision;
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::event;
+use crate::kernel::execution_host;
+use crate::kernel::executor;
+use crate::kernel::executor::CellLocalState;
+use crate::kernel::executor::DeathWatch;
+use crate::kernel::message;
+use crate::kernel::sync;
+#[cfg(feature = "test-support")]
+use crate::kernel::sync::LockCell;
+use alloc::collections::VecDeque;
+use core::any::Any;
+use core::mem;
+use fraktor_actor_port::sync::LockFactory;
+use std::env;
+use std::eprintln;
+use std::panic as std_panic;
+use std::sync::atomic;
+use std::sync::mpsc;
+use std::sync::Barrier;
+use std::task;
+use std::thread;
+use std::thread_local;
 #[cfg(feature = "test-support")]
 impl Executor {
   /// Draws the identifier of the next actor created at `path` now, so that
@@ -71,7 +102,7 @@ impl SharedTables {
   }
 }
 
-impl crate::kernel::executor::CellLocalState {
+impl CellLocalState {
   pub(crate) fn unlimited() -> Self {
     Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
   }
@@ -86,7 +117,7 @@ impl ActorCell {
     &mut self.local.stash
   }
 
-  pub(crate) fn system_stash(&self) -> &alloc::collections::VecDeque<SystemMessage> {
+  pub(crate) fn system_stash(&self) -> &VecDeque<SystemMessage> {
     &self.system_stash
   }
 }
@@ -187,7 +218,7 @@ struct Arrivals {
   messages: Vec<(ActorRef, SystemMessage)>,
 }
 
-std::thread_local! {
+thread_local! {
   static ARRIVALS: core::cell::RefCell<Option<Arrivals>> = const { core::cell::RefCell::new(None) };
 }
 
@@ -201,7 +232,7 @@ fn queued_system_messages(executor: &Executor) -> Vec<(ActorRef, Vec<String>, Ve
     .into_iter()
     .map(|(target, mailbox)| {
       let messages = mailbox.queued_system_messages();
-      let queue = messages.iter().map(|message| std::format!("{message:?}")).collect();
+      let queue = messages.iter().map(|message| format!("{message:?}")).collect();
       (target, queue, messages)
     })
     .collect()
@@ -321,12 +352,12 @@ impl Drop for RecoveryScope {
 struct RecoveryEventSink(Arc<Mutex<RecoveryObservations>>);
 
 impl EventSink for RecoveryEventSink {
-  fn publish(&self, event: &dyn crate::kernel::actor::logging::LogEvent) {
-    let cause = event.cause_name().unwrap_or(crate::kernel::actor::logging::Error::NO_CAUSE_NAME);
+  fn publish(&self, event: &dyn logging::LogEvent) {
+    let cause = event.cause_name().unwrap_or(logging::Error::NO_CAUSE_NAME);
     self.0.lock().unwrap().events.push((cause.to_string(), event.log_source().to_string()));
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -337,11 +368,7 @@ struct HealthyChild {
 }
 
 impl Actor for HealthyChild {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     match message.downcast_ref::<&'static str>() {
       | Some(&"increment") => self.value += 1,
       | Some(&"read") => self.values.lock().unwrap().push((context.self_ref(), self.value)),
@@ -469,8 +496,8 @@ impl ShardBoundary for ClockUntilClose {
 #[test]
 fn a_discarded_gather_timeout_is_cancelled_without_a_clock() {
   let boundary = Arc::new(ClockUntilClose { transport: ChannelBoundary::new(), closed: AtomicBool::new(false) });
-  let address = crate::kernel::actor::address::Address::new("pekko", "ClockUntilClose");
-  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+  let address = address::Address::new("pekko", "ClockUntilClose");
+  let root = actor_path::RootActorPath::new(address);
   let executor = Executor::new(ActorPath::from_root(root), boundary.clone());
   let key = executor.arm_scatter_gather_timeout(Duration::from_secs(5), Box::new(|| {})).expect("gather timer starts");
 
@@ -577,7 +604,7 @@ fn stopping_a_gather_reply_address_fails_the_ask_as_stopped_once() {
   drop(replier.send_system_message(SystemMessage::Terminate));
   replier.tell("late", executor.dead_letters());
 
-  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  let replies = mem::take(&mut *replies.lock().unwrap());
   assert_eq!(replies.len(), 1, "the asker is answered once");
   let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
   assert_eq!(cause.downcast_ref::<ActorKilledException>().map(ActorKilledException::message), Some("Stopped"));
@@ -593,15 +620,11 @@ mod initialization_restart_window {
   }
 
   impl Actor for Worker {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       *self.clock.0.lock().unwrap() += self.cleanup_time;
       Ok(())
     }
@@ -622,10 +645,7 @@ mod initialization_restart_window {
   }
 
   impl Actor for Employee {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let attempt = {
         let mut observed = self.observed.lock().unwrap();
         observed.attempts.push(context.self_ref());
@@ -642,11 +662,7 @@ mod initialization_restart_window {
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       self.observed.lock().unwrap().received.push(context.self_ref());
       Ok(())
     }
@@ -659,11 +675,7 @@ mod initialization_restart_window {
   }
 
   impl Actor for Parent {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       *self.child.lock().unwrap() = Some(context.actor_of(self.props.clone(), "employee").expect("employee starts"));
       Ok(())
     }
@@ -731,11 +743,7 @@ mod initialization_restart_window {
 }
 
 impl Actor for Guardian {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -763,8 +771,8 @@ fn dropping_the_executor_releases_its_tables_despite_the_scheduler_log() {
 }
 
 fn death_watch_executor() -> Executor {
-  let address = crate::kernel::actor::address::Address::new("pekko", "DeathWatch");
-  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+  let address = address::Address::new("pekko", "DeathWatch");
+  let root = actor_path::RootActorPath::new(address);
   Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()))
 }
 
@@ -1007,18 +1015,14 @@ mod death_watch_delivery_order {
 
   #[cfg(feature = "test-support")]
   impl Actor for RecordsMessages {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       self.0.lock().push(*message.downcast_ref::<&'static str>().unwrap());
       Ok(())
     }
   }
 
   #[cfg(feature = "test-support")]
-  pub(super) fn queue_watch_for_direct_receive<M: core::any::Any + Send + Sync + PartialEq>(
+  pub(super) fn queue_watch_for_direct_receive<M: Any + Send + Sync + PartialEq>(
     executor: &Executor,
     watcher: &ActorRef,
     watchee: &ActorRef,
@@ -1073,7 +1077,7 @@ fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() 
   let watchee_b = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.run_until_idle();
 
-  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  let mut death_watch = DeathWatch::new();
   let notice_a = Terminated::new(watchee_a.clone(), true, false);
   executor.stash(owner.clone(), 1, Message::new(notice_a.clone()), watchee_a.clone());
   executor.stash(owner.clone(), 2, Message::new(notice_a), watchee_a.clone());
@@ -1154,7 +1158,7 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
     });
   bus.subscribe(Some(suppressed_collector), EventClass::of::<SuppressedDeadLetter>());
 
-  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  let mut death_watch = DeathWatch::new();
   let notice_a = Terminated::new(watchee_a.clone(), true, false);
   let notice_b = Terminated::new(watchee_b.clone(), true, false);
   executor.stash(owner.clone(), 1, Message::new("overflow-trigger"), owner.clone());
@@ -1250,7 +1254,7 @@ fn unstash_counts_terminated_accepted_by_a_custom_deque_that_refuses_the_newest(
     let notice = Terminated::new(watchee.clone(), true, false);
     executor.stash(owner.clone(), delivery, Message::new(notice), watchee.clone());
   }
-  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  let mut death_watch = DeathWatch::new();
   executor.unstash_all(&owner, &mut death_watch);
 
   assert!(death_watch.take_terminated(&oldest.watch_key()).is_some_and(|notice| notice.is_queued()));
@@ -1392,19 +1396,12 @@ fn external_child_starts_under_a_suspended_parent_and_inherits_both_suspends() {
   struct Child(Arc<Mutex<Vec<&'static str>>>);
 
   impl Actor for Child {
-    fn pre_start(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.0.lock().unwrap().push("started");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       self.0.lock().unwrap().push("received");
       Ok(())
     }
@@ -1448,9 +1445,9 @@ fn deliver_subscription_notice(
   watcher: &ActorRef,
   target: &ActorRef,
   register: bool,
-  bus: &crate::kernel::event::EventStreamBus,
+  bus: &event::EventStreamBus,
 ) {
-  let notice = crate::kernel::event::UnsubscriberNotice {
+  let notice = event::UnsubscriberNotice {
     unsubscriber: watcher.clone(),
     subscriber: target.clone(),
     register,
@@ -1464,8 +1461,8 @@ fn stale_unregister_preserves_a_live_subscription_watch() {
   let mut executor = death_watch_executor();
   let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
-  let bus = crate::kernel::event::EventStreamBus::new();
-  bus.subscribe(Some(target.clone()), crate::kernel::event::EventClass::of::<i32>());
+  let bus = event::EventStreamBus::new();
+  bus.subscribe(Some(target.clone()), event::EventClass::of::<i32>());
   deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
   let pair = (watcher.clone(), target.clone());
   assert!(executor.is_watching(&pair.0, &pair.1));
@@ -1478,7 +1475,7 @@ fn stale_register_does_not_watch_a_live_actor_without_channels() {
   let mut executor = death_watch_executor();
   let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
-  let bus = crate::kernel::event::EventStreamBus::new();
+  let bus = event::EventStreamBus::new();
   executor.watch(&watcher, &target);
   let pair = (watcher.clone(), target.clone());
   deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
@@ -1490,11 +1487,7 @@ fn stale_register_does_not_watch_a_live_actor_without_channels() {
 struct TerminationRecorder(Arc<Mutex<Vec<ActorRef>>>);
 
 impl Actor for TerminationRecorder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.0.lock().unwrap().push(notice.target().clone());
     };
@@ -1526,11 +1519,7 @@ struct UnwatchBeforeDelivery {
 }
 
 impl Actor for UnwatchBeforeDelivery {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "stop target" {
       context.watch(&self.target);
       context.tell(&context.self_ref(), "unwatch target");
@@ -1575,11 +1564,7 @@ struct RecoveringParent {
 }
 
 impl Actor for RecoveringParent {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let observations = Arc::clone(&self.observations);
     let failures = self.failures;
     let stop_on_success = self.stop_on_success;
@@ -1602,9 +1587,9 @@ impl Actor for RecoveringParent {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &crate::kernel::actor::supervision::FailureCause,
+    _reason: &supervision::FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let scope = RecoveryScope::enter(&self.observations);
     // The discarded behavior stack outlives child recovery, unlike this hook.
     context.change_behavior(move |_, _| {
@@ -1614,11 +1599,7 @@ impl Actor for RecoveringParent {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     let mut observations = self.observations.lock().unwrap();
     let depth = observations.active_recoveries;
     observations.restarts += 1;
@@ -1639,10 +1620,7 @@ struct RecoveringChild {
 }
 
 impl Actor for RecoveringChild {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let attempt = {
       let mut observations = self.observations.lock().unwrap();
       observations.attempts += 1;
@@ -1671,11 +1649,7 @@ impl Actor for RecoveringChild {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&'static str>() {
       self.observations.lock().unwrap().received.push(text);
       if self.spawn_worker {
@@ -1757,10 +1731,9 @@ fn run_recovery(
   if spawn_worker {
     let observed = observations.lock().unwrap();
     let stopped: Vec<bool> = observed.workers.iter().map(|worker| system.is_actor_terminated(worker)).collect();
-    std::eprintln!(
+    eprintln!(
       "worker creations: {:?}; previous worker stopped before retry: {:?}; worker stopped at end: {stopped:?}",
-      observed.worker_creations,
-      observed.previous_worker_stopped
+      observed.worker_creations, observed.previous_worker_stopped
     );
     assert_eq!(observed.worker_creations, alloc::vec![true, true]);
     assert_eq!(observed.previous_worker_stopped, alloc::vec![true]);
@@ -1795,10 +1768,9 @@ fn run_recovery(
   assert_eq!(observed.restart_depths.len(), observed.restarts);
   assert!(observed.restart_depths.iter().all(|depth| *depth > 0), "parent recovery must be observed");
   let depth = *observed.restart_depths.iter().max().expect("parent restart was observed");
-  std::eprintln!(
+  eprintln!(
     "overlapping parent recoveries: {:?}; active at end: {}",
-    observed.restart_depths,
-    observed.active_recoveries
+    observed.restart_depths, observed.active_recoveries
   );
   let child_notices = observed.terminated.iter().filter(|notice| *notice == &child).count();
   assert!(observed.terminated.iter().all(|notice| notice == &child || parent_stopped));
@@ -1839,7 +1811,7 @@ fn run_recovery(
     create_conversions
   );
   assert_eq!(observed.events.len(), published_initialization_failures + decider_failures + create_conversions);
-  std::eprintln!("failures={failures} limit={max_retries} attempts={} restarts={} depth={depth} parent_stopped={parent_stopped} child_stopped={child_stopped} notices={}", observed.attempts, observed.restarts, observed.terminated.len());
+  eprintln!("failures={failures} limit={max_retries} attempts={} restarts={} depth={depth} parent_stopped={parent_stopped} child_stopped={child_stopped} notices={}", observed.attempts, observed.restarts, observed.terminated.len());
   (observed.attempts, observed.restarts, depth, parent_stopped, child_stopped, child_notices)
 }
 
@@ -1947,7 +1919,7 @@ impl Executor {
       scheduler_settings,
       failure_catcher,
       fatal_error_settings,
-      &crate::kernel::actor::setup::ActorSystemSetup::empty(),
+      &setup::ActorSystemSetup::empty(),
       None,
       Weak::new(),
     )
@@ -1961,18 +1933,13 @@ impl Executor {
   /// running the watcher's own `ActorContext::watch_with` on its cell's
   /// lent state, as a lifecycle hook does. The user guardian's watches do
   /// not read the cell's state.
-  pub(crate) fn watch_with<M: core::any::Any + Send + Sync + PartialEq>(
-    &self,
-    watcher: &ActorRef,
-    target: &ActorRef,
-    message: M,
-  ) {
+  pub(crate) fn watch_with<M: Any + Send + Sync + PartialEq>(&self, watcher: &ActorRef, target: &ActorRef, message: M) {
     let mailbox = self.mailbox_of(watcher);
     let lent =
       mailbox.as_ref().and_then(|mailbox| mailbox.with_cell_mut(|cell| (cell.take_stack(), cell.take_local_state())));
     let (mut stack, mut local) = lent.unwrap_or_else(|| {
       assert!(self.is_user_guardian(watcher), "watch_with needs the watcher's cell");
-      (BehaviorStack::new(), crate::kernel::executor::CellLocalState::unlimited())
+      (BehaviorStack::new(), CellLocalState::unlimited())
     });
     ActorContext::new(watcher, self.dead_letters(), self, &mut stack, &mut local).watch_with(target, message);
     if let Some(mailbox) = mailbox {
@@ -2003,6 +1970,8 @@ mod uid_clash_restart {
   //! `crates/fraktor-actor/tests/uid_clash_test.rs`: the ported case owns the
   //! "no bogus Terminated" contract, and these read the individual steps it
   //! rests on so a partial implementation shows up as a focused failure.
+  use crate::kernel::actor::supervision;
+  use crate::kernel::actor::supervision::ActorError;
   use crate::kernel::actor::supervision::FailureCause;
 
   use std::sync::Mutex;
@@ -2049,11 +2018,7 @@ mod uid_clash_restart {
   struct Leaf;
 
   impl Actor for Leaf {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -2068,11 +2033,7 @@ mod uid_clash_restart {
   }
 
   impl Actor for RestartedParent {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(message.downcast_ref::<&'static str>() != Some(&"fail"), "restart on demand");
       if message.downcast_ref::<Terminated>().is_some() {
         self.observations.lock().expect("observations are not poisoned").grandchild_terminated_notice = Some(true);
@@ -2080,10 +2041,7 @@ mod uid_clash_restart {
       Ok(())
     }
 
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let grandchild = context.actor_of(Props::new(|| Leaf), "grandchild").expect("the grandchild name is free");
       self.grandchild = Some(context.watch(&grandchild));
       self.observations.lock().expect("observations are not poisoned").steps.push("grandchild started");
@@ -2093,9 +2051,9 @@ mod uid_clash_restart {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       if let Some(sibling) = &self.sibling {
         context.stop(sibling);
       }
@@ -2109,11 +2067,7 @@ mod uid_clash_restart {
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       // Read the old grandchild from shared state, not `self`: the replacement
       // is a fresh instance whose own `grandchild` is still `None` at this
       // point, so only the shared handle reaches the instance that stopped it.
@@ -2226,11 +2180,7 @@ mod uid_clash_restart {
 struct StashEverything;
 
 impl Actor for StashEverything {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     context.stash();
     Ok(())
   }
@@ -2250,10 +2200,10 @@ fn record_dead_letters(executor: &Executor) -> (DeadLetterLog, EventStreamBus) {
   let delivered: DeadLetterLog = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
   let recorded = executor.function_ref("recordedDeadLetters", move |_: Option<&ActorRef>, message: Message| {
-    let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
+    let dead = message.downcast_ref::<actor::DeadLetter>().unwrap();
     inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
   });
-  bus.subscribe(Some(recorded), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>());
+  bus.subscribe(Some(recorded), event::EventClass::of::<actor::DeadLetter>());
   (delivered, bus)
 }
 
@@ -2282,19 +2232,12 @@ fn a_stopped_actor_sends_its_stash_to_dead_letters_with_the_original_senders_in_
 struct UnstashOnStop;
 
 impl Actor for UnstashOnStop {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     context.stash();
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.unstash_all();
     Ok(())
   }
@@ -2303,11 +2246,7 @@ impl Actor for UnstashOnStop {
 struct TextRecorder(Arc<Mutex<Vec<&'static str>>>);
 
 impl Actor for TextRecorder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.0.lock().unwrap().push(*message.downcast_ref::<&'static str>().unwrap());
     Ok(())
   }
@@ -2350,21 +2289,13 @@ fn a_stash_returned_by_the_stop_hook_reaches_dead_letters_and_other_actors_keep_
 struct FailingRestartStasher;
 
 impl Actor for FailingRestartStasher {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "crash", "crash (expected)");
     context.stash();
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     panic!("the replacement fails (expected)");
   }
 }
@@ -2393,13 +2324,13 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
   let sender = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.stash(owner.clone(), 1, Message::new("a"), sender.clone());
 
-  let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let again = catch_unwind(std_panic::AssertUnwindSafe(|| {
     executor.stash(owner.clone(), 1, Message::new("a"), sender.clone());
   }));
 
   assert!(again.is_err());
   executor.stash(owner.clone(), 2, Message::new("b"), sender.clone());
-  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  let mut death_watch = DeathWatch::new();
   executor.unstash_all(&owner, &mut death_watch);
   executor.stash(owner.clone(), 2, Message::new("b"), sender);
   assert_eq!(executor.mailbox_of(&owner).and_then(|mailbox| mailbox.with_cell(|c| c.stash().len())), Some(1));
@@ -2410,8 +2341,21 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
 // work a run leaves, the stop of a running actor, and a panic that no
 // catcher catches.
 mod stage3 {
+  use crate::kernel::actor::logging::LogLevel;
+  use crate::kernel::actor::logging::LoggersSetup;
+  use crate::kernel::actor::setup;
+  use crate::kernel::actor::supervision;
+  use crate::kernel::actor::supervision::ActorError;
   use crate::kernel::actor::supervision::FailureCause;
-  use std::panic;
+  use crate::kernel::actor::LoggingSettings;
+  use crate::kernel::executor;
+  use crate::kernel::message;
+  use alloc::vec;
+  use fraktor_actor_port::WakeSignal;
+  use std::eprintln;
+  use std::format;
+  #[cfg(feature = "test-support")]
+  use std::panic as std_panic;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
   use std::sync::atomic::Ordering;
@@ -2442,14 +2386,10 @@ mod stage3 {
   }
 
   fn with_catcher(name: &str) -> ActorSystem {
-    let setup = crate::kernel::actor::setup::ActorSystemSetup::empty()
+    let setup = setup::ActorSystemSetup::empty()
+      .with_setup(LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
       .with_setup(
-        crate::kernel::actor::LoggingSettings::defaults()
-          .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
-      )
-      .with_setup(
-        crate::kernel::actor::logging::LoggersSetup::defaults()
-          .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+        LoggersSetup::defaults().with_loggers(vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
       );
     ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
   }
@@ -2476,13 +2416,9 @@ mod stage3 {
   }
 
   impl Actor for Recorder {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
-        self.log.lock().unwrap().push(std::format!("{}:{text}", self.label));
+        self.log.lock().unwrap().push(format!("{}:{text}", self.label));
       };
       Ok(())
     }
@@ -2514,11 +2450,7 @@ mod stage3 {
   struct Sink;
 
   impl Actor for Sink {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -2547,11 +2479,7 @@ mod stage3 {
   }
 
   impl Actor for PeerHolder {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(SetPeer(peer)) = message.downcast_ref::<SetPeer>() {
         self.peer = Some(peer.clone());
       };
@@ -2594,7 +2522,7 @@ mod stage3 {
     assert!(system.await_envelope(Duration::from_secs(5)));
     let waited = started.elapsed();
     sending.join().unwrap();
-    std::eprintln!("await_envelope returned {waited:?} after a send 50ms in");
+    eprintln!("await_envelope returned {waited:?} after a send 50ms in");
     assert!(waited < Duration::from_secs(2), "the wait slept past the send: {waited:?}");
     assert!(system.run_one());
   }
@@ -2641,11 +2569,7 @@ mod stage3 {
   }
 
   impl Actor for FailsOnBoom {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message == "boom" {
         self.log.lock().unwrap().push(String::from("boom"));
         panic!("boom");
@@ -2656,11 +2580,7 @@ mod stage3 {
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("restarted"));
       Ok(())
     }
@@ -2745,11 +2665,7 @@ mod stage3 {
   }
 
   impl Actor for StopsThenFails {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message == "boom" {
         context.stop_and_reply_after_termination(self.reply_to.clone(), "bye");
         panic!("boom");
@@ -2757,19 +2673,12 @@ mod stage3 {
       Ok(())
     }
 
-    fn post_stop_with_context(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
-      self.log.lock().unwrap().push(std::format!("post_stop from {}", context.sender().path().name()));
+    fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+      self.log.lock().unwrap().push(format!("post_stop from {}", context.sender().path().name()));
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("restarted"));
       Ok(())
     }
@@ -2806,17 +2715,13 @@ mod stage3 {
   }
 
   impl Actor for StopsAnother {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message == "stop" {
         context.stop(&self.target);
         self.log.lock().unwrap().push(String::from("x:stop"));
       } else if message == "check" {
         let stopped = context.is_terminated(&self.target);
-        self.log.lock().unwrap().push(std::format!("x:check, stopped {stopped}"));
+        self.log.lock().unwrap().push(format!("x:check, stopped {stopped}"));
       };
       Ok(())
     }
@@ -2880,16 +2785,12 @@ mod stage3 {
   }
 
   impl Actor for StopsBoth {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       let me = context.self_ref();
       context.stop(&me);
       context.stop(&self.other);
       let still = (context.is_terminated(&me), context.is_terminated(&self.other));
-      self.log.lock().unwrap().push(std::format!("terminated in receive: {still:?}"));
+      self.log.lock().unwrap().push(format!("terminated in receive: {still:?}"));
       Ok(())
     }
   }
@@ -2920,11 +2821,7 @@ mod stage3 {
 
   #[cfg(feature = "test-support")]
   impl Actor for PanicsInReceive {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       panic!("receive fails");
     }
   }
@@ -2951,7 +2848,7 @@ mod stage3 {
     failing.tell(1_u32, failing.clone());
     other.tell("late", other.clone());
 
-    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_until_idle()));
+    let unwound = std_panic::catch_unwind(std_panic::AssertUnwindSafe(|| system.run_until_idle()));
 
     assert!(unwound.is_err(), "the panic did not reach the caller");
     assert!(system.is_terminated(), "the panic did not terminate the system");
@@ -2980,15 +2877,11 @@ mod stage3 {
 
   #[cfg(feature = "test-support")]
   impl Actor for PanicsAndCounts {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       panic!("receive fails");
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.counts.post_stops.fetch_add(1, Ordering::SeqCst);
       Ok(())
     }
@@ -2998,7 +2891,7 @@ mod stage3 {
   impl Drop for PanicsAndCounts {
     fn drop(&mut self) {
       self.counts.drops.fetch_add(1, Ordering::SeqCst);
-      if std::thread::panicking() {
+      if thread::panicking() {
         self.counts.drops_while_unwinding.fetch_add(1, Ordering::SeqCst);
       }
     }
@@ -3024,7 +2917,7 @@ mod stage3 {
     let future = system.when_terminated();
     failing.tell(1_u32, failing.clone());
 
-    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_until_idle()));
+    let unwound = std_panic::catch_unwind(std_panic::AssertUnwindSafe(|| system.run_until_idle()));
 
     let ended = (
       future.is_completed(),
@@ -3048,18 +2941,11 @@ mod stage3 {
 
   #[cfg(feature = "test-support")]
   impl Actor for PanicsInPreStart {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn pre_start(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       panic!("pre_start fails");
     }
   }
@@ -3075,7 +2961,7 @@ mod stage3 {
     // out of the call that runs it, not out of `actor_of`.
     system.actor_of(Props::new(|| PanicsInPreStart));
     assert!(!system.is_terminated());
-    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_until_idle()));
+    let unwound = std_panic::catch_unwind(std_panic::AssertUnwindSafe(|| system.run_until_idle()));
 
     assert!(unwound.is_err());
     assert!(system.is_terminated());
@@ -3138,24 +3024,17 @@ mod stage3 {
   struct StopsOnChildTerminated;
 
   impl Actor for StopsOnChildTerminated {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.actor_of(Props::new(|| Sink), "child").expect("the child starts");
       Ok(())
     }
 
-    fn supervisor_strategy(&self) -> crate::kernel::actor::supervision::SupervisorStrategy {
-      crate::kernel::actor::supervision::SupervisorStrategy::default_strategy().with_child_terminated(
+    fn supervisor_strategy(&self) -> supervision::SupervisorStrategy {
+      supervision::SupervisorStrategy::default_strategy().with_child_terminated(
         |context: &mut ActorContext<'_>, _child: &ActorRef, _siblings: &[ActorRef]| {
           let me = context.self_ref();
           context.stop(&me);
@@ -3193,18 +3072,11 @@ mod stage3 {
   }
 
   impl Actor for WatchesWith {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.watch_with(&self.target, "gone");
       Ok(())
     }
@@ -3228,20 +3100,20 @@ mod stage3 {
   // A boundary that hands out no wake signal.
   struct WithoutSignal(ChannelBoundary);
 
-  impl crate::kernel::executor::ShardBoundary for WithoutSignal {
+  impl executor::ShardBoundary for WithoutSignal {
     fn monotonic_time(&self) -> Option<Duration> {
       self.0.monotonic_time()
     }
 
-    fn post(&self, envelope: crate::kernel::message::Envelope) {
+    fn post(&self, envelope: message::Envelope) {
       self.0.post(envelope);
     }
 
-    fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+    fn poll(&self) -> Option<message::Envelope> {
       self.0.poll()
     }
 
-    fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
+    fn poll_within(&self, max: Duration) -> Option<message::Envelope> {
       self.0.poll_within(max)
     }
 
@@ -3257,16 +3129,16 @@ mod stage3 {
   // A boundary that hands out a wake signal but no clock.
   struct WithoutClock(ChannelBoundary);
 
-  impl crate::kernel::executor::ShardBoundary for WithoutClock {
-    fn post(&self, envelope: crate::kernel::message::Envelope) {
+  impl executor::ShardBoundary for WithoutClock {
+    fn post(&self, envelope: message::Envelope) {
       self.0.post(envelope);
     }
 
-    fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+    fn poll(&self) -> Option<message::Envelope> {
       self.0.poll()
     }
 
-    fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
+    fn poll_within(&self, max: Duration) -> Option<message::Envelope> {
       self.0.poll_within(max)
     }
 
@@ -3274,7 +3146,7 @@ mod stage3 {
       self.0.has_pending()
     }
 
-    fn wake_signal(&self) -> Option<Arc<dyn fraktor_actor_port::WakeSignal>> {
+    fn wake_signal(&self) -> Option<Arc<dyn WakeSignal>> {
       self.0.wake_signal()
     }
 
@@ -3319,19 +3191,14 @@ mod stage3 {
     let guardian = system.resolve_actor_ref(&taken.path().parent());
     let weak = system.downgrade();
     weak
-      .try_spawn_child(
-        &guardian,
-        Props::new(|| Sink),
-        Some("y"),
-        crate::kernel::actor::supervision::SupervisorStrategy::default_strategy(),
-      )
+      .try_spawn_child(&guardian, Props::new(|| Sink), Some("y"), supervision::SupervisorStrategy::default_strategy())
       .expect("y is free");
 
     let again = weak.try_spawn_child(
       &guardian,
       Props::new(|| Sink),
       Some("x"),
-      crate::kernel::actor::supervision::SupervisorStrategy::default_strategy(),
+      supervision::SupervisorStrategy::default_strategy(),
     );
 
     assert!(again.is_err(), "a second top-level actor named x started");
@@ -3345,9 +3212,21 @@ mod stage3 {
 // suspended.
 mod stage4a {
   use super::{arm_observation, observed_run_one, observed_run_task, observed_run_until_idle, take_observation};
+  use crate::kernel::actor::actor_path;
+  use crate::kernel::actor::address;
+  use crate::kernel::actor::logging::LogLevel;
+  use crate::kernel::actor::logging::LoggersSetup;
+  use crate::kernel::actor::setup;
+  use crate::kernel::actor::supervision;
+  use crate::kernel::actor::supervision::ActorError;
   use crate::kernel::actor::supervision::FailureCause;
+  use crate::kernel::actor::LoggingSettings;
   use alloc::boxed::Box;
+  use alloc::vec;
+  use core::mem;
   use core::time::Duration;
+  use std::format;
+  use std::panic as std_panic;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
   use std::sync::atomic::Ordering;
@@ -3393,14 +3272,10 @@ mod stage4a {
   type Hook = Arc<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
 
   fn with_catcher(name: &str) -> ActorSystem {
-    let setup = crate::kernel::actor::setup::ActorSystemSetup::empty()
+    let setup = setup::ActorSystemSetup::empty()
+      .with_setup(LoggingSettings::defaults().with_stdout_log_level(LogLevel::Off))
       .with_setup(
-        crate::kernel::actor::LoggingSettings::defaults()
-          .with_stdout_log_level(crate::kernel::actor::logging::LogLevel::Off),
-      )
-      .with_setup(
-        crate::kernel::actor::logging::LoggersSetup::defaults()
-          .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+        LoggersSetup::defaults().with_loggers(vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
       );
     ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
   }
@@ -3473,15 +3348,12 @@ mod stage4a {
     }
 
     fn record(&self, what: &str) {
-      self.log.lock().unwrap().push(std::format!("{}:{what}", self.label));
+      self.log.lock().unwrap().push(format!("{}:{what}", self.label));
     }
   }
 
   impl Actor for Node {
-    fn pre_start(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.record("pre_start");
       Ok(())
     }
@@ -3490,11 +3362,7 @@ mod stage4a {
       self.strategy.clone().unwrap_or_else(SupervisorStrategy::default_strategy)
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         assert!(Some(*text) != self.fail_on, "{} fails on {text}", self.label);
         self.record(text);
@@ -3502,7 +3370,7 @@ mod stage4a {
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.record("post_stop");
       Ok(())
     }
@@ -3510,9 +3378,9 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.record("pre_restart");
       match self.on_pre_restart.clone() {
         | Some(hook) => hook(context),
@@ -3524,11 +3392,7 @@ mod stage4a {
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.record("post_restart");
       if self.post_restart_runs_pre_start {
         self.pre_start(context)?;
@@ -3597,7 +3461,7 @@ mod stage4a {
     fn hook_order(&self, hook: &str, since: usize) -> Vec<&'static str> {
       self.log.lock().unwrap()[since..]
         .iter()
-        .filter_map(|entry| ["a", "b"].into_iter().find(|name| *entry == std::format!("{name}:{hook}")))
+        .filter_map(|entry| ["a", "b"].into_iter().find(|name| *entry == format!("{name}:{hook}")))
         .collect()
     }
 
@@ -3738,19 +3602,12 @@ mod stage4a {
           child_slot: Arc<Mutex<Option<ActorRef>>>,
         }
         impl Actor for SupervisedParent {
-          fn pre_start(
-            &mut self,
-            context: &mut ActorContext<'_>,
-          ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+          fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
             let child = context.actor_of(self.child_props.clone(), "child").expect("parent starts its child");
             *self.child_slot.lock().unwrap() = Some(child);
             Ok(())
           }
-          fn receive(
-            &mut self,
-            _context: &mut ActorContext<'_>,
-            _message: Message,
-          ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+          fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
             Ok(())
           }
           fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -3850,18 +3707,11 @@ mod stage4a {
     let child = system.actor_of(Props::new(|| {
       struct TopLevelWithGrandchild;
       impl Actor for TopLevelWithGrandchild {
-        fn pre_start(
-          &mut self,
-          context: &mut ActorContext<'_>,
-        ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+        fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
           context.actor_of(Props::empty(), "grandchild").expect("top-level actor starts a grandchild");
           Ok(())
         }
-        fn receive(
-          &mut self,
-          _context: &mut ActorContext<'_>,
-          message: Message,
-        ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+        fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
           assert!(message.downcast_ref::<&str>() != Some(&"boom"), "top-level fails on boom");
           Ok(())
         }
@@ -3929,7 +3779,7 @@ mod stage4a {
     assert!(system.is_actor_terminated(&c));
     assert!(!system.is_actor_terminated(&a));
     assert!(!system.is_actor_terminated(&b));
-    let observed = core::mem::take(&mut *observed.lock().unwrap());
+    let observed = mem::take(&mut *observed.lock().unwrap());
     let [(terminated, siblings)] = observed.as_slice() else {
       panic!("expected one child-terminated hook, got {observed:?}");
     };
@@ -3997,7 +3847,7 @@ mod stage4a {
             return;
           }
           phase = 1;
-          for task in core::mem::take(&mut aside) {
+          for task in mem::take(&mut aside) {
             executor.manual.submit(task);
           }
           continue;
@@ -4022,11 +3872,7 @@ mod stage4a {
   struct DefaultHooks;
 
   impl Actor for DefaultHooks {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "the parent fails");
       Ok(())
     }
@@ -4122,10 +3968,7 @@ mod stage4a {
   }
 
   impl Actor for SpawnsBThenAAndFailsToStart {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       if self.attempts.fetch_add(1, Ordering::SeqCst) > 0 {
         return Ok(());
       }
@@ -4135,11 +3978,7 @@ mod stage4a {
       panic!("the first start fails");
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -4249,20 +4088,13 @@ mod stage4a {
   }
 
   impl Actor for TellsTheParentWhenItStops {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn post_stop_with_context(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let stopped = context.is_terminated(&self.parent);
-      self.log.lock().unwrap().push(std::format!("child:post_stop, parent stopped {stopped}"));
+      self.log.lock().unwrap().push(format!("child:post_stop, parent stopped {stopped}"));
       context.tell(&self.parent, "late");
       Ok(())
     }
@@ -4306,24 +4138,17 @@ mod stage4a {
   }
 
   impl Actor for WatchingParent {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let child = context.actor_of(Props::empty(), "kid").expect("the name is free");
       context.watch(&child);
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(notice) = message.downcast_ref::<Terminated>() {
         let gone = context.is_terminated(notice.target());
         let reused = context.actor_of(Props::empty(), "kid").is_ok();
-        self.log.lock().unwrap().push(std::format!("terminated, gone {gone}, name free {reused}"));
+        self.log.lock().unwrap().push(format!("terminated, gone {gone}, name free {reused}"));
       } else if message == "stop kid" {
         context.stop_children();
       };
@@ -4354,11 +4179,7 @@ mod stage4a {
   }
 
   impl Actor for RepliesWhenItStops {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       context.stop_and_reply_after_termination(self.reply_to.clone(), "reply");
       Ok(())
     }
@@ -4423,11 +4244,7 @@ mod stage4a {
   }
 
   impl Actor for SendsWhenDropped {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -4602,27 +4419,20 @@ mod stage4a {
   }
 
   impl Actor for FailsToStart {
-    fn pre_start(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
       assert!(attempt > self.failures, "the start fails");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         self.log.lock().unwrap().push(String::from(*text));
       };
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("post_stop"));
       Ok(())
     }
@@ -4699,37 +4509,26 @@ mod stage4a {
   }
 
   impl Actor for StartsTwoFailingChildren {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.actor_of(fails_to_start(&self.c1_attempts, 3, &self.log), "c1").expect("c1 is free");
       context.actor_of(fails_to_start(&self.c2_attempts, 1, &self.log), "c2").expect("c2 is free");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
     fn pre_restart(
       &mut self,
       _context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.restarts.fetch_add(1, Ordering::SeqCst);
       Ok(())
     }
@@ -4837,34 +4636,23 @@ mod stage4a {
   }
 
   impl Actor for StopsItselfThenFails {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.actor_of(Props::empty(), "kid").expect("the name is free");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       let me = context.self_ref();
       context.stop(&me);
       panic!("fails after asking to stop");
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("post_stop"));
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("post_restart"));
       Ok(())
     }
@@ -4994,16 +4782,12 @@ mod stage4a {
 
   impl InlineResumeLeaf {
     fn record(&self, event: &str) {
-      self.log.lock().unwrap().push(std::format!("{event}({})", self.instance));
+      self.log.lock().unwrap().push(format!("{event}({})", self.instance));
     }
   }
 
   impl Actor for InlineResumeLeaf {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(message != "fail", "inline child receive failed");
       self.record("answered");
       Ok(())
@@ -5012,25 +4796,21 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _: &crate::kernel::actor::supervision::FailureCause,
+      _: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.record("pre_restart");
       self.post_stop_with_context(context)?;
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.record("post_restart");
       assert!(self.instance != 2, "inline child post_restart failed");
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.record("post_stop");
       Ok(())
     }
@@ -5180,8 +4960,8 @@ mod stage4a {
     // place a `Resume` is sent). The runs are taken one at a time, and the
     // `Resume`s `k` sends are read from its children's mailboxes before
     // either child runs: `x` is given the cause, `y` is not.
-    let address = crate::kernel::actor::address::Address::new("pekko", "Stage4bResumeCause");
-    let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+    let address = address::Address::new("pekko", "Stage4bResumeCause");
+    let root = actor_path::RootActorPath::new(address);
     let executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let log = new_log();
@@ -5289,27 +5069,19 @@ mod stage4a {
   }
 
   impl Actor for CascadingRestartFailures {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message == "first failure" {
-        std::panic::panic_any(String::from("initial receive failure"));
+        std_panic::panic_any(String::from("initial receive failure"));
       }
       assert!(message != "later failure", "ordinary failure after successful retry");
       context.sender().tell(self.number, context.self_ref());
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       match self.number {
         | 2 => panic!("instance 2 hook failure"),
-        | 3 => std::panic::panic_any(String::from("instance 3 hook failure")),
+        | 3 => std_panic::panic_any(String::from("instance 3 hook failure")),
         | _ => {},
       };
       Ok(())
@@ -5408,7 +5180,7 @@ mod stage4a {
     assert_eq!(initial.message, "initial receive failure");
     assert_eq!(middle.message, "instance 2 hook failure");
     assert_eq!(last.message, "instance 3 hook failure");
-    let last_cause = std::format!("{last:?}");
+    let last_cause = format!("{last:?}");
     let prior = last_cause.find("instance 2 hook failure");
     let original = last_cause.find("initial receive failure");
     assert_eq!(
@@ -5625,11 +5397,7 @@ mod stage4a {
   }
 
   impl Actor for FatalPostRestartParent {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(message != "boom", "initial failure");
       Ok(())
     }
@@ -5637,18 +5405,14 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       _context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       // Keep children alive across the restart so Terminate enters termination wait.
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       assert!(self.number != 2, "fatal post_restart failure");
       Ok(())
     }
@@ -5863,20 +5627,12 @@ mod stage4a {
       marker: ActorRef,
     }
     impl Actor for FatalOnceParent {
-      fn receive(
-        &mut self,
-        _context: &mut ActorContext<'_>,
-        message: Message,
-      ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+      fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
         assert!(message.downcast_ref::<&str>() != Some(&"boom"), "initial parent failure");
         Ok(())
       }
 
-      fn post_restart(
-        &mut self,
-        _context: &mut ActorContext<'_>,
-        _reason: &FailureCause,
-      ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+      fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
         assert!(self.number != 2, "post_restart failure marks fatal");
         Ok(())
       }
@@ -6063,15 +5819,12 @@ mod stage4a {
     }
 
     fn record(&self, what: &str) {
-      self.log.lock().unwrap().push(std::format!("{}:{what}", self.label));
+      self.log.lock().unwrap().push(format!("{}:{what}", self.label));
     }
   }
 
   impl Actor for Member {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.record("pre_start");
       if let Some((props, name)) = self.child.clone() {
         context.actor_of(props, name).expect("the name is free");
@@ -6083,11 +5836,7 @@ mod stage4a {
       self.strategy.clone().unwrap_or_else(SupervisorStrategy::default_strategy)
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       let Some(text) = message.downcast_ref::<&'static str>() else {
         return Ok(());
       };
@@ -6110,7 +5859,7 @@ mod stage4a {
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.record("post_stop");
       Ok(())
     }
@@ -6118,9 +5867,9 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.record("pre_restart");
       if self.stops_children_on_restart {
         context.stop_children();
@@ -6129,11 +5878,7 @@ mod stage4a {
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.record("post_restart");
       if let Some((props, name)) = self.respawn.clone() {
         let outcome = match context.actor_of(props, name) {
@@ -6143,7 +5888,7 @@ mod stage4a {
             "refused"
           },
         };
-        self.record(&std::format!("respawn {name} {outcome}"));
+        self.record(&format!("respawn {name} {outcome}"));
       };
       Ok(())
     }
@@ -6300,7 +6045,7 @@ mod stage4a {
       family.system.function_ref("dead-letter-collector", move |_: Option<&ActorRef>, message: Message| {
         if let Some(letter) = message.downcast_ref::<DeadLetter>() {
           if let Some(text) = letter.message().downcast_ref::<&'static str>() {
-            dead_log.lock().unwrap().push(std::format!("dead:{text}"));
+            dead_log.lock().unwrap().push(format!("dead:{text}"));
             collected_ends.lock().unwrap().push((letter.sender().clone(), letter.recipient().clone()));
           }
         }
@@ -6447,17 +6192,14 @@ mod stage4a {
     }
 
     fn record(&self, what: &str) {
-      self.log.lock().unwrap().push(std::format!("c1:{what}"));
+      self.log.lock().unwrap().push(format!("c1:{what}"));
     }
   }
 
   impl Actor for FailsFirstStart {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-      self.record(&std::format!("pre_start {attempt}"));
+      self.record(&format!("pre_start {attempt}"));
       if attempt == 1 {
         context.actor_of(self.g.clone(), "g").expect("the name is free");
         panic!("c1 fails its first start");
@@ -6465,18 +6207,14 @@ mod stage4a {
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(text) = message.downcast_ref::<&'static str>() {
         self.record(text);
       };
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.record("post_stop");
       Ok(())
     }
@@ -6484,19 +6222,15 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.record("pre_restart");
       context.stop_children();
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.record("post_restart");
       self.pre_start(context)?;
       Ok(())
@@ -6510,24 +6244,17 @@ mod stage4a {
   }
 
   impl Actor for WithAChild {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("g:pre_start"));
       context.actor_of(Node::new("gg", &self.log).props(), "gg").expect("the name is free");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.log.lock().unwrap().push(String::from("g:post_stop"));
       Ok(())
     }
@@ -6734,30 +6461,23 @@ mod stage4a {
 
   impl FailsInPostRestart {
     fn record(&self, what: &str) {
-      self.log.lock().unwrap().push(std::format!("x:{what} {}", self.instance));
+      self.log.lock().unwrap().push(format!("x:{what} {}", self.instance));
     }
   }
 
   impl Actor for FailsInPostRestart {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.record("pre_start");
       context.actor_of(g_with_a_child(&self.log), "g").expect("the name is free");
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       assert!(message.downcast_ref::<&'static str>() != Some(&"boom-x"), "x fails on boom-x");
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.record("post_stop");
       Ok(())
     }
@@ -6765,19 +6485,15 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.record("pre_restart");
       context.stop_children();
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.record("post_restart");
       let mailbox = self.mailbox.lock().unwrap().upgrade().expect("x's mailbox is alive");
       if self.instance == 2 {
@@ -6965,22 +6681,18 @@ mod stage4a {
     }
 
     fn record(&self, what: &str) {
-      self.log.lock().unwrap().push(std::format!("p:{what}"));
+      self.log.lock().unwrap().push(format!("p:{what}"));
     }
   }
 
   impl Actor for StopsItselfThenFailsAndRecords {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       let me = context.self_ref();
       context.stop(&me);
       panic!("p fails after asking to stop");
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       self.record("post_stop");
       Ok(())
     }
@@ -6988,20 +6700,16 @@ mod stage4a {
     fn pre_restart(
       &mut self,
       context: &mut ActorContext<'_>,
-      _reason: &crate::kernel::actor::supervision::FailureCause,
+      _reason: &supervision::FailureCause,
       _message: Option<&Message>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    ) -> Result<(), ActorError> {
       self.record("pre_restart");
       context.stop_children();
       self.post_stop_with_context(context)?;
       Ok(())
     }
 
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       self.record("post_restart");
       self.pre_start(context)?;
       Ok(())
@@ -7096,8 +6804,8 @@ mod stage4a {
   // The course of R3 on an executor of the test's own, whose mailboxes it can
   // read. Nothing has run since `c1` was made and `p` was told.
   fn stopping_parent_of_a_failed_start_on_an_executor(name: &str) -> (super::Executor, Log, ActorRef, ActorRef) {
-    let address = crate::kernel::actor::address::Address::new("pekko", name);
-    let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+    let address = address::Address::new("pekko", name);
+    let root = actor_path::RootActorPath::new(address);
     let executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let log = new_log();
@@ -7180,7 +6888,7 @@ mod stage4a {
           {
             Report::SuppressedTerminate(letter.sender().clone(), letter.recipient().clone())
           },
-          | _ => Report::Other(std::format!("{message:?}")),
+          | _ => Report::Other(format!("{message:?}")),
         };
         sink.lock().unwrap().push(report);
       });
@@ -7233,11 +6941,18 @@ mod stage4a {
 }
 
 mod closed_mailbox_system_messages {
+  use crate::kernel::actor;
+  use crate::kernel::actor::actor_path;
+  use crate::kernel::actor::address;
+  use crate::kernel::actor::supervision::ActorError;
   use alloc::boxed::Box;
+  use alloc::format;
+  use core::any;
   use core::time::Duration;
   use std::sync::atomic::{AtomicUsize, Ordering};
   use std::sync::Mutex;
   use std::sync::OnceLock;
+  use std::vec;
   use std::vec::Vec;
 
   use super::{ActorCell, RecoveryEventSink, RecoveryObservations};
@@ -7309,8 +7024,8 @@ mod closed_mailbox_system_messages {
   type Reports = Arc<Mutex<Vec<Message>>>;
 
   fn executor_with_dead_letter_bus() -> (Executor, EventStreamBus) {
-    let address = crate::kernel::actor::address::Address::new("pekko", "ClosedSystemMessages");
-    let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+    let address = address::Address::new("pekko", "ClosedSystemMessages");
+    let root = actor_path::RootActorPath::new(address);
     let executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     let bus = EventStreamBus::new();
     executor.set_dead_letter_bus(bus.downgrade());
@@ -7332,11 +7047,7 @@ mod closed_mailbox_system_messages {
   struct Sink;
 
   impl Actor for Sink {
-    fn receive(
-      &mut self,
-      _context: &mut crate::kernel::actor::ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut actor::ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -7380,9 +7091,8 @@ mod closed_mailbox_system_messages {
     let line = listener
       .on_event(&event, Duration::ZERO, &|m| executor.dead_letters_shared.is_suppressed(m))
       .expect("the listener writes the Resume");
-    let system_message = core::any::type_name::<SystemMessage>();
-    let resume =
-      alloc::format!("[{}::Resume]", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"));
+    let system_message = any::type_name::<SystemMessage>();
+    let resume = format!("[{}::Resume]", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"));
     assert!(line.contains(&resume), "the class name is the kind of the system message, not `SystemMessage`: {line}");
   }
 
@@ -7481,11 +7191,7 @@ mod closed_mailbox_system_messages {
   struct StashEverything;
 
   impl Actor for StashEverything {
-    fn receive(
-      &mut self,
-      context: &mut crate::kernel::actor::ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut actor::ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       context.stash();
       Ok(())
     }
@@ -7539,20 +7245,13 @@ mod closed_mailbox_system_messages {
   }
 
   impl Actor for SendsOnStop {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       self.received.lock().unwrap().push(*message.downcast_ref::<&'static str>().unwrap());
       context.stash();
       Ok(())
     }
 
-    fn post_stop_with_context(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.stop_calls.fetch_add(1, Ordering::SeqCst);
       let mailbox = self.mailbox.get().unwrap().upgrade().unwrap();
       assert!(Mailbox::system_send(&mailbox, SystemMessage::Create).is_ok());
@@ -7696,7 +7395,7 @@ mod closed_mailbox_system_messages {
     with_post_close.push(("afterRun", false));
     assert_eq!(*observed.lock().unwrap(), with_post_close);
 
-    let mut expected = std::vec!["b", "a", "Q1", "Q2", "c", "late1", "late2", "R1", "R2", "T2"];
+    let mut expected = vec!["b", "a", "Q1", "Q2", "c", "late1", "late2", "R1", "R2", "T2"];
     if send_during_cleanup {
       expected.insert(3, "C");
       let queued_and_reentrant: Vec<_> =
@@ -7759,7 +7458,7 @@ mod closed_mailbox_system_messages {
 
     assert!(mailbox.is_closed());
     assert!(!executor.has_entry(&parent));
-    let mut expected = std::vec![Step::Text("pending")];
+    let mut expected = vec![Step::Text("pending")];
     if with_tail {
       expected.push(Step::System(Kind::Resume));
     }
@@ -8000,6 +7699,7 @@ mod closed_mailbox_system_messages {
 // the public API belongs to the work that installs bounded mailboxes
 // (issues #246 and #256).
 mod full_bounded_mailbox {
+  use core::iter;
   use std::sync::Mutex;
   use std::vec::Vec;
 
@@ -8106,14 +7806,14 @@ mod full_bounded_mailbox {
     );
 
     let queued: Vec<Option<&'static str>> =
-      core::iter::from_fn(|| queue.dequeue()).map(|envelope| text_of(&envelope.into_parts().1)).collect();
+      iter::from_fn(|| queue.dequeue()).map(|envelope| text_of(&envelope.into_parts().1)).collect();
     assert_eq!(queued, [Some("first"), Some("second")], "the accepted messages stay queued, in the order sent");
   }
 }
 
 fn check_stop_releases_register_sender(same_stream: bool) {
-  let (finished, result) = std::sync::mpsc::channel();
-  let driver = std::thread::spawn(move || {
+  let (finished, result) = mpsc::channel();
+  let driver = thread::spawn(move || {
     stop_with_debug_in_flight(same_stream);
     let _ = finished.send(());
   });
@@ -8122,7 +7822,7 @@ fn check_stop_releases_register_sender(same_stream: bool) {
     "stop_all waited for the Debug publication to return"
   );
   if let Err(cause) = driver.join() {
-    std::panic::resume_unwind(cause);
+    std_panic::resume_unwind(cause);
   }
 }
 
@@ -8254,8 +7954,8 @@ fn assert_state_timer_cancellation(
 }
 
 fn assert_state_timer_cancellation_samples(arm: fn(&mut Executor, ActorKey)) {
-  if let Ok(group) = std::env::var("FRAKTOR_FSM_TIMER_SCAN_GROUP") {
-    let size = std::env::var("FRAKTOR_FSM_TIMER_SCAN_SIZE").unwrap().parse::<usize>().unwrap();
+  if let Ok(group) = env::var("FRAKTOR_FSM_TIMER_SCAN_GROUP") {
+    let size = env::var("FRAKTOR_FSM_TIMER_SCAN_SIZE").unwrap().parse::<usize>().unwrap();
     let unrelated = match group.as_str() {
       | "none" => [0, 0, 0],
       | "peer-state" => [size, 0, 0],
@@ -8263,7 +7963,7 @@ fn assert_state_timer_cancellation_samples(arm: fn(&mut Executor, ActorKey)) {
       | "peer-named" => [0, 0, size],
       | _ => panic!("unknown FSM timer coverage group: {group}"),
     };
-    let cancel = std::env::var_os("FRAKTOR_FSM_TIMER_SCAN_SETUP_ONLY").is_none();
+    let cancel = env::var_os("FRAKTOR_FSM_TIMER_SCAN_SETUP_ONLY").is_none();
     assert_state_timer_cancellation(arm, unrelated, cancel);
   } else {
     for unrelated in [[0; 3], [8, 0, 0], [0, 8, 0], [0, 0, 8]] {
@@ -8387,18 +8087,11 @@ mod actor_creation_configuration {
   struct CountStarts(Arc<Mutex<usize>>);
 
   impl Actor for CountStarts {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn pre_start(
-      &mut self,
-      _: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, _: &mut ActorContext<'_>) -> Result<(), ActorError> {
       *self.0.lock().unwrap() += 1;
       Ok(())
     }
@@ -8425,7 +8118,7 @@ mod actor_creation_configuration {
     );
     let spawn = |props| weak.try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy());
     // Inspect the refusal and run the valid control even if the call unwinds.
-    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
+    let rejected = catch_unwind(std_panic::AssertUnwindSafe(|| spawn(invalid)));
 
     Executor::lend(system.executor_for_test(), |executor| {
       let user = executor.user_guardian().path();
@@ -8459,8 +8152,7 @@ mod actor_creation_configuration {
 
   fn system_with_dispatch_settings(settings: DispatchSettings) -> ActorSystem {
     let setup = ActorSystemSetup::empty().with_setup(settings).with_setup(
-      crate::kernel::actor::logging::LoggersSetup::defaults()
-        .with_loggers(alloc::vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
+      LoggersSetup::defaults().with_loggers(vec![crate::kernel::actor::logging::LoggerSpec::standard_out_logger()]),
     );
     ActorSystem::with_setup("EmptyDispatcher", Arc::new(ChannelBoundary::new()), setup)
   }
@@ -8549,14 +8241,14 @@ mod actor_creation_configuration {
       })
       .with_dispatcher("");
       let strategy = SupervisorStrategy::default_strategy();
-      let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match entry {
+      let outcome = catch_unwind(std_panic::AssertUnwindSafe(|| match entry {
         | Entry::SystemNamed => system.actor_of_named(props, "candidate"),
         | Entry::SystemTryNone => system.try_actor_of(props, None),
         | Entry::WeakNamed => weak.try_spawn_child(&parent, props, Some("candidate"), strategy),
         | Entry::WeakNone => weak.try_spawn_child(&parent, props, None, strategy),
         | Entry::ContextNamed => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
-          let mut local = crate::kernel::executor::CellLocalState::unlimited();
+          let mut local = CellLocalState::unlimited();
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "candidate")
         }),
         #[cfg(feature = "test-support")]
@@ -8564,7 +8256,7 @@ mod actor_creation_configuration {
         #[cfg(feature = "test-support")]
         | Entry::ContextTestActor => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
-          let mut local = crate::kernel::executor::CellLocalState::unlimited();
+          let mut local = CellLocalState::unlimited();
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).try_spawn_test_actor(
             Some(&parent),
             props,
@@ -8762,9 +8454,8 @@ mod actor_creation_configuration {
       let (actors_before, parents_before) = Executor::lend(system.executor_for_test(), |executor| {
         (executor.actor_count(), executor.inner.with(|s| s.ref_parents.len()))
       });
-      let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        system.actor_of_named(router_with_dispatcher(Some("")), name)
-      }));
+      let refused =
+        catch_unwind(std_panic::AssertUnwindSafe(|| system.actor_of_named(router_with_dispatcher(Some("")), name)));
       Executor::lend(system.executor_for_test(), |executor| {
         let user = executor.user_guardian().path();
         assert!(!executor.tree.has_child_name(&user, name), "{alias}: refusal reserved the name");
@@ -8860,7 +8551,7 @@ mod actor_creation_configuration {
       system.run_until_idle();
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
-        let mut local = crate::kernel::executor::CellLocalState::unlimited();
+        let mut local = CellLocalState::unlimited();
         let mut context = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local);
         let refused = context.actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router");
         assert!(
@@ -8882,7 +8573,7 @@ mod actor_creation_configuration {
     system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
       let mut stack = BehaviorStack::new();
-      let mut local = crate::kernel::executor::CellLocalState::unlimited();
+      let mut local = CellLocalState::unlimited();
       let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
         .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee").with_mailbox("routee-mailbox"), "router")
         .expect("valid empty head alias takes precedence over the broken default");
@@ -8903,7 +8594,7 @@ mod actor_creation_configuration {
       system.run_until_idle();
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
-        let mut local = crate::kernel::executor::CellLocalState::unlimited();
+        let mut local = CellLocalState::unlimited();
         let result =
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "router");
         assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{alias}: {result:?}");
@@ -8963,7 +8654,7 @@ mod actor_creation_configuration {
       let name = "candidate";
       let actor_count = executor.actor_count();
       let mut stack = BehaviorStack::new();
-      let mut local = crate::kernel::executor::CellLocalState::unlimited();
+      let mut local = CellLocalState::unlimited();
       let props = Props::empty().with_dispatcher("missing-dispatcher");
       let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, name);
       assert!(executor.child_of(&parent, name).is_none(), "configuration refusal registered a child");
@@ -9054,6 +8745,8 @@ mod actor_creation_configuration {
 }
 
 mod issue_444_stop_closed_child {
+  use crate::kernel::actor::supervision::ActorError;
+  use std::format;
   use std::string::String;
   use std::sync::Mutex;
   use std::vec::Vec;
@@ -9079,11 +8772,7 @@ mod issue_444_stop_closed_child {
   struct Sink;
 
   impl Actor for Sink {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -9093,11 +8782,7 @@ mod issue_444_stop_closed_child {
   struct StopTargetActor;
 
   impl Actor for StopTargetActor {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(StopTarget(target)) = message.downcast_ref::<StopTarget>() {
         context.stop(target);
       };
@@ -9125,7 +8810,7 @@ mod issue_444_stop_closed_child {
 
       let dl_sink = Arc::clone(&dead_letters);
       let dl_ref = system.function_ref("issue444-dead-letters", move |_: Option<&ActorRef>, message: Message| {
-        dl_sink.lock().unwrap().push(std::format!("{message:?}"));
+        dl_sink.lock().unwrap().push(format!("{message:?}"));
       });
       system.event_stream().subscribe(Some(dl_ref), EventClass::of::<DeadLetter>());
 
@@ -9162,7 +8847,7 @@ mod issue_444_stop_closed_child {
       | Some(letter) if matches!(letter.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)) => {
         DeadLetterEntry::SuppressedTerminate { sender: letter.sender().clone(), recipient: letter.recipient().clone() }
       },
-      | _ => DeadLetterEntry::Other(std::format!("{message:?}")),
+      | _ => DeadLetterEntry::Other(format!("{message:?}")),
     }
   }
 
@@ -9416,7 +9101,7 @@ mod stage4c2_tests {
     let tree_for_thread = Arc::clone(&tree);
     let expected_children = vec![cell_a.clone(), cell_b.clone()];
     let expected_fn = fn_ref.as_actor_ref();
-    std::thread::scope(|scope| {
+    thread::scope(|scope| {
       scope.spawn(move || {
         for _ in 0..64 {
           assert_eq!(tree_for_thread.children_of(&parent_path), expected_children);
@@ -9542,8 +9227,8 @@ mod stage4c2_tests {
     executor.run_until_idle();
 
     let shared = Arc::clone(&executor.shared);
-    let barrier = std::sync::Barrier::new(4);
-    let outcomes: Vec<Result<ActorRef, ActorCreationError>> = std::thread::scope(|scope| {
+    let barrier = Barrier::new(4);
+    let outcomes: Vec<Result<ActorRef, ActorCreationError>> = thread::scope(|scope| {
       let mut handles = Vec::new();
       for _ in 0..4 {
         let shared = Arc::clone(&shared);
@@ -9660,7 +9345,7 @@ mod stage4c2_tests {
     use crate::kernel::actor::GroupRouterConfig;
 
     let mut system = ActorSystem::new("RelativeGroupCycleRelease", Arc::new(ChannelBoundary::new()));
-    let received = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let received = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let _worker = system
       .actor_of_named(
         Props::new({
@@ -9703,11 +9388,7 @@ mod stage4c2_tests {
   struct FnActor<F>(F);
 
   impl<F: FnMut(&mut ActorContext<'_>, Message) + Send + 'static> Actor for FnActor<F> {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       (self.0)(context, message);
       Ok(())
     }
@@ -9716,24 +9397,22 @@ mod stage4c2_tests {
   const RECEIVE_ENTER_TIMEOUT: Duration = Duration::from_secs(5);
 
   struct ReceiveGate {
-    entered_tx: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Sender<()>>>,
-    release_rx: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+    entered_tx: sync::Arc<Mutex<mpsc::Sender<()>>>,
+    release_rx: sync::Arc<Mutex<mpsc::Receiver<()>>>,
   }
 
   impl Clone for ReceiveGate {
     fn clone(&self) -> Self {
-      Self { entered_tx: std::sync::Arc::clone(&self.entered_tx), release_rx: std::sync::Arc::clone(&self.release_rx) }
+      Self { entered_tx: sync::Arc::clone(&self.entered_tx), release_rx: sync::Arc::clone(&self.release_rx) }
     }
   }
 
   impl ReceiveGate {
-    fn pair() -> (Self, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-      let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-      let (release_tx, release_rx) = std::sync::mpsc::channel();
-      let gate = Self {
-        entered_tx: std::sync::Arc::new(std::sync::Mutex::new(entered_tx)),
-        release_rx: std::sync::Arc::new(std::sync::Mutex::new(release_rx)),
-      };
+    fn pair() -> (Self, mpsc::Receiver<()>, mpsc::Sender<()>) {
+      let (entered_tx, entered_rx) = mpsc::channel();
+      let (release_tx, release_rx) = mpsc::channel();
+      let gate =
+        Self { entered_tx: sync::Arc::new(Mutex::new(entered_tx)), release_rx: sync::Arc::new(Mutex::new(release_rx)) };
       (gate, entered_rx, release_tx)
     }
 
@@ -9749,7 +9428,7 @@ mod stage4c2_tests {
 
   struct BlockingDropActor {
     gate: ReceiveGate,
-    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dropped: sync::Arc<AtomicBool>,
   }
 
   impl Drop for BlockingDropActor {
@@ -9759,24 +9438,20 @@ mod stage4c2_tests {
   }
 
   impl Actor for BlockingDropActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       self.gate.enter_and_wait();
       Ok(())
     }
   }
 
-  struct WakeCounter(std::sync::atomic::AtomicUsize);
+  struct WakeCounter(atomic::AtomicUsize);
 
-  impl std::task::Wake for WakeCounter {
-    fn wake(self: std::sync::Arc<Self>) {
+  impl task::Wake for WakeCounter {
+    fn wake(self: sync::Arc<Self>) {
       self.0.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+    fn wake_by_ref(self: &sync::Arc<Self>) {
       self.0.fetch_add(1, Ordering::SeqCst);
     }
   }
@@ -9789,11 +9464,11 @@ mod stage4c2_tests {
 
     let executor = stage4c2_executor();
     let (gate, entered_rx, release_tx) = ReceiveGate::pair();
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let d = std::sync::Arc::clone(&dropped);
+    let dropped = sync::Arc::new(AtomicBool::new(false));
+    let d = sync::Arc::clone(&dropped);
     let actor = executor
       .try_spawn_user(
-        Props::new(move || BlockingDropActor { gate: gate.clone(), dropped: std::sync::Arc::clone(&d) }),
+        Props::new(move || BlockingDropActor { gate: gate.clone(), dropped: sync::Arc::clone(&d) }),
         Some("blocking"),
       )
       .unwrap();
@@ -9802,15 +9477,15 @@ mod stage4c2_tests {
     let mailbox = executor.mailbox_of(&actor).expect("live actor has mailbox");
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
-    let counter = std::sync::Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
-    let waker = std::task::Waker::from(std::sync::Arc::clone(&counter));
+    let counter = sync::Arc::new(WakeCounter(atomic::AtomicUsize::new(0)));
+    let waker = task::Waker::from(sync::Arc::clone(&counter));
     let mut cx = Context::from_waker(&waker);
     assert!(matches!(Pin::new(&mut future).poll(&mut cx), Poll::Pending));
 
     actor.tell(1_u32, executor.dead_letters());
 
     let runner_shared = Arc::clone(&shared);
-    let runner = std::thread::spawn(move || {
+    let runner = thread::spawn(move || {
       assert!(runner_shared.run_one());
     });
 
@@ -9837,23 +9512,23 @@ mod stage4c2_tests {
     assert_eq!(counter.0.load(Ordering::SeqCst), 1, "termination waker must fire exactly once");
   }
 
-  type CloseOrderLog = std::sync::Arc<std::sync::Mutex<std::vec::Vec<&'static str>>>;
+  type CloseOrderLog = sync::Arc<Mutex<vec::Vec<&'static str>>>;
 
   struct CloseOrderBoundary {
     channel: ChannelBoundary,
     log: CloseOrderLog,
   }
 
-  impl crate::kernel::executor::ShardBoundary for CloseOrderBoundary {
-    fn post(&self, envelope: crate::kernel::message::Envelope) {
+  impl executor::ShardBoundary for CloseOrderBoundary {
+    fn post(&self, envelope: message::Envelope) {
       self.channel.post(envelope);
     }
 
-    fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+    fn poll(&self) -> Option<message::Envelope> {
       self.channel.poll()
     }
 
-    fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
+    fn poll_within(&self, max: Duration) -> Option<message::Envelope> {
       self.channel.poll_within(max)
     }
 
@@ -9876,23 +9551,19 @@ mod stage4c2_tests {
   }
 
   impl Actor for CloseOrderActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
 
   struct CloseOrderWaker(CloseOrderLog);
 
-  impl std::task::Wake for CloseOrderWaker {
-    fn wake(self: std::sync::Arc<Self>) {
+  impl task::Wake for CloseOrderWaker {
+    fn wake(self: sync::Arc<Self>) {
       self.wake_by_ref();
     }
 
-    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+    fn wake_by_ref(self: &sync::Arc<Self>) {
       self.0.lock().unwrap().push("termination completed");
     }
   }
@@ -9917,7 +9588,7 @@ mod stage4c2_tests {
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
-    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    let waker = task::Waker::from(sync::Arc::new(CloseOrderWaker(log.clone())));
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
 
     shared.mark_fatal();
@@ -9939,11 +9610,7 @@ mod stage4c2_tests {
   }
 
   impl Actor for PanickingDropActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
@@ -9977,7 +9644,7 @@ mod stage4c2_tests {
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
-    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    let waker = task::Waker::from(sync::Arc::new(CloseOrderWaker(log.clone())));
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
 
     let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -10023,7 +9690,7 @@ mod stage4c2_tests {
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
-    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    let waker = task::Waker::from(sync::Arc::new(CloseOrderWaker(log.clone())));
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     shared.mark_fatal();
 
@@ -10041,11 +9708,11 @@ mod stage4c2_tests {
 
   // Records whether its `Drop` ran while the thread unwound, where a panic
   // would abort the process, and panics in it otherwise.
-  struct PanicsOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+  struct PanicsOnDrop(sync::Arc<AtomicBool>);
 
   impl Drop for PanicsOnDrop {
     fn drop(&mut self) {
-      if std::thread::panicking() {
+      if thread::panicking() {
         self.0.store(true, Ordering::SeqCst);
       } else {
         panic!("the callback's capture failed to drop");
@@ -10075,10 +9742,10 @@ mod stage4c2_tests {
     let for_actor = log.clone();
     executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
     executor.run_until_idle();
-    let callback_runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let for_callback = std::sync::Arc::clone(&callback_runs);
-    let dropped_while_unwinding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let capture = PanicsOnDrop(std::sync::Arc::clone(&dropped_while_unwinding));
+    let callback_runs = sync::Arc::new(atomic::AtomicUsize::new(0));
+    let for_callback = sync::Arc::clone(&callback_runs);
+    let dropped_while_unwinding = sync::Arc::new(AtomicBool::new(false));
+    let capture = PanicsOnDrop(sync::Arc::clone(&dropped_while_unwinding));
     assert!(executor
       .register_system_termination(move || {
         let _capture = &capture;
@@ -10088,7 +9755,7 @@ mod stage4c2_tests {
 
     let shared = executor.shared_arc();
     let mut future = shared.termination_future();
-    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    let waker = task::Waker::from(sync::Arc::new(CloseOrderWaker(log.clone())));
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
     // A fatal delivery interrupted the end that had started.
     shared.inner.with(|s| {
@@ -10127,8 +9794,8 @@ mod stage4c2_tests {
     executor.run_until_idle();
 
     let mut future = executor.termination_future();
-    let counter = std::sync::Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
-    let waker = std::task::Waker::from(std::sync::Arc::clone(&counter));
+    let counter = sync::Arc::new(WakeCounter(atomic::AtomicUsize::new(0)));
+    let waker = task::Waker::from(sync::Arc::clone(&counter));
     let mut cx = Context::from_waker(&waker);
     assert!(matches!(Pin::new(&mut future).poll(&mut cx), Poll::Pending));
 
@@ -10144,14 +9811,14 @@ mod stage4c2_tests {
   fn nested_run_task_does_not_clobber_outer_in_run_or_trigger_early_termination() {
     let executor = stage4c2_executor();
     let shared = executor.shared_arc();
-    let terminated_during_outer_receive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let inner_delivered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let terminated_during_outer_receive = sync::Arc::new(AtomicBool::new(false));
+    let inner_delivered = sync::Arc::new(AtomicBool::new(false));
 
-    let inner_flag = std::sync::Arc::clone(&inner_delivered);
+    let inner_flag = sync::Arc::clone(&inner_delivered);
     let actor_b = executor
       .try_spawn_user(
         Props::new(move || {
-          let inner_flag = std::sync::Arc::clone(&inner_flag);
+          let inner_flag = sync::Arc::clone(&inner_flag);
           FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
             inner_flag.store(true, Ordering::SeqCst);
           })
@@ -10161,12 +9828,12 @@ mod stage4c2_tests {
       .unwrap();
 
     let shared_for_a = Arc::clone(&shared);
-    let term_flag = std::sync::Arc::clone(&terminated_during_outer_receive);
+    let term_flag = sync::Arc::clone(&terminated_during_outer_receive);
     let actor_a = executor
       .try_spawn_user(
         Props::new(move || {
           let shared_for_a = Arc::clone(&shared_for_a);
-          let term_flag = std::sync::Arc::clone(&term_flag);
+          let term_flag = sync::Arc::clone(&term_flag);
           FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
             shared_for_a.begin_termination();
             assert!(shared_for_a.run_one());
@@ -10229,7 +9896,7 @@ mod stage4c2_tests {
     let dead_letters = executor.dead_letters();
     actor_a.tell("go-a", dead_letters.clone());
     let shared_a = Arc::clone(&shared);
-    let thread_a = std::thread::spawn(move || {
+    let thread_a = thread::spawn(move || {
       assert!(shared_a.run_one());
     });
     if let Err(error) = a_entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
@@ -10239,7 +9906,7 @@ mod stage4c2_tests {
 
     actor_b.tell("go-b", dead_letters);
     let shared_b = Arc::clone(&shared);
-    let thread_b = std::thread::spawn(move || {
+    let thread_b = thread::spawn(move || {
       assert!(shared_b.run_one());
     });
     if let Err(error) = b_entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
@@ -10286,7 +9953,7 @@ mod stage4c2_tests {
 
     actor.tell("hold", shared.dead_letters());
     let runner_shared = Arc::clone(&shared);
-    let runner = std::thread::spawn(move || {
+    let runner = thread::spawn(move || {
       assert!(runner_shared.run_one());
     });
     if let Err(error) = entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
@@ -10296,7 +9963,7 @@ mod stage4c2_tests {
 
     // Simulate an API refusal panic (not inside run_task/terminate_system) while
     // another thread holds an active actor frame on the same SharedTables.
-    let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panic_result = catch_unwind(std_panic::AssertUnwindSafe(|| {
       Executor::lend(&executor_mutex, |_exec| {
         panic!("simulated API refusal");
       });
@@ -10318,9 +9985,9 @@ mod stage4c2_tests {
     let executor = stage4c2_executor();
     let shared = executor.shared_arc();
 
-    let ack_b = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
-    let reply_b = Arc::new(crate::kernel::sync::LockCell::new(
-      fraktor_actor_port::sync::LockFactory::new_lock(&crate::kernel::sync::SpinLockFactory),
+    let ack_b = sync::Arc::new(portable_atomic::AtomicBool::new(true));
+    let reply_b = Arc::new(LockCell::new(
+      LockFactory::new_lock(&sync::SpinLockFactory),
       "test::reply",
       SyncSetStateReply::Unprocessed,
     ));
@@ -10340,11 +10007,11 @@ mod stage4c2_tests {
     let shared_weak = Arc::downgrade(&shared);
     let shared_for_a = Weak::clone(&shared_weak);
     let actor_b_for_a = actor_b.clone();
-    let ack_b_for_a = std::sync::Arc::clone(&ack_b);
+    let ack_b_for_a = sync::Arc::clone(&ack_b);
     let reply_b_for_a = Arc::clone(&reply_b);
-    let ack_a = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
-    let reply_a = Arc::new(crate::kernel::sync::LockCell::new(
-      fraktor_actor_port::sync::LockFactory::new_lock(&crate::kernel::sync::SpinLockFactory),
+    let ack_a = sync::Arc::new(portable_atomic::AtomicBool::new(true));
+    let reply_a = Arc::new(LockCell::new(
+      LockFactory::new_lock(&sync::SpinLockFactory),
       "test::reply",
       SyncSetStateReply::Unprocessed,
     ));
@@ -10354,7 +10021,7 @@ mod stage4c2_tests {
         Props::new(move || {
           let shared_for_a = Weak::clone(&shared_for_a);
           let actor_b_for_a = actor_b_for_a.clone();
-          let ack_b_for_a = std::sync::Arc::clone(&ack_b_for_a);
+          let ack_b_for_a = sync::Arc::clone(&ack_b_for_a);
           let reply_b_for_a = Arc::clone(&reply_b_for_a);
           let reply_a_for_actor = Arc::clone(&reply_a_for_actor);
           FnActor(move |ctx: &mut ActorContext<'_>, _msg: Message| {
@@ -10399,11 +10066,11 @@ mod stage4c2_tests {
   fn receive_directly_releases_cell_outside_locks_when_closed_during_receive() {
     let executor = stage4c2_executor();
     let (gate, entered_rx, release_tx) = ReceiveGate::pair();
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let d = std::sync::Arc::clone(&dropped);
+    let dropped = sync::Arc::new(AtomicBool::new(false));
+    let d = sync::Arc::clone(&dropped);
     let actor = executor
       .try_spawn_user(
-        Props::new(move || BlockingDropActor { gate: gate.clone(), dropped: std::sync::Arc::clone(&d) }),
+        Props::new(move || BlockingDropActor { gate: gate.clone(), dropped: sync::Arc::clone(&d) }),
         Some("direct-close"),
       )
       .unwrap();
@@ -10414,8 +10081,7 @@ mod stage4c2_tests {
     let dead_letters = shared.dead_letters();
     let runner_shared = Arc::clone(&shared);
     let runner_actor = actor.clone();
-    let runner =
-      std::thread::spawn(move || runner_shared.receive_directly(&runner_actor, Message::new("go"), dead_letters));
+    let runner = thread::spawn(move || runner_shared.receive_directly(&runner_actor, Message::new("go"), dead_letters));
 
     if let Err(error) = entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
       drop(release_tx);
@@ -10487,21 +10153,17 @@ mod stage4c2_tests {
   }
 
   struct RegistersOnStop {
-    system: crate::kernel::actor::actor_system::WeakActorSystem,
+    system: actor_system::WeakActorSystem,
     log: Arc<Mutex<Vec<String>>>,
   }
 
   impl Actor for RegistersOnStop {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       self.log.lock().unwrap().push("queued delivery".to_string());
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       let log = self.log.clone();
       let accepted =
         self.system.register_on_termination(move || log.lock().unwrap().push("late callback ran".to_string()));
@@ -10587,7 +10249,7 @@ fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
   struct Mark(&'static str, Arc<Mutex<Vec<&'static str>>>);
   impl Mark {
     fn fail(&self) {
-      std::panic::panic_any(Self("cause", Arc::clone(&self.1)));
+      std_panic::panic_any(Self("cause", Arc::clone(&self.1)));
     }
   }
   impl Drop for Mark {
@@ -10601,17 +10263,10 @@ fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
     log: Arc<Mutex<Vec<&'static str>>>,
   }
   impl Actor for FailsOnRestart {
-    fn receive(
-      &mut self,
-      _: &mut ActorContext<'_>,
-      _: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
       Ok(())
     }
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       context.actor_of(Props::empty(), "child").unwrap();
       let frame = Mark("frame", Arc::clone(&self.log));
       context.change_behavior(move |_, _| {
@@ -10620,11 +10275,7 @@ fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
       });
       Ok(())
     }
-    fn post_restart(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _reason: &FailureCause,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
       if self.reject_timeout {
         context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(100_000_000)));
       } else {
@@ -10661,9 +10312,7 @@ mod issue_689_declared_holder {
   use super::*;
 
   fn gate() -> GatedExecutor {
-    let root = ActorPath::from_root(crate::kernel::actor::actor_path::RootActorPath::new(
-      crate::kernel::actor::address::Address::new("pekko", "Issue689"),
-    ));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "Issue689")));
     GatedExecutor::new(Executor::new(root, Arc::new(ChannelBoundary::new())))
   }
 
@@ -10728,7 +10377,7 @@ mod issue_689_declared_holder {
     let here = gate.declared_context();
     assert!(here.is_some());
     assert_eq!(gate.declared_context(), here);
-    let there = std::thread::scope(|scope| scope.spawn(|| gate.declared_context()).join().unwrap());
+    let there = thread::scope(|scope| scope.spawn(|| gate.declared_context()).join().unwrap());
     assert!(there.is_some());
     assert_ne!(there, here);
   }
@@ -10767,19 +10416,13 @@ mod parallel_isolation_c1_to_c4_tests {
   struct IdleActor;
 
   impl Actor for IdleActor {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }
 
   fn new_executor(name: &str) -> Executor {
-    let root = ActorPath::from_root(crate::kernel::actor::actor_path::RootActorPath::new(
-      crate::kernel::actor::address::Address::new("pekko", name),
-    ));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
     Executor::new(root, Arc::new(ChannelBoundary::new()))
   }
 
@@ -10825,7 +10468,7 @@ mod parallel_isolation_c1_to_c4_tests {
 
     // Thread B enters and leaves its own InRunGuard while Thread A is still inside its frame.
     let other = Arc::clone(&executor);
-    let b_released = std::thread::spawn(move || {
+    let b_released = thread::spawn(move || {
       let guard_b = InRunGuard::enter(&other);
       assert_ne!(guard_b.context, ctx_a, "distinct threads must have distinct context IDs");
       guard_b.finish()
@@ -10848,7 +10491,7 @@ mod parallel_isolation_c1_to_c4_tests {
     struct TestCatcher;
     impl FailureCatcher for TestCatcher {
       fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        match catch_unwind(std_panic::AssertUnwindSafe(body)) {
           | Ok(()) => RunOutcome::Completed,
           | Err(payload) => {
             RunOutcome::Failed { message: Some(String::from("caught")), cause_type: "panic", payload: Some(payload) }
@@ -10858,12 +10501,12 @@ mod parallel_isolation_c1_to_c4_tests {
     }
 
     let executor = Arc::new(new_executor("IsolationC3"));
-    let ctx_a = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let ctx_a = execution_host::context_id().unwrap_or(0);
     executor.keep_termination_callback_failure(Box::new("panic-a"), &TestCatcher);
 
     let other = Arc::clone(&executor);
-    let b_payload = std::thread::spawn(move || {
-      let ctx_b = crate::kernel::execution_host::context_id().unwrap_or(0);
+    let b_payload = thread::spawn(move || {
+      let ctx_b = execution_host::context_id().unwrap_or(0);
       assert_ne!(ctx_b, ctx_a);
       other.keep_termination_callback_failure(Box::new("panic-b"), &TestCatcher);
       other.inner.with(|s| s.termination_callback_failures.remove(&ctx_b))
@@ -10935,9 +10578,7 @@ mod active_runs_termination_c7_tests {
   }
 
   fn new_executor(name: &str) -> Executor {
-    let root = ActorPath::from_root(crate::kernel::actor::actor_path::RootActorPath::new(
-      crate::kernel::actor::address::Address::new("pekko", name),
-    ));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
     Executor::new(root, Arc::new(ChannelBoundary::new()))
   }
 

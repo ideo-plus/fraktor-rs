@@ -37,6 +37,7 @@ use crate::behavior_test_kit::{
   test_inbox::{next_uid, TestInbox},
 };
 
+use std::iter;
 type StepOutcome<T> = Result<Result<(Behavior<T>, Behavior<T>), ActorError>, Box<dyn Any + Send>>;
 
 /// Runs a behavior synchronously on the calling thread, one message or signal
@@ -271,7 +272,7 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   ///
   /// Mirrors `BehaviorTestKit.retrieveAllEffects`.
   pub fn retrieve_all_effects(&mut self) -> Vec<Effect<T>> {
-    std::iter::from_fn(|| self.context.poll_effect()).collect()
+    iter::from_fn(|| self.context.poll_effect()).collect()
   }
 
   /// Returns the inbox of `child`, a child the behavior spawned.

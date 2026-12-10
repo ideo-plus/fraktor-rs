@@ -39,6 +39,9 @@ mod tests;
 /// The trait is implemented only by the two private wrappers below, so
 /// the accessors on [`Message`] call through the trait object and answer
 /// for the payload the wrapper holds.
+use alloc::format;
+use alloc::string::String;
+use core::any;
 trait Payload: Any + Send + Sync {
   fn type_name(&self) -> &'static str;
   fn as_any(&self) -> &dyn Any;
@@ -52,7 +55,7 @@ struct PlainPayload<M>(M);
 
 impl<M: Any + Send + Sync> Payload for PlainPayload<M> {
   fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+    any::type_name::<M>()
   }
 
   fn as_any(&self) -> &dyn Any {
@@ -74,7 +77,7 @@ struct DisplayPayload<M: fmt::Display>(M);
 
 impl<M: Any + Send + Sync + fmt::Display> Payload for DisplayPayload<M> {
   fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+    any::type_name::<M>()
   }
 
   fn as_any(&self) -> &dyn Any {
@@ -153,14 +156,14 @@ impl Message {
   /// with its `Display`; a plain string, an integer, or a boolean
   /// answers with its own text, without quotes; anything else answers
   /// with the name of its type.
-  pub fn display_text(&self) -> alloc::string::String {
+  pub fn display_text(&self) -> String {
     if (*self.payload).has_display() {
-      return alloc::format!("{}", DisplayAdapter(&*self.payload));
+      return format!("{}", DisplayAdapter(&*self.payload));
     }
     if let Some(text) = self.downcast_ref::<&'static str>() {
       return (*text).to_string();
     }
-    if let Some(text) = self.downcast_ref::<alloc::string::String>() {
+    if let Some(text) = self.downcast_ref::<String>() {
       return text.clone();
     }
     if let Some(value) = self.downcast_ref::<i32>() {

@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use super::{TestKitSettings, TIME_FACTOR_ENV};
 
+use std::env;
 #[test]
 fn new_takes_the_time_factor_from_the_environment() {
-  let expected = TestKitSettings::time_factor_from_env_value(std::env::var(TIME_FACTOR_ENV).ok().as_deref());
+  let expected = TestKitSettings::time_factor_from_env_value(env::var(TIME_FACTOR_ENV).ok().as_deref());
 
   assert_eq!(TestKitSettings::new().time_factor(), expected);
 }

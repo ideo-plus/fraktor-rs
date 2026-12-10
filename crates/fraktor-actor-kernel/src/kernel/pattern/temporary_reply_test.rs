@@ -34,6 +34,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
 /// Records what the address handed over and what it told its watchers.
+use std::hint;
 #[derive(Default)]
 struct RecordingSink {
   events: Mutex<Vec<String>>,
@@ -215,7 +216,7 @@ fn a_watcher_dropped_by_the_end_can_reenter_the_address() {
     let reentered = reentered.clone();
     let guard = OnDrop(move || *reentered.lock().unwrap() = Some(state.upgrade().map(|reply| reply.stop())));
     let handler = move |_: &ActorRef, _: Message| {
-      std::hint::black_box(&guard);
+      hint::black_box(&guard);
     };
     let root = fixture.address.path().root().clone();
     next_actor_ref(

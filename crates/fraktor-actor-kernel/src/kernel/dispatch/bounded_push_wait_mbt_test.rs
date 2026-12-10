@@ -54,6 +54,8 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_value, run_mbt, TraceMutant},
 };
 
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/bounded_push_wait.qnt";
 const SEED: &str = "0x1223";
 const SAMPLES: usize = 300;
@@ -161,7 +163,7 @@ struct PushWaitState {
 }
 
 impl<'de> Deserialize<'de> for PushWaitState {
-  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  fn deserialize<D>(deserializer: D) -> result::Result<Self, D::Error>
   where
     D: Deserializer<'de>,
   {
@@ -226,8 +228,8 @@ impl Default for PushWaitDriver {
   }
 }
 
-fn mismatch(message: String) -> std::io::Error {
-  std::io::Error::other(message)
+fn mismatch(message: String) -> io::Error {
+  io::Error::other(message)
 }
 
 impl PushWaitDriver {

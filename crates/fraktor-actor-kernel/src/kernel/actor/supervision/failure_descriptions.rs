@@ -40,6 +40,7 @@ mod tests;
 /// through `Display`. Any other type is described only when it is listed
 /// here with [`with`](Self::with); an unlisted one keeps no text and the
 /// name of the erased box, as before.
+use core::any;
 #[derive(Clone, Default)]
 pub struct FailureDescriptions {
   names: Vec<&'static str>,
@@ -58,7 +59,7 @@ impl FailureDescriptions {
   /// `Display` form and named by `core::any::type_name::<T>()`.
   #[must_use]
   pub fn with<T: fmt::Display + Any + Send>(mut self) -> Self {
-    self.names.push(core::any::type_name::<T>());
+    self.names.push(any::type_name::<T>());
     self.texts.push(|payload| payload.downcast_ref::<T>().map(T::to_string));
     self
   }
@@ -70,7 +71,7 @@ impl FailureDescriptions {
     listed.or_else(|| {
       payload
         .downcast_ref::<Box<dyn Error + Send + Sync>>()
-        .map(|error| (core::any::type_name::<Box<dyn Error + Send + Sync>>(), error.to_string()))
+        .map(|error| (any::type_name::<Box<dyn Error + Send + Sync>>(), error.to_string()))
     })
   }
 }

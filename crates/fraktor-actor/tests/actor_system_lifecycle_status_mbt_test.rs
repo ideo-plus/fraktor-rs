@@ -36,6 +36,7 @@ use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
 use serde::Deserialize;
 
+use core::fmt;
 const USER_NAME: &str = "pekko-mbt-user";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -124,8 +125,8 @@ struct JavaPropertyHome {
   home: String,
 }
 
-impl core::fmt::Debug for JavaPropertyHome {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for JavaPropertyHome {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("JavaPropertyHome").field("home", &self.home).finish()
   }
 }

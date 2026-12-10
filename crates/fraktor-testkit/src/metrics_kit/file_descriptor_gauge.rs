@@ -25,6 +25,8 @@ use crate::metrics_kit::{console_reporter::FileDescriptorReading, FileDescriptor
 mod tests;
 
 /// Which file descriptor value a gauge reads.
+use std::fs;
+use std::io::Result;
 #[derive(Clone, Copy)]
 enum FileDescriptorKind {
   Open,
@@ -108,7 +110,7 @@ impl FileDescriptorGauge {
   /// `NaN` ratio there instead, and also where the limit is zero. On a
   /// supported platform the ratio gauge reads the open count first and
   /// the limit second, and returns the first reading that fails.
-  pub fn value(&self) -> std::io::Result<FileDescriptorValue> {
+  pub fn value(&self) -> Result<FileDescriptorValue> {
     match self.kind {
       | FileDescriptorKind::Open => (self.reads.open)().map(FileDescriptorValue::Open),
       | FileDescriptorKind::Max => (self.reads.max)().map(FileDescriptorValue::Max),
@@ -123,7 +125,7 @@ impl FileDescriptorGauge {
 /// Counts the entries of an open descriptor directory, without the one
 /// descriptor the reading itself holds.
 #[cfg(unix)]
-fn count_entries(entries: std::fs::ReadDir) -> io::Result<u64> {
+fn count_entries(entries: fs::ReadDir) -> io::Result<u64> {
   let mut count = 0_u64;
   for entry in entries {
     entry?;
@@ -135,9 +137,9 @@ fn count_entries(entries: std::fs::ReadDir) -> io::Result<u64> {
 /// The number of file descriptors this process has open.
 #[cfg(unix)]
 fn open_file_descriptors() -> io::Result<u64> {
-  match std::fs::read_dir("/proc/self/fd") {
+  match fs::read_dir("/proc/self/fd") {
     | Ok(entries) => count_entries(entries),
-    | Err(_) => match std::fs::read_dir("/dev/fd") {
+    | Err(_) => match fs::read_dir("/dev/fd") {
       | Ok(entries) => count_entries(entries),
       | Err(error) => Err(error),
     },

@@ -68,6 +68,7 @@ mod tests;
 /// values takes `O(k log n)` instead of Pekko's `O(k)`. Under dynamic aging,
 /// finding the target bucket walks the buckets forward in constant time per
 /// step, as Pekko does.
+use core::iter;
 pub struct FrequencyList<A> {
   buckets: FrequencyBuckets<A>,
   nodes: BTreeMap<A, Node>,
@@ -646,7 +647,7 @@ impl<A: Ord + Clone> FrequencyList<A> {
 
   fn forward_sequence(&self) -> impl Iterator<Item = BucketId> + '_ {
     let mut current = self.buckets.first();
-    core::iter::from_fn(move || {
+    iter::from_fn(move || {
       let bucket = current?;
       current = self.buckets.more_of(bucket);
       Some(bucket)
@@ -655,7 +656,7 @@ impl<A: Ord + Clone> FrequencyList<A> {
 
   fn backward_sequence(&self) -> impl Iterator<Item = BucketId> + '_ {
     let mut current = self.buckets.last();
-    core::iter::from_fn(move || {
+    iter::from_fn(move || {
       let bucket = current?;
       current = self.buckets.less_of(bucket);
       Some(bucket)

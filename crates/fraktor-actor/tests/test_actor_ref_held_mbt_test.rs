@@ -55,7 +55,9 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
 use serde::Deserialize;
 
-type Result<T = ()> = std::result::Result<T, String>;
+use core::result;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+type Result<T = ()> = result::Result<T, String>;
 
 const SPEC_SYSTEM_NAME: &str = "TestActorRefHeldMbt";
 
@@ -115,10 +117,7 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     let Some(name) = self.next else {
       return Ok(());
     };
@@ -132,20 +131,12 @@ impl Actor for Node {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     assert!(!message.is::<Fail>(), "held decision");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> result::Result<(), ActorError> {
     assert!(
       self.next.is_some() || !self.shared.b_fatal_armed.swap(false, Ordering::Relaxed),
       "post_restart of b fails once"
@@ -175,20 +166,13 @@ impl Target {
 struct IdleGrandchild;
 
 impl Actor for IdleGrandchild {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     Ok(())
   }
 }
 
 impl Actor for Target {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
     // A plain hand-driven grandchild defers `finishRecreate` until its own
     // termination turn, so a failing `post_restart` on CallingThread `c` runs
     // outside `b`'s system-message drain and leaves `b`'s second decision pending.
@@ -196,11 +180,7 @@ impl Actor for Target {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if message.is::<UserMsg>() {
       self.snap.count += 1;
       self.publish();
@@ -216,7 +196,7 @@ impl Actor for Target {
     &mut self,
     _context: &mut ActorContext<'_>,
     _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> result::Result<(), ActorError> {
     if self.shared.fatal_armed.swap(false, Ordering::Relaxed) {
       self.shared.fatal_fired.store(true, Ordering::Relaxed);
       panic!("post_restart fails once");

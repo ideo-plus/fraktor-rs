@@ -49,6 +49,7 @@ use crate::behavior_test_kit::{
 /// so the child starts in this context, which records what the child does
 /// with its messages boxed. The test kit of the child takes this record over,
 /// typed, when the test first reads the child.
+use fraktor_actor_typed::internal::supervision::SupervisorSignal;
 pub(crate) struct StartingChild {
   context: StubbedActorContext<Box<dyn Any + Send>>,
   actor_ref: ActorRef<Box<dyn Any + Send>>,
@@ -189,11 +190,7 @@ impl ErasedActorContext for StartingChild {
     self.context.now_monotonic()
   }
 
-  fn schedule_supervisor_signal(
-    &mut self,
-    delay: Duration,
-    signal: fraktor_actor_typed::internal::supervision::SupervisorSignal,
-  ) -> Arc<dyn Cancellable> {
+  fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     self.context.schedule_supervisor_signal(delay, signal)
   }
 }

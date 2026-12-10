@@ -35,6 +35,7 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, FishingOutcome};
 
+use std::thread;
 const INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
@@ -63,7 +64,7 @@ fn target(monitor: ActorRef<Event>, timer: TimerScheduler<Command>, bump_count: 
         Behaviors::same()
       },
       | Command::SlowThenBump(slow) => {
-        std::thread::sleep(slow);
+        thread::sleep(slow);
         bump(&monitor, &timer, bump_count)
       },
       | Command::End => Behaviors::stopped(),

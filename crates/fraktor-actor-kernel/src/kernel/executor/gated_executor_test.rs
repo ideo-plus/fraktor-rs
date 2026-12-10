@@ -34,6 +34,11 @@ use crate::kernel::executor::Executor;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{ChannelBoundary, CondvarSignal};
 
+use core::hint;
+use std::string::String;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 const WAIT: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(100);
 
@@ -69,7 +74,7 @@ fn waiting_gate() -> Arc<GatedExecutor> {
 
 /// Waits until `count` callers wait for the permit of `gate`.
 fn await_waiters(gate: &GatedExecutor, count: usize) {
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   while gate.waiter_count() < count {
     assert!(std::time::Instant::now() < deadline, "{count} callers never waited for the permit");
     thread::yield_now();
@@ -274,13 +279,13 @@ fn a_driver_keeps_waiting_while_calling_thread_runs_follow_each_other() {
   // the next run takes the permit before it does, instead of panicking with
   // "already borrowed" (#259).
   let gate = Arc::new(GatedExecutor::new(executor()));
-  let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let stop = Arc::new(AtomicBool::new(false));
   let runner = {
     let gate = Arc::clone(&gate);
     let stop = Arc::clone(&stop);
     thread::spawn(move || {
-      while !stop.load(std::sync::atomic::Ordering::Acquire) {
-        Executor::try_lend_calling_thread(&gate, |_| core::hint::spin_loop());
+      while !stop.load(Ordering::Acquire) {
+        Executor::try_lend_calling_thread(&gate, |_| hint::spin_loop());
       }
     })
   };
@@ -291,7 +296,7 @@ fn a_driver_keeps_waiting_while_calling_thread_runs_follow_each_other() {
       drop(gate.take_permit());
     }
   }));
-  stop.store(true, std::sync::atomic::Ordering::Release);
+  stop.store(true, Ordering::Release);
   runner.join().unwrap();
 
   assert!(driven.is_ok(), "a driver panicked between two calling-thread runs");
@@ -300,7 +305,7 @@ fn a_driver_keeps_waiting_while_calling_thread_runs_follow_each_other() {
 
 /// Waits until a calling-thread run on another thread marks `gate`.
 fn await_calling_thread_run(gate: &GatedExecutor) {
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   while gate.calling_thread_run_count() == 0 {
     assert!(std::time::Instant::now() < deadline, "no calling-thread run marked the gate");
     thread::yield_now();
@@ -315,9 +320,9 @@ fn reentering_waiting_holds_panics_with_the_name_and_both_places() {
     let unwound = catch_unwind(AssertUnwindSafe(|| WAITING_HOLDS.with(|_| WAITING_HOLDS.with(|holds| holds.len()))));
     let message = unwound.map_err(|payload| {
       payload
-        .downcast_ref::<std::string::String>()
+        .downcast_ref::<String>()
         .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|text| std::string::String::from(*text)))
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| String::from(*text)))
         .unwrap_or_default()
     });
     done_tx.send((message, outer_line)).expect("report the outcome");

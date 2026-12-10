@@ -51,6 +51,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_mutants, run_mbt, TraceMutant};
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/fsm_termination.qnt";
 const TEST_NAME: &str = "fsm_termination_matches_quint_spec";
 const SEED: &str = "0x302";
@@ -150,7 +151,7 @@ impl Action {
       | "gotoMissing" => Self::GotoMissing,
       | "tick" => Self::Tick,
       | "bump" => Self::Bump,
-      | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
+      | action => return Err(io::Error::other(format!("unexpected action `{action}`")).into()),
     })
   }
 }

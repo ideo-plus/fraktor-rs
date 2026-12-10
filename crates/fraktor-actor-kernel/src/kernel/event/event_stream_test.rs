@@ -58,6 +58,14 @@ mod event_stream_subscriptions_mbt_test;
 mod event_stream_unsubscribe_order_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
 
+use crate::kernel::actor::supervision::ActorError;
+use crate::kernel::actor::ConfigurationException;
+use crate::kernel::actor::Status;
+use core::slice;
+use std::env;
+use std::panic;
+use std::thread;
+use std::time::Instant;
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
   stream.setup.with(|setup| setup.unsubscriber.clone()).expect("the stream has an unsubscriber")
 }
@@ -65,11 +73,11 @@ fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
 #[test]
 fn unsubscriber_names_start_at_one_and_are_shared_across_systems() {
   const CHILD_ENV: &str = "FRAKTOR_TEST_UNSUBSCRIBER_NAMES_CHILD";
-  if std::env::var_os(CHILD_ENV).is_none() {
+  if env::var_os(CHILD_ENV).is_none() {
     // Only this test can allocate unsubscriber names in the fresh process.
     let (_, module) = module_path!().split_once("::").expect("the test module has a crate prefix");
     let test_name = format!("{module}::unsubscriber_names_start_at_one_and_are_shared_across_systems");
-    let output = Command::new(std::env::current_exe().expect("the test executable is available"))
+    let output = Command::new(env::current_exe().expect("the test executable is available"))
       .args(["--exact", &test_name, "--format", "pretty"])
       .env(CHILD_ENV, "1")
       .output()
@@ -117,7 +125,7 @@ fn concurrent_init_unsubscriber_succeeds_for_exactly_one_caller() {
   for round in 0..ROUNDS {
     let stream = EventStream::new(weak.clone(), false);
     let barrier = Barrier::new(THREADS);
-    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+    let outcomes: Vec<bool> = thread::scope(|scope| {
       let handles: Vec<_> = candidates
         .iter()
         .map(|candidate| {
@@ -203,9 +211,9 @@ fn concurrent_set_log_level_leaves_the_loggers_on_the_saved_level() {
 
   for round in 0..ROUNDS {
     let stream = EventStream::new(system.downgrade(), false);
-    stream.start_default_loggers(core::slice::from_ref(&logger), LEVELS[round % 4]).expect("the loggers start");
+    stream.start_default_loggers(slice::from_ref(&logger), LEVELS[round % 4]).expect("the loggers start");
     let barrier = Barrier::new(THREADS);
-    std::thread::scope(|scope| {
+    thread::scope(|scope| {
       for thread in 0..THREADS {
         let stream = stream.clone();
         let barrier = &barrier;
@@ -231,7 +239,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
   let mut system = ActorSystem::new("ReentrantSetLogLevel", Arc::new(ChannelBoundary::new()));
   let (logger, inbox) = level_logger(&mut system);
   let stream = EventStream::new(system.downgrade(), true);
-  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Error).expect("the loggers start");
+  stream.start_default_loggers(slice::from_ref(&logger), LogLevel::Error).expect("the loggers start");
 
   // A function reference runs on the caller's stack, so the debug event of
   // the outer call's first subscription calls `set_log_level` again from
@@ -254,7 +262,7 @@ fn set_log_level_from_a_handler_inside_set_log_level_enters_again() {
   let (done, finished) = mpsc::channel();
   let caller = {
     let stream = stream.clone();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
       stream.set_log_level(LogLevel::Info);
       done.send(()).ok();
     })
@@ -289,7 +297,7 @@ fn concurrent_start_unhandled_message_forwarder_starts_one_forwarder() {
     let stream = EventStream::new(system.downgrade(), false);
     stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>());
     let barrier = Barrier::new(THREADS);
-    std::thread::scope(|scope| {
+    thread::scope(|scope| {
       for _ in 0..THREADS {
         let stream = stream.clone();
         let barrier = &barrier;
@@ -350,8 +358,7 @@ fn unwatched(recorded: &mpsc::Receiver<String>, subscriber: &ActorRef) -> bool {
 fn unsubscribe_unwatches_even_when_a_debug_recipient_fails() {
   let (mut system, stream, subscriber, channel, recorded) = stream_with_failing_debug_recipient("from channel");
 
-  let call =
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.unsubscribe(Some(subscriber.clone()), channel)));
+  let call = panic::catch_unwind(panic::AssertUnwindSafe(|| stream.unsubscribe(Some(subscriber.clone()), channel)));
   system.run_until_idle();
 
   assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");
@@ -364,8 +371,7 @@ fn unsubscribe_unwatches_even_when_a_debug_recipient_fails() {
 fn unsubscribe_all_unwatches_even_when_a_debug_recipient_fails() {
   let (mut system, stream, subscriber, _, recorded) = stream_with_failing_debug_recipient("from all channels");
 
-  let call =
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.unsubscribe_all(Some(subscriber.clone()))));
+  let call = panic::catch_unwind(panic::AssertUnwindSafe(|| stream.unsubscribe_all(Some(subscriber.clone()))));
   system.run_until_idle();
 
   assert!(call.is_err(), "the failure of the Debug recipient reaches the caller");
@@ -396,11 +402,7 @@ struct SenderRecorder {
 }
 
 impl Actor for SenderRecorder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<u32>().is_some() {
       self.senders.send(context.sender()).ok();
     };
@@ -495,11 +497,7 @@ struct AnsweringLogger {
 }
 
 impl Actor for AnsweringLogger {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<InitializeLogger>() {
       let sender = context.sender();
       self.starts.send(LoggerStart::Asked { sender: sender.clone(), logger: context.self_ref() }).ok();
@@ -522,7 +520,7 @@ fn start_default_loggers_asks_each_logger_from_a_temporary_reply_address() {
   let logger = system.actor_of(Props::new(move || AnsweringLogger { starts: starts_to.clone() }));
   let stream = system.event_stream();
 
-  stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info).expect("the loggers start");
+  stream.start_default_loggers(slice::from_ref(&logger), LogLevel::Info).expect("the loggers start");
   system.run_until_idle();
 
   let starts: Vec<LoggerStart> = starts.try_iter().collect();
@@ -549,11 +547,7 @@ struct ScriptedLogger {
 }
 
 impl Actor for ScriptedLogger {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<InitializeLogger>() {
       match self.answer {
         | Some("LoggerInitialized") => context.tell(&context.sender(), LoggerInitialized),
@@ -629,7 +623,7 @@ fn start_default_loggers_fails_on_a_logger_that_does_not_answer() {
   let name = String::from(silent.path().name());
 
   let failure =
-    world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info).expect_err("the start fails");
+    world.stream.start_default_loggers(slice::from_ref(&silent), LogLevel::Info).expect_err("the start fails");
 
   assert_eq!(failure.to_string(), not_started(&name, "[TIMEOUT]"));
   let cause = failure.with_cause_ref::<LoggerInitializationException, _>(|cause| String::from(cause.message()));
@@ -654,7 +648,7 @@ fn start_default_loggers_fails_on_a_logger_that_answers_something_else() {
   let name = String::from(wrong.path().name());
 
   let failure =
-    world.stream.start_default_loggers(core::slice::from_ref(&wrong), LogLevel::Info).expect_err("the start fails");
+    world.stream.start_default_loggers(slice::from_ref(&wrong), LogLevel::Info).expect_err("the start fails");
 
   assert_eq!(failure.to_string(), not_started(&name, "hello"));
   assert_eq!(world.warnings(), vec![]);
@@ -687,7 +681,7 @@ fn start_default_loggers_starts_a_logger_that_answers() {
   let mut world = LoggerStartWorld::new("AnsweringLoggerStart");
   let answering = world.logger(Some("LoggerInitialized"));
 
-  world.stream.start_default_loggers(core::slice::from_ref(&answering), LogLevel::Info).expect("the logger starts");
+  world.stream.start_default_loggers(slice::from_ref(&answering), LogLevel::Info).expect("the logger starts");
 
   assert!(world.subscribed(&answering, LogLevel::Info));
   assert_eq!(world.stream.log_level(), Some(LogLevel::Info));
@@ -705,9 +699,9 @@ fn start_default_loggers_waits_the_startup_timeout_for_a_logger_that_does_not_an
   let mut world = LoggerStartWorld::new("WaitingLoggerStart");
   world.stream.set_logger_startup_timeout(timeout);
   let silent = world.logger(None);
-  let started_at = std::time::Instant::now();
+  let started_at = Instant::now();
 
-  let started = world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info);
+  let started = world.stream.start_default_loggers(slice::from_ref(&silent), LogLevel::Info);
 
   assert!(started.is_err(), "the start fails");
   assert!(started_at.elapsed() >= timeout, "the start gave up after {:?}, before the timeout", started_at.elapsed());
@@ -725,9 +719,9 @@ fn start_default_loggers_times_out_once_the_system_is_idle_without_a_blocking_wa
   world.stream.set_logger_startup_timeout(timeout);
   let silent = world.logger(None);
   let name = String::from(silent.path().name());
-  let started_at = std::time::Instant::now();
+  let started_at = Instant::now();
 
-  let started = world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info);
+  let started = world.stream.start_default_loggers(slice::from_ref(&silent), LogLevel::Info);
 
   assert!(started.is_err(), "the start fails");
   assert!(started_at.elapsed() < timeout / 2, "the start waited {:?}", started_at.elapsed());
@@ -757,7 +751,7 @@ fn start_default_loggers_publishes_logger_started_and_default_loggers_started_de
   let answering = world.logger(Some("LoggerInitialized"));
   let name = String::from(answering.path().name());
 
-  world.stream.start_default_loggers(core::slice::from_ref(&answering), LogLevel::Info).expect("the logger starts");
+  world.stream.start_default_loggers(slice::from_ref(&answering), LogLevel::Info).expect("the logger starts");
   world.system.run_until_idle();
 
   let source = world.log_source();
@@ -807,11 +801,7 @@ fn start_default_loggers_reconciles_subscriptions_when_set_log_level_runs_during
     stream: EventStream,
   }
   impl Actor for ReentrantLevelLogger {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.is::<InitializeLogger>() {
         self.stream.set_log_level(LogLevel::Error);
         context.tell(&context.sender(), LoggerInitialized);
@@ -822,7 +812,7 @@ fn start_default_loggers_reconciles_subscriptions_when_set_log_level_runs_during
 
   let mut world = LoggerStartWorld::new("ReentrantLevelLoggerStart");
   let first = world.logger(Some("LoggerInitialized"));
-  world.stream.start_default_loggers(core::slice::from_ref(&first), LogLevel::Debug).expect("first starts");
+  world.stream.start_default_loggers(slice::from_ref(&first), LogLevel::Debug).expect("first starts");
   let stream_for_second = world.stream.clone();
   let second = world.system.actor_of(Props::new(move || ReentrantLevelLogger { stream: stream_for_second.clone() }));
 
@@ -841,11 +831,7 @@ fn start_default_loggers_reconciles_subscriptions_when_set_log_level_runs_during
 fn start_default_loggers_times_out_even_when_another_actor_keeps_sending_to_itself() {
   struct SelfSender;
   impl Actor for SelfSender {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       let me = context.self_ref();
       context.tell(&me, "tick");
       Ok(())
@@ -860,7 +846,7 @@ fn start_default_loggers_times_out_even_when_another_actor_keeps_sending_to_itse
   let name = String::from(silent.path().name());
 
   let failure =
-    world.stream.start_default_loggers(core::slice::from_ref(&silent), LogLevel::Info).expect_err("must time out");
+    world.stream.start_default_loggers(slice::from_ref(&silent), LogLevel::Info).expect_err("must time out");
 
   assert_eq!(failure.to_string(), not_started(&name, "[TIMEOUT]"));
   let warnings: Vec<(String, String)> = world.warnings.try_iter().collect();
@@ -879,13 +865,9 @@ fn start_default_loggers_times_out_even_when_another_actor_keeps_sending_to_itse
 fn start_default_loggers_accepts_status_success_logger_initialized() {
   struct StatusSuccessLogger;
   impl Actor for StatusSuccessLogger {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.is::<InitializeLogger>() {
-        context.tell(&context.sender(), crate::kernel::actor::Status::success(LoggerInitialized));
+        context.tell(&context.sender(), Status::success(LoggerInitialized));
       };
       Ok(())
     }
@@ -894,7 +876,7 @@ fn start_default_loggers_accepts_status_success_logger_initialized() {
   let mut world = LoggerStartWorld::new("StatusSuccessLoggerStart");
   let logger = world.system.actor_of(Props::new(|| StatusSuccessLogger));
 
-  world.stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info).expect("the logger starts");
+  world.stream.start_default_loggers(slice::from_ref(&logger), LogLevel::Info).expect("the logger starts");
 
   assert!(world.subscribed(&logger, LogLevel::Info));
   assert_eq!(world.stream.log_level(), Some(LogLevel::Info));
@@ -907,18 +889,9 @@ fn start_default_loggers_accepts_status_success_logger_initialized() {
 fn start_default_loggers_fails_on_status_failure_without_warning() {
   struct StatusFailureLogger;
   impl Actor for StatusFailureLogger {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.is::<InitializeLogger>() {
-        context.tell(
-          &context.sender(),
-          crate::kernel::actor::Status::failure(crate::kernel::actor::ConfigurationException::new(String::from(
-            "boom",
-          ))),
-        );
+        context.tell(&context.sender(), Status::failure(ConfigurationException::new(String::from("boom"))));
       };
       Ok(())
     }
@@ -927,8 +900,7 @@ fn start_default_loggers_fails_on_status_failure_without_warning() {
   let mut world = LoggerStartWorld::new("StatusFailureLoggerStart");
   let logger = world.system.actor_of(Props::new(|| StatusFailureLogger));
 
-  let failure =
-    world.stream.start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info).expect_err("must fail");
+  let failure = world.stream.start_default_loggers(slice::from_ref(&logger), LogLevel::Info).expect_err("must fail");
 
   assert!(failure.to_string().contains("boom"), "expected cause in failure: {failure}");
   assert_eq!(world.warnings(), vec![]);
@@ -944,13 +916,9 @@ fn start_default_loggers_rejects_a_reply_that_arrives_after_the_timeout() {
     delay: Duration,
   }
   impl Actor for SlowLogger {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.is::<InitializeLogger>() {
-        std::thread::sleep(self.delay);
+        thread::sleep(self.delay);
         context.tell(&context.sender(), LoggerInitialized);
       };
       Ok(())
@@ -962,8 +930,7 @@ fn start_default_loggers_rejects_a_reply_that_arrives_after_the_timeout() {
   let slow = world.system.actor_of(Props::new(|| SlowLogger { delay: Duration::from_millis(50) }));
   let name = String::from(slow.path().name());
 
-  let failure =
-    world.stream.start_default_loggers(core::slice::from_ref(&slow), LogLevel::Info).expect_err("must time out");
+  let failure = world.stream.start_default_loggers(slice::from_ref(&slow), LogLevel::Info).expect_err("must time out");
 
   assert_eq!(failure.to_string(), not_started(&name, "[TIMEOUT]"));
   assert_eq!(
@@ -986,7 +953,7 @@ fn start_default_loggers_keeps_subscriptions_consistent_when_debug_callback_reen
   stream.set_logger_startup_timeout(STARTUP_TIMEOUT);
   let first = system.actor_of(Props::new(|| ScriptedLogger { answer: Some("LoggerInitialized") }));
   let second = system.actor_of(Props::new(|| ScriptedLogger { answer: Some("LoggerInitialized") }));
-  stream.start_default_loggers(core::slice::from_ref(&first), LogLevel::Debug).expect("first starts");
+  stream.start_default_loggers(slice::from_ref(&first), LogLevel::Debug).expect("first starts");
 
   let trigger_stream = stream.clone();
   let second_path = second.path().to_string();

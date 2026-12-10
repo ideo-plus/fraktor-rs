@@ -24,6 +24,7 @@ use crate::kernel::message::Message;
 /// Mirrors `org.apache.pekko.actor.ActorIdentity(correlationId, ref)`: it
 /// carries the identifier the request attached and the actor that answered,
 /// or `None` when no actor was found.
+use core::any::Any;
 #[derive(Clone, Debug)]
 pub struct ActorIdentity {
   correlation_id: Message,
@@ -33,7 +34,7 @@ pub struct ActorIdentity {
 impl ActorIdentity {
   /// Creates the reply to `correlation_id`, naming `actor_ref` as the
   /// identified actor, or `None` when nothing matched.
-  pub fn new<T: core::any::Any + Send + Sync>(correlation_id: T, actor_ref: Option<ActorRef>) -> Self {
+  pub fn new<T: Any + Send + Sync>(correlation_id: T, actor_ref: Option<ActorRef>) -> Self {
     Self { correlation_id: Message::new(correlation_id), actor_ref }
   }
 

@@ -38,6 +38,8 @@ use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_port::{Clock, WakeSignal};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
+use fraktor_actor::adaptor;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SYSTEM_NAME: &str = "ReceiveTimeoutClockTest";
 
 // A hand-driven monotonic clock, in nanoseconds. It never advances unless
@@ -70,19 +72,12 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(1)));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
       self.deliveries.lock().unwrap().push(timeout.timeout());
     };
@@ -163,20 +158,13 @@ struct ClockFading {
 }
 
 impl Actor for ClockFading {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(1)));
     self.clock_on.store(false, Ordering::SeqCst);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -186,7 +174,7 @@ fn creation_completes_when_the_clock_disappears_after_the_timeout_is_set() {
   let clock_on = Arc::new(AtomicBool::new(true));
   let boundary = Arc::new(FadingBoundary { transport: ChannelBoundary::new(), clock_on: Arc::clone(&clock_on) });
   let mut system = ActorSystem::with_failure_catcher(SYSTEM_NAME, boundary, Arc::new(UnwindCatcher));
-  fraktor_actor::adaptor::attach_wait_driver(&system);
+  adaptor::attach_wait_driver(&system);
   let actor = system.actor_of(Props::new({
     let clock_on = Arc::clone(&clock_on);
     move || ClockFading { clock_on: Arc::clone(&clock_on) }

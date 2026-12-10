@@ -19,6 +19,9 @@ use super::*;
 use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{LogEvent, LogLevel};
 
+use crate::kernel::actor::actor_path::RootActorPath;
+use crate::kernel::actor::address::Address;
+use core::any::Any;
 #[derive(Default)]
 struct WarningSink {
   warnings: Mutex<Vec<String>>,
@@ -31,14 +34,14 @@ impl EventSink for WarningSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
 
 fn executor_with(settings: SchedulerSettings) -> Executor {
-  let address = crate::kernel::actor::address::Address::new("pekko", "TickDuration");
-  let root = crate::kernel::actor::actor_path::RootActorPath::new(address);
+  let address = Address::new("pekko", "TickDuration");
+  let root = RootActorPath::new(address);
   Executor::new_with_scheduler(
     ActorPath::from_root(root),
     Arc::new(ChannelBoundary::new()),

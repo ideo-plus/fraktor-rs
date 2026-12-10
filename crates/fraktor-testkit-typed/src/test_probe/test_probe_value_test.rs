@@ -31,11 +31,13 @@ use fraktor_actor_typed::behavior::Behaviors;
 use super::TestProbe;
 use crate::{actor_test_kit::ActorTestKit, test_kit_settings::TestKitSettings, FishingOutcome};
 
+use std::any::Any;
+use std::thread;
 fn probe(kit: &ActorTestKit) -> TestProbe<u32> {
   TestProbe::with_settings(kit.system(), "probe", TestKitSettings::with_time_factor(1.0))
 }
 
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+fn panic_text(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()
@@ -110,7 +112,7 @@ fn within_panics_when_the_block_is_quicker_than_min() {
 #[should_panic(expected = "exceeding")]
 fn within_panics_when_the_block_takes_longer_than_max() {
   let kit = ActorTestKit::new("TestProbeValueWithinMax");
-  probe(&kit).within_max(Duration::from_millis(50), || std::thread::sleep(Duration::from_millis(150)));
+  probe(&kit).within_max(Duration::from_millis(50), || thread::sleep(Duration::from_millis(150)));
 }
 
 #[test]
@@ -227,7 +229,7 @@ fn await_assert_waits_only_for_what_is_left_after_a_slow_attempt() {
   // and the wait take about 350ms, against 500ms when the wait overruns.
   let outcome = catch_unwind(AssertUnwindSafe(|| {
     probe.await_assert(Duration::from_millis(200), Duration::from_millis(400), || {
-      std::thread::sleep(Duration::from_millis(150));
+      thread::sleep(Duration::from_millis(150));
       panic!("the assertion never holds");
     })
   }));

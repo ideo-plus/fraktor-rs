@@ -25,6 +25,7 @@ mod tests;
 /// The numbers and optional milestone of a `major.minor.patch[-QUALIFIER]`
 /// version. Every number keeps its original digit text so the compatibility
 /// check can tell `02` from `2`.
+use core::cmp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReleaseVersion<'a> {
   major: &'a str,
@@ -110,8 +111,8 @@ fn digits_less(left: &str, right: &str) -> bool {
   let left = if left.is_empty() { "0" } else { left };
   let right = if right.is_empty() { "0" } else { right };
   match left.len().cmp(&right.len()) {
-    | core::cmp::Ordering::Less => true,
-    | core::cmp::Ordering::Greater => false,
-    | core::cmp::Ordering::Equal => left < right,
+    | cmp::Ordering::Less => true,
+    | cmp::Ordering::Greater => false,
+    | cmp::Ordering::Equal => left < right,
   }
 }

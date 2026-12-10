@@ -47,6 +47,9 @@ use fraktor_testkit_typed::{
 };
 
 /// Short waits, so the cases that time out end quickly.
+use fraktor_actor_kernel::kernel::actor::logging::LogClass;
+use fraktor_actor_kernel::kernel::actor::logging::LogPublisher;
+use std::any;
 fn short() -> TestKitSettings {
   TestKitSettings::with_time_factor(0.1)
 }
@@ -246,7 +249,7 @@ fn a_cause_name_matches_its_subclasses() {
     .with_cause_subclass("MyError", "RuntimeException")
     .matches(&mine));
   let test_exception =
-    LoggingEvent::new(LogLevel::Error, "x", "boom").with_cause_named(std::any::type_name::<TestException>());
+    LoggingEvent::new(LogLevel::Error, "x", "boom").with_cause_named(any::type_name::<TestException>());
   assert!(
     LoggingTestKit::error_cause_named("RuntimeException").matches(&test_exception),
     "TestException is a RuntimeException"
@@ -312,11 +315,7 @@ struct MyFailure;
 #[test]
 fn a_cause_name_matches_a_logged_cause_value_of_a_subclass_type() {
   let mut kit = ActorTestKit::new("LoggingTestKitTypedSubclass");
-  let log = fraktor_actor_kernel::kernel::actor::logging::LogPublisher::new(
-    &kit.system().classic().event_stream(),
-    "src",
-    fraktor_actor_kernel::kernel::actor::logging::LogClass::new(0),
-  );
+  let log = LogPublisher::new(&kit.system().classic().event_stream(), "src", LogClass::new(0));
   let no_args: &[&str] = &[];
   LoggingTestKit::error_cause_named("RuntimeException").expect(kit.system(), || {
     log.error(Arc::new(TestException::new("boom")), "err", no_args);

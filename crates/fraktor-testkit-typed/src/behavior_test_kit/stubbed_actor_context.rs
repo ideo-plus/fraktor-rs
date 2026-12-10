@@ -68,6 +68,9 @@ use crate::behavior_test_kit::{
 /// and the dead letters of its `ActorSystemStub`. Messages sent to the actor's
 /// own reference land in its [`self_inbox`](Self::self_inbox), and messages
 /// sent to the dead letters land in [`dead_letters`](Self::dead_letters).
+use core::mem;
+use fraktor_actor_typed::internal::supervision::SupervisorSignal;
+use std::sync;
 pub struct StubbedActorContext<T: 'static> {
   self_inbox: TestInbox<T>,
   dead_letters: TestInbox<T>,
@@ -515,7 +518,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
   }
 
   fn cancel_all_timers(&mut self) {
-    let drained = core::mem::take(&mut *self.active_timers.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let drained = mem::take(&mut *self.active_timers.lock().unwrap_or_else(sync::PoisonError::into_inner));
     drop(drained);
   }
 
@@ -523,11 +526,7 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     self.monotonic_now
   }
 
-  fn schedule_supervisor_signal(
-    &mut self,
-    _delay: Duration,
-    _signal: fraktor_actor_typed::internal::supervision::SupervisorSignal,
-  ) -> Arc<dyn Cancellable> {
+  fn schedule_supervisor_signal(&mut self, _delay: Duration, _signal: SupervisorSignal) -> Arc<dyn Cancellable> {
     Arc::new(StubbedCancellable::new())
   }
 

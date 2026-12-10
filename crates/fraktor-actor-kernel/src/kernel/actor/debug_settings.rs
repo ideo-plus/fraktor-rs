@@ -25,6 +25,7 @@
 /// setup value and placed in the system's setup, where
 /// [`ActorSystem::with_setup`](crate::kernel::actor::actor_system::ActorSystem::with_setup)
 /// reads them before any actor starts.
+use crate::kernel::actor::setup::Setup;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DebugSettings {
   receive: bool,
@@ -34,7 +35,7 @@ pub struct DebugSettings {
   fsm: bool,
 }
 
-impl crate::kernel::actor::setup::Setup for DebugSettings {}
+impl Setup for DebugSettings {}
 
 impl DebugSettings {
   /// Returns the settings Pekko's `reference.conf` gives by default:
