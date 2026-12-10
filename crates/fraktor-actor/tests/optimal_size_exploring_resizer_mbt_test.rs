@@ -26,8 +26,12 @@ use std::sync::{
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
   actor::{
-    actor_ref::ActorRef, actor_system::ActorSystem, deploy::OptimalSizeExploringResizerSection,
-    supervision::ActorError, Actor, ActorContext, PoolKind, Props, RouterConfig,
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    deploy::{Deployer, DeploymentSection, OptimalSizeExploringResizerSection},
+    setup::ActorSystemSetup,
+    supervision::{ActorError, SupervisorStrategy},
+    Actor, ActorContext, PoolKind, Props, RouterConfig,
   },
   message::Message,
   routing::{DefaultOptimalSizeExploringResizer, GetRoutees, OptimalSizeExploringResizer, Routee, Routees},
@@ -114,7 +118,14 @@ struct Harness {
 
 impl Harness {
   fn new() -> Self {
-    let system = ActorSystem::new("OptimalResizerMbt", Arc::new(ChannelBoundary::new()));
+    let refusing_routee = DeploymentSection { dispatcher: "missing".to_string(), ..DeploymentSection::default() };
+    let deployer = Deployer::from_sections([("/parent/failing-pool/*".to_string(), refusing_routee)])
+      .expect("valid deployment section");
+    let system = ActorSystem::with_setup(
+      "OptimalResizerMbt",
+      Arc::new(ChannelBoundary::new()),
+      ActorSystemSetup::empty().with_setup(deployer),
+    );
     let clock = ManualClock::new(1);
     let section = OptimalSizeExploringResizerSection {
       lower_bound: 2,
@@ -144,12 +155,25 @@ impl Harness {
     match action {
       | "init" => {},
       | "initialResizeFail" => {
-        // Trigger `try_spawn_pool_routee` failure inside `executor/routing.rs:initial_resize` via
-        // an unknown routee dispatcher; the executor must restore the exploring ResizeRecord.
+        // Parent passes `verify_configuration`; `/parent/failing-pool/*` fails inside
+        // `try_spawn_pool_routee` AFTER `try_report_message_count`, exercising
+        // `restore_exploring_record` in `executor/routing.rs:initial_resize`.
+        let parent = self.system.actor_of_named(Props::new(|| Worker), "parent").unwrap();
+        self.system.run_until_idle();
         let pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(self.resizer.clone());
-        let result =
-          self.system.try_actor_of(Props::new(|| Worker).with_dispatcher("missing-dispatcher").with_router(pool), None);
-        assert!(result.is_err(), "invalid routee dispatcher must fail initial_resize");
+        let result = self.system.downgrade().try_spawn_child(
+          &parent,
+          Props::new(|| Worker).with_router(pool),
+          Some("failing-pool"),
+          SupervisorStrategy::stopping_strategy(),
+        );
+        self.system.run_until_idle();
+        match result {
+          | Err(_) => {},
+          | Ok(failed_router) => {
+            assert!(self.system.is_actor_terminated(&failed_router), "refused pool must terminate on routee failure");
+          },
+        }
         self.router = None;
         self.routees.clear();
         self.initialized = false;

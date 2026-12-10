@@ -30,8 +30,9 @@ use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef,
     actor_system::ActorSystem,
-    deploy::{DeployError, OptimalSizeExploringResizerSection},
-    supervision::ActorError,
+    deploy::{DeployError, Deployer, DeploymentSection, OptimalSizeExploringResizerSection},
+    setup::ActorSystemSetup,
+    supervision::{ActorError, SupervisorStrategy},
     Actor, ActorContext, PoolKind, Props, RouterConfig,
   },
   message::Message,
@@ -165,7 +166,16 @@ fn optimize_movement_handles_i32_max_without_overflow() {
 
 #[test]
 fn initial_resize_failure_restores_record_for_same_timestamp_retry() {
-  let mut system = ActorSystem::new("RetryInitialResize", Arc::new(ChannelBoundary::new()));
+  let refusing_routee = DeploymentSection { dispatcher: "missing".to_string(), ..DeploymentSection::default() };
+  let deployer = Deployer::from_sections([("/parent/failing-pool/*".to_string(), refusing_routee)])
+    .expect("valid deployment section");
+  let mut system = ActorSystem::with_setup(
+    "RetryInitialResize",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(deployer),
+  );
+  let parent = system.actor_of_named(Props::new(|| DummyActor), "parent").unwrap();
+  system.run_until_idle();
   let clock = Arc::new(FixedClock(AtomicU64::new(10_000_000_000)));
   let section = OptimalSizeExploringResizerSection {
     lower_bound: 2,
@@ -178,9 +188,19 @@ fn initial_resize_failure_restores_record_for_same_timestamp_retry() {
     .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
 
   let failing_pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer.clone());
-  let failed = system
-    .try_actor_of(Props::new(|| DummyActor).with_dispatcher("missing-dispatcher").with_router(failing_pool), None);
-  assert!(failed.is_err(), "missing routee dispatcher must fail initial_resize");
+  let failed = system.downgrade().try_spawn_child(
+    &parent,
+    Props::new(|| DummyActor).with_router(failing_pool),
+    Some("failing-pool"),
+    SupervisorStrategy::stopping_strategy(),
+  );
+  system.run_until_idle();
+  match failed {
+    | Err(_) => {},
+    | Ok(failed_router) => {
+      assert!(system.is_actor_terminated(&failed_router), "routee dispatcher failure must abort initial_resize");
+    },
+  }
   assert!(resizer.record().check_time().is_none(), "initial_resize failure must restore prior ResizeRecord");
 
   let retry_pool = RouterConfig::new(PoolKind::RoundRobin, 0).with_resizer(resizer);
