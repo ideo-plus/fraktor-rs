@@ -19,6 +19,8 @@ quint:
       model_internal: [init, step, lockToWatchBug, watchAndUnlockBug, deliverNoticeOwnedOnlyBug]
     - spec: crates/fraktor-actor/specs/actor_event_bus_order.qnt
       model_internal: [init, step]
+    - spec: crates/fraktor-actor/specs/event_bus_classification.qnt
+      model_internal: [init, step]
     - spec: crates/fraktor-actor/specs/event_bus_cleanup.qnt
       model_internal: [init, step]
     - spec: crates/fraktor-actor/specs/dead_letter_listener.qnt
@@ -184,24 +186,33 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:395-400
       - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:61-86
   SCN-ES-016:
-    quint_runs: [actor_event_bus_order::stoppingASubscriberThatIsAClassifierDropsBothSidesTest, actor_event_bus_order::stoppingAnUnwatchedActorKeepsTheTableTest, actor_event_bus_order::subscribingAfterTheStopDissociatesTest]
-    quint_invariants: [actor_event_bus_order::dissociatedOnBothSides]
-    quint_actions: [actor_event_bus_order::subscribe, actor_event_bus_order::stop]
-    mbt_replays: [mbt-replays/actor-event-bus-order.json]
-    rust_tests: []
+    quint_runs:
+      - actor_event_bus_order::stoppingASubscriberThatIsAClassifierDropsBothSidesTest
+      - actor_event_bus_order::stoppingAnUnwatchedActorKeepsTheTableTest
+      - actor_event_bus_order::subscribingAfterTheStopDissociatesTest
+      - event_bus_classification::subscriberDeathRemovesSubscriptionsTest
+      - event_bus_classification::classifierDeathKeepsSubscriptionsTest
+    quint_invariants: [actor_event_bus_order::dissociatedOnBothSides, event_bus_classification::pairsChangeOnlyAsSpecified]
+    quint_actions: [actor_event_bus_order::subscribe, actor_event_bus_order::stop, event_bus_classification::stopSubscriber, event_bus_classification::stopClassifier]
+    mbt_replays: [mbt-replays/actor-event-bus-order.json, mbt-replays/event-bus-classification.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_unsubscribe_subscriber_when_it_terminates
+      - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_keep_subscriber_even_if_its_subscription_actors_have_died
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:332-364
       - actor/src/main/scala/org/apache/pekko/event/ActorClassificationUnsubscriber.scala:69-75
       - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:201-246
   SCN-ES-017:
-    quint_runs: [actor_event_bus_order::partialUnsubscribeUnwatchesTest]
-    quint_invariants: [actor_event_bus_order::unsubscribeUnwatches]
-    quint_actions: [actor_event_bus_order::subscribe, actor_event_bus_order::unsubscribe, actor_event_bus_order::stop]
-    mbt_replays: [mbt-replays/actor-event-bus-order.json]
-    rust_tests: []
+    quint_runs: [actor_event_bus_order::partialUnsubscribeUnwatchesTest, event_bus_classification::partialUnsubscribeEndsWatchTest, event_bus_classification::managedSubscriptionsTest]
+    quint_invariants: [actor_event_bus_order::unsubscribeUnwatches, event_bus_classification::watchFollowsRegistration, event_bus_classification::deliveryMatchesPairs]
+    quint_actions: [actor_event_bus_order::subscribe, actor_event_bus_order::unsubscribe, actor_event_bus_order::stop, event_bus_classification::unsubscribe, event_bus_classification::publish]
+    mbt_replays: [mbt-replays/actor-event-bus-order.json, mbt-replays/event-bus-classification.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_unregister_subscriber_only_after_it_unsubscribes_from_all_of_its_subscriptions
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:366-383
       - actor/src/main/scala/org/apache/pekko/event/ActorClassificationUnsubscriber.scala:44-61
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:248-280
   SCN-ES-018:
     quint_runs: [actor_event_bus_order::publishFromNoSenderTest]
     quint_invariants: [actor_event_bus_order::publishFromNoSender]
@@ -372,6 +383,63 @@ scenarios:
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/util/SubclassifiedIndex.scala:1-231
       - actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala:281-301
+  SCN-ES-035:
+    quint_runs: [event_bus_classification::lookupSubscriptionsTest, event_bus_classification::scanningSubscriptionsTest, event_bus_classification::managedSubscriptionsTest]
+    quint_invariants: [event_bus_classification::replyMatchesPreviousPair, event_bus_classification::pairsChangeOnlyAsSpecified]
+    quint_actions: [event_bus_classification::subscribe, event_bus_classification::unsubscribe]
+    mbt_replays: [mbt-replays/event-bus-classification.json]
+    rust_tests:
+      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_mbt_test.rs::event_bus_classification_rejects_the_quint_mutants
+      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_pbt_test.rs::event_bus_classification_pbt_matches_the_reference
+      - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_not_allow_to_unsubscribe_non_existing_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_not_allow_for_the_same_subscriber_to_unsubscribe_to_the_same_channel_twice
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_allow_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_allow_to_unsubscribe_already_existing_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_allow_to_unsubscribe_non_existing_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_allow_for_the_same_subscriber_to_subscribe_to_the_same_channel_twice
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_allow_for_the_same_subscriber_to_unsubscribe_to_the_same_channel_twice
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_allow_to_add_multiple_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_cleanup_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_allow_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_allow_to_unsubscribe_already_existing_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_not_allow_to_unsubscribe_non_existing_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_not_allow_for_the_same_subscriber_to_subscribe_to_the_same_channel_twice
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_not_allow_for_the_same_subscriber_to_unsubscribe_to_the_same_channel_twice
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_allow_to_add_multiple_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_cleanup_subscriber
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:117-119
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:244-246
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:309-330
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:366-383
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:61-97
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:157-159
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:328
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:359
+  SCN-ES-036:
+    quint_runs: [event_bus_classification::lookupSubscriptionsTest, event_bus_classification::scanningSubscriptionsTest, event_bus_classification::managedSubscriptionsTest, event_bus_classification::scanningOverlappingMatchesTest]
+    quint_invariants: [event_bus_classification::deliveryMatchesPairs]
+    quint_actions: [event_bus_classification::publish]
+    mbt_replays: [mbt-replays/event-bus-classification.json]
+    rust_tests:
+      - crates/fraktor-actor-kernel/src/kernel/event/event_bus_classification_mbt_test.rs::event_bus_classification_rejects_the_quint_mutants
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_have_a_problem_publishing_events_without_any_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_publish_the_given_event_to_the_only_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_publish_to_the_only_subscriber_multiple_times
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_publish_the_given_event_to_all_intended_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_publish_the_given_event_to_any_other_subscribers_than_the_intended_ones
+      - crates/fraktor-actor/tests/event_bus_spec.rs::scanning_event_bus_must_not_publish_the_given_event_to_a_former_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_not_have_a_problem_publishing_events_without_any_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_publish_the_given_event_to_the_only_subscriber
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_publish_to_the_only_subscriber_multiple_times
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_publish_the_given_event_to_all_intended_subscribers
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_not_publish_the_given_event_to_any_other_subscribers_than_the_intended_ones
+      - crates/fraktor-actor/tests/event_bus_spec.rs::lookup_event_bus_must_not_publish_the_given_event_to_a_former_subscriber
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:123-126
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:256-263
+      - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:395-400
+      - actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala:99-155
 
 # 壊した版（FaultMode / bug*）で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -703,13 +771,13 @@ source_cases:
     scenarios: [SCN-ES-015]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: not allow to unsubscribe non-existing subscriber"
-    gaps: [GAP-ES-004]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: not allow for the same subscriber to subscribe to the same channel twice"
     scenarios: [SCN-ES-015]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: not allow for the same subscriber to unsubscribe to the same channel twice"
-    gaps: [GAP-ES-004]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ActorEventBus: allow to add multiple subscribers"
     scenarios: [SCN-ES-015]
@@ -748,84 +816,84 @@ source_cases:
   # EventBusSpec.scala - ScanningEventBus (13 cases)
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: allow subscribers"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: allow to unsubscribe already existing subscriber"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: not allow to unsubscribe non-existing subscriber"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: not allow for the same subscriber to subscribe to the same channel twice"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: not allow for the same subscriber to unsubscribe to the same channel twice"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: allow to add multiple subscribers"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: publishing events without any subscribers shouldn't be a problem"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: publish the given event to the only subscriber"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: publish to the only subscriber multiple times"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: publish the given event to all intended subscribers"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: not publish the given event to any other subscribers than the intended ones"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: not publish the given event to a former subscriber"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "ScanningEventBus: cleanup subscriber"
-    gaps: [GAP-ES-002]
+    scenarios: [SCN-ES-035]
 
   # EventBusSpec.scala - LookupEventBus (13 cases)
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: allow subscribers"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: allow to unsubscribe already existing subscriber"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: not allow to unsubscribe non-existing subscriber"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: not allow for the same subscriber to subscribe to the same channel twice"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: not allow for the same subscriber to unsubscribe to the same channel twice"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: allow to add multiple subscribers"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: publishing events without any subscribers shouldn't be a problem"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: publish the given event to the only subscriber"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: publish to the only subscriber multiple times"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: publish the given event to all intended subscribers"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: not publish the given event to any other subscribers than the intended ones"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: not publish the given event to a former subscriber"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-036]
   - node: actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala
     case: "LookupEventBus: cleanup subscriber"
-    gaps: [GAP-ES-003]
+    scenarios: [SCN-ES-035]
 
   # DeadLetterListenerShutdownSpec.scala (4 cases)
   - node: actor-tests/src/test/scala/org/apache/pekko/event/DeadLetterListenerShutdownSpec.scala
@@ -887,15 +955,17 @@ source_cases:
     scenarios: [SCN-ES-028]
 
 gaps:
-  - id: GAP-ES-002
-    kind: missing-in-quint
-    issue: "#1544"
-    note: ScanningClassification（ScanningEventBusSpec の全 13 ケース）をモデル化した .qnt が無い
-  - id: GAP-ES-003
-    kind: missing-in-quint
-    issue: "#1544"
-    note: LookupClassification（LookupEventBusSpec の全 13 ケース）をモデル化した .qnt が無い
   - id: GAP-ES-004
     kind: partial-in-quint
-    issue: "#1544"
-    note: ManagedActorClassification の未登録・二重 unsubscribe 時の false 戻り値契約および複数購読全解除後の unregister Debug ログ検証が actor_event_bus_order.qnt に不足している
+    issue: "#2306"
+    note: >-
+      EventBusSpec.scala:265-275 と対応する Rust 試験は部分解除後の残りの購読への配信と
+      最後の解除後に観測できる Debug ログを確認する。監視解除はモデルにあるが Debug の発行時点は観測しない。
+  - id: GAP-ES-005
+    kind: negative-control-gap
+    issue: "#2306"
+    ears_ids: [EARS-ES-032, EARS-ES-033]
+    note: >-
+      scripts/quint_fixtures/event_bus_classification.py が購読の戻り値と解除後の配信を壊すトレースを生成し、
+      mbt-replays/event-bus-classification-mutants.json の Rust 試験が拒否する。
+      生成された変異は .qnt に独立した run 名を持たず、EARS から negative_control_runs で結べない。
