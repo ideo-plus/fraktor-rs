@@ -30,13 +30,16 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::{scheduler::Cancellable, supervision::ActorError};
+use fraktor_actor_kernel::kernel::actor::{
+  scheduler::Cancellable,
+  supervision::{ActorError, FailureCause},
+};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal, SupervisorStrategy, Terminated},
   context::ActorContext,
   internal::supervision::SupervisorSignal,
-  logging::LogLevel,
+  logging::{ActorLogger, LogLevel},
 };
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit, behavior_test_kit::StubbedActorContext, logging_test_kit::LoggingTestKit,
@@ -129,10 +132,28 @@ enum Cmd {
   Ping,
 }
 
+struct CountingLogger {
+  error_count: Arc<AtomicUsize>,
+}
+
+impl ActorLogger for CountingLogger {
+  fn log(&self, level: LogLevel, _message: &str, _cause: Option<FailureCause>, _marker: Option<&str>) {
+    if level == LogLevel::Error {
+      self.error_count.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+
+  fn is_enabled(&self, _level: LogLevel) -> bool {
+    true
+  }
+}
+
 /// Captures `SupervisorSignal`s and `Dropped` events for deterministic 1:1 replay
 /// over a real `StubbedActorContext<Cmd>`.
 struct ReplayContext {
   inner: StubbedActorContext<Cmd>,
+  logger: CountingLogger,
+  error_count: Arc<AtomicUsize>,
   dropped_count: usize,
   scheduled_restart: Option<SupervisorSignal>,
   reset_signal: Option<SupervisorSignal>,
@@ -143,8 +164,11 @@ struct ReplayContext {
 
 impl ReplayContext {
   fn new(timers_active: Arc<AtomicBool>) -> Self {
+    let error_count = Arc::new(AtomicUsize::new(0));
     Self {
       inner: StubbedActorContext::new("supervised"),
+      logger: CountingLogger { error_count: Arc::clone(&error_count) },
+      error_count,
       dropped_count: 0,
       scheduled_restart: None,
       reset_signal: None,
@@ -213,8 +237,8 @@ impl ActorContext<Cmd> for ReplayContext {
     self.inner.watch_ref_with(other, message);
   }
 
-  fn log(&self) -> &dyn fraktor_actor_typed::logging::ActorLogger {
-    self.inner.log()
+  fn log(&self) -> &dyn ActorLogger {
+    &self.logger
   }
 
   fn set_logger_name(&mut self, name: &str) {
@@ -306,7 +330,7 @@ struct ReplayHarness {
   escalated: bool,
   child_failed_sent: bool,
   parent_error_logged: bool,
-  error_log_count: i64,
+  parent_error_count: usize,
   last_action: String,
 }
 
@@ -360,13 +384,10 @@ impl ReplayHarness {
     });
 
     let strat: SupervisorStrategy = match strategy_name {
-      | "Resume" => SupervisorStrategy::resume().with_logging_enabled(false),
-      | "Stop" => SupervisorStrategy::stop().with_logging_enabled(false),
+      | "Resume" => SupervisorStrategy::resume(),
+      | "Stop" => SupervisorStrategy::stop(),
       | "Restart" => {
-        let mut s = SupervisorStrategy::restart()
-          .with_stop_children(stop_children)
-          .with_stash_capacity(2)
-          .with_logging_enabled(false);
+        let mut s = SupervisorStrategy::restart().with_stop_children(stop_children).with_stash_capacity(2);
         if max_restarts >= 0 {
           s = s.with_limit(max_restarts as u32, Duration::from_secs(60));
         }
@@ -376,8 +397,7 @@ impl ReplayHarness {
         let mut s =
           SupervisorStrategy::restart_with_backoff(Duration::from_millis(10), Duration::from_millis(100), 0.0)
             .with_stop_children(stop_children)
-            .with_stash_capacity(2)
-            .with_logging_enabled(false);
+            .with_stash_capacity(2);
         if max_restarts > 0 {
           s = s.with_max_restarts(max_restarts as u32);
         }
@@ -410,7 +430,7 @@ impl ReplayHarness {
       escalated: false,
       child_failed_sent: false,
       parent_error_logged: false,
-      error_log_count: 0,
+      parent_error_count: 0,
       last_action: "init".to_string(),
     }
   }
@@ -489,7 +509,7 @@ impl ReplayHarness {
             self.escalated = true;
             self.child_failed_sent = true;
             self.parent_error_logged = true;
-            self.error_log_count += 1;
+            self.parent_error_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "scheduledRestartSetupMismatch".to_string();
           },
@@ -498,7 +518,6 @@ impl ReplayHarness {
             self.escalated = false;
             self.child_failed_sent = true;
             self.parent_error_logged = false;
-            self.error_log_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "scheduledRestartSetupLimitFailed".to_string();
           },
@@ -506,7 +525,6 @@ impl ReplayHarness {
             self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
             self.restart_count += 1;
             self.parent_error_logged = false;
-            self.error_log_count += 1;
             self.phase = "WaitingRestart".to_string();
             self.last_action = "scheduledRestartSetupRetry".to_string();
           },
@@ -521,7 +539,7 @@ impl ReplayHarness {
             self.escalated = true;
             self.child_failed_sent = true;
             self.parent_error_logged = true;
-            self.error_log_count += 1;
+            self.parent_error_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "startFailedPropagate".to_string();
           },
@@ -530,7 +548,6 @@ impl ReplayHarness {
             self.escalated = false;
             self.child_failed_sent = true;
             self.parent_error_logged = false;
-            self.error_log_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = "startFailedStop".to_string();
           },
@@ -538,7 +555,6 @@ impl ReplayHarness {
             self.behavior = next;
             self.restart_count += 1;
             self.parent_error_logged = false;
-            self.error_log_count += 1;
             self.phase = "WaitingRestart".to_string();
             self.last_action = "startFailedPrepareRestart".to_string();
           },
@@ -553,7 +569,7 @@ impl ReplayHarness {
             self.escalated = true;
             self.child_failed_sent = true;
             self.parent_error_logged = true;
-            self.error_log_count += 1;
+            self.parent_error_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             let matched = self.target_err == "Any"
               || (self.target_err == "ErrA" && a.contains("\"ErrA\""))
@@ -566,7 +582,6 @@ impl ReplayHarness {
             self.escalated = false;
             self.child_failed_sent = true;
             self.parent_error_logged = false;
-            self.error_log_count += 1;
             self.timers_active.store(false, Ordering::SeqCst);
             self.last_action = if self.strategy_name == "Backoff" {
               "failBackoffLimitFailed".to_string()
@@ -578,7 +593,6 @@ impl ReplayHarness {
             self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
             let pre_after = self.pre_restart_count.load(Ordering::SeqCst);
             self.parent_error_logged = false;
-            self.error_log_count += 1;
             if self.strategy_name == "Resume" {
               self.phase = "Running".to_string();
               self.last_action = "failResume".to_string();
@@ -618,7 +632,7 @@ impl ReplayHarness {
       escalated: self.escalated,
       child_failed_sent: self.child_failed_sent,
       parent_error_logged: self.parent_error_logged,
-      error_log_count: self.error_log_count,
+      error_log_count: (self.ctx.error_count.load(Ordering::SeqCst) + self.parent_error_count) as i64,
       last_action: self.last_action.clone(),
     }
   }
