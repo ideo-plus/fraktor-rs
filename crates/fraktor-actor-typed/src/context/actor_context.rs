@@ -21,6 +21,7 @@ use core::{
   any::{Any, TypeId},
   convert::Infallible,
   error::Error,
+  fmt,
   time::Duration,
 };
 
@@ -179,6 +180,19 @@ pub trait ActorContext<T: 'static> {
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
   where
     T: PartialEq;
+
+  /// Watches `other` as [`watch_ref_with`](Self::watch_ref_with) does,
+  /// rendering `message` by its `Debug` value when a second registration
+  /// fails.
+  ///
+  /// Behaviors call [`watch_with_debug`](#method.watch_with_debug). A context
+  /// that renders no failure text watches as `watch_ref_with` does.
+  fn watch_ref_with_debug(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq + fmt::Debug,
+  {
+    self.watch_ref_with(other, message);
+  }
 
   /// Returns the actor-specific logger.
   ///
@@ -359,6 +373,24 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     T: PartialEq,
   {
     self.watch_ref_with(&other.to_nothing(), message);
+  }
+
+  /// Watches `other` as [`watch_with`](#method.watch_with) does, and renders
+  /// `message` by its `Debug` value in the failure of a second registration.
+  ///
+  /// Pekko's `checkWatchingSame` puts the `toString` of the registered and
+  /// the new message in the text of its `IllegalStateException`. A message
+  /// of `watch_with` is rendered by the name of `T`, which asks nothing of
+  /// `T`; this method asks `T: Debug` to render the value.
+  ///
+  /// # Panics
+  ///
+  /// Fails the actor as `watch_with` does.
+  pub fn watch_with_debug<U: 'static>(&mut self, other: &ActorRef<U>, message: T)
+  where
+    T: PartialEq + fmt::Debug,
+  {
+    self.watch_ref_with_debug(&other.to_nothing(), message);
   }
 
   /// Schedules `message` to be sent to `target` after `delay` and returns a

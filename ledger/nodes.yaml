@@ -9917,7 +9917,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典12件のうち、watch と watchWith の9件を watch_spec.rs に移した（#1468）。fail when の3件は、原典の expectStopped() に当たるアクターの停止を確かめ、LoggingTestKit（#1395）で見る IllegalStateException の文面は、同じ kernel の経路を通る fraktor-actor の watch_with_redefinition_test.rs が確かめる。残る3件は、ChildFailed を待つ2件が監督（#1397）、DeathPact の1件が監督と LoggingTestKit（#1395）を待つ。'
+    reason: '原典12件のうち、watch と watchWith の9件を watch_spec.rs に移した（#1468）。fail when の3件は、原典どおり LoggingTestKit で IllegalStateException の文面を待ち（両側は利用者のメッセージの型名で描く。#1574）、原典の expectStopped() に当たるアクターの停止を確かめる。残る3件は、ChildFailed を待つ2件が監督（#1397）、DeathPact の1件が監督と LoggingTestKit（#1395）を待つ。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'expect-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []

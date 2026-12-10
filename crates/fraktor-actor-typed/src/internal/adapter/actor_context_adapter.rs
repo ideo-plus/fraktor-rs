@@ -21,7 +21,7 @@ use core::{
   any::{Any, TypeId},
   cell::OnceCell,
   convert::Infallible,
-  mem,
+  fmt, mem,
   time::Duration,
 };
 
@@ -298,13 +298,26 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   where
     T: PartialEq,
   {
-    fn eq_typed<T: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
-      match (left.downcast_ref::<T>(), right.downcast_ref::<T>()) {
-        | (Some(l), Some(r)) => l == r,
-        | _ => false,
-      }
-    }
-    self.watch_ref_with_eq(other, Box::new(message), eq_typed::<T>);
+    ErasedActorContext::watch_ref_with_described(
+      self,
+      other,
+      Box::new(message),
+      eq_typed::<T>,
+      ErasedWatchMessage::describe_type::<T>,
+    );
+  }
+
+  fn watch_ref_with_debug(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq + fmt::Debug,
+  {
+    ErasedActorContext::watch_ref_with_described(
+      self,
+      other,
+      Box::new(message),
+      eq_typed::<T>,
+      ErasedWatchMessage::describe_debug::<T>,
+    );
   }
 
   /// Mirrors `ActorContextImpl.log`, whose `loggingContext` makes the logger
@@ -501,8 +514,18 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
     message: Box<dyn Any + Send>,
     eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
   ) {
+    self.watch_ref_with_described(other, message, eq_fn, ErasedWatchMessage::describe_type::<Box<dyn Any + Send>>);
+  }
+
+  fn watch_ref_with_described(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+    describe: fn(Option<&(dyn Any + Send)>, &mut fmt::Formatter<'_>) -> fmt::Result,
+  ) {
     let target = Self::to_classic(other);
-    self.classic.watch_with(&target, ErasedWatchMessage::new(message, eq_fn));
+    self.classic.watch_with_display(&target, ErasedWatchMessage::new(message, eq_fn, describe));
     let removed = {
       let mut watched = self.state.watched_refs.lock();
       watched.iter().position(|existing| existing == &target).map(|idx| watched.swap_remove(idx))
@@ -764,5 +787,13 @@ impl<T: Send + 'static> Drop for WatchSync<'_, '_, '_, T> {
   fn drop(&mut self) {
     let before = mem::take(&mut self.before);
     self.adapter.sync_watched_children(&before);
+  }
+}
+
+/// Compares two boxed messages as values of `T`.
+fn eq_typed<T: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
+  match (left.downcast_ref::<T>(), right.downcast_ref::<T>()) {
+    | (Some(l), Some(r)) => l == r,
+    | _ => false,
   }
 }

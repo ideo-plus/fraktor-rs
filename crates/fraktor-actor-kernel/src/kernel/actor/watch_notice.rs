@@ -20,6 +20,7 @@
 use alloc::format;
 use alloc::string::String;
 use core::any::Any;
+use core::fmt;
 
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::message::Message;
@@ -40,6 +41,12 @@ impl WatchNotice {
   /// Wraps `message`, keeping the equality of its type.
   pub(crate) fn new<M: Any + Send + Sync + PartialEq>(message: M) -> Self {
     Self { message: Message::new(message), same: same_payload::<M> }
+  }
+
+  /// Wraps `message`, keeping the equality of its type and its `Display`
+  /// text, which the failure of a second registration renders.
+  pub(crate) fn with_display<M: Any + Send + Sync + PartialEq + fmt::Display>(message: M) -> Self {
+    Self { message: Message::with_display(message), same: same_payload::<M> }
   }
 
   /// Returns the termination message to register.
