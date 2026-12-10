@@ -16,6 +16,12 @@
 
 //! Model-based tests for [`TokioTickDriver`] replaying `tokio_tick_driver.qnt`
 //! on a real multi-threaded Tokio runtime.
+//!
+//! `stepClosesDriver` re-enters the driver from inside `next_tick`: the
+//! scripted step calls [`TokioTickDriver::close`] on the blocking pool and
+//! reports that it advanced. The replay then waits a short window
+//! (scaled by `FRAKTOR_TEST_TIME_FACTOR`) to see whether the driver begins
+//! another step (`InStep`) or not (`Idle`).
 
 use core::{
   future::{poll_fn, Future},
@@ -23,9 +29,10 @@ use core::{
   task::Poll,
   time::Duration,
 };
+use std::env;
 use std::sync::{
   atomic::{AtomicBool, AtomicUsize, Ordering},
-  mpsc, Arc, Mutex,
+  mpsc, Arc, Mutex, Weak,
 };
 
 use fraktor_actor_adaptor_tokio::TokioTickDriver;
@@ -38,9 +45,21 @@ use tokio::time::timeout;
 use tokio::time::Instant;
 const LONG_SLEEP: Duration = Duration::from_secs(3600);
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the replay waits, unscaled, for a step the driver must not begin.
+const NO_STEP_WINDOW: Duration = Duration::from_millis(100);
+
+fn scaled(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|value| value.parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
 
 enum StepDecision {
   Advanced,
+  CloseDriverThenAdvance,
   Sleep(Duration),
   Stopped,
   Panic,
@@ -54,6 +73,7 @@ struct ScriptedWheel {
   in_step: AtomicBool,
   step_panicked: AtomicBool,
   steps_completed: AtomicUsize,
+  driver: Mutex<Weak<TokioTickDriver>>,
 }
 
 impl ScriptedWheel {
@@ -69,6 +89,7 @@ impl ScriptedWheel {
       in_step: AtomicBool::new(false),
       step_panicked: AtomicBool::new(false),
       steps_completed: AtomicUsize::new(0),
+      driver: Mutex::new(Weak::new()),
     });
     (wheel, entered_rx, left_rx, decision_tx)
   }
@@ -82,6 +103,13 @@ impl SchedulerTick for ScriptedWheel {
     self.in_step.store(false, Ordering::Release);
     match decision {
       | StepDecision::Advanced => {
+        self.steps_completed.fetch_add(1, Ordering::AcqRel);
+        self.left.lock().unwrap().send(()).ok();
+        TickOutcome::Advanced
+      },
+      | StepDecision::CloseDriverThenAdvance => {
+        let driver = self.driver.lock().unwrap().upgrade();
+        driver.expect("the driver is alive while its step runs").close();
         self.steps_completed.fetch_add(1, Ordering::AcqRel);
         self.left.lock().unwrap().send(()).ok();
         TickOutcome::Advanced
@@ -146,6 +174,9 @@ struct Traces {
   lose_join_on_cancel_control_test: Vec<Row>,
   swallow_panic_control_test: Vec<Row>,
   mutate_cached_outcome_control_test: Vec<Row>,
+  reentrant_close_ends_the_driver_test: Vec<Row>,
+  drop_keeps_open_control_test: Vec<Row>,
+  step_after_reentrant_close_control_test: Vec<Row>,
 }
 
 fn trace(name: &str) -> Vec<Row> {
@@ -159,6 +190,9 @@ fn trace(name: &str) -> Vec<Row> {
     | "loseJoinOnCancelControlTest" => traces.lose_join_on_cancel_control_test,
     | "swallowPanicControlTest" => traces.swallow_panic_control_test,
     | "mutateCachedOutcomeControlTest" => traces.mutate_cached_outcome_control_test,
+    | "reentrantCloseEndsTheDriverTest" => traces.reentrant_close_ends_the_driver_test,
+    | "dropKeepsOpenControlTest" => traces.drop_keeps_open_control_test,
+    | "stepAfterReentrantCloseControlTest" => traces.step_after_reentrant_close_control_test,
     | _ => panic!("unknown Quint run {name}"),
   }
 }
@@ -273,6 +307,7 @@ fn replay(name: &str) -> Option<String> {
     Builder::new_multi_thread().worker_threads(2).enable_time().build().expect("multi-thread runtime builds");
   let (wheel, entered_rx, left_rx, decision_tx) = ScriptedWheel::new();
   let mut driver = Some(Arc::new(TokioTickDriver::start(runtime.handle(), Arc::clone(&wheel))));
+  *wheel.driver.lock().unwrap() = Arc::downgrade(driver.as_ref().expect("the driver just started"));
   let mut observed = ObservedDriver::new();
 
   runtime.block_on(async {
@@ -282,7 +317,12 @@ fn replay(name: &str) -> Option<String> {
 
     for row in trace(name) {
       match row.action.as_str() {
-        | "init" | "initLoseJoinOnCancel" | "initSwallowPanic" | "initMutateCachedOutcome" => {},
+        | "init"
+        | "initLoseJoinOnCancel"
+        | "initSwallowPanic"
+        | "initMutateCachedOutcome"
+        | "initDropKeepsOpen"
+        | "initStepAfterReentrantClose" => {},
         | "beginStep" => {
           entered_rx.recv_timeout(STEP_TIMEOUT).expect("the driver enters next_tick");
           observed.driver_phase = "InStep";
@@ -291,6 +331,12 @@ fn replay(name: &str) -> Option<String> {
           decision_tx.send(StepDecision::Advanced).expect("send Advanced");
           left_rx.recv_timeout(STEP_TIMEOUT).expect("stepAdvanced finishes");
           observed.driver_phase = "Idle";
+        },
+        | "stepClosesDriver" => {
+          decision_tx.send(StepDecision::CloseDriverThenAdvance).expect("send CloseDriverThenAdvance");
+          left_rx.recv_timeout(STEP_TIMEOUT).expect("stepClosesDriver finishes");
+          let stepped_again = entered_rx.recv_timeout(scaled(NO_STEP_WINDOW)).is_ok();
+          observed.driver_phase = if stepped_again { "InStep" } else { "Idle" };
         },
         | "stepSleeps" => {
           decision_tx.send(StepDecision::Sleep(LONG_SLEEP)).expect("send Sleep");
@@ -379,6 +425,7 @@ fn tokio_tick_driver_replays_selected_runs() {
     "concurrentAndCancelledShutdownRetryTest",
     "panicPropagatesIdempotentlyTest",
     "dropClosesSleepingDriverTest",
+    "reentrantCloseEndsTheDriverTest",
   ] {
     assert_eq!(replay(name), None, "{name}");
   }
@@ -394,4 +441,10 @@ fn tokio_tick_driver_rejects_control_mutants() {
 
   let mutate_cached = replay("mutateCachedOutcomeControlTest").expect("mutateCachedOutcome must diverge");
   assert_eq!(mutate_cached, "completeShutdown: taskSlot: observed=FinishedPanic expected=FinishedOk");
+
+  let drop_keeps_open = replay("dropKeepsOpenControlTest").expect("dropKeepsOpen must diverge");
+  assert_eq!(drop_keeps_open, "dropDriver: schedulerClosed: observed=true expected=false");
+
+  let step_after_close = replay("stepAfterReentrantCloseControlTest").expect("stepAfterReentrantClose must diverge");
+  assert_eq!(step_after_close, "stepClosesDriver: driverPhase: observed=Idle expected=InStep");
 }

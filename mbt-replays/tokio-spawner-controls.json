@@ -5,6 +5,9 @@
   "target_crate": "fraktor-actor-adaptor-tokio",
   "role": "negative",
   "mode": "fixture",
+  "target_files": [
+    "crates/fraktor-actor-adaptor-tokio/src/task_spawner.rs"
+  ],
   "package": "fraktor-actor-adaptor-tokio",
   "target": "tokio_spawner_mbt_test",
   "test": "tokio_spawner_rejects_control_mutants",
