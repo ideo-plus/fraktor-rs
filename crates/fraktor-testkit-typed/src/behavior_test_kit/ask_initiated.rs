@@ -258,13 +258,14 @@ impl<T: 'static> AskInitiated<T> {
   }
 
   fn downcast_target(erased: Box<dyn Any + Send>) -> T {
-    match erased.downcast::<T>() {
-      | Ok(typed) => *typed,
-      | Err(erased) if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() => {
-        let wrapped: Box<dyn Any + Send> = Box::new(erased);
-        *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
-      },
-      | Err(_) => panic!("ask produced a message of another type (expected {})", std::any::type_name::<T>()),
+    if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() {
+      let wrapped: Box<dyn Any + Send> = Box::new(erased);
+      *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
+    } else {
+      match erased.downcast::<T>() {
+        | Ok(typed) => *typed,
+        | Err(_) => panic!("ask produced a message of another type (expected {})", std::any::type_name::<T>()),
+      }
     }
   }
 

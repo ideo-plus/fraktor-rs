@@ -67,8 +67,10 @@ impl WatchedWithErased {
   pub fn with_message<U: 'static, R>(&self, f: impl FnOnce(&U) -> R) -> Option<R> {
     let message = self.message.lock().unwrap_or_else(PoisonError::into_inner).take();
     let result = panic::catch_unwind(AssertUnwindSafe(|| message.as_ref().and_then(|m| m.downcast_ref::<U>()).map(f)));
-    let prev = std::mem::replace(&mut *self.message.lock().unwrap_or_else(PoisonError::into_inner), message);
-    drop(prev);
+    if let Some(msg) = message {
+      let prev = self.message.lock().unwrap_or_else(PoisonError::into_inner).replace(msg);
+      drop(prev);
+    }
     match result {
       | Ok(value) => value,
       | Err(payload) => panic::resume_unwind(payload),
@@ -90,10 +92,14 @@ impl PartialEq for WatchedWithErased {
       | (Some(l), Some(r)) => (self.eq_fn)(&**l, &**r),
       | _ => false,
     }));
-    let prev_left = std::mem::replace(&mut *self.message.lock().unwrap_or_else(PoisonError::into_inner), left);
-    let prev_right = std::mem::replace(&mut *other.message.lock().unwrap_or_else(PoisonError::into_inner), right);
-    drop(prev_left);
-    drop(prev_right);
+    if let Some(msg) = left {
+      let prev = self.message.lock().unwrap_or_else(PoisonError::into_inner).replace(msg);
+      drop(prev);
+    }
+    if let Some(msg) = right {
+      let prev = other.message.lock().unwrap_or_else(PoisonError::into_inner).replace(msg);
+      drop(prev);
+    }
     match result {
       | Ok(equal) => equal,
       | Err(payload) => panic::resume_unwind(payload),

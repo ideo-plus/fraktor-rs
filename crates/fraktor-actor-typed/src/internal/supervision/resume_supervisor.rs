@@ -104,7 +104,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for ResumeSupervisor<T> {
     rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
     let result = if let Some(erased) = ctx.as_erased_context() {
-      let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap);
+      let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
       FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, signal))
     } else {
       FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal))

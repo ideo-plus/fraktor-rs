@@ -35,9 +35,9 @@ use crate::{
   timer::TimerScheduler,
 };
 
-/// Re-wraps a nested `Behavior<U>` into an outer intercepted behavior erased as `Box<dyn Any>`.
+/// Re-wraps a nested `Behavior<U>` into an outer intercepted behavior erased as `Box<dyn Any + Send>`.
 #[doc(hidden)]
-pub type RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any>;
+pub type RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any + Send>;
 
 /// Shows an [`ErasedActorContext`] to a behavior of `U` as its
 /// [`ActorContext`].
@@ -45,23 +45,38 @@ pub(crate) struct ErasedContextView<'a, U: 'static> {
   erased: &'a mut dyn ErasedActorContext,
   fallback_current: Option<&'a Behavior<U>>,
   rewrap_on_failure: Option<RewrapBehaviorFn<'a, U>>,
+  heterogeneous_boundary: bool,
   _message: PhantomData<fn(U)>,
 }
 
 impl<'a, U: 'static> ErasedContextView<'a, U> {
   /// Shows `erased` as the context of a behavior of `U`.
   pub(crate) fn new(erased: &'a mut dyn ErasedActorContext) -> Self {
-    Self { erased, fallback_current: None, rewrap_on_failure: None, _message: PhantomData }
+    let heterogeneous_boundary = erased.has_heterogeneous_boundary();
+    Self { erased, fallback_current: None, rewrap_on_failure: None, heterogeneous_boundary, _message: PhantomData }
   }
 
   /// Shows `erased` as the context of a nested behavior `current` of `U`
   /// inside an interceptor that can re-wrap `Behavior<U>` into its outer type.
+  ///
+  /// `crossed_heterogeneous` is `true` when this interceptor changes the
+  /// message type (`O != I`), preventing an inner `current_behavior()` call
+  /// from returning an outer root behavior across a `String -> i32 -> String`
+  /// stack.
   pub(crate) fn with_nested(
     erased: &'a mut dyn ErasedActorContext,
     current: &'a Behavior<U>,
     rewrap_on_failure: Option<RewrapBehaviorFn<'a, U>>,
+    crossed_heterogeneous: bool,
   ) -> Self {
-    Self { erased, fallback_current: Some(current), rewrap_on_failure, _message: PhantomData }
+    let heterogeneous_boundary = erased.has_heterogeneous_boundary() || crossed_heterogeneous;
+    Self {
+      erased,
+      fallback_current: Some(current),
+      rewrap_on_failure,
+      heterogeneous_boundary,
+      _message: PhantomData,
+    }
   }
 
   /// Erases `message` into `Box<dyn Any + Send>` without double-boxing when
@@ -84,13 +99,20 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   ///
   /// Always panics: a child that starts runs no behavior yet.
   fn current_behavior(&self) -> Behavior<U> {
-    if let Some(boxed) = self.erased.current_behavior_erased() {
-      if let Ok(behavior) = boxed.downcast::<Behavior<U>>() {
-        return *behavior;
+    if !self.heterogeneous_boundary {
+      if let Some(boxed) = self.erased.current_behavior_erased() {
+        if let Ok(behavior) = boxed.downcast::<Behavior<U>>() {
+          return *behavior;
+        }
       }
     }
     if let Some(fallback) = self.fallback_current {
       return fallback.clone();
+    }
+    if let Some(boxed) = self.erased.current_behavior_erased() {
+      if let Ok(behavior) = boxed.downcast::<Behavior<U>>() {
+        return *behavior;
+      }
     }
     panic!("the child {} runs no behavior while it starts", self.erased.self_ref().path())
   }
@@ -207,7 +229,9 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
     if let Some(rewrap) = self.rewrap_on_failure {
       let outer = rewrap(behavior);
-      return self.erased.keep_nested_behavior_on_failure_erased(Box::new(behavior.clone()), outer);
+      let mut layers: Vec<Box<dyn Any + Send>> = Vec::new();
+      layers.push(Box::new(behavior.clone()));
+      return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
     }
     self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
   }
@@ -353,31 +377,50 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.schedule_supervisor_signal(delay, signal)
   }
 
+  fn has_heterogeneous_boundary(&self) -> bool {
+    self.heterogeneous_boundary
+  }
+
   fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
-    if let Some(current) = self.erased.current_behavior_erased() {
-      return Some(current);
+    if !self.heterogeneous_boundary {
+      if let Some(current) = self.erased.current_behavior_erased() {
+        return Some(current);
+      }
     }
-    self.fallback_current.map(|b| Box::new(b.clone()) as Box<dyn Any>)
+    if let Some(fallback) = self.fallback_current {
+      return Some(Box::new(fallback.clone()) as Box<dyn Any>);
+    }
+    self.erased.current_behavior_erased()
   }
 
   fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn Any>) -> bool {
     if let Some(rewrap) = self.rewrap_on_failure {
       if let Ok(typed) = behavior.downcast::<Behavior<U>>() {
         let outer = rewrap(&typed);
-        return self.erased.keep_nested_behavior_on_failure_erased(typed, outer);
+        let mut layers: Vec<Box<dyn Any + Send>> = Vec::new();
+        layers.push(typed);
+        return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
       }
       return false;
     }
     self.erased.keep_behavior_on_failure_erased(behavior)
   }
 
-  fn keep_nested_behavior_on_failure_erased(&mut self, nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    mut nested_layers: Vec<Box<dyn Any + Send>>,
+    outer: Box<dyn Any + Send>,
+  ) -> bool {
     let rewrapped = match (self.rewrap_on_failure, outer.downcast::<Behavior<U>>()) {
-      | (Some(rewrap), Ok(typed)) => rewrap(&typed),
+      | (Some(rewrap), Ok(typed)) => {
+        let next_outer = rewrap(&typed);
+        nested_layers.push(typed);
+        next_outer
+      },
       | (_, Ok(typed)) => typed,
       | (_, Err(original)) => original,
     };
-    self.erased.keep_nested_behavior_on_failure_erased(nested, rewrapped)
+    self.erased.keep_nested_behavior_on_failure_erased(nested_layers, rewrapped)
   }
 
   fn forget_behavior_on_failure(&mut self) {

@@ -79,15 +79,16 @@ impl<T: 'static> MessageAdapter<T> {
   /// for, or if the adapted output is not of type `T`.
   pub fn adapt<U: Send + 'static>(&self, message: U) -> T {
     let erased = self.adapt_erased(message);
-    match erased.downcast::<T>() {
-      | Ok(typed) => *typed,
-      | Err(erased) if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() => {
-        let wrapped: Box<dyn Any + Send> = Box::new(erased);
-        *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
-      },
-      | Err(_) => {
-        panic!("message adapter produced a message of another type (expected {})", std::any::type_name::<T>(),)
-      },
+    if TypeId::of::<T>() == TypeId::of::<Box<dyn Any + Send>>() {
+      let wrapped: Box<dyn Any + Send> = Box::new(erased);
+      *wrapped.downcast::<T>().expect("T is Box<dyn Any + Send>")
+    } else {
+      match erased.downcast::<T>() {
+        | Ok(typed) => *typed,
+        | Err(_) => {
+          panic!("message adapter produced a message of another type (expected {})", std::any::type_name::<T>())
+        },
+      }
     }
   }
 

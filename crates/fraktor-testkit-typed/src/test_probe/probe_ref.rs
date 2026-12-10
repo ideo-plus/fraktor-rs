@@ -42,15 +42,16 @@ impl<M: Send + 'static> ActorRefImpl<M> for ProbeRef<M> {
   }
 
   fn tell_any(&self, message: Box<dyn Any + Send>) {
-    let typed = match message.downcast::<M>() {
-      | Ok(typed) => *typed,
-      | Err(message) if TypeId::of::<M>() == TypeId::of::<Box<dyn Any + Send>>() => {
-        let wrapped: Box<dyn Any + Send> = Box::new(message);
-        *wrapped.downcast::<M>().expect("M is Box<dyn Any + Send>")
-      },
-      | Err(_) => {
-        panic!("ProbeRef expecting {} received a message of an incompatible type", core::any::type_name::<M>(),)
-      },
+    let typed = if TypeId::of::<M>() == TypeId::of::<Box<dyn Any + Send>>() {
+      let wrapped: Box<dyn Any + Send> = Box::new(message);
+      *wrapped.downcast::<M>().expect("M is Box<dyn Any + Send>")
+    } else {
+      match message.downcast::<M>() {
+        | Ok(typed) => *typed,
+        | Err(_) => {
+          panic!("ProbeRef expecting {} received a message of an incompatible type", core::any::type_name::<M>())
+        },
+      }
     };
     self.tell(typed);
   }

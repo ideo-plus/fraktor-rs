@@ -211,14 +211,14 @@ impl<T: Send + 'static> ActorAdapter<T> {
 
   fn clear_behavior_on_failure(&mut self) {
     self.on_failure = None;
-    self.state.nested_on_failure = None;
+    self.state.nested_on_failure.clear();
   }
 
   /// Moves on to the behavior a failed unstash left behind.
   ///
   /// Mirrors `ActorAdapter.handleUnstashException`.
   fn install_behavior_on_failure(&mut self) {
-    self.state.nested_on_failure = None;
+    self.state.nested_on_failure.clear();
     if let Some(failed) = self.on_failure.take() {
       self.behavior = failed;
     }

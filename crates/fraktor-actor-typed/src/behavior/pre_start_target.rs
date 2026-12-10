@@ -51,7 +51,8 @@ impl<'a, T: Send + 'static> PreStartTarget<'a, T> {
   /// Panics when `ctx` does not provide an erased context view.
   pub fn start<O: 'static>(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<T>, ActorError> {
     if let Some(erased) = ctx.as_erased_context() {
-      let mut view = ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap);
+      let mut view =
+        ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap, TypeId::of::<O>() != TypeId::of::<T>());
       return self.nested.clone().start(&mut view);
     }
     if TypeId::of::<O>() == TypeId::of::<T>() {

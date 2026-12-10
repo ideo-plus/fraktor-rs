@@ -109,7 +109,8 @@ pub trait BehaviorInterceptor<O: Send + 'static, I: Send + 'static = O>: Any + S
     rewrap: Option<RewrapBehaviorFn<'_, I>>,
   ) -> Result<Behavior<I>, ActorError> {
     if let Some(erased) = ctx.as_erased_context() {
-      let mut view = ErasedContextView::<I>::with_nested(erased, target, rewrap);
+      let mut view =
+        ErasedContextView::<I>::with_nested(erased, target, rewrap, TypeId::of::<O>() != TypeId::of::<I>());
       return target.interpret_supervisor_signal(&mut view, signal);
     }
     if TypeId::of::<O>() == TypeId::of::<I>() {

@@ -57,7 +57,7 @@ impl<O: Send + 'static, I: Send + 'static> InterceptorBehavior<O, I> {
     Self::new(self.interceptor.clone(), nested)
   }
 
-  fn rewrap_boxed(&self, nested: &Behavior<I>) -> Box<dyn Any> {
+  fn rewrap_boxed(&self, nested: &Behavior<I>) -> Box<dyn Any + Send> {
     Box::new(Behavior::intercepted(Arc::new(self.replace_nested(nested.clone()))))
   }
 
@@ -73,7 +73,8 @@ impl<O: Send + 'static, I: Send + 'static> InterceptorBehavior<O, I> {
   fn deduplicate(&self, result: Behavior<I>, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<O>, ActorError> {
     let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let started = if let Some(erased) = ctx.as_erased_context() {
-      let mut view = ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap));
+      let mut view =
+        ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap), TypeId::of::<O>() != TypeId::of::<I>());
       result.start(&mut view)?
     } else if TypeId::of::<O>() == TypeId::of::<I>() {
       let same_typed: Behavior<O> = *(Box::new(result) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals I");
@@ -111,7 +112,8 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
   fn start_nested(&self, ctx: &mut dyn ActorContext<O>) -> Result<Option<Behavior<O>>, ActorError> {
     let rewrap = |nested: &Behavior<I>| self.rewrap_boxed(nested);
     let started = if let Some(erased) = ctx.as_erased_context() {
-      let mut view = ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap));
+      let mut view =
+        ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap), TypeId::of::<O>() != TypeId::of::<I>());
       self.nested.clone().start(&mut view)?
     } else if TypeId::of::<O>() == TypeId::of::<I>() {
       let same_typed: Behavior<O> =
@@ -144,19 +146,22 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
     let type_matches = (*message).type_id() == TypeId::of::<O>();
     let result = match InterceptorDecision::decide_message_routing(accepts_any, type_matches) {
       | InterceptorDecision::Intercept => {
-        let typed_message = match message.downcast::<O>() {
-          | Ok(typed) => *typed,
-          | Err(message) if accepts_any => {
-            let wrapped: Box<dyn Any + Send> = Box::new(message);
-            *wrapped.downcast::<O>().expect("O is Box<dyn Any + Send>")
-          },
-          | Err(_) => panic!("message type matched O"),
+        let typed_message = if accepts_any {
+          let wrapped: Box<dyn Any + Send> = Box::new(message);
+          *wrapped.downcast::<O>().expect("O is Box<dyn Any + Send>")
+        } else {
+          *message.downcast::<O>().expect("message type matched O")
         };
         self.interceptor.around_receive(ctx, typed_message, &ReceiveTarget::new(&self.nested, Some(&rewrap)))?
       },
       | _ => {
         if let Some(erased) = ctx.as_erased_context() {
-          let mut view = ErasedContextView::<I>::with_nested(erased, &self.nested, Some(&rewrap));
+          let mut view = ErasedContextView::<I>::with_nested(
+            erased,
+            &self.nested,
+            Some(&rewrap),
+            TypeId::of::<O>() != TypeId::of::<I>(),
+          );
           self.nested.interpret_any_message(&mut view, message)?
         } else if TypeId::of::<O>() == TypeId::of::<I>() {
           let same_typed: Behavior<O> =

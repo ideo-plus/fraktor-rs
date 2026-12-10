@@ -148,6 +148,12 @@ pub trait ErasedActorContext {
   /// Schedules an internal [`SupervisorSignal`].
   fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>;
 
+  /// Returns whether a heterogeneous (`O != I`) interceptor boundary has been
+  /// crossed between the actor's root context and this view.
+  fn has_heterogeneous_boundary(&self) -> bool {
+    false
+  }
+
   /// Returns the current behavior erased as `Box<dyn Any>` when available.
   fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
     None
@@ -158,9 +164,14 @@ pub trait ErasedActorContext {
     false
   }
 
-  /// Keeps a nested `Behavior<I>` together with its re-wrapped outer
-  /// `Behavior<O>` when a heterogeneous interceptor is active.
-  fn keep_nested_behavior_on_failure_erased(&mut self, _nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+  /// Keeps nested `Behavior<I>` layers (innermost to outermost intermediate)
+  /// together with the re-wrapped outer `Behavior<O>` when interceptors are
+  /// active.
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    _nested_layers: Vec<Box<dyn Any + Send>>,
+    outer: Box<dyn Any + Send>,
+  ) -> bool {
     self.keep_behavior_on_failure_erased(outer)
   }
 

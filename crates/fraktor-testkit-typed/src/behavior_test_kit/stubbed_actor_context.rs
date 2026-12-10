@@ -86,7 +86,7 @@ pub struct StubbedActorContext<T: 'static> {
   message_adapters: Vec<(TypeId, ErasedMessageAdapter<Box<dyn Any + Send>>)>,
   message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
   on_failure: Option<Behavior<T>>,
-  nested_on_failure: Option<Box<dyn Any + Send>>,
+  nested_on_failure: Vec<Box<dyn Any + Send>>,
   monotonic_now: Duration,
 }
 
@@ -124,7 +124,7 @@ impl<T: Send + 'static> StubbedActorContext<T> {
       message_adapters: Vec::new(),
       message_adapter_ref: None,
       on_failure: None,
-      nested_on_failure: None,
+      nested_on_failure: Vec::new(),
       monotonic_now: Duration::ZERO,
     }
   }
@@ -407,7 +407,7 @@ impl StubbedActorContext<Box<dyn Any + Send>> {
       message_adapters,
       message_adapter_ref: self.message_adapter_ref,
       on_failure: None,
-      nested_on_failure: None,
+      nested_on_failure: Vec::new(),
       monotonic_now: self.monotonic_now,
     }
   }
@@ -517,11 +517,11 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
 
   fn forget_behavior_on_failure(&mut self) {
     self.on_failure = None;
-    self.nested_on_failure = None;
+    self.nested_on_failure.clear();
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<T>> {
-    self.nested_on_failure = None;
+    self.nested_on_failure.clear();
     self.on_failure.take()
   }
 
@@ -783,13 +783,17 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
     }
   }
 
-  fn keep_nested_behavior_on_failure_erased(&mut self, nested: Box<dyn Any + Send>, outer: Box<dyn Any>) -> bool {
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    nested_layers: Vec<Box<dyn Any + Send>>,
+    outer: Box<dyn Any + Send>,
+  ) -> bool {
     let kept_outer = match outer.downcast::<Behavior<T>>() {
       | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
       | Err(_) => false,
     };
     if kept_outer {
-      self.nested_on_failure = Some(nested);
+      self.nested_on_failure = nested_layers;
       true
     } else {
       false
@@ -808,11 +812,10 @@ impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
   }
 
   fn take_nested_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
-    let matches = self.nested_on_failure.as_ref().is_some_and(|b| (**b).type_id() == expected_type);
-    if !matches {
-      return None;
-    }
+    let index = self.nested_on_failure.iter().rposition(|b| (**b).type_id() == expected_type)?;
+    let matched = self.nested_on_failure.swap_remove(index);
+    self.nested_on_failure.clear();
     self.on_failure = None;
-    self.nested_on_failure.take()
+    Some(matched)
   }
 }

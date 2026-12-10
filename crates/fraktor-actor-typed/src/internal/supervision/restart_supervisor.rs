@@ -632,7 +632,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
       },
       | other => {
         let result = if let Some(erased) = ctx.as_erased_context() {
-          let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap);
+          let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
           FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, other))
         } else {
           FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, other))
