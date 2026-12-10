@@ -372,9 +372,8 @@ source_cases:
   - SCN-SAI-003
 gaps:
 - id: GAP-SAI-001
-  issue: '#1881'
-  description: SystemMaterializerSpec.scala は ClassicActorSystemProvider（#1881）および InternalDispatcherId（#256）依存のため Stage 3B
-    で接続する
+  issue: '#179'
+  description: ClassicActorSystemProvider は #1881 で移植済み。InternalDispatcherId（#256）への接続後、Stage 3B で SystemMaterializerSpec.scala を移植する（#179 の項目193）。
 - id: GAP-SAI-002
   issue: '#1900'
   description: MaterializerStateSpec.scala:62（TLSActor を含むスナップショット）は段 10（#1900 TLS 移植）依存のため GAP として追跡する
