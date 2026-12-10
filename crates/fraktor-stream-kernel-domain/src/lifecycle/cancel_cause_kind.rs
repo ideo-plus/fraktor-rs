@@ -26,3 +26,15 @@ pub enum CancelCauseKind {
   /// Any other failure cause.
   Failure,
 }
+
+impl CancelCauseKind {
+  /// Returns `true` for the normal cancel causes `NoMoreElementsNeeded` and `StageWasCompleted`
+  /// (`DoOnCancel.scala:48`).
+  #[must_use]
+  pub const fn is_normal_cancellation(self) -> bool {
+    match self {
+      | Self::NoMoreElementsNeeded | Self::StageWasCompleted => true,
+      | Self::Failure => false,
+    }
+  }
+}

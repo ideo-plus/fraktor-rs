@@ -529,6 +529,16 @@ def interpreter.event_budget.EventBudget.consume_one
        ok (some { self with processed := i })
   else ok none
 
+/-- [fraktor_stream_kernel_domain::lifecycle::cancel_cause_kind::{fraktor_stream_kernel_domain::lifecycle::cancel_cause_kind::CancelCauseKind}::is_normal_cancellation]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/cancel_cause_kind.rs', lines 34:2-39:3
+    Visibility: public -/
+def lifecycle.cancel_cause_kind.CancelCauseKind.is_normal_cancellation
+  (self : lifecycle.cancel_cause_kind.CancelCauseKind) : Result Bool := do
+  match self with
+  | lifecycle.cancel_cause_kind.CancelCauseKind.NoMoreElementsNeeded => ok true
+  | lifecycle.cancel_cause_kind.CancelCauseKind.StageWasCompleted => ok true
+  | lifecycle.cancel_cause_kind.CancelCauseKind.Failure => ok false
+
 /-- [fraktor_stream_kernel_domain::lifecycle::cancellation_strategy_kind::{fraktor_stream_kernel_domain::lifecycle::cancellation_strategy_kind::CancellationStrategyKind}::resolve]:
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/cancellation_strategy_kind.rs', lines 35:2-44:3
     Visibility: public -/
@@ -553,6 +563,45 @@ def lifecycle.cancellation_strategy_kind.CancellationStrategyKind.resolve
       ok lifecycle.stage_outcome.StageOutcome.Complete
     | lifecycle.cancel_cause_kind.CancelCauseKind.Failure =>
       ok lifecycle.stage_outcome.StageOutcome.Fail
+
+/-- [fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::{fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::DelayedCancellation}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/delayed_cancellation.rs', lines 30:2-32:3
+    Visibility: public -/
+def lifecycle.delayed_cancellation.DelayedCancellation.new
+  : Result lifecycle.delayed_cancellation.DelayedCancellation := do
+  ok { pending := false, terminated := false }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::{fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::DelayedCancellation}::schedule]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/delayed_cancellation.rs', lines 36:2-38:3
+    Visibility: public -/
+def lifecycle.delayed_cancellation.DelayedCancellation.schedule
+  (self : lifecycle.delayed_cancellation.DelayedCancellation) :
+  Result lifecycle.delayed_cancellation.DelayedCancellation
+  := do
+  ok { self with pending := (¬ self.terminated) }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::{fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::DelayedCancellation}::on_terminal]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/delayed_cancellation.rs', lines 42:2-44:3
+    Visibility: public -/
+def lifecycle.delayed_cancellation.DelayedCancellation.on_terminal
+  (self : lifecycle.delayed_cancellation.DelayedCancellation) :
+  Result lifecycle.delayed_cancellation.DelayedCancellation
+  := do
+  ok { self with terminated := true }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::{fraktor_stream_kernel_domain::lifecycle::delayed_cancellation::DelayedCancellation}::on_timer]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/delayed_cancellation.rs', lines 48:2-51:3
+    Visibility: public -/
+def lifecycle.delayed_cancellation.DelayedCancellation.on_timer
+  (self : lifecycle.delayed_cancellation.DelayedCancellation) :
+  Result (lifecycle.delayed_cancellation.DelayedCancellation × Bool)
+  := do
+  let fire ← if self.pending
+               then ok (¬ self.terminated)
+               else ok false
+  if self.terminated
+  then ok ({ pending := false, terminated := true }, fire)
+  else ok ({ pending := false, terminated := fire }, fire)
 
 /-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 35:2-37:3
@@ -631,6 +680,31 @@ def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_fail_stage
         out_closed := true,
         out_failed := true
       }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::first_element_gate::{fraktor_stream_kernel_domain::lifecycle::first_element_gate::FirstElementGate}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/first_element_gate.rs', lines 28:2-30:3
+    Visibility: public -/
+def lifecycle.first_element_gate.FirstElementGate.new
+  : Result lifecycle.first_element_gate.FirstElementGate := do
+  ok { armed := true }
+
+/-- [fraktor_stream_kernel_domain::lifecycle::first_element_gate::{fraktor_stream_kernel_domain::lifecycle::first_element_gate::FirstElementGate}::observe]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/first_element_gate.rs', lines 34:2-36:3
+    Visibility: public -/
+def lifecycle.first_element_gate.FirstElementGate.observe
+  (self : lifecycle.first_element_gate.FirstElementGate) :
+  Result (lifecycle.first_element_gate.FirstElementGate × Bool)
+  := do
+  ok ({ armed := false }, self.armed)
+
+/-- [fraktor_stream_kernel_domain::lifecycle::first_element_gate::{fraktor_stream_kernel_domain::lifecycle::first_element_gate::FirstElementGate}::rearm]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/first_element_gate.rs', lines 40:2-42:3
+    Visibility: public -/
+def lifecycle.first_element_gate.FirstElementGate.rearm
+  (self : lifecycle.first_element_gate.FirstElementGate) :
+  Result lifecycle.first_element_gate.FirstElementGate
+  := do
+  ok { armed := true }
 
 /-- [fraktor_stream_kernel_domain::lifecycle::shutdown_counter::{fraktor_stream_kernel_domain::lifecycle::shutdown_counter::ShutdownCounter}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/shutdown_counter.rs', lines 31:2-33:3
@@ -1461,6 +1535,46 @@ def port.port_state.PortState.deliver_complete_or_fail
           })
       else ok none
   else ok none
+
+/-- [fraktor_stream_kernel_domain::supervision::recover_with_budget::{fraktor_stream_kernel_domain::supervision::recover_with_budget::RecoverWithBudget}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/supervision/recover_with_budget.rs', lines 34:2-36:3
+    Visibility: public -/
+def supervision.recover_with_budget.RecoverWithBudget.new
+  (max_retries : Std.I32) :
+  Result supervision.recover_with_budget.RecoverWithBudget
+  := do
+  ok { max_retries, attempts := 0#i32 }
+
+/-- [fraktor_stream_kernel_domain::supervision::recover_with_budget::{fraktor_stream_kernel_domain::supervision::recover_with_budget::RecoverWithBudget}::can_retry]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/supervision/recover_with_budget.rs', lines 41:2-43:3
+    Visibility: public -/
+def supervision.recover_with_budget.RecoverWithBudget.can_retry
+  (self : supervision.recover_with_budget.RecoverWithBudget) :
+  Result Bool
+  := do
+  if self.max_retries < 0#i32
+  then ok true
+  else ok (self.attempts < self.max_retries)
+
+/-- [fraktor_stream_kernel_domain::supervision::recover_with_budget::{fraktor_stream_kernel_domain::supervision::recover_with_budget::RecoverWithBudget}::record_retry]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/supervision/recover_with_budget.rs', lines 46:2-55:3
+    Visibility: public -/
+def supervision.recover_with_budget.RecoverWithBudget.record_retry
+  (self : supervision.recover_with_budget.RecoverWithBudget) :
+  Result (core.result.Result supervision.recover_with_budget.RecoverWithBudget
+    supervision.recover_budget_error.RecoverBudgetError)
+  := do
+  let b ← supervision.recover_with_budget.RecoverWithBudget.can_retry self
+  if b
+  then
+    if self.attempts < core.num.I32.MAX
+    then
+      let i ← self.attempts + 1#i32
+      ok (core.result.Result.Ok { self with attempts := i })
+    else ok (core.result.Result.Ok self)
+  else
+    ok (core.result.Result.Err
+      supervision.recover_budget_error.RecoverBudgetError.Exhausted)
 
 /-- [fraktor_stream_kernel_domain::supervision::supervision_outcome::{fraktor_stream_kernel_domain::supervision::supervision_outcome::SupervisionOutcome}::resolve]:
     Source: 'crates/fraktor-stream-kernel-domain/src/supervision/supervision_outcome.rs', lines 35:2-41:3
