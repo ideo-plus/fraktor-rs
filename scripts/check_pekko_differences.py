@@ -97,13 +97,38 @@ def check_no_legacy_file(differences: Path) -> None:
         )
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """重複キーを後勝ちで上書きせずエラーにする YAML ローダ。"""
+
+
+def _construct_unique_mapping(loader: _UniqueKeyLoader, node: yaml.nodes.MappingNode, deep: bool = False) -> dict:
+    mapping: dict = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
 def load_entry(path: Path) -> DifferenceEntry:
     try:
         raw_text = path.read_text(encoding="utf-8")
     except OSError as error:
         raise InputError(f"差エントリを読めない（{path}）: {error}") from error
     try:
-        doc = yaml.safe_load(raw_text)
+        doc = yaml.load(raw_text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as error:
         raise InputError(f"差エントリの YAML を読めない（{path}）: {error}") from error
     if not isinstance(doc, dict):

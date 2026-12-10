@@ -170,6 +170,11 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
                 "issue: '#311'\nresolution_plan: ''\nstatus: open\n",
             ),
             ("not-mapping", "- item1\n- item2\n"),
+            (
+                "duplicate-key",
+                "category: 一時的\ncategory: 環境の違い\ntopic: t\npekko_source: ''\n"
+                "current_behavior: b\nissue: '#311'\nresolution_plan: ''\nstatus: —\n",
+            ),
         )
         for label, content in cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:

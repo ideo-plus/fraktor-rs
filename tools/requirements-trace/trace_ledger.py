@@ -88,13 +88,31 @@ def _check_entry(ctx: Context, entry: dict, nodes: dict[str, dict]) -> Iterator[
                           "そのケースの名前を書いた行が要る）")
 
 
+def _yaml_strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _yaml_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _yaml_strings(item)
+
+
 def _approved(ctx: Context, node: dict, case: str, approval: str) -> bool:
     """承認の場所に、そのケースを承認した記録が実在するか。場所の名前だけでは通さない。"""
     if approval == LEDGER:
         return case in _ledger_excluded(node)
     if (approval.startswith(DIFFERENCES_PREFIX) and approval.endswith(".yaml")
             and ".." not in approval.split("/")):
-        return case in (ctx.tree.read(approval) or "")
+        raw = ctx.tree.read(approval)
+        if raw is None:
+            return False
+        try:
+            doc = yaml.safe_load(raw)
+        except yaml.YAMLError:
+            return False
+        return any(case in text for text in _yaml_strings(doc))
     return False
 
 

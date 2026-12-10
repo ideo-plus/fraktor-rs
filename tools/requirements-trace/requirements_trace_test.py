@@ -221,7 +221,19 @@ class FindingsTests(unittest.TestCase):
         self.fx.links["source_cases"][-1]["excluded"]["approval"] = "docs/pekko-differences/336-no-std-catcher.yaml"
         self.fx.save()
         self.assertFails("source-case")
-        self.fx.write("docs/pekko-differences/336-no-std-catcher.yaml", "topic: uses the JVM\ncategory: Java 固有\n")
+        self.fx.write("docs/pekko-differences/336-no-std-catcher.yaml", "topic: 'uses the JVM'\ncategory: Java 固有\n")
+        self.assertEqual(self.fx.rules(), set())
+
+    def test_an_excluded_approval_yaml_matches_escaped_single_quotes(self):
+        self.fx.ledger["nodes"][0]["cases"]["excluded"] = []
+        self.fx.edit("specs/requirements/mini/pekko-snapshot.json", "uses the JVM", "doesn't restart")
+        self.fx.links["source_cases"].append({
+            "node": SPEC_PATH,
+            "case": "doesn't restart",
+            "excluded": {"reason": "Java", "approval": "docs/pekko-differences/336-no-std-catcher.yaml"},
+        })
+        self.fx.write("docs/pekko-differences/336-no-std-catcher.yaml", "topic: 'doesn''t restart'\n")
+        self.fx.save()
         self.assertEqual(self.fx.rules(), set())
 
     def test_an_excluded_row_naming_the_ledger_needs_the_ledger_row(self):
