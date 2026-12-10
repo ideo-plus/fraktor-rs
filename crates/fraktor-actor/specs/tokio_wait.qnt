@@ -16,12 +16,14 @@
 //   PollBeforeDeadlineCheck : polls a ready future before checking `now >= deadline`
 //   IgnoreSpuriousUnpark    : returns `None` on spurious unpark before deadline
 //   DropWakeWithoutDeadline : returns `None` instead of waking when `deadline == None`
+//   DropSelfWakeInPoll      : loses a re-entrant self-wake issued inside `Future::poll`
 module tokio_wait {
   type Mode =
     | Fixed
     | PollBeforeDeadlineCheck
     | IgnoreSpuriousUnpark
     | DropWakeWithoutDeadline
+    | DropSelfWakeInPoll
 
   type Phase =
     | Running
@@ -39,6 +41,7 @@ module tokio_wait {
     phase: Phase,
     polls: int,
     readyAtReturn: bool,
+    futureDropped: bool,
   }
 
   var s: State
@@ -58,6 +61,7 @@ module tokio_wait {
       phase: Running,
       polls: 0,
       readyAtReturn: false,
+      futureDropped: false,
     }
 
   action initForMode(mode: Mode): bool = {
@@ -71,14 +75,15 @@ module tokio_wait {
   action initPollBeforeDeadlineCheck = initForMode(PollBeforeDeadlineCheck)
   action initIgnoreSpuriousUnpark = initForMode(IgnoreSpuriousUnpark)
   action initDropWakeWithoutDeadline = initForMode(DropWakeWithoutDeadline)
+  action initDropSelfWakeInPoll = initForMode(DropSelfWakeInPoll)
 
   action checkAndPoll = all {
     s.phase == Running,
     if (s.mode == PollBeforeDeadlineCheck) {
       if (s.futureReady) {
-        s' = { ...s, phase: ReturnedSome, polls: s.polls + 1, readyAtReturn: true }
+        s' = { ...s, phase: ReturnedSome, polls: s.polls + 1, readyAtReturn: true, futureDropped: true }
       } else if (s.hasDeadline and s.now >= s.deadline) {
-        s' = { ...s, phase: ReturnedNone, readyAtReturn: false }
+        s' = { ...s, phase: ReturnedNone, readyAtReturn: false, futureDropped: true }
       } else if (s.woken) {
         s' = { ...s, polls: s.polls + 1, woken: false }
       } else {
@@ -86,9 +91,9 @@ module tokio_wait {
       }
     } else {
       if (s.hasDeadline and s.now >= s.deadline) {
-        s' = { ...s, phase: ReturnedNone, readyAtReturn: s.futureReady }
+        s' = { ...s, phase: ReturnedNone, readyAtReturn: s.futureReady, futureDropped: true }
       } else if (s.futureReady) {
-        s' = { ...s, phase: ReturnedSome, polls: s.polls + 1, readyAtReturn: true }
+        s' = { ...s, phase: ReturnedSome, polls: s.polls + 1, readyAtReturn: true, futureDropped: true }
       } else if (s.woken) {
         s' = { ...s, polls: s.polls + 1, woken: false }
       } else {
@@ -97,11 +102,24 @@ module tokio_wait {
     }
   }
 
+  action selfWakeInPoll = all {
+    s.phase == Running,
+    not(s.futureReady),
+    not(s.woken),
+    not(s.hasDeadline and s.now >= s.deadline),
+    s.polls < 3,
+    if (s.mode == DropSelfWakeInPoll) {
+      s' = { ...s, futureReady: true, woken: false, phase: Parked, polls: s.polls + 1 }
+    } else {
+      s' = { ...s, futureReady: true, woken: true, phase: Running, polls: s.polls + 1 }
+    }
+  }
+
   action wakeFuture = all {
     s.phase == Parked,
     not(s.futureReady),
     if (s.mode == DropWakeWithoutDeadline and not(s.hasDeadline)) {
-      s' = { ...s, futureReady: true, woken: false, phase: ReturnedNone, readyAtReturn: true }
+      s' = { ...s, futureReady: true, woken: false, phase: ReturnedNone, readyAtReturn: true, futureDropped: true }
     } else {
       s' = { ...s, futureReady: true, woken: false, phase: Running }
     }
@@ -111,7 +129,7 @@ module tokio_wait {
     s.phase == Parked,
     not(s.futureReady),
     if (s.mode == IgnoreSpuriousUnpark) {
-      s' = { ...s, phase: ReturnedNone, readyAtReturn: false }
+      s' = { ...s, phase: ReturnedNone, readyAtReturn: false, futureDropped: true }
     } else {
       s' = { ...s, phase: Running }
     }
@@ -136,6 +154,7 @@ module tokio_wait {
 
   action step = any {
     checkAndPoll,
+    selfWakeInPoll,
     wakeFuture,
     spuriousUnpark,
     advanceTime,
@@ -152,6 +171,10 @@ module tokio_wait {
     not(s.hasDeadline) implies s.phase != ReturnedNone
   val expiredBeforeFirstPollNeverPolls =
     (s.phase == ReturnedNone and s.hasDeadline and s.deadline == 0) implies s.polls == 0
+  val returnedDropsFuture =
+    (s.phase == ReturnedSome or s.phase == ReturnedNone) implies s.futureDropped
+  val selfWakeDoesNotPark =
+    not(s.phase == Parked and s.futureReady)
 
   val invariant =
     expiredDeadlineReturnsNone
@@ -159,6 +182,8 @@ module tokio_wait {
       and returnedNoneRequiresExpiredDeadline
       and noDeadlineNeverReturnsNone
       and expiredBeforeFirstPollNeverPolls
+      and returnedDropsFuture
+      and selfWakeDoesNotPark
 
   run readyBeforeDeadlineReturnsSomeTest =
     initWith(Fixed, true, 2, true)
@@ -198,7 +223,13 @@ module tokio_wait {
       .then(checkAndPoll)
       .then(wakeFuture)
       .then(checkAndPoll)
-      .expect(s.phase == ReturnedSome and s.polls == 2 and invariant)
+      .expect(s.phase == ReturnedSome and s.polls == 2 and s.futureDropped and invariant)
+
+  run selfWakeInPollRepollsWithoutParkingTest =
+    initWith(Fixed, false, 0, false)
+      .then(selfWakeInPoll)
+      .then(checkAndPoll)
+      .expect(s.phase == ReturnedSome and s.polls == 2 and s.futureDropped and invariant)
 
   // Negative controls
   run pollBeforeDeadlineCheckViolatesInvariantTest =
@@ -217,4 +248,9 @@ module tokio_wait {
       .then(checkAndPoll)
       .then(wakeFuture)
       .expect(s.phase == ReturnedNone and not(noDeadlineNeverReturnsNone) and not(invariant))
+
+  run dropSelfWakeInPollViolatesInvariantTest =
+    initWith(DropSelfWakeInPoll, false, 0, false)
+      .then(selfWakeInPoll)
+      .expect(s.phase == Parked and s.futureReady and not(selfWakeDoesNotPark) and not(invariant))
 }

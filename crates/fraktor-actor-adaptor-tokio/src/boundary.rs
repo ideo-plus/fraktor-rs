@@ -18,15 +18,21 @@
 //! queue.
 
 use core::time::Duration;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{
+  atomic::{AtomicUsize, Ordering},
+  Arc, Mutex, MutexGuard,
+};
 
 use fraktor_actor_port::{Transport, WakeSignal};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::Notify;
+use tokio::sync::{
+  mpsc::{self, UnboundedReceiver, UnboundedSender},
+  Notify,
+};
 
-use crate::wait::{block_until, deadline_after};
-use crate::TokioSignal;
+use crate::{
+  wait::{block_until, deadline_after},
+  TokioSignal,
+};
 
 #[cfg(test)]
 #[path = "boundary_test.rs"]
@@ -104,8 +110,9 @@ impl<E: Send> Transport<E> for TokioChannel<E> {
   // sees it at zero. A send refused by a closed channel takes it back.
   fn post(&self, item: E) {
     self.pending.fetch_add(1, Ordering::AcqRel);
-    if self.sender.send(item).is_err() {
+    if let Err(rejected) = self.sender.send(item) {
       self.pending.fetch_sub(1, Ordering::AcqRel);
+      drop(rejected);
       return;
     }
     self.arrived.notify_waiters();
