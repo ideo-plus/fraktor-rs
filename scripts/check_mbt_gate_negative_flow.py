@@ -9,14 +9,26 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from bug_pr_mbt_routes import CLOSERS, OPENERS, closing_index
+from check_mbt_gate_negative_syntax import (
+    ASSERT_ARGUMENTS,
+    Binding,
+    RustPath,
+    argument_spans,
+    assertion_operands,
+    call_name_index,
+    call_path,
+    inner_return_end,
+    let_binding,
+    match_arms,
+    next_symbol,
+    reassignment,
+)
 
-RustPath = tuple[str, ...]
 STATUS_METHODS = {"is_err", "is_ok"}
 PRESENCE_METHODS = STATUS_METHODS | {"is_some", "is_none"}
 ERROR_METHODS = {"err", "expect_err", "unwrap_err"}
 BORROW_METHODS = {"as_ref", "as_mut", "as_deref", "as_deref_mut", "clone"}
 RESULT_METHODS = {"inspect", "inspect_err", "map", "map_err"}
-ASSERT_ARGUMENTS = {"assert": 1, "assert_eq": 2, "assert_ne": 2, "assert_matches": 2}
 
 
 class Origin(Enum):
@@ -24,162 +36,87 @@ class Origin(Enum):
     ERROR = auto()
 
 
-def generic_end(tokens: list[str], start: int) -> int | None:
-    """Find the end of an angle-delimited Rust type list."""
-    depth = 1
-    cursor = start + 1
-    while cursor < len(tokens):
-        token = tokens[cursor]
-        if token in OPENERS:
-            end = closing_index(tokens, cursor)
-            if end is None:
-                return None
-            cursor = end
-        elif token == "<":
-            depth += 1
-        elif token == ">" and tokens[cursor - 1] != "-":
-            depth -= 1
-            if depth == 0:
-                return cursor
-        cursor += 1
-    return None
-
-
-def next_symbol(tokens: list[str], start: int, symbols: set[str]) -> int:
-    """Find a delimiter outside groups and generic arguments."""
-    while start < len(tokens) and tokens[start] not in symbols:
-        token = tokens[start]
-        end = closing_index(tokens, start) if token in OPENERS else None
-        if token == "<":
-            angle_end = generic_end(tokens, start)
-            if angle_end is not None and (
-                tokens[max(0, start - 2):start] == [":", ":"]
-                or tokens[angle_end + 1:angle_end + 3] == [":", ":"]
-            ):
-                end = angle_end
-        start = (end if end is not None else start) + 1
-    return start
-
-
-def assertion_operands(body: list[str]) -> Iterator[range]:
-    for index, token in enumerate(body):
-        arguments = ASSERT_ARGUMENTS.get(token.removeprefix("debug_"))
-        if not arguments or index + 2 >= len(body) or body[index + 1] != "!" or body[index + 2] not in OPENERS:
-            continue
-        start = end = index + 3
-        for _ in range(arguments):
-            end = next_symbol(body, end, {",", *CLOSERS})
-            if body[end:end + 1] != [","]:
-                break
-            end += 1
-        yield range(start, end)
-
-
-def call_name_index(body: list[str], opening: int) -> int:
-    """Find the name before the argument list, skipping an optional turbofish."""
-    before = index = opening - 1
-    if index >= 0 and body[index] == ">":
-        depth = 1
-        while index > 0 and depth:
-            index -= 1
-            depth += (body[index] == ">" and body[index - 1] != "-") - (body[index] == "<")
-        if index >= 3 and body[index - 2:index] == [":", ":"]:
-            return index - 3
-    return before
-
-
-def call_path(body: list[str], index: int) -> RustPath:
-    path = [body[index].removeprefix("r#")]
-    while index >= 3 and body[index - 2:index] == [":", ":"] and body[index - 3].removeprefix("r#").isidentifier():
-        index -= 3
-        path.append(body[index].removeprefix("r#"))
-    return tuple(reversed(path))
-
-
 def is_named_replay(name: str) -> bool:
     return name == "replay" or name.startswith("replay_")
 
 
-@dataclass(frozen=True)
-class Binding:
-    name: str
-    value_end: int
-    error_pattern: bool
+def checked_trace_loop(body: list[str]) -> bool:
+    """Find replay code that reads each recorded action and checks its effect."""
+    for index, token in enumerate(body):
+        if token not in {"for", "while"}:
+            continue
+        opening = next_symbol(body, index + 1, {"{", ";", "}"})
+        if body[opening:opening + 1] != ["{"]:
+            continue
+        end = closing_index(body, opening)
+        if end is None:
+            continue
+        loop = body[opening + 1:end]
+        reads_action = any(left == "." and right in {"action", "action_taken", "input"} for left, right in zip(loop, loop[1:]))
+        if reads_action and not {"Err", "panic", "?", *ASSERT_ARGUMENTS}.isdisjoint(loop):
+            return True
+    return False
 
 
-def binding_name(pattern: list[str]) -> tuple[str, bool] | None:
-    error_pattern = pattern[:2] == ["Err", "("] and ")" in pattern
-    if error_pattern:
-        pattern = pattern[2:pattern.index(")")]
-    name = next((part.removeprefix("r#") for part in pattern if part not in {"mut", "ref"}), "")
-    if name.isidentifier() and name != "_" and (error_pattern or "(" not in pattern):
-        return name, error_pattern
-    return None
+def expected_error(tokens: list[str]) -> bool:
+    """Recognize an expected Err with a payload beyond a wildcard or unit."""
+    opening = next_symbol(tokens, 0, {"("})
+    if not opening or opening == len(tokens) or tokens[opening - 1] != "Err":
+        return False
+    if closing_index(tokens, opening) != len(tokens) - 1:
+        return False
+    payload = tokens[opening + 1:-1]
+    return bool(payload) and payload not in (["_"], [".", "."], ["(", ")"])
 
 
-def let_binding(body: list[str], start: int) -> tuple[int, Binding] | None:
-    equal = next_symbol(body, start + 1, {"=", ";", "{", "}"})
-    if body[equal:equal + 1] != ["="]:
-        return None
-    name = binding_name(body[start + 1:equal])
-    if name is None:
-        return None
-    condition = start > 0 and body[start - 1] in {"if", "while"}
-    delimiters = {"{", "}"} if condition else {";", "}"}
-    if name[1] and not condition:
-        delimiters.add("else")
-    value_end = next_symbol(body, equal + 1, delimiters)
-    bind_at = value_end
-    if body[value_end:value_end + 1] == ["else"]:
-        bind_at = next_symbol(body, value_end + 1, {";", "}"})
-    return bind_at, Binding(name[0], value_end, name[1])
-
-
-def match_arms(body: list[str], opening: int) -> Iterator[tuple[int, int, str]]:
-    """Yield each simple Err binding and the span of its guard and arm."""
-    current = opening + 1
-    while current < len(body) and body[current] != "}":
-        arrow = current
-        while (arrow := next_symbol(body, arrow, {"=", "}"})) < len(body):
-            if body[arrow] == "}":
-                return
-            if body[arrow + 1:arrow + 2] == [">"]:
-                break
-            arrow += 1
-        if arrow == len(body):
-            return
-        guard = next_symbol(body, current, {"if", "="})
-        end = next_symbol(body, arrow + 2, {",", "}"})
-        if body[arrow + 2:arrow + 3] == ["{"]:
-            close = closing_index(body, arrow + 2)
-            if close is not None:
-                end = close + 1
-        binding = binding_name(body[current:guard])
-        if binding is not None and binding[1]:
-            yield guard, end, binding[0]
-        current = end + (body[end:end + 1] == [","])
+def equality_operands(body: list[str], operand: range) -> Iterator[tuple[range, range]]:
+    """Yield each top-level equality in a boolean assertion, splitting && and ||."""
+    start = cursor = operand.start
+    comparison = None
+    while (cursor := min(next_symbol(body, cursor, {"=", "!", "&", "|"}), operand.stop)) < operand.stop:
+        operation = body[cursor:cursor + 2]
+        if operation in (["=", "="], ["!", "="]):
+            comparison = cursor
+            cursor += 2
+        elif operation in (["&", "&"], ["|", "|"]):
+            if comparison is not None:
+                yield range(start, comparison), range(comparison + 2, cursor)
+            start = cursor = cursor + 2
+            comparison = None
+        else:
+            cursor += 1
+    if comparison is not None:
+        yield range(start, comparison), range(comparison + 2, operand.stop)
 
 
 @dataclass(frozen=True)
 class Observation:
-    returned: Origin | None
-    checks_status: bool
-    checks_error: bool
+    returned: Origin | None = None
+    checks_status: bool = False
+    checks_error: bool = False
+    drives_replay: bool = False
 
 
 class ReplayValues:
     """Track origins through lets, replay calls, and their error accessors."""
 
-    def __init__(self, body: list[str], result_of: Callable[[RustPath], Origin | None]) -> None:
+    def __init__(
+        self,
+        body: list[str],
+        parameters: dict[str, Origin | None],
+        result_of: Callable[[RustPath, tuple[Origin | None, ...]], Observation],
+    ) -> None:
         self.body = body
         self.result_of = result_of
         self.origins: list[Origin | None] = [None] * len(body)
         self.payload_reads: set[int] = set()
-        self.scopes: list[dict[str, Origin | None]] = [{}]
+        self.scopes: list[tuple[int, dict[str, Origin | None]]] = [(len(body), parameters)]
         self.groups: list[int] = []
         self.bindings: dict[int, list[Binding]] = defaultdict(list)
-        self.matches: dict[int, list[tuple[int, int, str]]] = defaultdict(list)
-        self.arm_scopes: list[tuple[int, str]] = []
+        self.matches: dict[int, list[tuple[int, int, tuple[str, ...]]]] = defaultdict(list)
+        self.inner_returns: list[int] = []
+        self.manual_replay = checked_trace_loop(body)
+        self.replay_calls: set[int] = set()
         self.checks_status = False
 
     def mark(self, index: int, value: Origin | None) -> None:
@@ -205,6 +142,7 @@ class ReplayValues:
             self.mark(index, Origin.ERROR)
         elif is_named_replay(name):
             self.mark(index, Origin.REPLAY)
+            self.replay_calls.add(index)
 
     def finish_call(self, index: int, opening: int) -> None:
         name_index = call_name_index(self.body, opening)
@@ -214,10 +152,17 @@ class ReplayValues:
             if name_index >= 2 and self.body[name_index - 1] == ".":
                 self.method_result(index, name, name_index - 2)
             elif name == "catch_unwind":
-                if Origin.REPLAY in self.origins[opening + 1:index]:
+                if not self.replay_calls.isdisjoint(range(opening + 1, index)):
                     self.mark(index, Origin.REPLAY)
+                    self.replay_calls.add(index)
+            elif self.manual_replay and name in {"Ok", "Err"}:
+                self.mark(index, Origin.REPLAY)
             else:
-                self.mark(index, self.result_of(call_path(self.body, name_index)))
+                arguments = tuple(self.value(span) for span in argument_spans(self.body, opening + 1, index))
+                called = self.result_of(call_path(self.body, name_index), arguments)
+                self.mark(index, called.returned)
+                if called.drives_replay:
+                    self.replay_calls.add(index)
         elif before == ")":
             self.forward(index, opening - 1)
         elif before != "!" and opening + 1 < index:
@@ -225,53 +170,81 @@ class ReplayValues:
 
     def assign(self, index: int) -> None:
         for binding in self.bindings.get(index, ()):
-            value = self.origins[binding.value_end - 1]
+            value = self.origins[binding.value_end - 1] if binding.value_end is not None else None
             if binding.error_pattern:
                 value = Origin.ERROR if value is Origin.REPLAY else None
-            self.scopes[-1][binding.name] = value
+            for name in binding.names:
+                target = self.owner(name) if binding.reassign else self.scopes[-1][1]
+                if target is not None:
+                    target[name] = value
+
+    def owner(self, name: str) -> dict[str, Origin | None] | None:
+        return next((scope for _, scope in reversed(self.scopes) if name in scope), None)
 
     def read_name(self, index: int, token: str) -> None:
         name = token.removeprefix("r#")
         previous = self.body[index - 1] if index else ""
         if not name.isidentifier() or previous in {".", ":"}:
             return
-        if any(name == bound for _, bound in self.arm_scopes):
-            self.mark(index, Origin.ERROR)
-            return
-        for scope in reversed(self.scopes):
-            if name in scope:
-                self.mark(index, scope[name])
-                return
+        if (scope := self.owner(name)) is not None:
+            self.mark(index, scope[name])
+
+    def value(self, span: range) -> Origin | None:
+        return self.origins[span.stop - 1] if span else None
+
+    def compares_error(self) -> bool:
+        for macro, operands in assertion_operands(self.body):
+            if any(not self.payload_reads.isdisjoint(span) for span in operands):
+                return True
+            if macro in {"assert_eq", "assert_ne"} and len(operands) == 2:
+                pairs = [(operands[0], operands[1])]
+            elif macro == "assert" and operands:
+                pairs = equality_operands(self.body, operands[0])
+            else:
+                continue
+            for left, right in pairs:
+                if self.value(left) is Origin.REPLAY and expected_error(self.body[right.start:right.stop]):
+                    return True
+                if self.value(right) is Origin.REPLAY and expected_error(self.body[left.start:left.stop]):
+                    return True
+        return False
 
     def scan(self) -> Observation:
         returns = []
         for index, token in enumerate(self.body):
-            self.arm_scopes = [(end, name) for end, name in self.arm_scopes if index < end]
-            self.arm_scopes.extend((end, name) for end, scrutinee, name in self.matches.get(index, ()) if self.origins[scrutinee] is Origin.REPLAY)
+            while index >= self.scopes[-1][0]:
+                self.scopes.pop()
+            for end, scrutinee, names in self.matches.get(index, ()):
+                value = Origin.ERROR if self.origins[scrutinee] is Origin.REPLAY else None
+                self.scopes.append((end, dict.fromkeys(names, value)))
+            while self.inner_returns and index >= self.inner_returns[-1]:
+                self.inner_returns.pop()
+            if (end := inner_return_end(self.body, index)) is not None:
+                self.inner_returns.append(end)
             if token in OPENERS:
                 self.groups.append(index)
                 if token == "{":
-                    self.scopes.append({})
-            if token == "let" and (binding := let_binding(self.body, index)):
+                    close = closing_index(self.body, index)
+                    self.scopes.append((close + 1 if close is not None else len(self.body), {}))
+            self.assign(index)
+            binding = let_binding(self.body, index) if token == "let" else reassignment(self.body, index)
+            if binding:
                 end, assignment = binding
                 self.bindings[end].append(assignment)
             elif token == "match":
                 opening = next_symbol(self.body, index + 1, {"{"})
-                for start, end, name in match_arms(self.body, opening):
-                    self.matches[start].append((end, opening - 1, name))
-            elif token == "return" and not self.groups:
+                for start, end, names in match_arms(self.body, opening):
+                    self.matches[start].append((end, opening - 1, names))
+            elif token == "return" and not self.inner_returns:
                 returns.append(next_symbol(self.body, index + 1, {";", "}"}) - 1)
             elif token in CLOSERS and self.groups:
                 opening = self.groups.pop()
                 if token == ")":
                     self.finish_call(index, opening)
                 elif token == "}":
-                    self.scopes.pop()
                     if opening + 1 < index:
                         self.forward(index, index - 1)
             else:
                 self.read_name(index, token)
-            self.assign(index)
         returned = next((self.origins[index] for index in [len(self.body) - 1, *returns] if index >= 0 and self.origins[index] is not None), None)
-        compares_error = any(not self.payload_reads.isdisjoint(operand) for operand in assertion_operands(self.body))
-        return Observation(returned, self.checks_status, compares_error)
+        return Observation(returned, self.checks_status, self.compares_error(), self.manual_replay or bool(self.replay_calls))
