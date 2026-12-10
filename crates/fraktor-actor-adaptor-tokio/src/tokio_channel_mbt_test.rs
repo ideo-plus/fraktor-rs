@@ -46,6 +46,7 @@ struct ExpectedState {
   closed: bool,
   signal_raised: bool,
   waiter: String,
+  closed_post_phase: String,
   last_polled: u32,
   dropped_before_rollback: bool,
 }
@@ -158,6 +159,7 @@ impl Driver {
         };
         self.channel.post(item);
       },
+      | "rollbackClosedPost" | "dropRejectedItem" => {},
       | "poll" => {
         self.last_polled = self.channel.poll().map_or(0, |tracked| tracked.id);
       },
@@ -261,7 +263,7 @@ impl Driver {
         detail: format!("lastPolled: expected {}, got {}", expected.last_polled, self.last_polled),
       });
     }
-    if self.poll_handle.is_none() {
+    if self.poll_handle.is_none() && expected.closed_post_phase != "RejectedBeforeRollback" {
       let actual_pending = self.channel.pending.load(Ordering::Acquire);
       if actual_pending != expected.pending {
         return Err(Diverged {
@@ -347,11 +349,15 @@ fn tokio_channel_replays_positive_runs() {
 #[test]
 fn tokio_channel_rejects_negative_control_runs() {
   for (run, expected_action, expected_detail) in [
-    ("leakPendingOnClosedPostViolatesInvariantTest", "post", "pending: expected 1, got 0"),
+    ("leakPendingOnClosedPostViolatesInvariantTest", "rollbackClosedPost", "pending: expected 1, got 0"),
     ("signalOnClosedPostViolatesInvariantTest", "post", "signalRaised: expected true, got false"),
     ("losePostDuringPollWithinViolatesInvariantTest", "parkPollWithin", "waiter: expected ChParked, got ChIdle"),
     ("dropQueuedOnCloseViolatesInvariantTest", "close", "queue empty mismatch: expected true"),
-    ("dropBeforePendingRollbackViolatesInvariantTest", "post", "droppedBeforeRollback: expected true, got false"),
+    (
+      "dropBeforePendingRollbackViolatesInvariantTest",
+      "dropRejectedItem",
+      "droppedBeforeRollback: expected true, got false",
+    ),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production TokioChannel"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);
