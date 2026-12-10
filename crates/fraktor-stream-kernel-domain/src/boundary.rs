@@ -22,6 +22,10 @@ mod input_buffer_budget;
 mod input_buffer_config;
 mod input_buffer_error;
 
+#[cfg(test)]
+#[path = "boundary_test.rs"]
+mod tests;
+
 pub use boundary_demand::BoundaryDemand;
 pub use boundary_demand_error::BoundaryDemandError;
 pub use input_buffer_budget::InputBufferBudget;
