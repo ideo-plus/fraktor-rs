@@ -231,3 +231,31 @@ fn consistent_hashing_group_routes_and_broadcasts_and_from_config_works() {
   system.run_until_idle();
   assert_eq!(replies.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn consistent_hashing_unwraps_only_outer_envelope_preserving_inner_broadcast() {
+  let (mut system, probe, replies, _letters) = new_system("ConsistentHashNestedBroadcastSpec", &[]);
+  struct InspectActor;
+  impl Actor for InspectActor {
+    fn receive(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      message: Message,
+    ) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+      let sender = context.sender();
+      context.tell(&sender, message.is::<Broadcast>());
+      Ok(())
+    }
+  }
+  let router = system.actor_of(
+    Props::new(|| InspectActor)
+      .with_router(RouterConfig::new(PoolKind::ConsistentHashing { virtual_nodes_factor: 10 }, 2)),
+  );
+  system.run_until_idle();
+
+  router.tell(ConsistentHashableEnvelope::new(Broadcast::new("inner"), "key-b"), probe);
+  system.run_until_idle();
+
+  let got = replies.lock().unwrap().pop().expect("routee reply");
+  assert_eq!(got.downcast_ref::<bool>(), Some(&true));
+}

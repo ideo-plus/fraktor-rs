@@ -25,6 +25,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
+use fraktor_actor_kernel::kernel::actor::scheduler::ScheduleError;
 use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, GroupRouterConfig, PoolKind, Props, RouterConfig, Status,
 };
@@ -215,4 +216,30 @@ fn tail_chopping_pool_delivers_and_replies_immediately_when_first_routee_respond
   system.run_until_idle();
   assert_eq!(hits.load(Ordering::SeqCst), 1);
   assert!(replies.lock().unwrap().is_empty());
+}
+
+#[test]
+fn tail_chopping_rejects_zero_interval_without_asking_routees() {
+  let (mut system, _clock, probe, replies) = new_world("TailChoppingZeroIntervalSpec");
+  let hits = Arc::new(AtomicUsize::new(0));
+  let pool = system.actor_of(
+    Props::new({
+      let hits = hits.clone();
+      move || CountingResponder { hits: hits.clone(), reply_on_receive: true, reply_text: "ack" }
+    })
+    .with_router(RouterConfig::new(
+      PoolKind::TailChopping { within: Duration::from_secs(1), interval: Duration::ZERO },
+      3,
+    )),
+  );
+  system.run_until_idle();
+
+  pool.tell("req", probe);
+  system.run_until_idle();
+
+  assert_eq!(hits.load(Ordering::SeqCst), 0);
+  let received = replies.lock().unwrap().drain(..).collect::<Vec<_>>();
+  assert_eq!(received.len(), 1);
+  let status = received[0].downcast_ref::<Status>().expect("Status::Failure");
+  assert!(status.cause().is_some_and(|cause| cause.is::<ScheduleError>()));
 }

@@ -89,8 +89,7 @@ impl Router {
   /// performing any send, so callers holding a lock can release it first.
   pub(crate) fn select_delivery(&self, message: Message) -> (Routee, Message, bool) {
     if let Some(broadcast) = message.downcast_ref::<Broadcast>() {
-      let unwrapped = Self::unwrap(broadcast.message().clone());
-      return (Routee::Several(self.routees.clone()), unwrapped, false);
+      return (Routee::Several(self.routees.clone()), broadcast.message().clone(), false);
     }
     let target = self.logic.select(&message, &self.routees);
     let unwrapped = Self::unwrap(message);
@@ -112,16 +111,12 @@ impl Router {
   }
 
   fn unwrap(message: Message) -> Message {
-    let mut current = message;
-    loop {
-      if let Some(broadcast) = current.downcast_ref::<Broadcast>() {
-        current = broadcast.message().clone();
-      } else if let Some(envelope) = current.downcast_ref::<ConsistentHashableEnvelope>() {
-        current = envelope.message().clone();
-      } else {
-        break;
-      }
+    if let Some(broadcast) = message.downcast_ref::<Broadcast>() {
+      return broadcast.message().clone();
     }
-    current
+    if let Some(envelope) = message.downcast_ref::<ConsistentHashableEnvelope>() {
+      return envelope.message().clone();
+    }
+    message
   }
 }

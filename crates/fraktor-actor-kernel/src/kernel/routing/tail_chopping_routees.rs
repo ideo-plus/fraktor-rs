@@ -23,6 +23,7 @@ use fraktor_actor_kernel_domain::routing::{TailChoppingSchedule, TailChoppingSte
 use portable_atomic::{AtomicU64, Ordering};
 
 use crate::kernel::actor::actor_ref::ActorRef;
+use crate::kernel::actor::scheduler::ScheduleError;
 use crate::kernel::actor::{IllegalStateException, Status};
 use crate::kernel::executor::SharedTables;
 use crate::kernel::message::Message;
@@ -79,6 +80,12 @@ impl TailChoppingRoutees {
       sender.tell(Status::failure(cause), dead_letters.clone());
       return;
     }
+    let interval_nanos = u64::try_from(self.interval.as_nanos()).unwrap_or(u64::MAX);
+    if !TailChoppingSchedule::is_positive_duration(interval_nanos) {
+      let cause = ScheduleError::InvalidPeriod(String::from("delay must be > 0"));
+      sender.tell(Status::failure(cause), dead_letters.clone());
+      return;
+    }
     let Some(system) = dead_letters.dead_letters_owner().and_then(Weak::upgrade) else {
       let cause = IllegalStateException::new(String::from("Tail-chopping requires the actor system's dead letters"));
       sender.tell(Status::failure(cause), dead_letters.clone());
@@ -118,11 +125,6 @@ impl TailChoppingRoutees {
       Self::ask_routee(system, request, routee, message);
     }
     if !arm_next {
-      return;
-    }
-    let interval_nanos = u64::try_from(interval.as_nanos()).unwrap_or(u64::MAX);
-    if !TailChoppingSchedule::is_positive_duration(interval_nanos) {
-      Self::send_next_and_schedule(system, request, shuffled, message, interval);
       return;
     }
     let weak_system = Arc::downgrade(system);
