@@ -21,7 +21,7 @@ module child_order {
   action step = all {
     round < 2,
     round' = round + 1,
-    decision' = names.foldl({ counts: decision.counts, granted: true }, request),
+    decision' = request(request({ counts: decision.counts, granted: true }, names[0]), names[1]),
   }
 
   val history = if (round < 2)

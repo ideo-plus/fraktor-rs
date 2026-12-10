@@ -24,7 +24,7 @@ use alloc::{
 };
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
-  Driver, Result, State, Step,
+  Config as DriverConfig, Driver, Result, State, Step,
 };
 use serde::Deserialize;
 
@@ -42,6 +42,7 @@ use crate::kernel::{
 use core::result;
 use core::slice;
 use core::time::Duration;
+use std::env;
 use std::io;
 use std::thread;
 use std::time::Instant;
@@ -57,6 +58,15 @@ const ANSWERING_LOGGER: &str = "answeringLoggerStartsTest";
 const START_LOGGERS_DEBUG: &str = "startLoggersPublishesDebugTest";
 const ANSWERING_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const SILENT_STARTUP_TIMEOUT: Duration = Duration::from_millis(20);
+
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
 
 struct Parent;
 struct Child;
@@ -317,7 +327,7 @@ impl World {
   /// Runs `start_default_loggers` for the replay's logger with `answer`.
   fn run_logger_start(&mut self, level: Level, answer: Answer) {
     *self.answer.lock() = answer;
-    self.stream.set_logger_startup_timeout(answer.startup_timeout());
+    self.stream.set_logger_startup_timeout(dilated(answer.startup_timeout()));
     let logger = &self.recipients[Recipient::Logger as usize];
     let started = self.stream.start_default_loggers(slice::from_ref(logger), level.into());
     self.start = if started.is_ok() { Outcome::Started } else { Outcome::NotStarted };
@@ -380,8 +390,8 @@ struct SubscriptionDriver(Option<World>);
 impl Driver for SubscriptionDriver {
   type State = Observation;
 
-  fn config() -> quint_connect::Config {
-    quint_connect::Config { state: &["observed"], nondet: &["lastAction"] }
+  fn config() -> DriverConfig {
+    DriverConfig { state: &["observed"], nondet: &["lastAction"] }
   }
 
   fn step(&mut self, step: &Step) -> Result {
@@ -434,7 +444,7 @@ fn answering_logger_starts_survive_scheduling_jitter_past_silent_timeout() {
   assert_eq!(world.start, Outcome::Started);
   assert!(!world.warned);
 
-  *world.reply_delay.lock() = Duration::from_millis(30);
+  *world.reply_delay.lock() = dilated(Duration::from_millis(30));
   world.run_logger_start(Level::Info, Answer::SomethingElse);
   world.collect_observations().unwrap();
   assert_eq!(world.start, Outcome::NotStarted);
@@ -464,13 +474,13 @@ fn silent_logger_still_times_out_and_warns_at_short_timeout() {
   assert!(world.warned);
   assert_eq!(world.delivered, [Recipient::Logger]);
   assert_eq!(world.senders, BTreeSet::from([Sender::NoSender]));
-  assert!(started.elapsed() < core::time::Duration::from_secs(1));
+  assert!(started.elapsed() < dilated(Duration::from_secs(1)));
 
   // Negative control: when the configured timeout is shorter than the reply delay,
   // even an answering logger times out and publishes the Warning.
-  *world.reply_delay.lock() = Duration::from_millis(30);
+  *world.reply_delay.lock() = dilated(Duration::from_millis(30));
   *world.answer.lock() = Answer::SomethingElse;
-  world.stream.set_logger_startup_timeout(Duration::from_millis(10));
+  world.stream.set_logger_startup_timeout(dilated(Duration::from_millis(10)));
   let logger = world.recipients[Recipient::Logger as usize].clone();
   let outcome = world.stream.start_default_loggers(slice::from_ref(&logger), LogLevel::Info);
   world.collect_observations().unwrap();
@@ -542,8 +552,8 @@ fn event_stream_subscriptions_reject_each_mutant() {
     &[
       Mutant {
         name: "late-link-leaves-existing-channels",
-        from: "channels: addRecipients(known, edges, edge._1, inherited)",
-        to: "channels: known",
+        from: "channels: addRecipients(t.channels, edges, edge._1, inherited)",
+        to: "channels: if (link == ChildToParent) t.channels else addRecipients(t.channels, edges, edge._1, inherited)",
         run: LATE_HIERARCHY,
         at: "Publish",
         differs: |model, rust| {
@@ -586,6 +596,14 @@ fn event_stream_subscriptions_reject_each_mutant() {
         run: SILENT_LOGGER,
         at: "StartSilentLogger",
         differs: |model, rust| model.start == Outcome::Started && rust.start == Outcome::NotStarted,
+      },
+      Mutant {
+        name: "start-after-an-unexpected-reply",
+        from: "startFailing(level, false, StartWrongLogger({ level: level }))",
+        to: "startLoggersFrom(level, TemporaryReply, StartWrongLogger({ level: level }))",
+        run: WRONG_LOGGER,
+        at: "StartWrongLogger",
+        differs: |model, rust| model.start == Outcome::Started && rust.start == Outcome::NotStarted && !rust.warned,
       },
       Mutant {
         name: "start-without-debug",
