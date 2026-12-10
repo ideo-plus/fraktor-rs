@@ -21,7 +21,6 @@
 //! the standard library (#950).
 
 use alloc::string::String;
-use core::any::Any;
 use core::fmt;
 use core::time::Duration;
 

@@ -24,7 +24,9 @@ use core::any::type_name;
 use core::fmt;
 use core::result::Result as ActorResult;
 use core::time::Duration;
+use std::env;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::thread;
 
 use quint_connect::{
   runner::{run_test, Config as TestRunner, TestConfig},
@@ -49,7 +51,7 @@ use crate::kernel::timing::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/explicit_ask.qnt";
 const SEED: &str = "0x1776";
-const RUNS: [&str; 11] = [
+const RUNS: [&str; 12] = [
   "refRepliedTest",
   "selectionRepliedTest",
   "lateReplyGoesToDeadLettersTest",
@@ -59,15 +61,30 @@ const RUNS: [&str; 11] = [
   "selectionZeroBuildsForDeadLettersTest",
   "expiryNamesTheBuiltQuestionTest",
   "reentrantReplyCompletesBeforeTheQuestionTest",
+  "reentrantReplyAfterTheDeadlineTimesOutTest",
   "panickingFactoryClosesTheAddressTest",
   "selectionAfterTerminationSkipsTheFactoryTest",
 ];
 /// Long enough that no step before `Expire` reaches the deadline on a slow
 /// runner: the ask's deadline is read on the host's real wait clock.
 const POSITIVE: Duration = Duration::from_secs(3);
+/// The timeout of the ask whose factory outlives it: the factory waits
+/// three times as long before it replies.
+const LATE: Duration = Duration::from_millis(50);
 const REPLY: &str = "reply";
 const EARLY: &str = "early";
 const REFUSED: &str = "refused by the recipient";
+
+/// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
+/// clock down.
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
 
 /// The question, carrying the address the answer goes to.
 struct Request {
@@ -112,6 +129,10 @@ struct Fixture {
   future: Option<AskFuture>,
   selection: Option<ActorSelection>,
   panicked: bool,
+  /// The timeout of the last ask.
+  timeout: Duration,
+  /// The address a panicking factory kept before it panicked.
+  kept: Arc<Mutex<Option<ActorRef>>>,
 }
 
 impl Fixture {
@@ -144,6 +165,8 @@ impl Fixture {
       future: None,
       selection: None,
       panicked: false,
+      timeout: POSITIVE,
+      kept: Arc::new(Mutex::new(None)),
     })
   }
 
@@ -181,8 +204,23 @@ impl Fixture {
         );
         self.future = Some(future);
       },
+      | "AskReentrantLate" => {
+        let factory = self.factory();
+        let timeout = dilated(LATE);
+        let future = self.recipient.ask_with_reply_to(
+          move |reply_to: ActorRef| {
+            thread::sleep(timeout * 3);
+            reply_to.tell(EARLY, reply_to.clone());
+            factory(reply_to)
+          },
+          Timeout::new(timeout),
+        );
+        self.timeout = timeout;
+        self.future = Some(future);
+      },
       | "AskPanicking" => {
         let built = self.built.clone();
+        let kept = self.kept.clone();
         let recipient = self.recipient.clone();
         let result = catch_unwind(AssertUnwindSafe(move || {
           recipient.ask_with_reply_to(
@@ -191,6 +229,7 @@ impl Fixture {
               seen.calls += 1;
               seen.path = Some(reply_to.path());
               drop(seen);
+              *kept.lock() = Some(reply_to);
               panic!("the factory fails")
             },
             Timeout::new(POSITIVE),
@@ -218,10 +257,12 @@ impl Fixture {
   }
 
   fn ask(&mut self, timeout: Duration) {
+    self.timeout = timeout;
     self.future = Some(self.recipient.ask_with_reply_to(self.factory(), Timeout::new(timeout)));
   }
 
   fn select(&mut self, timeout: Duration) {
+    self.timeout = timeout;
     let selection = self.system.actor_selection(&self.recipient.path());
     self.future = Some(selection.ask_with_reply_to(self.factory(), Timeout::new(timeout)));
     self.selection = Some(selection);
@@ -266,8 +307,8 @@ impl Fixture {
     };
     let message_type = type_name::<Request>();
     let terminated = AskTimeoutException::recipient_terminated(asked, message_type);
-    let timed_out = AskTimeoutException::timed_out(asked, POSITIVE, message_type);
-    let unnamed = AskTimeoutException::timed_out(asked, POSITIVE, "unknown");
+    let timed_out = AskTimeoutException::timed_out(asked, self.timeout, message_type);
+    let unnamed = AskTimeoutException::timed_out(asked, self.timeout, "unknown");
     let not_sent = NonPositiveAskTimeoutError::new(asked, message_type);
     let refused = AskTimeoutException::new(REFUSED);
     Ok(match future.try_await_result(Duration::ZERO) {
@@ -408,7 +449,7 @@ fn an_explicit_ask_rejects_each_mutant_of_its_spec() {
     |model, rust| model.built_for != rust.built_for || model.factory_calls != rust.factory_calls;
   let temp: fn(&ExplicitAskState, &ExplicitAskState) -> bool = |model, rust| model.temp_open != rust.temp_open;
   let delivered: fn(&ExplicitAskState, &ExplicitAskState) -> bool = |model, rust| model.delivered != rust.delivered;
-  let mutants: [RunMutant<'_, ExplicitAskState>; 7] = [
+  let mutants: [RunMutant<'_, ExplicitAskState>; 8] = [
     // A zero timeout hands the factory the temporary address.
     RunMutant {
       name: "zero-timeout-builds-for-the-temporary-address",
@@ -462,6 +503,15 @@ fn an_explicit_ask_rejects_each_mutant_of_its_spec() {
       run: "reentrantReplyCompletesBeforeTheQuestionTest",
       at: "AskReentrant",
       differs: delivered,
+    },
+    // A reply the factory sends after the deadline completes the ask.
+    RunMutant {
+      name: "late-reply-in-the-factory-succeeds",
+      from: "{ ...started(r), outcome: TimedOutUnnamed, tempOpen: false,",
+      to: "{ ...started(r), outcome: RepliedInFactory, tempOpen: false,",
+      run: "reentrantReplyAfterTheDeadlineTimesOutTest",
+      at: "AskReentrantLate",
+      differs: outcome,
     },
     // A selection refused by a stopped scheduler still builds the question.
     RunMutant {

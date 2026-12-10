@@ -29,7 +29,6 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
-use core::mem;
 use core::ops::ControlFlow;
 use core::task::Waker;
 use core::time::Duration;
@@ -47,7 +46,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::execution_host::ignore_unwind;
 use crate::kernel::executor::{FunctionBoundary, ShardBoundary, SystemBoundDeadline, TempActorRegistration};
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{ReplyOutcome, ReplySink, TemporaryReply};
+use crate::kernel::pattern::{ReplyOutcome, ReplySink, StopOnUnwind, TemporaryReply};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use crate::kernel::timing::timeout::Timeout;
@@ -815,7 +814,9 @@ impl ActorRef {
     }
     let wait_drivers = self.wait_drivers();
     let address = replier.clone();
+    let unwind = StopOnUnwind::new(replier.clone());
     let sent = send(replier);
+    unwind.disarm();
     (AskHandle { slot, reply: Some(reply), wait_drivers, address: Some(address) }, Some(sent))
   }
 }

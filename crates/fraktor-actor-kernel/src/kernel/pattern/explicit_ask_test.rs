@@ -254,6 +254,35 @@ fn a_panicking_factory_sends_nothing_and_leaves_no_temporary_address() {
 }
 
 #[test]
+fn a_panicking_factory_that_keeps_the_address_still_closes_it() {
+  let mut system = system();
+  let (target, received) = silent(&mut system);
+  let selection = system.actor_selection(&target.path());
+  for asked_through_selection in [false, true] {
+    let kept = Arc::new(Mutex::new(None));
+    let keeping = kept.clone();
+    let factory = move |reply_to: ActorRef| -> Request {
+      *keeping.lock().unwrap() = Some(reply_to.clone());
+      panic!("the factory fails")
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+      if asked_through_selection {
+        selection.ask_with_reply_to(factory, Timeout::new(POSITIVE))
+      } else {
+        target.ask_with_reply_to(factory, Timeout::new(POSITIVE))
+      }
+    }));
+    assert!(result.is_err(), "the factory's panic reaches the caller");
+    system.run_until_idle();
+    let reply_to = kept.lock().unwrap().clone().expect("the factory kept the address");
+    let path = reply_to.path();
+    let registered = target.actor_tree().and_then(|tree| tree.temp_actor(path.name()));
+    assert!(registered.is_none(), "the kept temporary address {path} stays registered");
+  }
+  assert_eq!(*received.lock().unwrap(), 0);
+}
+
+#[test]
 fn a_pending_ask_keeps_its_temporary_address_registered_until_it_ends() {
   let mut system = system();
   let (target, _) = silent(&mut system);

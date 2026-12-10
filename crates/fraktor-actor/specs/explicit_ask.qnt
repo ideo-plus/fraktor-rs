@@ -36,13 +36,18 @@
 //   internal kinds, so those runs are model-only, as in ask_start.qnt.
 // The Rust-specific transitions: the factory may reply to the address before
 // the question is sent (re-entry while in flight), and a factory that panics
-// drops the started ask without sending, which must close its address.
+// drops the started ask without sending, which must close its address. A
+// reply the factory sends before the deadline completes the ask; one it sends
+// after the deadline passed during the factory ends the ask as timed out, and
+// the failure still names "unknown", since the question's type is set only
+// after the factory returns (PromiseActorRef's timeout fires with the class
+// name unset the same way).
 module explicit_ask {
   type Recipient = Live | Stopped | Unsupported
   type Address = NotBuilt | DeadLettersAddress | TempAddress
   type Outcome = NotAsked | Pending | Replied | RepliedInFactory | Failed | RecipientTerminated | NotSent | TimedOut
     | TimedOutUnnamed | Refused | FactoryPanicked | NoReplyRecipient
-  type Action = InitLive | InitUnsupported | Stop | TerminateSystem | AskZero | AskPositive | AskReentrant | AskPanicking | SelectZero
+  type Action = InitLive | InitUnsupported | Stop | TerminateSystem | AskZero | AskPositive | AskReentrant | AskReentrantLate | AskPanicking | SelectZero
     | SelectPositive | Reply | ReplyFailure | Expire
   type AskState = {
     recipient: Recipient,
@@ -51,6 +56,7 @@ module explicit_ask {
     builtFor: Address,
     factoryCalls: int,
     named: bool,
+    expiredInFactory: bool,
     tempOpen: bool,
     delivered: int,
     deadLetters: int,
@@ -67,6 +73,7 @@ module explicit_ask {
       builtFor: NotBuilt,
       factoryCalls: 0,
       named: false,
+      expiredInFactory: false,
       tempOpen: false,
       delivered: 0,
       deadLetters: 0,
@@ -103,6 +110,9 @@ module explicit_ask {
   pure def askReentrant(r: AskState): AskState =
     { ...started(r), outcome: RepliedInFactory, tempOpen: false, delivered: r.delivered + 1 }
 
+  pure def askReentrantLate(r: AskState): AskState =
+    { ...started(r), outcome: TimedOutUnnamed, tempOpen: false, delivered: r.delivered + 1, expiredInFactory: true }
+
   pure def askPanicking(r: AskState): AskState =
     { ...r, outcome: FactoryPanicked, builtFor: TempAddress, factoryCalls: r.factoryCalls + 1 }
 
@@ -125,6 +135,11 @@ module explicit_ask {
     s.outcome == NotAsked,
     s.recipient == Live,
     transition(askReentrant(s), AskReentrant),
+  }
+  action askReentrantLateAction: bool = all {
+    s.outcome == NotAsked,
+    s.recipient == Live,
+    transition(askReentrantLate(s), AskReentrantLate),
   }
   action askPanickingAction: bool = all {
     s.outcome == NotAsked,
@@ -157,7 +172,7 @@ module explicit_ask {
   }
   action expire: bool = all { s.outcome == Pending, transition(expired(s), Expire) }
   action step: bool = any {
-    stop, terminateSystem, askZero, askPositive, askReentrantAction, askPanickingAction, selectZero, selectPositive,
+    stop, terminateSystem, askZero, askPositive, askReentrantAction, askReentrantLateAction, askPanickingAction, selectZero, selectPositive,
     reply, replyFailure, expire,
   }
 
@@ -187,6 +202,10 @@ module explicit_ask {
     s.outcome == NotAsked,
     transition({ ...askReentrant(s), delivered: s.delivered }, AskReentrant),
   }
+  action askBugLateReplyInFactorySucceeds: bool = all {
+    s.outcome == NotAsked,
+    transition({ ...askReentrantLate(s), outcome: RepliedInFactory }, AskReentrantLate),
+  }
   action selectBugRefusedCallsFactory: bool = all {
     s.systemTerminated,
     transition({ ...s, outcome: Refused, builtFor: TempAddress, factoryCalls: s.factoryCalls + 1 }, SelectPositive),
@@ -206,7 +225,7 @@ module explicit_ask {
     (s.builtFor == TempAddress and s.outcome != FactoryPanicked) implies (s.named and s.delivered == 1),
     s.outcome == FactoryPanicked implies s.delivered == 0,
     s.tempOpen == (s.outcome == Pending),
-    s.outcome != TimedOutUnnamed,
+    (s.outcome == TimedOutUnnamed) == s.expiredInFactory,
     ((lastAction == AskZero or lastAction == AskPositive) and s.recipient == Stopped)
       implies s.outcome == RecipientTerminated,
     ((lastAction == AskZero or lastAction == SelectZero) and s.recipient == Live) implies s.outcome == NotSent,
@@ -248,6 +267,10 @@ module explicit_ask {
     .then(askReentrantAction).expect(s.outcome == RepliedInFactory and s.delivered == 1 and invariant)
     .then(reply).expect(s.deadLetters == 1 and invariant)
 
+  run reentrantReplyAfterTheDeadlineTimesOutTest = initLive
+    .then(askReentrantLateAction).expect(s.outcome == TimedOutUnnamed and s.delivered == 1 and invariant)
+    .then(reply).expect(s.deadLetters == 1 and invariant)
+
   run panickingFactoryClosesTheAddressTest = initLive
     .then(askPanickingAction).expect(s.outcome == FactoryPanicked and not(s.tempOpen) and s.delivered == 0 and invariant)
 
@@ -281,6 +304,9 @@ module explicit_ask {
 
   run bugReentrantDropsQuestionTest = initLive
     .then(askBugReentrantDropsQuestion).expect(not(invariant))
+
+  run bugLateReplyInFactorySucceedsTest = initLive
+    .then(askBugLateReplyInFactorySucceeds).expect(not(invariant))
 
   run bugSelectionRefusedCallsFactoryTest = initLive
     .then(terminateSystem)
