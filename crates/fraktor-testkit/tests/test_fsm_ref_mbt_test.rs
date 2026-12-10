@@ -61,6 +61,7 @@
 // could have moved it.
 
 use core::time::Duration;
+use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -93,13 +94,20 @@ const REPLAY_LIMIT: Duration = Duration::from_secs(60);
 #[derive(Deserialize)]
 struct Fixture {
   traces: Vec<Vec<Step>>,
-  cancel_keeps: Vec<Vec<Step>>,
-  named_any_generation: Vec<Vec<Step>>,
-  state_any_generation: Vec<Vec<Step>>,
-  restart_keeps_timers: Vec<Vec<Step>>,
-  default_ignored: Vec<Vec<Step>>,
-  set_state_cancels_first: Vec<Vec<Step>>,
+  cancel_keeps: Vec<MutantTrace>,
+  named_any_generation: Vec<MutantTrace>,
+  state_any_generation: Vec<MutantTrace>,
+  restart_keeps_timers: Vec<MutantTrace>,
+  default_ignored: Vec<MutantTrace>,
+  set_state_cancels_first: Vec<MutantTrace>,
   runs: Vec<NamedRun>,
+}
+
+#[derive(Deserialize)]
+struct MutantTrace {
+  steps: Vec<Step>,
+  divergence_index: usize,
+  unmutated: Compare,
 }
 
 /// A named run of the spec; `outcome` says whether the machine follows it
@@ -360,18 +368,34 @@ impl Drop for World {
 /// How far a replay has gone, for the report of one that does not answer.
 type Progress = Arc<Mutex<String>>;
 
-fn replay(trace: &[Step], progress: &Progress) -> Result<(), String> {
-  let start = trace.first().ok_or("an empty trace")?.compare.snap_state;
+#[derive(Debug)]
+enum ReplayFailure {
+  CannotReplay(String),
+  Diverged { index: usize, action: String, time: u64, observed: Compare, model: Compare },
+}
+
+impl fmt::Display for ReplayFailure {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      | Self::CannotReplay(reason) => f.write_str(reason),
+      | Self::Diverged { index, action, time, observed, model } => {
+        write!(f, "step {index} ({action}) at {time} ms: observed {observed:?}, the model {model:?}")
+      },
+    }
+  }
+}
+
+fn replay(trace: Vec<Step>, progress: &Progress) -> Result<(), ReplayFailure> {
+  let start = trace.first().ok_or_else(|| ReplayFailure::CannotReplay("an empty trace".to_owned()))?.compare.snap_state;
   let mut world = World::new(start);
-  for (k, step) in trace.iter().enumerate() {
-    *progress.lock().unwrap() = format!("step {k} ({}) at {} ms", step.step, step.time);
-    let panicked = world.apply(step).map_err(|error| format!("step {k} ({}): {error}", step.step))?;
+  for (index, step) in trace.into_iter().enumerate() {
+    *progress.lock().unwrap() = format!("step {index} ({}) at {} ms", step.step, step.time);
+    let panicked = world
+      .apply(&step)
+      .map_err(|error| ReplayFailure::CannotReplay(format!("step {index} ({}): {error}", step.step)))?;
     let observed = world.observe(panicked);
     if observed != step.compare {
-      return Err(format!(
-        "step {k} ({}) at {} ms: observed {observed:?}, the model {:?}",
-        step.step, step.time, step.compare
-      ));
+      return Err(ReplayFailure::Diverged { index, action: step.step, time: step.time, observed, model: step.compare });
     }
   }
   Ok(())
@@ -379,12 +403,12 @@ fn replay(trace: &[Step], progress: &Progress) -> Result<(), String> {
 
 /// Replays `trace` on a thread of its own, and fails with the step it had
 /// reached when it does not answer within REPLAY_LIMIT.
-fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), String> {
+fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), ReplayFailure> {
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
   let reached = Arc::clone(&progress);
   thread::spawn(move || {
-    let _ = answer.send(replay(&trace, &reached));
+    let _ = answer.send(replay(trace, &reached));
   });
   match answered.recv_timeout(REPLAY_LIMIT) {
     | Ok(result) => result,
@@ -417,7 +441,14 @@ fn test_fsm_ref_rejects_each_mutant() {
     assert!(!traces.is_empty(), "{name}: the fixture holds traces of the mutant");
     for (index, trace) in traces.into_iter().enumerate() {
       let label = format!("{name} trace {index}");
-      assert!(replay_within_limit(&label, trace).is_err(), "{label}: the machine follows the mutant");
+      match replay_within_limit(&label, trace.steps) {
+        | Err(ReplayFailure::Diverged { index, action, observed, .. }) => {
+          assert_eq!(index, trace.divergence_index, "{label}: first differs at the wrong step ({action})");
+          assert_eq!(observed, trace.unmutated, "{label}: unexpected state at step {index} ({action})");
+        },
+        | Err(failure) => panic!("{label}: {failure}"),
+        | Ok(()) => panic!("{label}: the machine follows the mutant"),
+      }
     }
   }
 }
@@ -440,10 +471,23 @@ fn test_fsm_ref_replays_the_named_runs() {
 #[test]
 fn test_fsm_ref_rejects_the_shapes_before_the_fixes() {
   for run in named_runs("rejects") {
-    // Each shape departs at its first call after the start, in what the
-    // machine observes, not by a step the replay cannot make.
     match replay_within_limit(&run.label, run.steps) {
-      | Err(departure) if departure.starts_with("step 1 ") && departure.contains(": observed ") => {},
+      | Err(ReplayFailure::Diverged { index: 1, action, observed, model, .. }) => match run.label.as_str() {
+        | "transition_timer_deferred" => {
+          assert_eq!(action, "setStateStartingTimer");
+          assert_eq!(observed.timers, ["a"]);
+          assert!(model.timers.is_empty());
+        },
+        | "bug_queued_set_state" => {
+          assert_eq!((action.as_str(), observed.snap_state, model.snap_state), ("setState", 1, 9));
+        },
+        | "bug_unhandled_in_missing_state" => {
+          assert_eq!(action, "sendEvent");
+          assert_eq!((observed.snap_state, observed.snap_data), (9, 0));
+          assert_eq!((model.snap_state, model.snap_data), (1, 1));
+        },
+        | label => panic!("unknown negative run {label}"),
+      },
       | Err(departure) => panic!("{}: departs elsewhere: {departure}", run.label),
       | Ok(()) => panic!("{}: the machine follows the shape before the fix", run.label),
     }
