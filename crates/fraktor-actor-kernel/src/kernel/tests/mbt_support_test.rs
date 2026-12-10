@@ -178,10 +178,37 @@ pub(crate) fn assert_rejects_mutants<D: Driver>(
   mutants: &[TraceMutant<'_, D::State>],
   driver: impl Fn() -> D,
 ) {
+  let unfixed: Vec<_> = mutants.iter().map(|mutant| (mutant, None)).collect();
+  reject_each_mutant(test_name, spec, main, (seed, max_samples, max_steps), &unfixed, driver);
+}
+
+/// [`assert_rejects_mutants`] for a spec whose traces each mutant breaks at a
+/// known action: each mutant names, beside the difference, the action after
+/// which the replay first differs from the model.
+pub(crate) fn assert_rejects_mutants_at<D: Driver>(
+  test_name: &str,
+  spec: &str,
+  main: Option<&str>,
+  bounds: (&str, usize, usize),
+  mutants: &[(TraceMutant<'_, D::State>, &str)],
+  driver: impl Fn() -> D,
+) {
+  let fixed: Vec<_> = mutants.iter().map(|(mutant, at)| (mutant, Some(*at))).collect();
+  reject_each_mutant(test_name, spec, main, bounds, &fixed, driver);
+}
+
+fn reject_each_mutant<D: Driver>(
+  test_name: &str,
+  spec: &str,
+  main: Option<&str>,
+  (seed, max_samples, max_steps): (&str, usize, usize),
+  mutants: &[(&TraceMutant<'_, D::State>, Option<&str>)],
+  driver: impl Fn() -> D,
+) {
   static NEXT: AtomicUsize = AtomicUsize::new(0);
   let source = fs::read_to_string(spec).expect("read the spec");
   let file = path::Path::new(spec).file_name().expect("a spec file").to_owned();
-  assert_all_rejected(mutants.iter().map(|&TraceMutant { name, from, to, differs }| {
+  assert_all_rejected(mutants.iter().map(|&(&TraceMutant { name, from, to, differs }, at)| {
     assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
     let dir = env::temp_dir().join(format!(
       "fraktor-actor-mutant-{}-{name}-{}",
@@ -192,7 +219,7 @@ pub(crate) fn assert_rejects_mutants<D: Driver>(
     let path = dir.join(&file);
     fs::write(&path, source.replacen(from, to, 1)).expect("write the mutant");
     let path = path.to_str().expect("a UTF-8 temporary path");
-    let verdict = rejected_as_named(&format!("{test_name} {name}"), driver(), None, differs, |observed| {
+    let verdict = rejected_as_named(&format!("{test_name} {name}"), driver(), at, differs, |observed| {
       replay_mbt(&format!("{test_name} {name}"), path, main, seed, max_samples, max_steps, observed)
     });
     let _ = fs::remove_dir_all(&dir);

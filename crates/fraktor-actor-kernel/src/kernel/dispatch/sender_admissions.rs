@@ -14,30 +14,33 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The senders of normal messages that are between the closed check and
-//! the queue of one mailbox (#2325).
+//! The senders of normal messages that put their envelope on the queue of
+//! one mailbox without its gate (#2325).
 
 use core::hint;
 
 use portable_atomic::{AtomicUsize, Ordering};
 
-use crate::kernel::dispatch::MailboxStatus;
-
 #[cfg(test)]
 #[path = "sender_admissions_test.rs"]
 mod tests;
 
-/// Counts the senders that put a normal message on a mailbox's queue
+/// The bit of the word that seals the admissions; the rest counts senders.
+const SEALED: usize = 1;
+/// What one admitted sender adds to the word.
+const ONE_SENDER: usize = 2;
+
+/// Admits the senders that put a normal message on a mailbox's queue
 /// without taking its gate, as `specs/mailbox_send_admission.qnt` writes.
 ///
-/// A sender announces itself, then reads whether the mailbox is closed, and
-/// only an open mailbox lets it on to the queue; it retires once its
-/// envelope is on the queue. A close turns the mailbox closed, then waits
-/// until every announced sender has retired, and only then drains the
-/// queue. The announcement, the closed check, the close, and the closer's
-/// read of the count are all sequentially consistent, so either the sender
-/// sees the mailbox closed or the closer sees the sender announced: an
-/// envelope never reaches the queue after the drain.
+/// One word holds both the seal and the count of admitted senders. A sender
+/// is admitted by one compare-and-set that adds itself to the count only
+/// while the word is unsealed, and it retires once its envelope is on the
+/// queue. A close seals the word inside the gate and then waits until the
+/// senders admitted before the seal have retired, and only then drains the
+/// queue. A sender that comes after the seal is turned away without touching
+/// the count, so no number of them can hold the close back, and no envelope
+/// reaches the queue after the drain.
 pub(crate) struct SenderAdmissions(AtomicUsize);
 
 impl SenderAdmissions {
@@ -45,52 +48,53 @@ impl SenderAdmissions {
     Self(AtomicUsize::new(0))
   }
 
-  /// Announces a sender. Every announcement is followed by one
-  /// [`retire`](Self::retire).
-  pub(crate) fn announce(&self) {
-    self.0.fetch_add(1, Ordering::SeqCst);
+  /// Admits a sender while the admissions are not sealed, and returns
+  /// whether it was admitted. An admitted sender is followed by one
+  /// [`retire`](Self::retire); a refused one has changed nothing.
+  pub(crate) fn try_admit(&self) -> bool {
+    self
+      .0
+      .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| (word & SEALED == 0).then_some(word + ONE_SENDER))
+      .is_ok()
   }
 
-  /// Returns whether an announced sender may put its envelope on the queue:
-  /// the mailbox `status` is still open.
-  pub(crate) fn admits(status: &MailboxStatus) -> bool {
-    !status.is_closed_for_senders()
-  }
-
-  /// Retires an announced sender, once its envelope is on the queue or it
-  /// found the mailbox closed.
+  /// Retires an admitted sender, once its envelope is on the queue.
   pub(crate) fn retire(&self) {
-    self.0.fetch_sub(1, Ordering::SeqCst);
+    self.0.fetch_sub(ONE_SENDER, Ordering::AcqRel);
   }
 
-  /// Lets a sender put `value` on the queue with `enqueue` while the mailbox
-  /// `status` is open, and hands `value` back once it is closed. The sender
-  /// retires on every way out, an unwind of `enqueue` included, so a close
-  /// never waits for it forever.
-  pub(crate) fn admit<T, R>(&self, status: &MailboxStatus, value: T, enqueue: impl FnOnce(T) -> R) -> Result<R, T> {
+  /// Lets a sender put `value` on the queue with `enqueue` while the
+  /// admissions are not sealed, and hands `value` back once they are. An
+  /// admitted sender retires on every way out, an unwind of `enqueue`
+  /// included, so a close never waits for it forever.
+  pub(crate) fn admit<T, R>(&self, value: T, enqueue: impl FnOnce(T) -> R) -> Result<R, T> {
     struct Retire<'a>(&'a SenderAdmissions);
     impl Drop for Retire<'_> {
       fn drop(&mut self) {
         self.0.retire();
       }
     }
-    self.announce();
-    let _retire = Retire(self);
-    if Self::admits(status) {
-      Ok(enqueue(value))
-    } else {
-      Err(value)
+    if !self.try_admit() {
+      return Err(value);
     }
+    let _retire = Retire(self);
+    Ok(enqueue(value))
   }
 
-  /// Returns whether no announced sender is left.
+  /// Seals the admissions: no sender is admitted from now on.
+  pub(crate) fn seal(&self) {
+    self.0.fetch_or(SEALED, Ordering::AcqRel);
+  }
+
+  /// Returns whether every sender admitted before the seal has retired.
   pub(crate) fn all_retired(&self) -> bool {
-    self.0.load(Ordering::SeqCst) == 0
+    self.0.load(Ordering::Acquire) & !SEALED == 0
   }
 
-  /// Waits, after the mailbox has turned closed, until every announced
-  /// sender has retired. Between the two a sender only puts its envelope
-  /// on the queue, as it did inside the gate before (#2325).
+  /// Waits, once the admissions are sealed, until every sender admitted
+  /// before the seal has retired. Between its admission and its retirement
+  /// a sender only puts its envelope on the queue, as it did inside the
+  /// gate before (#2325).
   pub(crate) fn await_retired(&self) {
     while !self.all_retired() {
       hint::spin_loop();

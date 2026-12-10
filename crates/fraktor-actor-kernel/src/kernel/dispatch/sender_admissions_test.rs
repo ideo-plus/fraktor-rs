@@ -14,39 +14,61 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The count of announced senders, and what a closed status says to them.
+//! The count of admitted senders, and the seal that turns senders away.
 
 use portable_atomic::Ordering;
 
-use super::SenderAdmissions;
-use crate::kernel::dispatch::MailboxStatus;
+use super::{SenderAdmissions, ONE_SENDER, SEALED};
 
 impl SenderAdmissions {
-  /// Returns how many announced senders have not retired, for a replay that
+  /// Returns how many admitted senders have not retired, for a replay that
   /// compares the count with its model (`mailbox_send_admission_mbt_test.rs`).
   pub(crate) fn announced(&self) -> usize {
-    self.0.load(Ordering::SeqCst)
+    self.0.load(Ordering::Acquire) / ONE_SENDER
+  }
+
+  /// Returns whether the admissions are sealed.
+  pub(crate) fn is_sealed(&self) -> bool {
+    self.0.load(Ordering::Acquire) & SEALED != 0
   }
 }
 
 #[test]
-fn a_close_waits_only_while_a_sender_is_announced() {
+fn a_close_waits_only_for_the_senders_admitted_before_the_seal() {
   let admissions = SenderAdmissions::new();
   assert!(admissions.all_retired());
-  admissions.announce();
-  admissions.announce();
+  assert!(admissions.try_admit());
+  assert!(admissions.try_admit());
   assert_eq!(admissions.announced(), 2);
-  assert!(!admissions.all_retired(), "a close waits for an announced sender");
+  admissions.seal();
+  assert!(!admissions.all_retired(), "a close waits for a sender admitted before the seal");
   admissions.retire();
   admissions.retire();
   assert!(admissions.all_retired());
   admissions.await_retired();
 }
 
+// A sender after the seal is turned away without touching the count, so no
+// number of them can hold a close back (#2325, review of PR #2366).
 #[test]
-fn a_sender_is_admitted_only_while_the_mailbox_is_open() {
-  let status = MailboxStatus::new();
-  assert!(SenderAdmissions::admits(&status));
-  assert!(status.become_closed());
-  assert!(!SenderAdmissions::admits(&status), "a closed mailbox turns an announced sender away");
+fn a_sender_after_the_seal_is_turned_away_without_being_counted() {
+  let admissions = SenderAdmissions::new();
+  assert!(admissions.try_admit());
+  admissions.seal();
+  for _ in 0..1_000 {
+    assert!(!admissions.try_admit(), "a sealed word admits nobody");
+    let mut enqueued = false;
+    assert_eq!(
+      admissions.admit(7_u32, |value| {
+        enqueued = true;
+        value
+      }),
+      Err(7)
+    );
+    assert!(!enqueued, "a refused sender never enqueues");
+  }
+  assert_eq!(admissions.announced(), 1, "only the sender admitted before the seal is counted");
+  assert!(admissions.is_sealed());
+  admissions.retire();
+  assert!(admissions.all_retired());
 }

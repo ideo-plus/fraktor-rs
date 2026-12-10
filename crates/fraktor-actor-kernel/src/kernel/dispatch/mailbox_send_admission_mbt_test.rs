@@ -17,20 +17,25 @@
 //! Model-based tests that replay `specs/mailbox_send_admission.qnt` traces
 //! against a real mailbox via `quint-connect` (#2325).
 //!
-//! A normal send without the gate is the steps `Mailbox::offer_admitted`
-//! takes: the announcement and the retirement go through the mailbox's real
-//! [`SenderAdmissions`](super::super::SenderAdmissions), the closed check
-//! reads its real status, and the push goes on its real queue. The close
-//! turns the real status closed, and its drain goes on only when the real
-//! admissions say that every announced sender has retired, as
-//! `Mailbox::close` waits for them; a drain the admissions hold back leaves
-//! the close unfinished. A reservation is the real `Mailbox::reserve`, a run
-//! takes from the real queue only when the real status lets it, and the end
-//! of a run lowers the real scheduled bit.
+//! A normal send without the gate is the steps `Mailbox::offer` takes: the
+//! admission (one compare-and-set that a sealed word refuses) and the
+//! retirement go through the mailbox's real
+//! [`SenderAdmissions`](super::super::SenderAdmissions), and the push goes on
+//! its real queue. The close turns the real status closed and seals the real
+//! admissions, as `Mailbox::close` does, and its drain goes on only when the
+//! real admissions say that every sender admitted before the seal has
+//! retired; a drain they hold back leaves the close unfinished. A
+//! reservation is the real `Mailbox::reserve`, a run takes from the real
+//! queue only when the real status lets it, and the end of a run lowers the
+//! real scheduled bit and reserves again with the real `Mailbox::reserve`,
+//! as `MailboxRun::run` does.
 //!
-//! After each step the driver compares the closed bit, the count of
-//! announced senders, the queue, where each message is, the phase of each
-//! sender and of the close, the scheduled bit, and the run with the model.
+//! After each step the driver compares the closed bit, the count of admitted
+//! senders and the count at the seal, the queue, where each message is, the
+//! phase of each sender, of the close and of the run, the scheduled bit, and
+//! the runs handed out with the model. `Mailbox::close` itself, with a sender
+//! held between its admission and its retirement on another thread, is
+//! tested in `mailbox_test.rs`.
 
 use alloc::{
   collections::BTreeMap,
@@ -57,12 +62,13 @@ use crate::kernel::{
   executor::NoOpBoundary,
   message::{Envelope, Message},
   sync::{Arc, SpinLockFactory, Weak},
-  tests::{assert_rejects_mutants, finishes_within, pick_value, run_mbt, TraceMutant},
+  tests::{assert_rejects_mutants_at, finishes_within, pick_value, run_mbt, TraceMutant},
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/mailbox_send_admission.qnt";
 const SEED: &str = "0x2325";
-const SAMPLES: usize = 300;
+// Enough random traces for one to end a run with a message left (#2366).
+const SAMPLES: usize = 3_000;
 const STEPS: usize = 16;
 // A close that waited for a sender on this thread would never return, so a
 // replay that runs past this fails instead of hanging the job.
@@ -78,13 +84,14 @@ struct Tag {
 struct AdmissionState {
   closed: bool,
   announced: i64,
+  sealed_at: i64,
   queue: Vec<String>,
   senders: BTreeMap<String, String>,
   fate: BTreeMap<String, String>,
   closer: String,
   scheduled: bool,
-  run_phase: String,
-  active_runs: i64,
+  pending_runs: i64,
+  runner: String,
 }
 
 impl<'de> Deserialize<'de> for AdmissionState {
@@ -97,26 +104,28 @@ impl<'de> Deserialize<'de> for AdmissionState {
     struct Spec {
       closed: bool,
       announced: i64,
+      sealed_at: i64,
       queue: Vec<String>,
       senders: BTreeMap<String, Tag>,
       fate: BTreeMap<String, Tag>,
       closer: Tag,
       scheduled: bool,
-      run_phase: Tag,
-      active_runs: i64,
+      pending_runs: i64,
+      runner: Tag,
     }
     let spec = Spec::deserialize(deserializer)?;
     let tags = |map: BTreeMap<String, Tag>| map.into_iter().map(|(name, tag)| (name, tag.tag)).collect();
     Ok(Self {
       closed: spec.closed,
       announced: spec.announced,
+      sealed_at: spec.sealed_at,
       queue: spec.queue,
       senders: tags(spec.senders),
       fate: tags(spec.fate),
       closer: spec.closer.tag,
       scheduled: spec.scheduled,
-      run_phase: spec.run_phase.tag,
-      active_runs: spec.active_runs,
+      pending_runs: spec.pending_runs,
+      runner: spec.runner.tag,
     })
   }
 }
@@ -127,6 +136,7 @@ impl<'de> Deserialize<'de> for AdmissionState {
 struct Reached {
   refused: AtomicUsize,
   drained: AtomicUsize,
+  rescheduled: AtomicUsize,
 }
 
 struct AdmissionDriver {
@@ -138,8 +148,9 @@ struct AdmissionDriver {
   senders: BTreeMap<String, String>,
   fate: BTreeMap<String, String>,
   closer: String,
-  run_phase: String,
-  active_runs: i64,
+  sealed_at: i64,
+  pending_runs: i64,
+  runner: String,
 }
 
 impl Default for AdmissionDriver {
@@ -154,8 +165,9 @@ impl Default for AdmissionDriver {
       senders: phase_map("Idle"),
       fate: phase_map("Unsent"),
       closer: "Open".to_string(),
-      run_phase: "NoRun".to_string(),
-      active_runs: 0,
+      sealed_at: 0,
+      pending_runs: 0,
+      runner: "Waiting".to_string(),
     }
   }
 }
@@ -187,6 +199,17 @@ impl AdmissionDriver {
     &self.mailbox.admissions
   }
 
+  fn announced(&self) -> i64 {
+    i64::try_from(self.admissions().announced()).expect("a small count")
+  }
+
+  /// The real reservation of a sender or of the end of a run.
+  fn reserve(&mut self) {
+    if self.mailbox.reserve() {
+      self.pending_runs += 1;
+    }
+  }
+
   fn set(map: &mut BTreeMap<String, String>, who: &str, value: &str) {
     map.insert(who.to_string(), value.to_string());
   }
@@ -216,8 +239,8 @@ impl AdmissionDriver {
     Ok(())
   }
 
-  // `Mailbox::close` drains only once every announced sender has retired;
-  // until then the close is still waiting.
+  // `Mailbox::close` drains only once every sender admitted before the seal
+  // has retired; until then the close is still waiting.
   fn drain(&mut self) -> Result {
     if !self.admissions().all_retired() {
       return Ok(());
@@ -239,14 +262,15 @@ impl State<AdmissionDriver> for AdmissionState {
     }
     Ok(Self {
       closed: driver.mailbox.is_closed(),
-      announced: i64::try_from(driver.admissions().announced()).expect("a small count"),
+      announced: driver.announced(),
+      sealed_at: driver.sealed_at,
       queue: driver.queue.clone(),
       senders: driver.senders.clone(),
       fate: driver.fate.clone(),
       closer: driver.closer.clone(),
       scheduled: driver.mailbox.status.is_scheduled(),
-      run_phase: driver.run_phase.clone(),
-      active_runs: driver.active_runs,
+      pending_runs: driver.pending_runs,
+      runner: driver.runner.clone(),
     })
   }
 }
@@ -262,15 +286,10 @@ impl Driver for AdmissionDriver {
         *self = Self { reached, ..Self::default() };
       },
       | "announce" => {
-        self.admissions().announce();
-        Self::set(&mut self.senders, &who()?, "Announced");
-      },
-      | "check" => {
         let sender = who()?;
-        if SenderAdmissions::admits(&self.mailbox.status) {
+        if self.admissions().try_admit() {
           Self::set(&mut self.senders, &sender, "Admitted");
         } else {
-          self.admissions().retire();
           self.reached.refused.fetch_add(1, Ordering::Relaxed);
           Self::set(&mut self.senders, &sender, "Refused");
           Self::set(&mut self.fate, &sender, "DeadLetter");
@@ -286,21 +305,32 @@ impl Driver for AdmissionDriver {
         Self::set(&mut self.senders, &who()?, "Reserving");
       },
       | "reserve" => {
-        if self.mailbox.reserve() {
-          self.run_phase = "Submitted".to_string();
-          self.active_runs += 1;
-        }
+        self.reserve();
         Self::set(&mut self.senders, &who()?, "Done");
       },
-      | "startRun" => self.run_phase = "Running".to_string(),
+      | "startRun" => {
+        self.pending_runs -= 1;
+        self.runner = "Running".to_string();
+      },
       | "takeMessage" => self.take_message()?,
       | "endRun" => {
         self.mailbox.set_as_idle();
-        self.run_phase = "NoRun".to_string();
-        self.active_runs -= 1;
+        self.runner = "Rescheduling".to_string();
       },
+      | "rescheduleRun" => {
+        let before = self.pending_runs;
+        self.reserve();
+        if self.pending_runs > before {
+          self.reached.rescheduled.fetch_add(1, Ordering::Relaxed);
+        }
+        self.runner = "Waiting".to_string();
+      },
+      // The first half of `Mailbox::close`: the status turns closed and the
+      // admissions are sealed.
       | "seal" => {
         self.mailbox.status.become_closed();
+        self.admissions().seal();
+        self.sealed_at = self.announced();
         self.closer = "Sealed".to_string();
       },
       | "drain" => self.drain()?,
@@ -320,6 +350,7 @@ fn mailbox_send_admission_mbt() {
     if env::var("QUINT_SEED").is_err() {
       assert!(reached.refused.load(Ordering::Relaxed) > 0, "the traces never refused a sender after the close");
       assert!(reached.drained.load(Ordering::Relaxed) > 0, "the traces never drained a message");
+      assert!(reached.rescheduled.load(Ordering::Relaxed) > 0, "the traces never reserved again at the end of a run");
     }
   });
 }
@@ -332,35 +363,65 @@ type Mutant = TraceMutant<'static, AdmissionState>;
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn mailbox_send_admission_mbt_rejects_each_mutant() {
   finishes_within(DEADLINE, "the mutants of mailbox_send_admission", || {
-    assert_rejects_mutants(
+    assert_rejects_mutants_at(
       "mailbox_send_admission",
       SPEC,
       None,
       (SEED, SAMPLES, STEPS),
       &[
-        // A close that drains while a sender is still on its way to the
-        // queue, whose message then lands after the drain.
-        Mutant {
-          name: "drain-without-wait",
-          from: "    announced == 0,\n    closer' = Drained,",
-          to: "    closer' = Drained,",
-          differs: |model, rust| model.closer != rust.closer,
-        },
-        // A sender that reads the closed bit without announcing itself, so
-        // the close cannot see it.
-        Mutant {
-          name: "unannounced-sender",
-          from: "pure val COUNTS = 1",
-          to: "pure val COUNTS = 0",
-          differs: |model, rust| model.announced != rust.announced,
-        },
+        // A close that drains while an admitted sender is still on its way to
+        // the queue, whose message then lands after the drain.
+        (
+          Mutant {
+            name: "drain-without-wait",
+            from: "    announced == 0,\n    closer' = Drained,",
+            to: "    closer' = Drained,",
+            differs: |model, rust| model.closer != rust.closer,
+          },
+          "drain",
+        ),
+        // A sender that is not counted, so the close cannot see it.
+        (
+          Mutant {
+            name: "unannounced-sender",
+            from: "pure val COUNTS = 1",
+            to: "pure val COUNTS = 0",
+            differs: |model, rust| model.announced != rust.announced,
+          },
+          "announce",
+        ),
+        // A sender after the seal that is counted before it is turned away,
+        // so senders after the close can hold it back (review of PR #2366).
+        (
+          Mutant {
+            name: "refused-sender-counted",
+            from: "    if (closed) all {\n      announced' = announced,",
+            to: "    if (closed) all {\n      announced' = announced + 1,",
+            differs: |model, rust| model.announced != rust.announced,
+          },
+          "announce",
+        ),
         // A close that leaves the queue's messages where they are.
-        Mutant {
-          name: "no-drain",
-          from: "    fate' = SENDERS.mapBy(s => if (fate.get(s) == Queued) DrainedOut else fate.get(s)),\n    queue' = List(),",
-          to: "    fate' = fate,\n    queue' = queue,",
-          differs: |model, rust| model.queue != rust.queue,
-        },
+        (
+          Mutant {
+            name: "no-drain",
+            from: "    fate' = SENDERS.mapBy(s => if (fate.get(s) == Queued) DrainedOut else fate.get(s)),\n    queue' = List(),",
+            to: "    fate' = fate,\n    queue' = queue,",
+            differs: |model, rust| model.queue != rust.queue,
+          },
+          "drain",
+        ),
+        // The end of a run that does not reserve again for what is left
+        // (review of PR #2366).
+        (
+          Mutant {
+            name: "no-reschedule",
+            from: "    runner' = Waiting,\n    if (hasWork(closed, queue, scheduled)) all {",
+            to: "    runner' = Waiting,\n    if (false) all {",
+            differs: |model, rust| (model.scheduled, model.pending_runs) != (rust.scheduled, rust.pending_runs),
+          },
+          "rescheduleRun",
+        ),
       ],
       AdmissionDriver::default,
     );

@@ -39,9 +39,10 @@ mod tests;
 /// inside a lock (invariant I16): [`classify`](Self::classify) runs outside
 /// every lock and may call a function the user gave the queue;
 /// [`enqueue_classified`](Self::enqueue_classified) runs inside the queue's
-/// lock, and for a mailbox with a queue of its own also while the close
-/// waits for its sender or inside the mailbox's gate, so it only moves the
-/// envelope in and never drops one there.
+/// lock. For a mailbox with a queue of its own it also runs either inside
+/// the mailbox's gate or, once the queue has settled, between the sender's
+/// admission and its retirement, which a close waits for. So it only moves
+/// the envelope in and never drops one there.
 pub trait MessageQueue: Send + Sync {
   /// Gives `envelope` its place before it is queued. The default gives every
   /// envelope the same priority, for a queue that keeps arrival order.
@@ -71,11 +72,11 @@ pub trait MessageQueue: Send + Sync {
   ///
   /// Pekko has no function of its own for this: its bounded queue waits for
   /// `pushTimeOut` inside `BlockingQueue.offer(handle, timeout)`
-  /// (`BoundedQueueBasedMessageQueue.enqueue`). A fraktor mailbox offers
-  /// inside its gate, and a sender that waited there would hold up the
-  /// closer and the consumer, so the mailbox calls this outside the gate and
-  /// then offers again inside it, looking at whether it is closed as well as
-  /// at the room.
+  /// (`BoundedQueueBasedMessageQueue.enqueue`). A sender that waited inside
+  /// its offer would hold up the closer and the consumer, so the mailbox
+  /// calls this outside the offer and then offers again the same way it did
+  /// before: inside the gate, or through the same admission, where it looks
+  /// at whether the mailbox is closed as well as at the room.
   ///
   /// `spent` is how long this send has already waited; the queue adds the
   /// time it waits now. `false` means the sender waits no more: the push
@@ -83,8 +84,8 @@ pub trait MessageQueue: Send + Sync {
   /// wait clock or signal, or a queue that can never have room), and the
   /// mailbox sends the envelope to dead letters. `true` does not promise
   /// room: it means the sender offers again, looks again at whether the
-  /// mailbox closed, and may find the queue full again and wait once more. A queue
-  /// that waits returns after a `dequeue` made room, and after
+  /// mailbox closed, and may find the queue full again and wait once more. A
+  /// queue that waits returns after a `dequeue` made room, and after
   /// [`wake_waiting_senders`](Self::wake_waiting_senders).
   ///
   /// The default does not wait and returns `false`: a push time-out of zero.

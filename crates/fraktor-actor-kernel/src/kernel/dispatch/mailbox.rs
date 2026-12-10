@@ -431,7 +431,7 @@ impl<C: MailboxCell> Mailbox<C> {
     // lock (invariant I16).
     let envelope = self.queue.classify(envelope);
     if without_gate {
-      return match self.admissions.admit(&self.status, envelope, |envelope| self.queue.enqueue_classified(envelope)) {
+      return match self.admissions.admit(envelope, |envelope| self.queue.enqueue_classified(envelope)) {
         | Ok(Ok(())) => Offer::Accepted,
         | Ok(Err(refused)) => Offer::Full(refused),
         | Err(closed) => Offer::Closed(closed.into_envelope()),
@@ -680,6 +680,7 @@ impl<C: MailboxCell> Mailbox<C> {
     let shares_queue = self.shares_queue;
     let held = self.gate.with(|gate| {
       if status.become_closed() {
+        self.admissions.seal();
         self.admissions.await_retired();
         let messages = if shares_queue { Vec::new() } else { queue.drain() };
         let system = mem::take(&mut gate.system);

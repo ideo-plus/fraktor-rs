@@ -46,6 +46,8 @@ use crate::kernel::sync::SpinLockFactory;
 // control-aware queue, a control message when it is 0.
 use core::any::Any;
 use std::string::String;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::vec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Item {
@@ -269,6 +271,36 @@ fn unbounded_queue_keeps_the_order_across_a_taken_batch() {
   assert!(!queue.has_messages());
   assert_eq!(queue.number_of_messages(), 0);
   assert!(queue.dequeue().is_none());
+}
+
+// A queue that always holds an envelope never says it is empty, even while
+// the consumer takes from one buffer and a sender puts on the other (review
+// of PR #2366).
+#[test]
+fn unbounded_queue_never_looks_empty_while_it_holds_an_envelope() {
+  const ROUNDS: u32 = 200_000;
+  let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+  assert!(queue.enqueue(envelope(Item { id: 0, class: 0 })).is_ok());
+  let done = Arc::new(AtomicBool::new(false));
+  let pump = {
+    let queue = Arc::clone(&queue);
+    let done = Arc::clone(&done);
+    thread::spawn(move || {
+      for id in 1..=ROUNDS {
+        assert!(queue.enqueue(envelope(Item { id, class: 0 })).is_ok());
+        assert!(queue.dequeue().is_some(), "the queue held an envelope before this one");
+      }
+      done.store(true, Ordering::Release);
+    })
+  };
+  let mut empty_reads = 0_u32;
+  while !done.load(Ordering::Acquire) {
+    if !queue.has_messages() {
+      empty_reads += 1;
+    }
+  }
+  pump.join().expect("the pump");
+  assert_eq!(empty_reads, 0, "has_messages said empty while an envelope was queued");
 }
 
 // Capacities 0 to 3, with sequences long enough to go two past each.

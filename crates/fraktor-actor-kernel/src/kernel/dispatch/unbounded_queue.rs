@@ -69,10 +69,10 @@ impl MessageQueue for UnboundedQueue {
     })
   }
 
-  // Envelopes move only from `incoming` to `outgoing`, so reading `incoming`
-  // first misses no envelope that stays in the queue across both reads.
+  // Both buffers are read under `outgoing`'s lock, so a consumer cannot take
+  // from `outgoing` between the two reads.
   fn has_messages(&self) -> bool {
-    self.incoming.with(|queue| !queue.is_empty()) || self.outgoing.with(|queue| !queue.is_empty())
+    self.outgoing.with(|outgoing| !outgoing.is_empty() || self.incoming.with(|incoming| !incoming.is_empty()))
   }
 
   fn number_of_messages(&self) -> usize {
