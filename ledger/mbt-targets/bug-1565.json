@@ -10,8 +10,8 @@
     "observation": "外した slot は表に無く、預けた切符も残らない。外した後に預けた切符は預からない。次の実行器は新しい slot を得る",
     "reach": {
       "fixture_key": "removedSlotsLeaveTheTableTest",
-      "detail": "dispatcher_pool_slots_replay が本物の DispatcherPool で各段の slot の有無と預かった切符の数をモデルと比べた",
-      "url": "https://github.com/ideo-plus/fraktor-rs/pull/1843"
+      "detail": "#1843 の merge group の kernel-no-std で、dispatcher_pool_slots_replay が本物の DispatcherPool で各段の slot の有無と預かった切符の数をモデルと比べて通った",
+      "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47917227027/job/146970313924"
     },
     "pending": {
       "quint": "Quint の変異検出の CI URL はマージ後の棚卸しで埋める（docs/design/qnt-gap-check.md）",

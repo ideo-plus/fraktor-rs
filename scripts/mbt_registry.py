@@ -22,7 +22,7 @@ had, so the tools above it do not change.
 
     python3 scripts/mbt_registry.py dump [--commit REF]   # registries as JSON
     python3 scripts/mbt_registry.py quint-manifest OUT    # manifest for the quint-verify action
-    python3 scripts/mbt_registry.py check                 # fail on a single file or an unreadable entry
+    python3 scripts/mbt_registry.py check                 # fail on a single file, an unreadable entry or an evidence URL that is no record
 
 Design: docs/design/issue-1341-registry-split.md.
 """
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -44,6 +45,13 @@ REPLAYS_FILE = "mbt-replays.json"
 REPLAYS_DIR = "mbt-replays"
 QUINT_FILE = "quint-verify.json"
 QUINT_DIR = "quint-verify"
+# An evidence `url` names where its result can be read again: a CI job, or a
+# file pinned to a commit (docs/design/qnt-gap-check.md). An issue or a PR page
+# shows no result, yet `report_qnt_gaps.py` counts any non-empty URL as recorded
+# (bug-1564 and bug-1754 in review, bug-1565 on main).
+EVIDENCE_URL = re.compile(
+    r"https://github\.com/ideo-plus/fraktor-rs/(?:actions/runs/\d+/job/\d+|blob/[0-9a-f]{40}/\S+)"
+)
 REGISTRIES = ((TARGETS_FILE, TARGETS_DIR, RETIRED_DIR), (REPLAYS_FILE, REPLAYS_DIR), (QUINT_FILE, QUINT_DIR))
 
 
@@ -224,6 +232,24 @@ def shard_quint_specs(specs, shard_index, total_shards):
     return sorted(buckets[shard_index], key=lambda entry: entry["spec"])
 
 
+def evidence_url_errors(targets):
+    """One message per evidence record whose `url` is not a CI job or a pinned file."""
+    errors = []
+    for name, target in sorted(targets.items()):
+        evidence = target.get("evidence", {})
+        for kind, record in sorted(evidence.items()):
+            if not isinstance(record, dict) or kind == "pending" or "url" not in record:
+                continue
+            if not (isinstance(record["url"], str) and EVIDENCE_URL.fullmatch(record["url"])):
+                errors.append(
+                    f"`{TARGETS_DIR}/{name}.json` の `evidence.{kind}.url`（{record['url']!r}）は結果を読める記録でない。"
+                    "CI の job（https://github.com/ideo-plus/fraktor-rs/actions/runs/<run>/job/<job>）か、"
+                    "コミットに固定したファイル（.../blob/<40 桁の SHA>/<path>）にする。"
+                    f"まだ無いなら `url` を消し、`evidence.pending.{kind}` に理由を書く（docs/design/qnt-gap-check.md）"
+                )
+    return errors
+
+
 def dump(tree):
     """All three registries in one canonical document, for comparing two layouts."""
     quint = sorted(load_quint(tree)["specs"], key=lambda entry: entry["spec"])
@@ -277,7 +303,9 @@ def main(argv=None):
             tree = WorkTree(args.root)
             for registry in REGISTRIES:
                 require(tree, *registry)
-            dump(tree)
+            errors = evidence_url_errors(dump(tree)["targets"]["targets"])
+            if errors:
+                raise ValueError("\n".join(errors))
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
