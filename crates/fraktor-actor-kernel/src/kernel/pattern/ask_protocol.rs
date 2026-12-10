@@ -29,6 +29,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
+use core::mem;
 use core::ops::ControlFlow;
 use core::task::Waker;
 use core::time::Duration;
@@ -598,6 +599,19 @@ impl AskHandle {
     if let Some(reply) = &self.reply {
       expire_if_due(reply);
     }
+  }
+
+  /// Names `message_type` as the question's type in the failure the ask
+  /// expires with, once the question has been built from the reply address,
+  /// as Pekko sets `PromiseActorRef.messageClassName` after `messageFactory`
+  /// (`AskSupport.scala` L412-413).
+  pub(crate) fn name_question(&self, target: &dyn fmt::Display, timeout: Timeout, message_type: &str) {
+    let named = AskTimeoutException::timed_out(target, timeout.duration(), message_type);
+    let replaced = self.slot.with(|state| match &mut state.deadline {
+      | AskDeadline::At(_, cause) => Some(mem::replace(cause, named)),
+      | AskDeadline::Unspecified | AskDeadline::BeyondClockRange | AskDeadline::Discarded => None,
+    });
+    drop(replaced);
   }
 
   /// Returns whether the ask has completed with a reply, a failure, or a

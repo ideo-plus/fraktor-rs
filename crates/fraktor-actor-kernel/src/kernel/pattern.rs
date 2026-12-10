@@ -31,6 +31,8 @@ mod ask_future;
 mod ask_protocol;
 mod error_message;
 #[cfg(feature = "blocking-api")]
+mod explicit_ask;
+#[cfg(feature = "blocking-api")]
 mod graceful_stop;
 #[cfg(feature = "blocking-api")]
 mod graceful_stop_future;

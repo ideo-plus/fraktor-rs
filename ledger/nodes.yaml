@@ -3342,7 +3342,7 @@ nodes:
     module: actor-tests
     class: ExplicitAskSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -3353,14 +3353,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/explicit_ask_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala
   name: actor-tests:ExtensionSpec
   kind: test
@@ -4814,10 +4815,10 @@ nodes:
     module: actor-tests
     class: PatternsTest
     test_cases_approx: 34
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典35件のうち askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を patterns_test.rs へ移植して通る（#1776。Java の CompletionStage・long timeoutMillis・Duration・Timeout の多重定義は Rust の ask_with_reply_to と Timeout の1つの API で受ける）。残る29件は未移植のまま総数に含める。'
   needs:
     testkit: ['pekko-spec', 'test-actor', 'expect-msg', 'test-probe']
     premise_flags: []
@@ -4826,13 +4827,13 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 35
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/patterns_test.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/PekkoExceptionSpec.scala
   name: actor-tests:PekkoExceptionSpec
