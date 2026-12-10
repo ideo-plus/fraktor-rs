@@ -82,6 +82,21 @@ module typed_actor_adapter_receive {
     else if (canonicalStep(tag) == "expand") "resolve"
     else "replace"
 
+  // The step the actor takes for each kind, written out on its own so that a
+  // change to `nextStep` that moves a kind to another step breaks
+  // `nextStepAgreesWithCanonicalize` (`ActorAdapter.next`).
+  pure val ExpectedStep = Map(
+    "extensible" -> "replace",
+    "intercepted" -> "replace",
+    "deferred" -> "resolve",
+    "empty" -> "replace",
+    "ignore" -> "replace",
+    "unhandled" -> "unhandled",
+    "same" -> "keepCurrent",
+    "stopped" -> "stop",
+    "failed" -> "fail"
+  )
+
   // The kind of the behavior a message action returns.
   pure def tagOf(result: str): str =
     if (result == "replace") "extensible" else result
@@ -227,13 +242,14 @@ module typed_actor_adapter_receive {
   // What the actor does with a returned behavior is what `canonicalize` does
   // with it: keeping the current behavior is `returnCurrent`, building a
   // deferred one is `expand`, and replacing is `returnSelf`; a stopped or
-  // failed behavior stops or fails the actor.
+  // failed behavior stops or fails the actor, and no other kind does.
   val nextStepAgreesWithCanonicalize = Tags.forall(tag => all {
+    nextStep(tag) == ExpectedStep.get(tag),
     (nextStep(tag) == "keepCurrent" or nextStep(tag) == "unhandled") implies canonicalStep(tag) == "returnCurrent",
     nextStep(tag) == "resolve" implies canonicalStep(tag) == "expand",
     nextStep(tag) == "replace" implies canonicalStep(tag) == "returnSelf",
-    tag == "stopped" implies nextStep(tag) == "stop",
-    tag == "failed" implies nextStep(tag) == "fail",
+    (nextStep(tag) == "stop") iff (tag == "stopped"),
+    (nextStep(tag) == "fail") iff (tag == "failed"),
   })
 
   val invariant =
