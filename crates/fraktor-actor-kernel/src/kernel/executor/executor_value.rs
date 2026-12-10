@@ -909,6 +909,8 @@ pub(super) struct ExecutorState {
   /// execution context, so callbacks calling `terminate_and_run` never spin on
   /// their own completion.
   deferred_completion_contexts: BTreeMap<usize, usize>,
+  /// Guard ensuring only one driver enters fatal `finish_termination` at a time.
+  fatal_cleanup_in_progress: bool,
   system_termination_callbacks: SystemTerminationCallbacks,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
   dead_letter_listener: Option<ActorRef>,
@@ -1256,6 +1258,7 @@ impl Executor {
       termination_callback_failures: BTreeMap::new(),
       lend_depth: BTreeMap::new(),
       deferred_completion_contexts: BTreeMap::new(),
+      fatal_cleanup_in_progress: false,
       system_termination_callbacks: SystemTerminationCallbacks::new(),
       drained_system_callbacks: Vec::new(),
       dead_letter_listener: None,
@@ -7161,7 +7164,7 @@ impl SharedTables {
       }
     });
     if ready {
-      self.finish_termination(false);
+      self.finish_termination();
     }
   }
 
@@ -7169,7 +7172,8 @@ impl SharedTables {
   /// ensuring only one driver enters `finish_termination`.
   fn finish_fatal_if_idle(&self) {
     let claim = self.inner.with(|s| {
-      if s.active_runs == 0 && self.fatal.swap(false, Ordering::AcqRel) {
+      if s.active_runs == 0 && !s.fatal_cleanup_in_progress && self.fatal.load(Ordering::Acquire) {
+        s.fatal_cleanup_in_progress = true;
         self.routes_closed.store(true, Ordering::SeqCst);
         true
       } else {
@@ -7177,7 +7181,8 @@ impl SharedTables {
       }
     });
     if claim {
-      self.finish_termination(true);
+      let _guard = FatalCleanupGuard { shared: self };
+      self.finish_termination();
     }
   }
 
@@ -7282,15 +7287,15 @@ impl SharedTables {
   /// again and ends the system (#983). The mark is set after the unwind is
   /// caught, so the drop of the callbacks it discards does not run while the
   /// thread unwinds.
-  fn finish_termination(&self, was_fatal: bool) {
-    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all(was_fatal)) {
+  fn finish_termination(&self) {
+    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all()) {
       self.mark_fatal();
       crate::kernel::execution_host::resume_panic(payload);
     }
   }
 
-  fn stop_all(&self, was_fatal: bool) {
-    let was_fatal = was_fatal || self.fatal.swap(false, Ordering::AcqRel);
+  fn stop_all(&self) {
+    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.inner.with(|_| {
       self.routes_closed.store(true, Ordering::SeqCst);
     });
@@ -7513,7 +7518,7 @@ impl SharedTables {
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::kernel::execution_host::ignore_unwind(|| self.finish_termination(false));
+      crate::kernel::execution_host::ignore_unwind(|| self.finish_termination());
     }
     self.inner.with(|s| s.lifecycle.reset_fatal_delivery());
   }
@@ -9264,6 +9269,18 @@ struct BoundaryPollGuard<'a> {
 impl Drop for BoundaryPollGuard<'_> {
   fn drop(&mut self) {
     self.owner.store(0, Ordering::Release);
+  }
+}
+
+struct FatalCleanupGuard<'a> {
+  shared: &'a SharedTables,
+}
+
+impl Drop for FatalCleanupGuard<'_> {
+  fn drop(&mut self) {
+    self.shared.inner.with(|s| {
+      s.fatal_cleanup_in_progress = false;
+    });
   }
 }
 
