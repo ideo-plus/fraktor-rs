@@ -26,6 +26,7 @@ mod support {
 
 use std::{
   sync::{Arc, Mutex},
+  thread,
   time::Duration,
 };
 
@@ -162,7 +163,7 @@ fn source_thread_and_pekko_timestamp_capture_event_origin() {
   const SOURCE: &str = "TracingLoggerOriginThread";
   let (mut spec, capture) = start("TracingLoggerOriginThread");
   let stream = spec.system().event_stream();
-  std::thread::Builder::new()
+  thread::Builder::new()
     .name(String::from("custom-log-producer-thread"))
     .spawn(move || {
       LogPublisher::new(&stream, SOURCE, LogClass::new(0)).log::<&str>(LogLevel::Info, "from custom thread", &[]);

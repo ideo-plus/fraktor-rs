@@ -15,7 +15,6 @@ mod executor_value;
 mod failed_message;
 mod fsm_timers;
 mod function_boundary;
-mod gated_executor;
 mod internal_task_executor;
 mod live_actors;
 mod noop_boundary;
@@ -41,7 +40,6 @@ pub(crate) use executor_value::{Executor, PendingUnsubscriberDebug, SharedTables
 pub(crate) use failed_message::FailedMessage;
 pub(crate) use fsm_timers::{FsmClockSource, FsmTimerRequest};
 pub(crate) use function_boundary::FunctionBoundary;
-pub(crate) use gated_executor::GatedExecutor;
 pub(crate) use live_actors::ActorTree;
 pub(crate) use noop_boundary::NoOpBoundary;
 pub(crate) use scatter_gather_timeout_key::ScatterGatherTimeoutKey;

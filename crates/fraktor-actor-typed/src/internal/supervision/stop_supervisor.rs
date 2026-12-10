@@ -21,7 +21,9 @@ use core::{any::TypeId, marker::PhantomData};
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
-  behavior::{Behavior, BehaviorInterceptor, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
+  behavior::{
+    AnyBehaviorInterceptor, Behavior, BehaviorInterceptor, PreStartTarget, ReceiveTarget, Signal, SignalTarget,
+  },
   context::ActorContext,
   internal::supervision::{FailureMatcher, SupervisorSignal},
   logging::LogLevel,
@@ -52,7 +54,7 @@ impl<T: 'static> StopSupervisor<T> {
   }
 }
 
-impl<T: 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
+impl<T: Send + 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
   fn around_start(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -93,14 +95,21 @@ impl<T: 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
     ctx: &mut dyn ActorContext<T>,
     signal: SupervisorSignal,
     target: &Behavior<T>,
+    rewrap: Option<crate::internal::context::RewrapBehaviorFn<'_, T>>,
   ) -> Result<Behavior<T>, ActorError> {
-    match FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal)) {
+    let result = if let Some(erased) = ctx.as_erased_context() {
+      let mut view = crate::internal::context::ErasedContextView::<T>::with_nested(erased, target, rewrap, false);
+      FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(&mut view, signal))
+    } else {
+      FailureMatcher::run_intercepted(|| target.interpret_supervisor_signal(ctx, signal))
+    };
+    match result {
       | Ok(behavior) => Ok(behavior),
       | Err(error) => self.handle_error(ctx, error),
     }
   }
 
-  fn is_same(&self, other: &dyn BehaviorInterceptor<T>) -> bool {
+  fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
     other.supervisor_matcher() == Some(self.matcher.target())
   }
 

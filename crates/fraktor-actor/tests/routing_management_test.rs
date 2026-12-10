@@ -130,8 +130,7 @@ impl Actor for DeadLetterCollector {
 #[test]
 fn props_pool_and_group_router_are_mutually_exclusive() {
   let pool = RouterConfig::new(PoolKind::RoundRobin, 2);
-  let group =
-    GroupRouterConfig { kind: GroupKind::RoundRobin, paths: vec!["/user/w1".into()], router_dispatcher: None };
+  let group = GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()]);
 
   let props = Props::empty().with_router(pool.clone()).with_group_router(group.clone());
   assert!(props.router().is_none());
@@ -191,11 +190,8 @@ fn group_router_does_not_watch_external_routees_and_survives_their_stop() {
     )
     .expect("w1 spawns");
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec!["/user/w1".into()],
-    router_dispatcher: None,
-  }));
+  let router = system
+    .actor_of(Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()])));
   let _watcher = system.actor_of(Props::new({
     let router = router.clone();
     let terminated = Arc::clone(&terminated);
@@ -220,11 +216,8 @@ fn group_router_stops_when_all_routees_removed_via_remove_routee() {
   let mut system = new_system("GroupRemoveAllStops");
   let terminated = Arc::new(Mutex::new(Vec::new()));
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec!["/user/w1".into()],
-    router_dispatcher: None,
-  }));
+  let router = system
+    .actor_of(Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()])));
   let _watcher = system.actor_of(Props::new({
     let router = router.clone();
     let terminated = Arc::clone(&terminated);
@@ -253,11 +246,8 @@ fn group_router_ignores_adjust_pool_size_as_unhandled() {
   }));
   assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<UnhandledMessage>()));
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec!["/user/w1".into()],
-    router_dispatcher: None,
-  }));
+  let router = system
+    .actor_of(Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()])));
   system.run_until_idle();
 
   router.tell(AdjustPoolSize::new(2), system.dead_letters());
@@ -276,11 +266,9 @@ fn group_router_rejects_balancing_head_dispatcher() {
   let mut system = ActorSystem::with_setup("GroupBalancingReject", Arc::new(ChannelBoundary::new()), setup);
 
   let result = system.actor_of_named(
-    Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::Broadcast,
-      paths: vec!["/user/w1".into()],
-      router_dispatcher: Some("bal-disp".into()),
-    }),
+    Props::empty().with_group_router(
+      GroupRouterConfig::new(GroupKind::Broadcast, vec!["/user/w1".into()]).with_router_dispatcher("bal-disp"),
+    ),
     "bad-group",
   );
   assert!(matches!(result, Err(ActorCreationError::Configuration(_))));
@@ -354,11 +342,10 @@ fn random_group_delivers_messages_to_external_routees() {
       .expect("random group worker spawns");
   }
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::Random,
-    paths: vec!["/user/r1".into(), "/user/r2".into(), "/user/r3".into()],
-    router_dispatcher: None,
-  }));
+  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig::new(
+    GroupKind::Random,
+    vec!["/user/r1".into(), "/user/r2".into(), "/user/r3".into()],
+  )));
 
   let dead_letters = system.dead_letters();
   for i in 0..60u32 {
@@ -381,11 +368,8 @@ fn stopped_router_forwards_subsequent_messages_to_dead_letters() {
   }));
   assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()));
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec!["/user/w1".into()],
-    router_dispatcher: None,
-  }));
+  let router = system
+    .actor_of(Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()])));
   system.run_until_idle();
 
   let dead_letters = system.dead_letters();
@@ -418,11 +402,8 @@ fn group_router_watches_added_actor_ref_routee_and_stops_when_all_removed() {
     )
     .expect("external spawns");
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: Vec::new(),
-    router_dispatcher: None,
-  }));
+  let router =
+    system.actor_of(Props::empty().with_group_router(GroupRouterConfig::new(GroupKind::RoundRobin, Vec::new())));
   let _watcher = system.actor_of(Props::new({
     let router = router.clone();
     let terminated = Arc::clone(&terminated);
@@ -467,11 +448,10 @@ fn group_router_resolves_relative_and_full_uri_paths() {
     )
     .expect("w2 spawns");
 
-  let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
-    kind: GroupKind::Broadcast,
-    paths: vec!["../w1".into(), w2.path().to_string()],
-    router_dispatcher: None,
-  }));
+  let router = system.actor_of(
+    Props::empty()
+      .with_group_router(GroupRouterConfig::new(GroupKind::Broadcast, vec!["../w1".into(), w2.path().to_string()])),
+  );
 
   router.tell("hello", system.dead_letters());
   system.run_until_idle();
@@ -489,11 +469,10 @@ fn group_router_rejects_undefined_head_dispatcher() {
   let mut system = ActorSystem::with_setup("GroupUndefinedDispatcher", Arc::new(ChannelBoundary::new()), setup);
 
   let default_routee = system.actor_of_named(
-    Props::empty().with_group_router(GroupRouterConfig {
-      kind: GroupKind::RoundRobin,
-      paths: vec!["/user/w1".into()],
-      router_dispatcher: Some("missing-dispatcher".into()),
-    }),
+    Props::empty().with_group_router(
+      GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()])
+        .with_router_dispatcher("missing-dispatcher"),
+    ),
     "bad-group-disp",
   );
   match default_routee {
@@ -510,11 +489,10 @@ fn group_router_rejects_undefined_head_dispatcher() {
   // Registering `pinned-dispatcher` ensures this assertion holds both now and
   // once Group routee dispatcher validation is aligned with Pekko (#421).
   let explicit_routee = system.actor_of_named(
-    Props::empty().with_dispatcher("pinned-dispatcher").with_group_router(GroupRouterConfig {
-      kind: GroupKind::RoundRobin,
-      paths: vec!["/user/w1".into()],
-      router_dispatcher: Some("missing-dispatcher".into()),
-    }),
+    Props::empty().with_dispatcher("pinned-dispatcher").with_group_router(
+      GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()])
+        .with_router_dispatcher("missing-dispatcher"),
+    ),
     "bad-group-disp-explicit",
   );
   match explicit_routee {
@@ -538,11 +516,9 @@ fn undefined_head_dispatcher_names_default_for_empty_routee_dispatcher() {
   let pool = Props::empty()
     .with_dispatcher("")
     .with_router(RouterConfig::new(PoolKind::RoundRobin, 2).with_router_dispatcher("missing-dispatcher"));
-  let group = Props::empty().with_dispatcher("").with_group_router(GroupRouterConfig {
-    kind: GroupKind::RoundRobin,
-    paths: vec!["/user/w1".into()],
-    router_dispatcher: Some("missing-dispatcher".into()),
-  });
+  let group = Props::empty().with_dispatcher("").with_group_router(
+    GroupRouterConfig::new(GroupKind::RoundRobin, vec!["/user/w1".into()]).with_router_dispatcher("missing-dispatcher"),
+  );
   for (name, props) in [("empty-routee-pool", pool), ("empty-routee-group", group)] {
     match system.actor_of_named(props, name) {
       | Err(ActorCreationError::Configuration(error)) => {

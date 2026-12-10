@@ -20,6 +20,24 @@ set_option maxRecDepth 2048
 
 namespace fraktor_stream_kernel_domain
 
+/-- [fraktor_stream_kernel_domain::attributes::attribute_kind::AttributeKind]
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_kind.rs', lines 21:0-32:1
+    Visibility: public -/
+@[discriminant isize]
+inductive attributes.attribute_kind.AttributeKind where
+| InputBuffer : attributes.attribute_kind.AttributeKind
+| Dispatcher : attributes.attribute_kind.AttributeKind
+| AsyncBoundary : attributes.attribute_kind.AttributeKind
+| Name : attributes.attribute_kind.AttributeKind
+| Custom : attributes.attribute_kind.AttributeKind
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_entry::AttributeEntry]
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_entry.rs', lines 23:0-28:1
+    Visibility: public -/
+structure attributes.attribute_entry.AttributeEntry where
+  kind : attributes.attribute_kind.AttributeKind
+  value_id : Std.U32
+
 /-- [fraktor_stream_kernel_domain::boundary::boundary_demand::BoundaryDemand]
     Source: 'crates/fraktor-stream-kernel-domain/src/boundary/boundary_demand.rs', lines 27:0-29:1
     Visibility: public -/
@@ -59,6 +77,29 @@ inductive boundary.input_buffer_error.InputBufferError where
 | InitialMustBePositive : boundary.input_buffer_error.InputBufferError
 | MaxMustBePowerOfTwo : boundary.input_buffer_error.InputBufferError
 | InitialExceedsMax : boundary.input_buffer_error.InputBufferError
+
+/-- [fraktor_stream_kernel_domain::buffer::buffer_allocation_kind::BufferAllocationKind]
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/buffer_allocation_kind.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive buffer.buffer_allocation_kind.BufferAllocationKind where
+| PowerOfTwoFixed : buffer.buffer_allocation_kind.BufferAllocationKind
+| ModuloFixed : buffer.buffer_allocation_kind.BufferAllocationKind
+| Bounded : buffer.buffer_allocation_kind.BufferAllocationKind
+
+/-- [fraktor_stream_kernel_domain::buffer::modulo_rebase::ModuloRebase]
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/modulo_rebase.rs', lines 21:0-26:1
+    Visibility: public -/
+structure buffer.modulo_rebase.ModuloRebase where
+  read_idx : Std.U64
+  write_idx : Std.U64
+
+/-- [fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::RingBufferBounds]
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/ring_buffer_bounds.rs', lines 22:0-27:1
+    Visibility: public -/
+structure buffer.ring_buffer_bounds.RingBufferBounds where
+  initial_size : Std.U32
+  max_size : Std.U32
 
 /-- [fraktor_stream_kernel_domain::interpreter::chase_budget::ChaseBudget]
     Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/chase_budget.rs', lines 21:0-26:1
@@ -200,5 +241,42 @@ inductive supervision.supervision_outcome.SupervisionOutcome where
 | DropAndPull : supervision.supervision_outcome.SupervisionOutcome
 | ResetAndPull : supervision.supervision_outcome.SupervisionOutcome
 | FailStage : supervision.supervision_outcome.SupervisionOutcome
+
+/-- [fraktor_stream_kernel_domain::traversal::island_cursor::IslandCursor]
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/island_cursor.rs', lines 21:0-28:1
+    Visibility: public -/
+structure traversal.island_cursor.IslandCursor where
+  island_id : Std.U32
+  global_base : Std.U32
+  skipped_slots : Std.U32
+
+/-- [fraktor_stream_kernel_domain::traversal::keep_kind::KeepKind]
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/keep_kind.rs', lines 21:0-30:1
+    Visibility: public -/
+@[discriminant isize]
+inductive traversal.keep_kind.KeepKind where
+| Left : traversal.keep_kind.KeepKind
+| Right : traversal.keep_kind.KeepKind
+| Both : traversal.keep_kind.KeepKind
+| None : traversal.keep_kind.KeepKind
+
+/-- [fraktor_stream_kernel_domain::traversal::mat_op_kind::MatOpKind]
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/mat_op_kind.rs', lines 21:0-32:1
+    Visibility: public -/
+@[discriminant isize]
+inductive traversal.mat_op_kind.MatOpKind where
+| MaterializeAtomic : traversal.mat_op_kind.MatOpKind
+| Pop : traversal.mat_op_kind.MatOpKind
+| PushNotUsed : traversal.mat_op_kind.MatOpKind
+| Transform : traversal.mat_op_kind.MatOpKind
+| Compose : traversal.mat_op_kind.MatOpKind
+
+/-- [fraktor_stream_kernel_domain::traversal::wire_locality::WireLocality]
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/wire_locality.rs', lines 22:0-27:1
+    Visibility: public -/
+@[discriminant isize]
+inductive traversal.wire_locality.WireLocality where
+| SameIslandFused : traversal.wire_locality.WireLocality
+| CrossIslandBoundary : traversal.wire_locality.WireLocality
 
 end fraktor_stream_kernel_domain

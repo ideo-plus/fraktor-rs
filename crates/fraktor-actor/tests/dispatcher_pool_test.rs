@@ -847,11 +847,12 @@ impl Actor for DeliveryProbe {
 }
 
 /// Sending from an actor of system A to an actor of system B whose default
-/// dispatcher runs on an inline execution context does not panic or block
-/// while another dispatcher of B holds B's permit, and delivers once B's
-/// permit is free (#1630).
+/// #1630 / #1224: Telling an actor in system B whose default dispatcher runs on
+/// an inline execution context from an actor running in system A delivers
+/// immediately in parallel even while another actor in system B is busy on a
+/// worker dispatcher.
 #[test]
-fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while_permit_is_held() {
+fn telling_an_inline_default_dispatcher_from_another_system_delivers_in_parallel() {
   let dispatchers_a =
     Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
   let mut system_a = pooled_system("PoolCrossA", dispatchers_a);
@@ -881,23 +882,70 @@ fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while
   let sender_actor = system_a
     .actor_of(Props::new(move || CrossSystemSender { target: target_for_a.clone(), sent: Arc::clone(&sent_tx) }));
 
-  // Ensure target is started before holding B's permit.
   target.tell("warmup", system_b.dead_letters());
   assert_eq!(delivered_rx.recv_timeout(WAIT).expect("warmup delivered"), "warmup");
 
-  // Hold B's permit on B's worker dispatcher.
+  // Keep an unrelated actor in B busy on B's worker dispatcher.
   holder.tell("hold", system_b.dead_letters());
-  holding_rx.recv_timeout(WAIT).expect("worker holds B's permit");
+  holding_rx.recv_timeout(WAIT).expect("worker entered receive in B");
 
-  // Tell target in B from an actor running in A (holding A's permit).
+  // Tell target in B from an actor running in A; delivery must happen
+  // immediately without waiting for the unrelated worker actor in B.
   sender_actor.tell("go", system_a.dead_letters());
   let tell_result = sent_rx.recv_timeout(WAIT).expect("sender in A completed without blocking on B");
-  assert_eq!(tell_result, Ok(()), "cross-system tell must not panic while B's permit is held");
-  assert!(delivered_rx.try_recv().is_err(), "target must wait until B's permit is free");
+  assert_eq!(tell_result, Ok(()), "cross-system tell must not panic while an unrelated actor in B runs");
+  assert_eq!(
+    delivered_rx.recv_timeout(WAIT).expect("message delivered in parallel while unrelated actor in B is busy"),
+    "from-a"
+  );
 
-  // Release B's permit and verify the deferred ticket runs and delivers the message.
   release_tx.send(()).unwrap();
-  assert_eq!(delivered_rx.recv_timeout(WAIT).expect("deferred message delivered after B's permit freed"), "from-a");
+}
+
+struct BarrierActor {
+  barrier: Arc<std::sync::Barrier>,
+  done: Arc<Mutex<mpsc::Sender<()>>>,
+}
+
+impl Actor for BarrierActor {
+  fn receive(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _message: Message,
+  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    self.barrier.wait();
+    self.done.lock().unwrap().send(()).unwrap();
+    Ok(())
+  }
+}
+
+/// #1224 / #2230: Physical proof of true multi-thread mailbox parallelism.
+/// Two actors must be inside `receive` at the exact same instant to pass the
+/// `Barrier(2)`; under a single system-wide permit this deadlocks.
+#[test]
+fn two_actors_run_in_parallel_across_barrier() {
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolBarrierParallel", dispatchers);
+  let barrier = Arc::new(std::sync::Barrier::new(2));
+  let (done_tx, done_rx) = mpsc::channel();
+  let done_tx = Arc::new(Mutex::new(done_tx));
+  let a = system.actor_of(Props::new({
+    let barrier = Arc::clone(&barrier);
+    let done = Arc::clone(&done_tx);
+    move || BarrierActor { barrier: Arc::clone(&barrier), done: Arc::clone(&done) }
+  }));
+  let b = system.actor_of(Props::new({
+    let barrier = Arc::clone(&barrier);
+    let done = Arc::clone(&done_tx);
+    move || BarrierActor { barrier: Arc::clone(&barrier), done: Arc::clone(&done) }
+  }));
+  a.tell("go", system.dead_letters());
+  b.tell("go", system.dead_letters());
+  done_rx.recv_timeout(WAIT).expect("first actor passed Barrier(2)");
+  done_rx.recv_timeout(WAIT).expect("second actor passed Barrier(2)");
+  let end = system.terminate_and_run();
+  assert!(end.is_completed());
 }
 
 /// A config-only `Pinned` dispatcher does not inherit a `BootstrapSetup`

@@ -6029,7 +6029,7 @@ nodes:
     tests_not_counted:
     - test: suspend_children_while_failing
       kind: deferred
-      reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測と、判断の中で待つことが #713 待ちのため #[ignore] で置き、未計上とする。判断の中で待つ間、系の実行許可が1つなので子の mailbox も回らず、許可をなくす #1224（差の一覧の「別のスレッドから系を呼ぶときの実行許可の待ち」の行）まで原典の観測にならない。"
+      reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測が #713 待ちのため #[ignore] で置き、未計上とする（#1224 の実行許可は #2230 で撤廃済み）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala
   name: actor-tests:SupervisorMiscSpec
@@ -6921,7 +6921,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典22件のうち、compile だけを確かめる be usable from Behavior.interpretMessage の1件を #1273 で移した。not allow null messages は、いったん除外したが、オーナーの原則（2026-12-06「null の扱いは JVM 固有として外さず、Option::None に置き換えて移す」と 2026-11-26「Pekko どおりに写せるものは伺わずに写す」）に従って除外を外し、ActorRef::try_tell(None) が InvalidMessageException で拒むことを確かめる試験として移した（#1663）。デコレーションで回すので、ほかの7件と同じく tests_not_counted に置く。T1（#1394）で、系とテストキットだけで書ける8件を actor_context_spec.rs に書いた。not have problems stopping already stopped child はデコレーションを使わないので数える。残る7件は Normal・Deferred・NestedDeferred・Intercept の4つのデコレーションで回して成功したが、TransformMessages のデコレーションでも回るので、揃うまで tests_not_counted に置く（#1311）。残る12件は、canonicalize behaviors が unhandled の probe（#1396）、return the right context info が typed の context.system（#1363）、監督のケースとそのログが #1397・#1395、stop upon stop と terminate upon not handling Terminated が LoggingTestKit（#1395）、receive timeout と scheduleOnce の3件が T3（#1335）、create a named adapter が T2（#1334）を待つ（docs/design/issue-1273-behavior-actor-context-specs.md）。'
+    reason: '原典22件のうち11件を actor_context_spec.rs で Normal・Deferred・NestedDeferred・Intercept・TransformMessages の全5デコレーションで回して成功した（#1273・#1394・#1663・#1822・#1311）。残る11件は、canonicalize behaviors が unhandled の probe（#1396）、return the right context info が typed の context.system（#1363）、監督のケースとそのログが #1397・#1395、stop upon stop と terminate upon not handling Terminated が LoggingTestKit（#1395）、receive timeout と scheduleOnce の3件が T3（#1335）を待つ（docs/design/issue-1273-behavior-actor-context-specs.md）。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -6930,40 +6930,13 @@ nodes:
     coverage: approx
   cases:
     total: 22
-    ported: 2
-    passing: 2
+    ported: 11
+    passing: 11
     excluded: []
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/actor_context_spec.rs
     tests_not_counted:
-    - test: an_actor_context_must_signal_post_stop_after_voluntary_termination
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_stop_a_child_actor
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_not_stop_non_child_actor
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_watch_a_child_actor_before_its_termination
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_watch_a_child_actor_after_its_termination
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_unwatch_a_child_actor_before_its_termination
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_return_right_info_about_children
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_not_allow_null_messages
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
-    - test: an_actor_context_must_create_a_named_adapter
-      kind: deferred
-      reason: "足りないデコレーション（transformMessages は T1）が揃うまで数えない（#1311）。"
     - test: an_actor_context_with_timers_delivers_single_timer_in_real_system
       kind: auxiliary
       reason: "#1967 で追加した、Behaviors.withTimers の1回きりのタイマーが届くことを実際の系で確かめる補助試験（ActorContextImpl.scala:109-126・208、TimerSchedulerImpl.scala）。原典のケースではない。"
@@ -7456,10 +7429,10 @@ nodes:
     module: actor-typed-tests
     class: BehaviorSpec
     test_cases_approx: 24
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典24件のうち23件を #1273 で behavior_spec.rs に書き、移せる8変種（Full・Receive・ReceiveMessageWithSame・ImmutableWithSignalScala・ImmutableScala・MutableScala・DeferredScala・InterceptScala）で回して成功した。Java の DSL の6変種は Scala の同名の変種に畳んだ（オーナー、2026-12-06）。どのケースも transformMessages（T1）と supervise（T4）の変種でも回るので、変種が揃うまで23件を tests_not_counted に置く（#1311、docs/design/issue-1273-behavior-actor-context-specs.md）。'
+    reason: null
   needs:
     testkit: ['actor-test-kit', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: []
@@ -7468,8 +7441,8 @@ nodes:
     coverage: approx
   cases:
     total: 24
-    ported: 0
-    passing: 0
+    ported: 23
+    passing: 23
     excluded:
     - name: "must react to PreStart"
       reason: "原典（BehaviorSpec.scala:207-209）の本体は ScalaTest の pending だけで、確かめる中身が無い。typed に PreStart の signal も無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
@@ -7478,77 +7451,8 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/behavior_spec.rs
-    tests_not_counted:
-    - test: lifecycle_must_react_to_post_stop
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_post_stop_after_a_message
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_pre_restart
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_pre_restart_after_a_message
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_terminated
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_terminated_after_a_message
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_a_message_after_terminated
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: messages_must_react_to_two_messages
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: messages_must_react_to_a_message_after_missing_one
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: messages_must_react_to_a_message_after_ignoring_one
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: unhandled_must_return_unhandled
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: stopping_must_stop
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: becoming_must_be_in_state_a
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: becoming_must_switch_to_state_b
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: becoming_must_switch_back_to_state_a
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_post_stop_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_post_stop_after_a_message_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_pre_restart_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_pre_restart_after_a_message_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_terminated_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_terminated_after_a_message_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_a_message_after_terminated_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: reuse_must_be_reusable
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/java/jdocs/org/apache/pekko/typed/BubblingSampleTest.java
   name: actor-typed-tests:BubblingSampleTest
   kind: test
@@ -8485,10 +8389,10 @@ nodes:
     module: actor-typed-tests
     class: InterceptSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典18件のうち Protocol transformer interceptor の2件（combine with another interceptor・combine with transformMessages）を #1822 で intercept_spec.rs へ移植済み。残りの同型 interceptor・MDC・PoisonPillInterceptor ケースは後続で移植する。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'await-assert', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -8496,13 +8400,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/intercept_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/InterceptTest.java
   name: actor-typed-tests:InterceptTest
@@ -9898,7 +9802,7 @@ nodes:
     module: actor-typed-tests
     class: TransformMessagesSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -9909,14 +9813,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/transform_messages_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/coexistence/TypedSupervisingClassicSpec.scala
   name: actor-typed-tests:TypedSupervisingClassicSpec
   kind: test
@@ -27476,10 +27381,10 @@ nodes:
     module: stream-tests
     class: ActorGraphInterpreterSpec
     test_cases_approx: 13
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 3 件を actor_graph_interpreter_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'event-filter', 'test-latch', 'stream-testkit']
     premise_flags: []
@@ -27487,13 +27392,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/actor_graph_interpreter_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/ActorMaterializerSpec.scala
   name: stream-tests:ActorMaterializerSpec
@@ -27502,10 +27407,10 @@ nodes:
     module: stream-tests
     class: ActorMaterializerSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 4 件を actor_materializer_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-kit', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -27513,13 +27418,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/actor_materializer_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSinkSpec.scala
   name: stream-tests:ActorRefBackpressureSinkSpec
@@ -27684,10 +27589,10 @@ nodes:
     module: stream-tests
     class: AttributesSpec
     test_cases_approx: 33
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 5 件を attributes_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-kit', 'await-assert', 'stream-testkit']
     premise_flags: []
@@ -27695,13 +27600,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 32
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/attributes_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/AttributesTest.java
   name: stream-tests:AttributesTest
@@ -28271,7 +28176,7 @@ nodes:
     module: stream-tests
     class: FixedBufferSpec
     test_cases_approx: 15
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28282,14 +28187,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 15
+    ported: 15
+    passing: 15
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/fixed_buffer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowAlsoToAllSpec.scala
   name: stream-tests:FlowAlsoToAllSpec
   kind: test
@@ -28713,7 +28619,7 @@ nodes:
     module: stream-tests
     class: FlowDetacherSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -28724,14 +28630,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_detacher_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDispatcherSpec.scala
   name: stream-tests:FlowDispatcherSpec
   kind: test
@@ -28739,10 +28646,10 @@ nodes:
     module: stream-tests
     class: FlowDispatcherSpec
     test_cases_approx: 2
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 1 件を flow_dispatcher_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-probe', 'receive-n']
     premise_flags: []
@@ -28751,12 +28658,12 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_dispatcher_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowDoOnCancelSpec.scala
   name: stream-tests:FlowDoOnCancelSpec
@@ -30260,10 +30167,10 @@ nodes:
     module: stream-tests
     class: FlowSectionSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 1 件を flow_section_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'test-probe', 'receive-n']
     premise_flags: []
@@ -30271,13 +30178,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_section_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowSlidingSpec.scala
   name: stream-tests:FlowSlidingSpec
@@ -31160,10 +31067,10 @@ nodes:
     module: stream-tests
     class: FromMaterializationSpec
     test_cases_approx: 27
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 3 件を from_materialization_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -31171,13 +31078,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 27
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/from_materialization_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/FusingSpec.scala
   name: stream-tests:FusingSpec
@@ -31186,10 +31093,10 @@ nodes:
     module: stream-tests
     class: FusingSpec
     test_cases_approx: 24
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 4 件を fusing_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'receive-n']
     premise_flags: []
@@ -31197,13 +31104,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 24
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/fusing_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphBackedFlowSpec.scala
   name: stream-tests:GraphBackedFlowSpec
@@ -31459,10 +31366,10 @@ nodes:
     module: stream-tests
     class: GraphMatValueSpec
     test_cases_approx: 17
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 2 件を graph_mat_value_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'stream-testkit']
     premise_flags: []
@@ -31470,13 +31377,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 17
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_mat_value_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphMergeLatestSpec.scala
   name: stream-tests:GraphMergeLatestSpec
@@ -32743,10 +32650,10 @@ nodes:
     module: stream-tests
     class: LinearTraversalBuilderSpec
     test_cases_approx: 58
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 4 件を linear_traversal_builder_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'stream-testkit']
     premise_flags: []
@@ -32754,13 +32661,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 56
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/linear_traversal_builder_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/snapshot/MaterializerStateSpec.scala
   name: stream-tests:MaterializerStateSpec
@@ -32769,10 +32676,10 @@ nodes:
     module: stream-tests
     class: MaterializerStateSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 2 件を materializer_state_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'await-assert', 'stream-testkit']
     premise_flags: ['thread-sleep']
@@ -32780,13 +32687,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/materializer_state_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/MaybeSourceSpec.scala
   name: stream-tests:MaybeSourceSpec
@@ -33057,10 +32964,10 @@ nodes:
     module: stream-tests
     class: ResizableMultiReaderRingBufferSpec
     test_cases_approx: 6
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 2 件を resizable_multi_reader_ring_buffer_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: []
     premise_flags: ['random']
@@ -33068,13 +32975,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/resizable_multi_reader_ring_buffer_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RestartSpec.scala
   name: stream-tests:RestartSpec
@@ -33200,10 +33107,10 @@ nodes:
     module: stream-tests
     class: RunnableGraphSpec
     test_cases_approx: 3
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 1 件を runnable_graph_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -33211,13 +33118,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/runnable_graph_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/RunnableGraphTest.java
   name: stream-tests:RunnableGraphTest
@@ -34068,10 +33975,10 @@ nodes:
     module: stream-tests
     class: StreamDispatcherSpec
     test_cases_approx: 2
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 1 件を stream_dispatcher_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -34079,13 +33986,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/stream_dispatcher_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StreamRefsSpec.scala
   name: stream-tests:StreamRefsSpec
@@ -34263,10 +34170,10 @@ nodes:
     module: stream-tests
     class: SystemMaterializerSpec
     test_cases_approx: 2
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 1 件を system_materializer_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -34274,13 +34181,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/system_materializer_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/io/TLSUtilsSpec.scala
   name: stream-tests:TLSUtilsSpec
@@ -34498,10 +34405,10 @@ nodes:
     module: stream-tests
     class: TraversalBuilderSpec
     test_cases_approx: 38
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 3 件を traversal_builder_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'stream-testkit']
     premise_flags: []
@@ -34509,13 +34416,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 43
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/traversal_builder_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/UnfoldResourceAsyncSourceSpec.scala
   name: stream-tests:UnfoldResourceAsyncSourceSpec
@@ -34644,10 +34551,10 @@ nodes:
     module: stream-tests
     class: MaterializerWithAttributesSpec
     test_cases_approx: 3
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 3B (#1888) で代表ケース 2 件を materializer_with_attributes_spec.rs へ移植・緑化済み（残余ケース/GAP 追跡中）。"
   needs:
     testkit: null
     premise_flags: null
@@ -34655,13 +34562,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/materializer_with_attributes_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/FanoutPublisherBehaviorSpec.scala
   name: stream-tests:FanoutPublisherBehaviorSpec
@@ -34670,7 +34577,7 @@ nodes:
     module: stream-tests
     class: FanoutPublisherBehaviorSpec
     test_cases_approx: 14
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -34681,14 +34588,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 14
+    ported: 14
+    passing: 14
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/fanout_publisher_behavior_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InstrumentationPointsSpec.scala
   name: stream-tests:InstrumentationPointsSpec
   kind: test

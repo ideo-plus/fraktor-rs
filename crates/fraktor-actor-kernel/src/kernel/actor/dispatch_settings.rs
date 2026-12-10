@@ -28,6 +28,7 @@ mod mailbox_definition;
 mod mailbox_kind;
 mod mailbox_requirement;
 mod mailbox_semantics;
+mod push_timeout;
 
 pub use capacity_limit::CapacityLimit;
 pub use dispatch_resolution_error::DispatchResolutionError;
@@ -37,3 +38,4 @@ pub use mailbox_definition::MailboxDefinition;
 pub use mailbox_kind::MailboxKind;
 pub use mailbox_requirement::MailboxRequirement;
 pub use mailbox_semantics::MailboxSemantics;
+pub use push_timeout::PushTimeout;

@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: Balancing・ConsistentHashing・TailChopping のルーターの配送
-pekko_source: '`routing/Balancing.scala`、`routing/ConsistentHashing.scala`、`routing/TailChopping.scala`'
-current_behavior: 原典はどの種類も配送する。fraktor は `routing_logic_for_pool`・`routing_logic_for_group` がこれらに `None` を返し、配送の口を持たない head だけを作って生成を成功として返すため、普通のメッセージは routee に届かない。コードの `Props` でも、#1168 で重ねるようにした節の router でも同じ。ConsistentHashing の `hashMapping`（節を重ねたとき `Props` 側から写す値を含む、`ConsistentHashing.scala:357-361・427-431`）も型に無い
-issue: '#1254'
-resolution_plan: ずれを戻す列（6c）
-status: open

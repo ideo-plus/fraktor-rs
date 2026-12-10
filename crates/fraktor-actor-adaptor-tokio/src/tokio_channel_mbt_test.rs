@@ -17,12 +17,17 @@
 //! Model-based replay tests for [`TokioChannel`](crate::TokioChannel) against
 //! `crates/fraktor-actor/specs/tokio_channel.qnt`.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::TryRecvError;
-use std::sync::{mpsc, Arc};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+    mpsc::TryRecvError,
+    Arc, Weak,
+  },
+  thread::{self, JoinHandle},
+  time::{Duration, Instant},
+};
 
 use fraktor_actor_port::{Transport, WakeSignal};
 use serde::Deserialize;
@@ -41,7 +46,9 @@ struct ExpectedState {
   closed: bool,
   signal_raised: bool,
   waiter: String,
+  closed_post_phase: String,
   last_polled: u32,
+  dropped_before_rollback: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,13 +64,33 @@ struct Diverged {
   detail: String,
 }
 
+struct TrackedItem {
+  id: u32,
+  channel: Weak<TokioChannel<TrackedItem>>,
+  check_empty_on_drop: bool,
+  saw_pending_during_closed_drop: Arc<AtomicBool>,
+}
+
+impl Drop for TrackedItem {
+  fn drop(&mut self) {
+    if self.check_empty_on_drop {
+      if let Some(channel) = self.channel.upgrade() {
+        if channel.has_pending() {
+          self.saw_pending_during_closed_drop.store(true, Ordering::SeqCst);
+        }
+      }
+    }
+  }
+}
+
 struct Driver {
-  channel: Arc<TokioChannel<u32>>,
+  channel: Arc<TokioChannel<TrackedItem>>,
   signal: Arc<dyn WakeSignal>,
   next_item: u32,
   closed: bool,
   waiter_phase: &'static str,
   last_polled: u32,
+  saw_pending_during_closed_drop: Arc<AtomicBool>,
   poll_rx: Option<mpsc::Receiver<(Option<u32>, Duration)>>,
   poll_handle: Option<JoinHandle<()>>,
   completed_timeout: Option<(Option<u32>, Duration)>,
@@ -71,7 +98,7 @@ struct Driver {
 
 impl Driver {
   fn new() -> Self {
-    let channel = Arc::new(TokioChannel::<u32>::new());
+    let channel = Arc::new(TokioChannel::<TrackedItem>::new());
     let signal = channel.wake_signal();
     Self {
       channel,
@@ -80,6 +107,7 @@ impl Driver {
       closed: false,
       waiter_phase: "ChIdle",
       last_polled: 0,
+      saw_pending_during_closed_drop: Arc::new(AtomicBool::new(false)),
       poll_rx: None,
       poll_handle: None,
       completed_timeout: None,
@@ -102,7 +130,7 @@ impl Driver {
     let handle = thread::spawn(move || {
       let _started = started_tx.send(());
       let start = Instant::now();
-      let item = ch.poll_within(timeout);
+      let item = ch.poll_within(timeout).map(|tracked| tracked.id);
       let _send = tx.send((item, start.elapsed()));
     });
     started_rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within thread started");
@@ -117,14 +145,23 @@ impl Driver {
       | "initLeakPendingOnClosedPost"
       | "initSignalOnClosedPost"
       | "initLosePostDuringPollWithin"
-      | "initDropQueuedOnClose" => {},
+      | "initDropQueuedOnClose"
+      | "initDropBeforePendingRollback" => {},
       | "post" => {
-        let item = self.next_item;
+        let item_id = self.next_item;
         self.next_item += 1;
+        let check_empty_on_drop = self.closed && !self.channel.has_pending();
+        let item = TrackedItem {
+          id: item_id,
+          channel: Arc::downgrade(&self.channel),
+          check_empty_on_drop,
+          saw_pending_during_closed_drop: Arc::clone(&self.saw_pending_during_closed_drop),
+        };
         self.channel.post(item);
       },
+      | "rollbackClosedPost" | "dropRejectedItem" => {},
       | "poll" => {
-        self.last_polled = self.channel.poll().unwrap_or(0);
+        self.last_polled = self.channel.poll().map_or(0, |tracked| tracked.id);
       },
       | "consumeSignal" => {
         let was_raised = self.signal.wait(Duration::ZERO);
@@ -136,7 +173,7 @@ impl Driver {
       },
       | "beginPollWithin" => {
         if self.channel.has_pending() {
-          self.last_polled = self.channel.poll_within(Duration::ZERO).unwrap_or(0);
+          self.last_polled = self.channel.poll_within(Duration::ZERO).map_or(0, |tracked| tracked.id);
           self.waiter_phase = "ChIdle";
           return;
         }
@@ -226,7 +263,7 @@ impl Driver {
         detail: format!("lastPolled: expected {}, got {}", expected.last_polled, self.last_polled),
       });
     }
-    if self.poll_handle.is_none() {
+    if self.poll_handle.is_none() && expected.closed_post_phase != "RejectedBeforeRollback" {
       let actual_pending = self.channel.pending.load(Ordering::Acquire);
       if actual_pending != expected.pending {
         return Err(Diverged {
@@ -254,6 +291,17 @@ impl Driver {
         step,
         action: action.to_string(),
         detail: format!("signalRaised: expected {}, got {actual_signal}", expected.signal_raised),
+      });
+    }
+    let actual_dropped_before_rollback = self.saw_pending_during_closed_drop.load(Ordering::SeqCst);
+    if actual_dropped_before_rollback != expected.dropped_before_rollback {
+      return Err(Diverged {
+        step,
+        action: action.to_string(),
+        detail: format!(
+          "droppedBeforeRollback: expected {}, got {actual_dropped_before_rollback}",
+          expected.dropped_before_rollback
+        ),
       });
     }
     Ok(())
@@ -301,10 +349,15 @@ fn tokio_channel_replays_positive_runs() {
 #[test]
 fn tokio_channel_rejects_negative_control_runs() {
   for (run, expected_action, expected_detail) in [
-    ("leakPendingOnClosedPostViolatesInvariantTest", "post", "pending: expected 1, got 0"),
+    ("leakPendingOnClosedPostViolatesInvariantTest", "rollbackClosedPost", "pending: expected 1, got 0"),
     ("signalOnClosedPostViolatesInvariantTest", "post", "signalRaised: expected true, got false"),
     ("losePostDuringPollWithinViolatesInvariantTest", "parkPollWithin", "waiter: expected ChParked, got ChIdle"),
     ("dropQueuedOnCloseViolatesInvariantTest", "close", "queue empty mismatch: expected true"),
+    (
+      "dropBeforePendingRollbackViolatesInvariantTest",
+      "dropRejectedItem",
+      "droppedBeforeRollback: expected true, got false",
+    ),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production TokioChannel"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);

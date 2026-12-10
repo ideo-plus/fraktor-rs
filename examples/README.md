@@ -42,6 +42,10 @@ uv run python3 scripts/check_examples_output.py
 | 10 | `classic_testkit_guide`（結合試験） | classic TestKit（`FraktorSpec`・`TestProbe`・`within`・`TestActorRef`・`TestFsmRef`・`EventFilter`・親子試験） | 中級 | classic | `docs/src/test/scala/docs/testkit/TestkitDocSpec.scala`, `docs/src/test/scala/docs/testkit/ParentChildSpec.scala` |
 | 11 | `classic_timers` | アクター `Timers`（単発・キー置換・固定遅延周期・キャンセル） | 中級 | classic | `docs/src/test/scala/docs/actor/TimerDocSpec.scala`（`#timers`） |
 | 12 | `classic_scheduler` | `ActorSystem::scheduler()`（単発メッセージ・クロージャ・固定遅延/固定レート周期・キャンセル） | 中級 | classic | `docs/src/test/scala/docs/actor/SchedulerDocSpec.scala`（`#schedule-one-off-message`・`#schedule-one-off-thunk`・`#schedule-recurring`） |
+| 13 | `classic_hotswap_become` | HotSwap（`change_behavior` / `push_behavior` / `pop_behavior`） | 基本 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#hot-swap-actor`, `#swapper`） |
+| 14 | `classic_fsm_buncher` | classic `Fsm`（Buncher・`StateTimeout`・`on_transition_with_data`・`when_unhandled`・`on_termination`） | 中級 | classic | `docs/src/test/scala/docs/actor/FSMDocSpec.scala`（`#simple-fsm`, `#simple-state`, `#simple-events`, `#when-syntax`, `#transition-syntax`, `#unhandled-syntax`, `#termination-syntax`） |
+| 15 | `classic_stash_protocol` | `stash` / `unstash_all` と振る舞いスタック | 基本 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#stash`） |
+| 16 | `classic_receive_timeout` | `ReceiveTimeout` と `NotInfluenceReceiveTimeout` | 基本 | classic | `docs/src/test/scala/docs/actor/ActorDocSpec.scala`（`#receive-timeout`） |
 
 結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、`01` 以降の番号を順に追記してください。

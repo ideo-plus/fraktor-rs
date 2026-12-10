@@ -14,10 +14,11 @@
 //     on timeout.
 //
 // Broken modes (negative controls):
-//   LeakPendingOnClosedPost  : fails to decrement `pending` when `send` fails on a closed channel
-//   SignalOnClosedPost       : raises `signal` even when `post` is rejected by a closed channel
-//   LosePostDuringPollWithin : fails to notify a waiter armed before `post`
-//   DropQueuedOnClose        : clears queued items on `close` without draining or updating `pending`
+//   LeakPendingOnClosedPost   : fails to decrement `pending` when `send` fails on a closed channel
+//   SignalOnClosedPost        : raises `signal` even when `post` is rejected by a closed channel
+//   LosePostDuringPollWithin  : fails to notify a waiter armed before `post`
+//   DropQueuedOnClose         : clears queued items on `close` without draining or updating `pending`
+//   DropBeforePendingRollback : drops rejected item on closed `post` before rolling back `pending`
 module tokio_channel {
   type Mode =
     | Fixed
@@ -25,11 +26,17 @@ module tokio_channel {
     | SignalOnClosedPost
     | LosePostDuringPollWithin
     | DropQueuedOnClose
+    | DropBeforePendingRollback
 
   type ChannelWaiter =
     | ChIdle
     | ChArmed
     | ChParked
+
+  type ClosedPostPhase =
+    | ClosedPostIdle
+    | RejectedBeforeRollback
+    | RejectedAfterRollback
 
   type State = {
     mode: Mode,
@@ -39,10 +46,12 @@ module tokio_channel {
     signalRaised: bool,
     arrivedNotified: bool,
     waiter: ChannelWaiter,
+    closedPostPhase: ClosedPostPhase,
     nextItem: int,
     lastPolled: int,
     postRejectedCount: int,
     raisedOnClosedPost: bool,
+    droppedBeforeRollback: bool,
   }
 
   var s: State
@@ -56,10 +65,12 @@ module tokio_channel {
       signalRaised: false,
       arrivedNotified: false,
       waiter: ChIdle,
+      closedPostPhase: ClosedPostIdle,
       nextItem: 1,
       lastPolled: 0,
       postRejectedCount: 0,
       raisedOnClosedPost: false,
+      droppedBeforeRollback: false,
     }
 
   action init = initWith(Fixed)
@@ -67,20 +78,21 @@ module tokio_channel {
   action initSignalOnClosedPost = initWith(SignalOnClosedPost)
   action initLosePostDuringPollWithin = initWith(LosePostDuringPollWithin)
   action initDropQueuedOnClose = initWith(DropQueuedOnClose)
+  action initDropBeforePendingRollback = initWith(DropBeforePendingRollback)
 
   action post = all {
+    s.closedPostPhase == ClosedPostIdle,
     s.nextItem <= 4,
     s.queue.length() < 3,
     if (s.closed) {
-      val nextPending =
-        if (s.mode == LeakPendingOnClosedPost) s.pending + 1 else s.pending
       val nextSignal =
         if (s.mode == SignalOnClosedPost) true else s.signalRaised
       val newlyRaisedOnClosed = not(s.signalRaised) and nextSignal
       s' = {
         ...s,
-        pending: nextPending,
+        pending: s.pending + 1,
         signalRaised: nextSignal,
+        closedPostPhase: RejectedBeforeRollback,
         nextItem: s.nextItem + 1,
         postRejectedCount: s.postRejectedCount + 1,
         raisedOnClosedPost: s.raisedOnClosedPost or newlyRaisedOnClosed,
@@ -103,7 +115,44 @@ module tokio_channel {
     }
   }
 
+  action rollbackClosedPost = all {
+    s.closedPostPhase == RejectedBeforeRollback,
+    val nextPending =
+      if (s.mode == LeakPendingOnClosedPost) s.pending else s.pending - 1
+    s' = {
+      ...s,
+      pending: nextPending,
+      closedPostPhase: RejectedAfterRollback,
+    }
+  }
+
+  action dropRejectedItem = all {
+    if (s.mode == DropBeforePendingRollback) {
+      all {
+        s.closedPostPhase == RejectedBeforeRollback,
+        val observedUnrolledPending = s.pending > s.queue.length()
+        s' = {
+          ...s,
+          pending: s.pending - 1,
+          closedPostPhase: ClosedPostIdle,
+          droppedBeforeRollback: s.droppedBeforeRollback or observedUnrolledPending,
+        }
+      }
+    } else {
+      all {
+        s.closedPostPhase == RejectedAfterRollback,
+        val observedUnrolledPending = s.pending > s.queue.length()
+        s' = {
+          ...s,
+          closedPostPhase: ClosedPostIdle,
+          droppedBeforeRollback: s.droppedBeforeRollback or observedUnrolledPending,
+        }
+      }
+    }
+  }
+
   action poll = all {
+    s.closedPostPhase == ClosedPostIdle,
     if (s.queue.length() > 0) {
       s' = {
         ...s,
@@ -200,6 +249,8 @@ module tokio_channel {
 
   action step = any {
     post,
+    rollbackClosedPost,
+    dropRejectedItem,
     poll,
     consumeSignal,
     close,
@@ -209,15 +260,18 @@ module tokio_channel {
     timeoutPollWithin,
   }
 
-  val pendingMatchesQueue = s.pending == s.queue.length()
+  val pendingMatchesQueue =
+    s.closedPostPhase == ClosedPostIdle implies s.pending == s.queue.length()
   val closedPostDoesNotRaiseSignal = not(s.raisedOnClosedPost)
   val parkedWithItemMustBeNotified =
     (s.waiter == ChParked and s.queue.length() > 0) implies s.arrivedNotified
+  val dropOnClosedPostSeesRolledBackPending = not(s.droppedBeforeRollback)
 
   val invariant =
     pendingMatchesQueue
       and closedPostDoesNotRaiseSignal
       and parkedWithItemMustBeNotified
+      and dropOnClosedPostSeesRolledBackPending
 
   run postPollFifoAndSignalTest =
     init
@@ -235,15 +289,19 @@ module tokio_channel {
       .then(consumeSignal)
       .then(close)
       .then(post)
+      .then(rollbackClosedPost)
+      .then(dropRejectedItem)
       .then(poll)
       .then(poll)
-      .expect(s.closed and s.pending == 0 and s.lastPolled == 0 and invariant)
+      .expect(s.closed and s.pending == 0 and s.lastPolled == 0 and not(s.droppedBeforeRollback) and invariant)
 
   run postToClosedEmptyChannelKeepsPendingZeroAndSignalLowTest =
     init
       .then(close)
       .then(post)
-      .expect(s.closed and s.pending == 0 and not(s.signalRaised) and invariant)
+      .then(rollbackClosedPost)
+      .then(dropRejectedItem)
+      .expect(s.closed and s.pending == 0 and not(s.signalRaised) and not(s.droppedBeforeRollback) and invariant)
 
   run pollWithinReceivesPostBetweenArmAndParkTest =
     init
@@ -264,12 +322,16 @@ module tokio_channel {
     initLeakPendingOnClosedPost
       .then(close)
       .then(post)
+      .then(rollbackClosedPost)
+      .then(dropRejectedItem)
       .expect(s.pending == 1 and s.queue.length() == 0 and not(pendingMatchesQueue) and not(invariant))
 
   run signalOnClosedPostViolatesInvariantTest =
     initSignalOnClosedPost
       .then(close)
       .then(post)
+      .then(rollbackClosedPost)
+      .then(dropRejectedItem)
       .expect(s.signalRaised and not(closedPostDoesNotRaiseSignal) and not(invariant))
 
   run losePostDuringPollWithinViolatesInvariantTest =
@@ -284,4 +346,11 @@ module tokio_channel {
       .then(post)
       .then(close)
       .expect(s.pending == 1 and s.queue.length() == 0 and not(pendingMatchesQueue) and not(invariant))
+
+  run dropBeforePendingRollbackViolatesInvariantTest =
+    initDropBeforePendingRollback
+      .then(close)
+      .then(post)
+      .then(dropRejectedItem)
+      .expect(s.droppedBeforeRollback and not(dropOnClosedPostSeesRolledBackPending) and not(invariant))
 }

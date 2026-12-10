@@ -1,22 +1,23 @@
 # fraktor-rs
 
-A project that ports the design and semantics of [Apache Pekko](https://pekko.apache.org/) (and of Akka, from which Pekko derives) to Rust. It keeps Pekko v2.0.0's behavior as the reference and runs the actor kernel without the standard library.
+A typed-first actor and stream runtime for Rust. It pairs a `no_std` kernel and a Port & Adaptor architecture with formal verification in Quint, model-based testing (MBT), and Lean 4.
 
 English | [日本語](README.ja.md)
 
-[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/ideo-plus/fraktor-rs/actions/workflows/main-pr-ci.yml/badge.svg?event=merge_group)](https://github.com/ideo-plus/fraktor-rs/actions/workflows/main-pr-ci.yml?query=event%3Amerge_group)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE-APACHE)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`), and the port is still closing the differences from Pekko listed in [docs/pekko-differences/](docs/pekko-differences/README.md). The kernel builds without `std` (checked against `thumbv7em-none-eabihf` in CI).
+> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`). The actor kernel and typed crates build without `std` (checked against `thumbv7em-none-eabihf` in CI), and the stream kernel crates are also `no_std`. Behavior aligns with [Apache Pekko](https://pekko.apache.org/) v2.0.0 with remaining differences tracked in [docs/pekko-differences/](docs/pekko-differences/README.md).
 
 ## Highlights
 
-- **Follows Pekko v2.0.0 semantics.** Behavior is decided case by case against the Pekko v2.0.0 source, and every place where this port still differs is recorded in [docs/pekko-differences/](docs/pekko-differences/README.md).
-- **The actor kernel is `no_std`.** The kernel builds without the standard library and reaches its environment only through ports, so the same code can run on a standard-library host or an embedded target.
-- **Port & Adaptor split.** The kernel talks to the outside world through traits in `fraktor-actor-port`. The standard library and Tokio each provide their own adaptor, and the final binary links exactly one of them.
-- **Progress is tracked in a ledger.** Each Pekko test class is a node in [ledger/nodes.yaml](ledger/nodes.yaml), so what is ported and what is not is recorded in one place.
+- **Typed-first actor model.** `fraktor-actor-typed` models actors with `Behavior<T>`, `Behaviors`, and `ActorRef<T>` so message protocols are checked at compile time. Supervision, timers, and stash live in the same `no_std` typed layer.
+- **Stream runtime.** `fraktor-stream-kernel` provides a `no_std` reactive stream execution kernel with pure domain logic extracted into `fraktor-stream-kernel-domain` and test probes in `fraktor-stream-testkit`.
+- **Port & Adaptor with a `no_std` kernel.** The actor and stream kernels never call the standard library or an async runtime directly. They talk to the outside world through traits in `fraktor-actor-port`, while `fraktor-actor-adaptor-std` and `fraktor-actor-adaptor-tokio` supply host implementations. The final binary links one execution host.
+- **Formal verification.** State machines and concurrency protocols are specified in Quint (`.qnt`), replayed against the Rust implementation through 1:1 model-based tests (MBT), and pure domain rules in `fraktor-actor-kernel-domain` and `fraktor-stream-kernel-domain` are verified in Lean 4 via Aeneas.
+- **Apache Pekko v2.0.0 compatibility.** Runtime semantics follow Apache Pekko v2.0.0 (derived from Akka). Known differences are tracked in [docs/pekko-differences/](docs/pekko-differences/README.md), and test-suite parity is recorded per test class in [ledger/nodes.yaml](ledger/nodes.yaml).
 
 ## Quickstart
 
@@ -32,99 +33,128 @@ Add the dependencies to `Cargo.toml` from Git. The crates are not published to c
 ```toml
 [dependencies]
 fraktor-actor = { git = "https://github.com/ideo-plus/fraktor-rs" }
-fraktor-actor-kernel = { git = "https://github.com/ideo-plus/fraktor-rs" }
+fraktor-actor-typed = { git = "https://github.com/ideo-plus/fraktor-rs" }
 ```
 
 ### Run
+
+Create a binary crate with `cargo new`, add the dependencies above to `Cargo.toml`, replace `src/main.rs` with the program in [Usage](#usage), and run:
 
 ```sh
 cargo run
 ```
 
-The program in [Usage](#usage) prints `Hello, pekko!`. It needs nothing beyond a fresh `cargo new` binary crate whose `Cargo.toml` has the two dependencies above.
+The program prints:
+
+```text
+Hello, fraktor!
+Greeting confirmed for fraktor.
+```
 
 ## Usage
 
-An actor receives a `Message` and answers its sender through `ActorContext`. The code below defines an actor that echoes its message back, sends it one message, and prints the reply. This code is checked in CI as [crates/fraktor-actor/tests/readme_hello_echo.rs](crates/fraktor-actor/tests/readme_hello_echo.rs), where the reply is asserted to be `Hello, pekko!`.
-
-```rust
-struct Echo;
-
-impl Actor for Echo {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    let sender = context.sender();
-    context.tell(&sender, message);
-  }
-}
-
-fn main() {
-  let mut system = ActorSystem::new("hello", Arc::new(ChannelBoundary::new()));
-  attach_wait_driver(&system);
-
-  let echo = system.actor_of_named(Props::new(|| Echo), "echo").expect("start echo");
-  let reply = system.actor_selection(&echo.path()).ask("Hello, pekko!").await_result(Duration::from_secs(1));
-  println!("{}", reply.downcast_ref::<&str>().expect("the echoed text"));
-
-  system.close().expect("close the system");
-}
-```
-
-The full file, imports included, uses these:
+Each typed actor declares the message type it accepts in `Behavior<T>` and is addressed through `ActorRef<T>`. The example below defines a `greeter` actor that replies to a typed `ActorRef<Greeted>`, spawns it and a `bot` actor inside the guardian with `Behaviors::setup`, sends a greeting through `ActorSystem::tell`, and terminates the system cleanly.
 
 ```rust
 use std::sync::Arc;
-use std::time::Duration;
 
-use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_typed::{
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  behavior::{Behavior, Behaviors},
+};
+
+struct Greet {
+  whom: String,
+  reply_to: ActorRef<Greeted>,
+}
+
+struct Greeted {
+  whom: String,
+}
+
+fn greeter() -> Behavior<Greet> {
+  Behaviors::receive_message(|msg: Greet| {
+    println!("Hello, {}!", msg.whom);
+    msg.reply_to.tell(Greeted { whom: msg.whom });
+    Behaviors::same()
+  })
+}
+
+fn main() {
+  let guardian = Behaviors::setup(|ctx| {
+    let greeter = ctx.spawn(greeter(), "greeter");
+    let bot = ctx.spawn(
+      Behaviors::receive_message(|msg: Greeted| {
+        println!("Greeting confirmed for {}.", msg.whom);
+        Behaviors::stopped()
+      }),
+      "bot",
+    );
+
+    Behaviors::receive_message(move |whom: String| {
+      greeter.tell(Greet { whom, reply_to: bot.clone() });
+      Behaviors::same()
+    })
+  });
+
+  let mut system = ActorSystem::new(guardian, "hello", Arc::new(ChannelBoundary::new()));
+  system.tell(String::from("fraktor"));
+  system.run_until_idle();
+  let _ = system.terminate();
+  system.run_until_idle();
+}
 ```
 
-The system is driven by the calling thread: `ActorSystem::new` builds it, `actor_of_named` starts an actor, and `actor_selection(..).ask(..)` sends a message and waits for the reply. `attach_wait_driver` lets a thread wait inside `await_result`.
+`ActorSystem::new` starts the system with the guardian behavior on `ChannelBoundary`. `system.tell` sends a message to the guardian, `system.run_until_idle` drives pending deliveries on the calling thread, and `system.terminate` shuts the system down.
 
 ## Crate layout
 
 | Crate | Role | `std` |
 |:---|:---|:---|
-| `fraktor-actor-port` | The traits through which the kernel reaches its environment (execution host, clock, spawner, and so on). | `no_std` |
-| `fraktor-actor-kernel-domain` | Pure domain models and decision logic extracted from the kernel (targets for Lean 4 / Aeneas verification). | `no_std` |
-| `fraktor-actor-kernel` | The actor kernel itself, written against the port traits. | `no_std` |
-| `fraktor-actor-adaptor-std` | The port implementations on the standard library. | `std` |
-| `fraktor-actor-adaptor-tokio` | The port implementations on Tokio. | Tokio |
-| `fraktor-actor` | The bundle that assembles a system on `std`. It holds the `adaptor` module and provides the `std` and `tokio` features. | Optional |
-| `fraktor-actor-typed` | Typed actor layer (`Behavior`, `Behaviors`, `ActorContext`, supervision, timers, stash) built on `fraktor-actor-kernel` and `fraktor-actor-port`. | `no_std` |
-| `fraktor-testkit` | Test actors and probes for testing code built on the classic kernel. | `std` |
+| `fraktor-actor-port` | Traits through which the kernel reaches its environment (execution host, clock, spawner, and related ports). | `no_std` |
+| `fraktor-actor-kernel-domain` | Pure domain models and decision logic extracted from the actor kernel for Lean 4 / Aeneas verification. | `no_std` |
+| `fraktor-actor-kernel` | Actor kernel written against `fraktor-actor-port`. | `no_std` |
+| `fraktor-actor-typed` | Typed actor layer (`Behavior`, `Behaviors`, `ActorContext`, `ActorSystem`, supervision, timers, stash) built on `fraktor-actor-kernel` and `fraktor-actor-port`. | `no_std` |
+| `fraktor-actor-adaptor-std` | Port implementations on the standard library. | `std` |
+| `fraktor-actor-adaptor-tokio` | Port implementations on Tokio. | Tokio |
+| `fraktor-actor` | Bundle that assembles a system on `std`. Holds the `adaptor` module and exposes the `std` and `tokio` features. | Optional |
+| `fraktor-stream-kernel-domain` | Pure value objects and decision logic extracted from the stream kernel for Lean 4 / Aeneas verification. | `no_std` |
+| `fraktor-stream-kernel` | Reactive stream execution kernel built on `no_std` + `alloc`. | `no_std` |
+| `fraktor-stream-testkit` | Stream test probes (`TestSubscriber`, `TestPublisher`, `TestSink`). | `std` |
 | `fraktor-testkit-typed` | `BehaviorTestKit`, `ActorTestKit`, `TestProbe`, and `LoggingTestKit` for testing typed actors. | `std` |
+| `fraktor-testkit` | Test actors and probes for testing code built on the classic kernel. | `std` |
 
-**Port & Adaptor.** The kernel never calls the standard library or a runtime directly. It reaches the outside world only through the traits in `fraktor-actor-port`, and `fraktor-actor-adaptor-std` or `fraktor-actor-adaptor-tokio` supplies those traits for a concrete environment. The final binary links exactly one execution host. Because the kernel depends on the port alone, the same kernel code builds for a standard-library host and for an embedded target such as `thumbv7em-none-eabihf`. The execution host also supplies the randomness each actor system draws its uid from (`ExecutionHost::random_u64`), so an environment without `std` needs an adaptor that reads the platform's randomness. That adaptor is still to come: until then, the bundle built without `std` links a stand-in host that panics when a system is created.
+**Port & Adaptor.** The kernel never calls the standard library or an async runtime directly. It reaches the outside world only through the traits in `fraktor-actor-port`, and `fraktor-actor-adaptor-std` or `fraktor-actor-adaptor-tokio` supplies those traits for a concrete environment. The final binary links one execution host. Because the kernel depends on the port alone, the same kernel code builds for a standard-library host and for an embedded target such as `thumbv7em-none-eabihf`. The execution host also supplies the randomness each actor system draws its uid from (`ExecutionHost::random_u64`), so an environment without `std` needs an adaptor that reads the platform's randomness. That adaptor is not built yet. Until it is, the bundle built without `std` links a stand-in host that panics when a system is created.
 
-The bundle `fraktor-actor` takes the `std` feature by default and also offers `tokio`. The convenience imports a user will rely on are still being defined and will be settled before the first release, so use the paths shown above for now.
+The bundle `fraktor-actor` enables the `std` feature by default and also offers `tokio`. Convenience re-exports for users will be settled before the first release, so import types from their defining crates as shown above.
 
 ## Documentation
 
-- Developer guides (porting, testing/Quint/MBT, Lean 4/Aeneas, GitHub workflow): [docs/guides/README.md](docs/guides/README.md)
+- Developer guides (porting, testing, Quint/MBT, Lean 4/Aeneas, GitHub workflow): [docs/guides/README.md](docs/guides/README.md)
+- Runnable examples: [examples/README.md](examples/README.md)
 - Design decisions: [docs/decisions/](docs/decisions/)
 - Differences from Pekko v2.0.0: [docs/pekko-differences/](docs/pekko-differences/README.md)
-- The actor-typed porting plan: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
-- The stream porting plan: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
-- The progress ledger: [ledger/README.md](ledger/README.md)
-- How this repository is built and checked: [AGENTS.md](AGENTS.md)
+- Actor-typed plan: [docs/design/actor-typed-plan.md](docs/design/actor-typed-plan.md)
+- Stream plan: [docs/design/stream-port-plan.md](docs/design/stream-port-plan.md)
+- Progress ledger: [ledger/README.md](ledger/README.md)
+- Build and check rules: [AGENTS.md](AGENTS.md)
 
 ## Getting help
 
 - Issues: https://github.com/ideo-plus/fraktor-rs/issues
-- Before reporting a difference from Pekko, check [docs/pekko-differences/](docs/pekko-differences/README.md). If it is already listed, the place to restore it is written there.
+- Before reporting a difference from Pekko, check [docs/pekko-differences/](docs/pekko-differences/README.md). If it is already listed, the tracking issue is written there.
 
 ## Contributing
 
-[AGENTS.md](AGENTS.md) carries the rules every change follows, and the table in it pairs each rule with the local command that checks it. Pekko v2.0.0 semantics come first, and a test comes before the port of each case.
+[AGENTS.md](AGENTS.md) carries the rules every change follows, and its table pairs each rule with the local command that checks it. Pekko v2.0.0 semantics come first, and a test comes before the implementation of each case.
 
 ## Acknowledgements
 
-This project would not exist without [Apache Pekko](https://pekko.apache.org/), and the Akka project from which Pekko derives. We are grateful to the Apache Pekko community and its contributors, and to everyone whose design and code this port follows.
+This project builds on the design and semantics of [Apache Pekko](https://pekko.apache.org/) and the Akka project from which Pekko derives. We are grateful to the Apache Pekko community and its contributors.
 
-We use Pekko under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0), and we reproduce the notices the license requires. The complete notices, including those of the projects Pekko itself builds on, are in [NOTICE](NOTICE).
+We use Pekko under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) and reproduce the notices the license requires. The complete notices, including those of the projects Pekko itself builds on, are in [NOTICE](NOTICE).
 
 fraktor-rs is an independent project. It is not an Apache Software Foundation project, it is not endorsed by the Apache Pekko community, and the name and logo of Apache Pekko belong to their owners and are not used as the name of this project.
 

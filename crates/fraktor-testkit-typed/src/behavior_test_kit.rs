@@ -44,6 +44,7 @@ mod stubbed_logger;
 mod stubbed_timer_scheduler;
 mod test_inbox;
 mod timer_scheduled;
+mod watched_with_erased;
 
 pub use ask_initiated::AskInitiated;
 pub use behavior_test_kit_value::BehaviorTestKit;
@@ -59,3 +60,4 @@ pub use spawned_anonymous_adapter::SpawnedAnonymousAdapter;
 pub use stubbed_actor_context::StubbedActorContext;
 pub use test_inbox::TestInbox;
 pub use timer_scheduled::TimerScheduled;
+pub use watched_with_erased::WatchedWithErased;

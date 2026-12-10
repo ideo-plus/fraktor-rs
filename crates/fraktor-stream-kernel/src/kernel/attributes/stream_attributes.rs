@@ -25,16 +25,21 @@ use super::SubscriptionTimeoutMode;
 pub struct StreamAttributes {
   input_buffer: InputBufferConfig,
   subscription_timeout_mode: SubscriptionTimeoutMode,
+  subscription_timeout_millis: u64,
 }
 
 impl StreamAttributes {
-  /// Default Pekko v2.0.0 settings (`initial = 4`, `max = 16`, `Cancel` timeout mode).
+  /// Default Pekko v2.0.0 settings (`initial = 4`, `max = 16`, `Cancel` timeout mode, `5000ms`).
   #[must_use]
   pub fn defaults() -> Self {
     let Ok(input_buffer) = InputBufferConfig::validate(4, 16) else {
       panic!("default input buffer sizes (4, 16) are valid");
     };
-    Self { input_buffer, subscription_timeout_mode: SubscriptionTimeoutMode::Cancel }
+    Self {
+      input_buffer,
+      subscription_timeout_mode: SubscriptionTimeoutMode::Cancel,
+      subscription_timeout_millis: 5_000,
+    }
   }
 
   /// Creates attributes with validated `(initial, max)` input buffer sizes.
@@ -50,6 +55,13 @@ impl StreamAttributes {
     self
   }
 
+  /// Sets the subscription timeout duration in milliseconds.
+  #[must_use]
+  pub const fn with_subscription_timeout_millis(mut self, timeout_millis: u64) -> Self {
+    self.subscription_timeout_millis = timeout_millis;
+    self
+  }
+
   /// Returns the validated input buffer configuration.
   #[must_use]
   pub const fn input_buffer(&self) -> InputBufferConfig {
@@ -60,6 +72,12 @@ impl StreamAttributes {
   #[must_use]
   pub const fn subscription_timeout_mode(&self) -> SubscriptionTimeoutMode {
     self.subscription_timeout_mode
+  }
+
+  /// Returns the subscription timeout duration in milliseconds.
+  #[must_use]
+  pub const fn subscription_timeout_millis(&self) -> u64 {
+    self.subscription_timeout_millis
   }
 }
 

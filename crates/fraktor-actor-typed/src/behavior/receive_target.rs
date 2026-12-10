@@ -16,23 +16,28 @@
 
 //! The intercepted behavior, seen from `around_receive`.
 
+use alloc::boxed::Box;
+use core::any::{Any, TypeId};
+
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
   behavior::{Behavior, Signal},
   context::ActorContext,
+  internal::context::{ErasedContextView, RewrapBehaviorFn},
 };
 
 /// Passes a message on to the intercepted behavior.
 ///
 /// Mirrors `BehaviorInterceptor.ReceiveTarget`.
-pub struct ReceiveTarget<'a, T: 'static> {
+pub struct ReceiveTarget<'a, T: Send + 'static> {
   nested: &'a Behavior<T>,
+  rewrap: Option<RewrapBehaviorFn<'a, T>>,
 }
 
-impl<'a, T: 'static> ReceiveTarget<'a, T> {
-  pub(crate) const fn new(nested: &'a Behavior<T>) -> Self {
-    Self { nested }
+impl<'a, T: Send + 'static> ReceiveTarget<'a, T> {
+  pub(crate) fn new(nested: &'a Behavior<T>, rewrap: Option<RewrapBehaviorFn<'a, T>>) -> Self {
+    Self { nested, rewrap }
   }
 
   /// Lets the intercepted behavior handle `message`, and returns its next
@@ -41,8 +46,24 @@ impl<'a, T: 'static> ReceiveTarget<'a, T> {
   /// # Errors
   ///
   /// Returns [`ActorError`] when handling `message` fails.
-  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError> {
-    self.nested.interpret_message(ctx, message)
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ctx` does not provide an erased context view.
+  pub fn apply<O: 'static>(&self, ctx: &mut dyn ActorContext<O>, message: T) -> Result<Behavior<T>, ActorError> {
+    if let Some(erased) = ctx.as_erased_context() {
+      let mut view =
+        ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap, TypeId::of::<O>() != TypeId::of::<T>());
+      return self.nested.interpret_message(&mut view, message);
+    }
+    if TypeId::of::<O>() == TypeId::of::<T>() {
+      let nested: Behavior<O> =
+        *(Box::new(self.nested.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals T");
+      let message_o: O = *(Box::new(message) as Box<dyn Any>).downcast::<O>().expect("O equals T");
+      let next = nested.interpret_message(ctx, message_o)?;
+      return Ok(*(Box::new(next) as Box<dyn Any>).downcast::<Behavior<T>>().expect("O equals T"));
+    }
+    panic!("ActorContext must support erased context view for heterogeneous interception");
   }
 
   /// Delivers [`Signal::PreRestart`] to the intercepted behavior.
@@ -52,8 +73,23 @@ impl<'a, T: 'static> ReceiveTarget<'a, T> {
   /// # Errors
   ///
   /// Returns [`ActorError`] when the `PreRestart` handler fails.
-  pub fn signal_restart(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
-    self.nested.interpret_signal(ctx, &Signal::PreRestart)
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ctx` does not provide an erased context view.
+  pub fn signal_restart<O: 'static>(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<T>, ActorError> {
+    if let Some(erased) = ctx.as_erased_context() {
+      let mut view =
+        ErasedContextView::<T>::with_nested(erased, self.nested, self.rewrap, TypeId::of::<O>() != TypeId::of::<T>());
+      return self.nested.interpret_signal(&mut view, &Signal::PreRestart);
+    }
+    if TypeId::of::<O>() == TypeId::of::<T>() {
+      let nested: Behavior<O> =
+        *(Box::new(self.nested.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals T");
+      let next = nested.interpret_signal(ctx, &Signal::PreRestart)?;
+      return Ok(*(Box::new(next) as Box<dyn Any>).downcast::<Behavior<T>>().expect("O equals T"));
+    }
+    panic!("ActorContext must support erased context view for heterogeneous interception");
   }
 
   pub(crate) const fn behavior(&self) -> &'a Behavior<T> {

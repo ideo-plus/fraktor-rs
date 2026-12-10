@@ -17,22 +17,30 @@
 //! Model-based replay tests for [`TokioSignal`](crate::TokioSignal) against
 //! `crates/fraktor-actor/specs/tokio_signal.qnt`.
 
-use core::future::Future;
-use core::pin::Pin;
-use core::task::{Context, Poll, Waker};
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::task::Wake;
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use core::{
+  future::Future,
+  pin::Pin,
+  task::{Context, Poll, Waker},
+};
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+  },
+  task::Wake,
+  thread::{self, JoinHandle},
+  time::{Duration, Instant},
+};
 
-use fraktor_actor_port::WakeSignal;
+use fraktor_actor_port::{AsyncWakeSignal, WakeSignal};
 use serde::Deserialize;
 use tokio::sync::futures::Notified;
 
-use crate::wait::{block_until, deadline_after};
-use crate::TokioSignal;
+use crate::{
+  wait::{block_until, deadline_after},
+  TokioSignal,
+};
 
 const PARK_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMEOUT_RECHECK_WAIT: Duration = Duration::from_millis(60);
@@ -109,6 +117,26 @@ impl<'a> ParkedNotified<'a> {
   }
 }
 
+struct ParkedAsyncWait<'a> {
+  _future: Pin<Box<dyn Future<Output = ()> + 'a>>,
+  woken_flag: Arc<FlagWaker>,
+}
+
+impl<'a> ParkedAsyncWait<'a> {
+  fn new(signal: &'a TokioSignal) -> Self {
+    let woken_flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&woken_flag));
+    let mut cx = Context::from_waker(&waker);
+    let mut boxed: Pin<Box<dyn Future<Output = ()> + 'a>> = Box::pin(signal.wait_async(None));
+    assert!(matches!(boxed.as_mut().poll(&mut cx), Poll::Pending));
+    Self { _future: boxed, woken_flag }
+  }
+
+  fn was_woken(&self) -> bool {
+    self.woken_flag.0.load(Ordering::SeqCst)
+  }
+}
+
 struct Driver<'a> {
   signal: &'a Arc<TokioSignal>,
   waiter_phase: &'static str,
@@ -119,6 +147,7 @@ struct Driver<'a> {
   second_armed_notified: Option<Notified<'a>>,
   parked_first_notified: Option<ParkedNotified<'a>>,
   parked_second_notified: Option<ParkedNotified<'a>>,
+  parked_async_wait: Option<ParkedAsyncWait<'a>>,
   first_woken_by_notify: bool,
   second_woken_by_notify: bool,
   parked_sync: Option<ParkedThread>,
@@ -137,6 +166,7 @@ impl<'a> Driver<'a> {
       second_armed_notified: None,
       parked_first_notified: None,
       parked_second_notified: None,
+      parked_async_wait: None,
       first_woken_by_notify: false,
       second_woken_by_notify: false,
       parked_sync: None,
@@ -167,8 +197,12 @@ impl<'a> Driver<'a> {
 
   fn step(&mut self, action: &str, next_action: Option<&str>, next_next_action: Option<&str>) {
     match action {
-      | "init" | "initLosePreWaitNotify" | "initDoubleConsume" | "initSkipTimeoutRecheck" | "initWakeOnlyOneWaiter" => {
-      },
+      | "init"
+      | "initLosePreWaitNotify"
+      | "initDoubleConsume"
+      | "initSkipTimeoutRecheck"
+      | "initWakeOnlyOneWaiter"
+      | "initConsumeOnCancel" => {},
       | "notify" => {
         if self.waiter_phase == "Parked" && matches!(next_action, Some("timeoutWaiter")) {
           // Exercise `dispatch.rs` line 78: raise `raised` while `block_until` times out.
@@ -177,6 +211,8 @@ impl<'a> Driver<'a> {
         } else {
           self.signal.notify();
           if let Some(parked) = self.parked_first_notified.as_ref() {
+            self.first_woken_by_notify = parked.was_woken();
+          } else if let Some(parked) = self.parked_async_wait.as_ref() {
             self.first_woken_by_notify = parked.was_woken();
           } else if self.waiter_phase == "Armed" || self.waiter_phase == "Parked" {
             self.first_woken_by_notify = true;
@@ -213,6 +249,15 @@ impl<'a> Driver<'a> {
             // Two-waiter trace: register the real `Notified` waiter so `notify_waiters`
             // waking both waiters and deterministic single-consumption are both observed.
             self.parked_first_notified = Some(ParkedNotified::new(notified));
+            self.waiter_phase = "Parked";
+            return;
+          } else if matches!(next_action, Some("cancelWaiter"))
+            || (matches!(next_action, Some("notify")) && matches!(next_next_action, Some("cancelWaiter")))
+          {
+            // Cancellation trace: drive real `AsyncWakeSignal::wait_async(None)` to `Poll::Pending`
+            // so `cancelWaiter` drops the uncompleted future without consuming `raised`.
+            drop(notified);
+            self.parked_async_wait = Some(ParkedAsyncWait::new(self.signal));
             self.waiter_phase = "Parked";
             return;
           }
@@ -257,6 +302,12 @@ impl<'a> Driver<'a> {
         } else {
           self.waiter_phase = "GotFalse";
         }
+      },
+      | "cancelWaiter" => {
+        let parked = self.parked_async_wait.take().expect("async waiter parked");
+        drop(parked);
+        self.first_woken_by_notify = false;
+        self.waiter_phase = "Idle";
       },
       | "beginSecondWait" => {
         let notified = self.signal.notify.notified();
@@ -404,6 +455,7 @@ fn tokio_signal_replays_positive_runs() {
     "notifyWhileParkedWakesWaiterTest",
     "timeoutRecheckCapturesConcurrentNotifyTest",
     "twoParkedWaitersBothWakeAndOneConsumesTest",
+    "cancelParkedWaiterPreservesSignalForNextWaiterTest",
   ] {
     replay(run).unwrap_or_else(|err| panic!("{run} diverged at step {} ({}): {}", err.step, err.action, err.detail));
   }
@@ -416,6 +468,7 @@ fn tokio_signal_rejects_negative_control_runs() {
     ("doubleConsumeViolatesInvariantTest", "beginWait", "raised: expected true, got false"),
     ("skipTimeoutRecheckViolatesInvariantTest", "timeoutWaiter", "waiter: expected GotFalse, got GotTrue"),
     ("wakeOnlyOneWaiterViolatesInvariantTest", "notify", "secondHasPendingNotified: expected false, got true"),
+    ("consumeOnCancelViolatesInvariantTest", "cancelWaiter", "raised: expected false, got true"),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production TokioSignal"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);

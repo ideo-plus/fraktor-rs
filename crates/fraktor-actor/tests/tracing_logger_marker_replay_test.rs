@@ -28,7 +28,7 @@ mod support {
   pub(super) use tracing_capture::TracingCapture;
 }
 
-use std::{sync::OnceLock, time::Duration};
+use std::{sync::OnceLock, thread, time::Duration};
 
 use fraktor_actor::adaptor::TracingLogger;
 use fraktor_actor_kernel::kernel::actor::{
@@ -90,7 +90,7 @@ fn is_utc_timestamp(value: &str) -> bool {
 }
 
 fn current_thread_name() -> String {
-  let thread = std::thread::current();
+  let thread = thread::current();
   match thread.name() {
     | Some(name) => String::from(name),
     | None => format!("{:?}", thread.id()),

@@ -23,6 +23,7 @@ use alloc::vec::Vec;
 
 use super::{
   CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
+  PushTimeout,
 };
 use crate::kernel::actor::setup::Setup;
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
@@ -48,6 +49,7 @@ const TYPED_DEFAULT_MAILBOX: &str = "pekko.actor.typed.default-mailbox";
 
 static BUILTIN_MAILBOX_KINDS: &[(&str, MailboxKind)] = &[
   ("unbounded", MailboxKind::Unbounded),
+  ("bounded", MailboxKind::Bounded),
   (UNBOUNDED_QUEUE, MailboxKind::Unbounded),
   (BOUNDED_QUEUE, MailboxKind::Bounded),
   (UNBOUNDED_DEQUE, MailboxKind::UnboundedDeque),
@@ -257,14 +259,15 @@ impl DispatchSettings {
     actor_requirement: Option<&MailboxRequirement>,
     dispatcher_requirement: Option<&MailboxRequirement>,
     capacity: CapacityLimit,
-  ) -> Result<(Cow<'a, MailboxKind>, CapacityLimit), String> {
+    push_timeout: PushTimeout,
+  ) -> Result<(Cow<'a, MailboxKind>, CapacityLimit, PushTimeout), String> {
     let explicit = match mailbox.filter(|name| !name.is_empty()) {
       | Some(name) => Some(self.kind_with_capacity(name, capacity)),
       | None => dispatcher_kind.map(Cow::Borrowed),
     };
     if let Some(kind) = explicit {
       self.verify_mailbox_requirements(&kind, actor_requirement, dispatcher_requirement)?;
-      return Ok((kind, capacity));
+      return Ok((kind, capacity, push_timeout));
     }
     if let Some(requirement) = actor_requirement {
       let mailbox = self.select_by_requirement(requirement, actor_requirement, dispatcher_requirement);
@@ -275,7 +278,7 @@ impl DispatchSettings {
     if let Some(requirement) = dispatcher_requirement {
       return self.select_by_requirement(requirement, actor_requirement, dispatcher_requirement);
     }
-    Ok((self.kind_with_capacity(DEFAULT_MAILBOX_ID, capacity), capacity))
+    Ok((self.kind_with_capacity(DEFAULT_MAILBOX_ID, capacity), capacity, push_timeout))
   }
 
   fn select_by_requirement(
@@ -283,7 +286,7 @@ impl DispatchSettings {
     requirement: &MailboxRequirement,
     actor_requirement: Option<&MailboxRequirement>,
     dispatcher_requirement: Option<&MailboxRequirement>,
-  ) -> Result<(Cow<'_, MailboxKind>, CapacityLimit), String> {
+  ) -> Result<(Cow<'_, MailboxKind>, CapacityLimit, PushTimeout), String> {
     let name = self
       .mailbox_requirements
       .iter()
@@ -295,9 +298,15 @@ impl DispatchSettings {
       return Err(alloc::format!("Mailbox Type [{name}] not configured"));
     }
     let capacity = definition.and_then(|definition| definition.mailbox_capacity).unwrap_or(CapacityLimit::Unlimited);
+    let default_timeout = self.mailboxes.get(DEFAULT_MAILBOX_ID).and_then(|default| default.push_timeout);
+    let push_timeout = PushTimeout::resolve(
+      definition.and_then(|definition| definition.push_timeout),
+      default_timeout,
+      Self::bounded_capacity(name).is_some(),
+    );
     let kind = self.kind_with_capacity(name, capacity);
     self.verify_mailbox_requirements(&kind, actor_requirement, dispatcher_requirement)?;
-    Ok((kind, capacity))
+    Ok((kind, capacity, push_timeout))
   }
 
   fn kind_with_capacity(&self, name: &str, capacity: CapacityLimit) -> Cow<'_, MailboxKind> {
@@ -421,7 +430,7 @@ impl DispatchSettings {
   /// not a positive `i32` is undefined.
   pub fn resolve_mailbox(&self, name: &str) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
     if let Some(capacity) = Self::bounded_capacity(name) {
-      return Ok(Some(MailboxDefinition::new(Some(capacity), None)));
+      return Ok(Some(MailboxDefinition::new(Some(capacity), None).with_push_timeout(PushTimeout::ZERO)));
     }
     let definition = self.mailboxes.get(name).copied();
     let Some(builtin_kind) = Self::builtin_mailbox_kind(name) else {
@@ -429,15 +438,18 @@ impl DispatchSettings {
     };
     let mut definition = definition.unwrap_or_default();
     let kind = self.mailbox_kinds.get(name).unwrap_or(builtin_kind);
-    if definition.mailbox_capacity.is_none()
-      && matches!(kind, MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware)
-    {
-      let capacity = self
-        .mailboxes
-        .get(DEFAULT_MAILBOX_ID)
-        .and_then(|default| default.mailbox_capacity)
-        .unwrap_or(CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY));
-      definition.mailbox_capacity = Some(capacity);
+    if matches!(kind, MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware) {
+      let default_mailbox = self.mailboxes.get(DEFAULT_MAILBOX_ID);
+      if definition.mailbox_capacity.is_none() {
+        let capacity = default_mailbox
+          .and_then(|default| default.mailbox_capacity)
+          .unwrap_or(CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY));
+        definition.mailbox_capacity = Some(capacity);
+      }
+      if definition.push_timeout.is_none() {
+        definition.push_timeout =
+          Some(PushTimeout::resolve(None, default_mailbox.and_then(|default| default.push_timeout), false));
+      }
     }
     Ok(Some(definition))
   }
@@ -528,6 +540,54 @@ impl DispatchSettings {
         .unwrap_or(CapacityLimit::Unlimited)
     };
     Ok((mailbox_capacity, stash_capacity))
+  }
+
+  /// Resolves the effective [`PushTimeout`] for one actor spawned with the
+  /// given dispatcher and mailbox names.
+  ///
+  /// Follows `Mailboxes.lookupConfigurator` (`Mailboxes.scala:220-226`) and
+  /// `reference.conf:689-694`: `bounded-capacity:N` is always
+  /// [`PushTimeout::Immediate`]; otherwise an explicit mailbox or named
+  /// dispatcher setting wins, falling back to `default-mailbox` and finally
+  /// [`PushTimeout::DEFAULT`] (`10s`).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`DispatchResolutionError`] when the dispatcher's alias chain is
+  /// broken.
+  pub fn resolve_push_timeout(
+    &self,
+    dispatcher: Option<&str>,
+    mailbox: Option<&str>,
+  ) -> Result<PushTimeout, DispatchResolutionError> {
+    self.resolve_push_timeout_with_fallback(dispatcher, mailbox, |_| false)
+  }
+
+  pub(crate) fn resolve_push_timeout_with_fallback(
+    &self,
+    dispatcher: Option<&str>,
+    mailbox: Option<&str>,
+    fallback_exists: impl Fn(&str) -> bool,
+  ) -> Result<PushTimeout, DispatchResolutionError> {
+    let explicit_mailbox = mailbox.filter(|name| !name.is_empty());
+    let default_timeout = self.resolve_mailbox(DEFAULT_MAILBOX_ID)?.and_then(|definition| definition.push_timeout);
+    if let Some(name) = explicit_mailbox {
+      let is_bounded_capacity = Self::bounded_capacity(name).is_some();
+      let explicit_timeout = if name == DEFAULT_MAILBOX_ID {
+        default_timeout
+      } else {
+        self.resolve_mailbox(name)?.and_then(|definition| definition.push_timeout)
+      };
+      return Ok(PushTimeout::resolve(explicit_timeout, default_timeout, is_bounded_capacity));
+    }
+    let named_dispatcher = match dispatcher {
+      | None => None,
+      | Some("") => self.resolve_dispatcher_with_fallback("", &fallback_exists)?.and_then(|(_, definition)| definition),
+      | Some(name) => {
+        self.resolve_dispatcher_with_fallback(name, &fallback_exists)?.and_then(|(_, definition)| definition)
+      },
+    };
+    Ok(PushTimeout::resolve(named_dispatcher.and_then(|definition| definition.push_timeout), default_timeout, false))
   }
 }
 

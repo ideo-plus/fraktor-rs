@@ -580,13 +580,13 @@ module test_actor_ref {
 
   // A probe read (`underlying_snapshot`, `receive_timeout`) from caller `c`
   // of a stopped actor, which ends at once, or of a running actor from
-  // another thread, which is refused until stage 5 (#256).
+  // another thread (#1224: permit removed, concurrent read succeeds).
   action snapshotFromWith(c: str, borrows: bool): bool = all {
     not(reading),
     Callers.contains(c),
     phase == "stopped" or (c == "other" and phase == "running"),
-    val result = if (phase == "stopped") endCheck(c, borrows) else "refused"
-    answerWith(result, phase == "stopped" and result == "refused"),
+    val result = endCheck(c, borrows)
+    answerWith(result, result == "refused"),
   }
 
   action snapshotFrom(c: str): bool = snapshotFromWith(c, false)
@@ -903,7 +903,7 @@ module test_actor_ref {
       .then(checkFrom("test")).expect(answer == "live")
       .then(checkFrom("inside")).expect(answer == "live")
       .then(checkFrom("other")).expect(answer == "live")
-      .then(snapshotFrom("other")).expect(answer == "refused")
+      .then(snapshotFrom("other")).expect(answer == "live")
       .then(requestStop)
       .then(processStop)
       .then(checkFrom("test")).expect(answer == "terminated")
