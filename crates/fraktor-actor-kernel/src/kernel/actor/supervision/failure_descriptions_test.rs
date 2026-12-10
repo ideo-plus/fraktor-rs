@@ -28,7 +28,6 @@ use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::logging::{Error, LogEvent};
 use crate::kernel::actor::setup::ActorSystemSetup;
-use crate::kernel::actor::supervision::ActorError;
 use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
