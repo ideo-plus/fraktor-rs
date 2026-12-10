@@ -24,6 +24,7 @@
 //! `2`), so the comparator runs at least once per attempt of a write whose key
 //! is present, and `UserCode::run` intercepts the first call of each attempt.
 
+use crate::kernel::tests::dilated;
 use alloc::{collections::BTreeSet, format};
 use core::cmp::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -268,7 +269,7 @@ impl IndexDriver {
       return Err(io::Error::other(format!("the index worker is gone before `{name}`")).into());
     }
     let ack_rx = self.ack_rx.as_ref().ok_or_else(|| io::Error::other("no ack channel"))?;
-    match ack_rx.recv_timeout(ACK_TIMEOUT) {
+    match ack_rx.recv_timeout(dilated(ACK_TIMEOUT)) {
       | Ok(ack) => Ok(ack),
       | Err(RecvTimeoutError::Timeout) => {
         self.timed_out = true;

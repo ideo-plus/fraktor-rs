@@ -17,6 +17,7 @@
 use core::error::Error;
 use core::fmt;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +73,7 @@ impl Sink {
       if !received.is_empty() || Instant::now() >= until {
         return received;
       }
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     }
   }
 }
@@ -113,7 +114,7 @@ struct DelayedFailureActor;
 
 impl Actor for DelayedFailureActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
-    thread::sleep(Duration::from_millis(150));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(150)));
     context.sender().tell(Status::failure(TestFailure("delayed-boom")), context.self_ref());
     Ok(())
   }
@@ -169,13 +170,15 @@ fn ask_unwraps_status_success() {
   let first = probe.ref_handle().ask("ping-1");
   probe.expect_msg(&"ping-1");
   probe.last_message().sender().tell(Status::success("pong"), spec.system().dead_letters());
-  let unwrapped = first.try_await_result(ASK_TIMEOUT).expect("Status::success must complete the ask");
+  let unwrapped = first
+    .try_await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT))
+    .expect("Status::success must complete the ask");
   assert_eq!(unwrapped.downcast_ref::<&str>(), Some(&"pong"));
 
   let second = probe.ref_handle().ask("ping-2");
   probe.expect_msg(&"ping-2");
   probe.last_message().sender().tell(Status::success("pong-2"), spec.system().dead_letters());
-  let awaited = second.await_result(ASK_TIMEOUT);
+  let awaited = second.await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT));
   assert_eq!(awaited.downcast_ref::<&str>(), Some(&"pong-2"));
 
   spec.terminate();
@@ -193,7 +196,9 @@ fn ask_unwraps_status_success_only_one_level() {
     .sender()
     .tell(Status::success(Status::failure(TestFailure("nested-boom"))), spec.system().dead_letters());
 
-  let unwrapped = ask.try_await_result(ASK_TIMEOUT).expect("outer Status::success must unwrap only one level");
+  let unwrapped = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT))
+    .expect("outer Status::success must unwrap only one level");
   let inner = unwrapped.downcast_ref::<Status>().expect("inner Status::failure must remain wrapped");
   assert!(inner.is_failure());
   assert_eq!(inner.cause().and_then(|cause| cause.downcast_ref::<TestFailure>()), Some(&TestFailure("nested-boom")));
@@ -209,7 +214,9 @@ fn ask_fails_with_original_cause_on_status_failure() {
   let first = probe.ref_handle().ask("fail-1");
   probe.expect_msg(&"fail-1");
   probe.last_message().sender().tell(Status::failure(TestFailure("boom")), spec.system().dead_letters());
-  let error = first.try_await_result(ASK_TIMEOUT).expect_err("Status::failure must fail the ask");
+  let error = first
+    .try_await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT))
+    .expect_err("Status::failure must fail the ask");
   let AskError::Failed(cause) = error else {
     panic!("expected AskError::Failed, got {error:?}");
   };
@@ -218,7 +225,7 @@ fn ask_fails_with_original_cause_on_status_failure() {
   let second = probe.ref_handle().ask("fail-2");
   probe.expect_msg(&"fail-2");
   probe.last_message().sender().tell(Status::failure(TestFailure("boom")), spec.system().dead_letters());
-  let outcome = catch_unwind(AssertUnwindSafe(|| second.await_result(ASK_TIMEOUT)));
+  let outcome = catch_unwind(AssertUnwindSafe(|| second.await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT))));
   assert!(outcome.is_err(), "await_result must panic when the ask fails with Status::failure");
 
   spec.terminate();
@@ -232,12 +239,13 @@ fn ask_first_status_failure_wins_over_later_reply_and_timeout() {
   let responder =
     system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
-  let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_millis(60)));
+  let ask =
+    responder.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(60))));
   let sender = ask_sender.take();
   sender.tell(Status::failure(TestFailure("first-failure")), sender.clone());
   sender.tell("late-reply", sender.clone());
 
-  thread::sleep(Duration::from_millis(90));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(90)));
 
   let error = ask.try_await_result(Duration::ZERO).expect_err("first Status::failure must stay final");
   let AskError::Failed(cause) = error else {
@@ -255,10 +263,11 @@ fn ask_timeout_wins_over_late_status_failure() {
   let responder =
     system.function_ref("responder", move |sender: Option<&ActorRef>, _message: Message| captured.set(sender));
 
-  let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_millis(40)));
+  let ask =
+    responder.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(40))));
   let sender = ask_sender.take();
 
-  let first = ask.try_await_result(Duration::from_millis(150));
+  let first = ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_millis(150)));
   assert!(matches!(first, Err(AskError::AskTimedOut(_))), "expected AskTimedOut, got {first:?}");
 
   sender.tell(Status::failure(TestFailure("late-failure")), sender.clone());
@@ -275,9 +284,10 @@ fn ask_status_failure_after_wait_limit_within_ask_deadline() {
   let mut system = system();
   attach_wait_driver(&system);
   let actor = system.actor_of(Props::new(|| DelayedFailureActor));
-  let ask = actor.ask_with_timeout("question", Timeout::new(Duration::from_secs(2)));
+  let ask =
+    actor.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(2))));
 
-  let first = ask.try_await_result(Duration::from_millis(100));
+  let first = ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   assert!(matches!(first, Err(AskError::WaitTimedOut)), "expected WaitTimedOut, got {first:?}");
   assert!(ask.is_completed(), "the actor should have replied during the first wait");
 
@@ -352,11 +362,14 @@ fn ask_with_status_propagates_status_failure() {
   let mut spec = FraktorSpec::new("AskWithStatusPropagatesStatusFailure");
   let mut probe = TestProbe::new(spec.system_mut());
 
-  let ask = probe.ref_handle().ask_with_status("request", Timeout::new(ASK_TIMEOUT));
+  let ask =
+    probe.ref_handle().ask_with_status("request", Timeout::new(TestTimeFactor::from_env().dilated(ASK_TIMEOUT)));
   probe.expect_msg(&"request");
   probe.last_message().sender().tell(Status::failure(TestFailure("status-boom")), spec.system().dead_letters());
 
-  let error = ask.try_await_result(ASK_TIMEOUT).expect_err("ask_with_status must propagate Status::failure");
+  let error = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT))
+    .expect_err("ask_with_status must propagate Status::failure");
   assert_eq!(error.to_string(), "status-boom");
   let source = error.source().expect("StatusAskError::Ask(AskError::Failed) must expose the original cause");
   assert_eq!(source.downcast_ref::<TestFailure>(), Some(&TestFailure("status-boom")));
@@ -381,7 +394,8 @@ fn pipe_to_sends_status_failure_when_the_ask_expires() {
   let recipient =
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
-  let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100)));
+  let ask =
+    silent.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(100))));
   ask.pipe_to(recipient);
 
   let cause = ask_timeout_of(&sink.take_within(Duration::from_secs(2)));
@@ -402,7 +416,9 @@ fn pipe_to_sends_status_failure_when_a_dropped_ask_expires() {
   let recipient =
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
-  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(100))).pipe_to(recipient);
+  silent
+    .ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(100))))
+    .pipe_to(recipient);
 
   ask_timeout_of(&sink.take_within(Duration::from_secs(2)));
   assert!(sink.take_within(Duration::from_millis(200)).is_empty(), "the expiry is piped once");
@@ -420,8 +436,10 @@ fn pipe_to_after_the_ask_expired_sends_status_failure() {
   let recipient =
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
-  let ask = silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(40)));
-  let AskError::AskTimedOut(expected) = ask.try_await_result(Duration::from_secs(2)).expect_err("the ask expires")
+  let ask =
+    silent.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(40))));
+  let AskError::AskTimedOut(expected) =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2))).expect_err("the ask expires")
   else {
     panic!("expected AskTimedOut");
   };
@@ -441,7 +459,8 @@ fn pipe_to_an_ask_of_a_terminated_recipient_sends_status_failure() {
   let recipient =
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
-  let ask = system.dead_letters().ask_with_timeout("question", Timeout::new(ASK_TIMEOUT));
+  let ask =
+    system.dead_letters().ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(ASK_TIMEOUT)));
   ask.pipe_to(recipient);
 
   let cause = ask_timeout_of(&sink.take());
@@ -462,7 +481,8 @@ fn pipe_to_sends_only_the_reply_when_the_deadline_passes_after_it() {
   let recipient =
     system.function_ref("recipient", move |_sender: Option<&ActorRef>, message: Message| recorder.record(message));
 
-  let ask = responder.ask_with_timeout("question", Timeout::new(Duration::from_secs(1)));
+  let ask =
+    responder.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))));
   ask.pipe_to(recipient);
   let sender = ask_sender.take();
   sender.tell("reply", sender.clone());
@@ -481,10 +501,12 @@ fn pipe_to_a_probe_gets_status_failure_when_the_ask_expires() {
   let mut probe = TestProbe::new(spec.system_mut());
   let silent = spec.system_mut().function_ref("silent", |_sender: Option<&ActorRef>, _message: Message| {});
 
-  silent.ask_with_timeout("question", Timeout::new(Duration::from_millis(200))).pipe_to(probe.ref_handle());
+  silent
+    .ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(200))))
+    .pipe_to(probe.ref_handle());
 
   let message = probe.fish_for_message(Duration::from_secs(2), |_| true);
   ask_timeout_of(&[message]);
-  probe.expect_no_message(Duration::from_millis(300));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(300)));
   spec.terminate();
 }

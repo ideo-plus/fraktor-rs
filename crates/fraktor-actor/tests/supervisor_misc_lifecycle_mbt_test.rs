@@ -27,6 +27,7 @@ use core::{
   sync::atomic::{AtomicBool, AtomicUsize, Ordering},
   time::Duration,
 };
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   panic::panic_any,
   sync::{mpsc, Arc, Mutex},
@@ -556,12 +557,15 @@ impl DispatcherHandle {
     let props = Props::new(move || DispatcherWorker { shared: Arc::clone(&actor_shared) }).with_dispatcher(dispatcher);
     let worker = sup
       .ask(props)
-      .try_await_result(TIMEOUT)
+      .try_await_result(TestTimeFactor::from_env().dilated(TIMEOUT))
       .expect("supervisor replied")
       .downcast_ref::<ActorRef>()
       .cloned()
       .expect("ActorRef reply");
-    let reply = worker.ask("status").try_await_result(TIMEOUT).expect("initial worker status");
+    let reply = worker
+      .ask("status")
+      .try_await_result(TestTimeFactor::from_env().dilated(TIMEOUT))
+      .expect("initial worker status");
     assert_eq!(reply.downcast_ref::<&'static str>(), Some(&"OK"));
     assert!(shared.attached_ok.load(Ordering::SeqCst), "worker must run on executor thread with prefix {prefix}");
     Self { worker, shared, restart_rx }
@@ -887,7 +891,8 @@ impl Harness {
     let dead_letters = self.disp_system.dead_letters();
     let handle = if pinned { &self.pinned } else { &self.shared };
     handle.worker.tell(Kill, dead_letters);
-    let on_expected = handle.restart_rx.recv_timeout(TIMEOUT).expect("worker restarted");
+    let on_expected =
+      handle.restart_rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("worker restarted");
     assert!(on_expected, "worker post_restart must run on expected executor thread");
     let restarts = handle.shared.restarts.load(Ordering::SeqCst);
     let attached = handle.shared.attached_ok.load(Ordering::SeqCst);
@@ -907,7 +912,8 @@ impl Harness {
 
   fn run_dispatcher_status(&mut self, pinned: bool) {
     let handle = if pinned { &self.pinned } else { &self.shared };
-    let msg = handle.worker.ask("status").try_await_result(TIMEOUT).expect("status reply");
+    let msg =
+      handle.worker.ask("status").try_await_result(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("status reply");
     let ok = msg.downcast_ref::<&'static str>() == Some(&"OK");
     assert!(ok, "dispatcher worker must answer status with OK");
     let attached = handle.shared.attached_ok.load(Ordering::SeqCst);
@@ -983,7 +989,7 @@ impl Harness {
 
   fn finish(mut self) {
     let end = self.disp_system.terminate_and_run();
-    end.await_result(TIMEOUT).expect("dispatcher system must terminate cleanly");
+    end.await_result(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("dispatcher system must terminate cleanly");
     self.pre_creation_spec.terminate();
     self.spec.terminate();
   }

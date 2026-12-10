@@ -16,6 +16,7 @@
 
 //! Unit tests for the fixed thread pool.
 
+use crate::tests::dilated;
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::panic;
@@ -44,7 +45,7 @@ fn a_task_runs_on_a_thread_named_after_the_pool() {
 
   pool.execute(Box::new(move || sent.send(thread_name()).unwrap())).unwrap();
 
-  let name = received.recv_timeout(WAIT).unwrap();
+  let name = received.recv_timeout(dilated(WAIT)).unwrap();
   assert!(name == "sys-pekko.actor.default-dispatcher-1" || name == "sys-pekko.actor.default-dispatcher-2", "{name}");
 }
 
@@ -59,13 +60,13 @@ fn the_threads_of_a_pool_run_tasks_at_the_same_time() {
     pool
       .execute(Box::new(move || {
         started.send(()).unwrap();
-        released.recv_timeout(WAIT).unwrap();
+        released.recv_timeout(dilated(WAIT)).unwrap();
       }))
       .unwrap();
   }
 
-  starts.recv_timeout(WAIT).unwrap();
-  starts.recv_timeout(WAIT).expect("the second task waits for the first: the pool runs one at a time");
+  starts.recv_timeout(dilated(WAIT)).unwrap();
+  starts.recv_timeout(dilated(WAIT)).expect("the second task waits for the first: the pool runs one at a time");
   release_first.send(()).unwrap();
   release_second.send(()).unwrap();
 }
@@ -79,7 +80,7 @@ fn a_pool_of_one_thread_runs_its_tasks_in_order_on_that_thread() {
     pool.execute(Box::new(move || sent.send((i, thread_name())).unwrap())).unwrap();
   }
 
-  let ran: Vec<_> = (0..20).map(|_| received.recv_timeout(WAIT).unwrap()).collect();
+  let ran: Vec<_> = (0..20).map(|_| received.recv_timeout(dilated(WAIT)).unwrap()).collect();
   assert_eq!(ran.iter().map(|(i, _)| *i).collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
   assert!(ran.iter().all(|(_, name)| name == "pinned-1"), "{ran:?}");
 }
@@ -118,7 +119,7 @@ fn gated_task_that_reports_its_thread_ending(
 ) -> Box<dyn FnOnce() + Send> {
   Box::new(move || {
     EXIT_NOTICE.with(|notice| *notice.borrow_mut() = Some(ExitNotice(ended)));
-    gate.recv_timeout(WAIT).unwrap();
+    gate.recv_timeout(dilated(WAIT)).unwrap();
   })
 }
 
@@ -137,9 +138,9 @@ fn a_shutdown_lets_the_queued_tasks_run_and_then_ends_the_threads() {
   pool.shutdown();
   gate.send(()).unwrap();
 
-  let ran: Vec<_> = (0..3).map(|_| received.recv_timeout(WAIT).unwrap()).collect();
+  let ran: Vec<_> = (0..3).map(|_| received.recv_timeout(dilated(WAIT)).unwrap()).collect();
   assert_eq!(ran, vec![0, 1, 2]);
-  thread_ended.recv_timeout(WAIT).expect("the thread ends once the queue is empty");
+  thread_ended.recv_timeout(dilated(WAIT)).expect("the thread ends once the queue is empty");
 }
 
 #[test]
@@ -150,7 +151,7 @@ fn a_task_that_panics_ends_its_thread_and_the_pool_starts_the_next_one() {
   pool.execute(Box::new(|| panic!("a task panics"))).unwrap();
   pool.execute(Box::new(move || sent.send(thread_name()).unwrap())).unwrap();
 
-  assert_eq!(received.recv_timeout(WAIT).unwrap(), "pool-2");
+  assert_eq!(received.recv_timeout(dilated(WAIT)).unwrap(), "pool-2");
 }
 
 /// A panic payload whose drop waits until a later task releases it, longer
@@ -177,7 +178,7 @@ fn the_pool_hands_over_to_the_next_thread_before_it_drops_the_payload_of_a_panic
     }))
     .unwrap();
 
-  assert_eq!(received.recv_timeout(WAIT).expect("the payload's drop held the only thread"), "pool-2");
+  assert_eq!(received.recv_timeout(dilated(WAIT)).expect("the payload's drop held the only thread"), "pool-2");
 }
 
 #[test]
@@ -192,6 +193,6 @@ fn dropping_the_pool_shuts_it_down_after_its_queued_tasks() {
   drop(pool);
   gate.send(()).unwrap();
 
-  received.recv_timeout(WAIT).expect("a task queued before the drop still runs");
-  thread_ended.recv_timeout(WAIT).expect("the drop asked the thread to end");
+  received.recv_timeout(dilated(WAIT)).expect("a task queued before the drop still runs");
+  thread_ended.recv_timeout(dilated(WAIT)).expect("the drop asked the thread to end");
 }

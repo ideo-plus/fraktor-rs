@@ -15,7 +15,9 @@
 // This file has been modified from the Apache Pekko original.
 
 use super::*;
+use crate::kernel::tests::dilated;
 use alloc::{format, vec};
+use core::time::Duration;
 
 use std::sync::Mutex;
 
@@ -2353,6 +2355,7 @@ mod stage3 {
   use crate::kernel::actor::LoggingSettings;
   use crate::kernel::executor;
   use crate::kernel::message;
+  use crate::kernel::tests::dilated;
   use alloc::vec;
   use fraktor_actor_port::WakeSignal;
   use std::eprintln;
@@ -2518,15 +2521,15 @@ mod stage3 {
     let sender = system.dead_letters();
     let started = Instant::now();
     let sending = thread::spawn(move || {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(dilated(Duration::from_millis(50)));
       actor.tell(1_u32, sender);
     });
 
-    assert!(system.await_envelope(Duration::from_secs(5)));
+    assert!(system.await_envelope(dilated(Duration::from_secs(5))));
     let waited = started.elapsed();
     sending.join().unwrap();
     eprintln!("await_envelope returned {waited:?} after a send 50ms in");
-    assert!(waited < Duration::from_secs(2), "the wait slept past the send: {waited:?}");
+    assert!(waited < dilated(Duration::from_secs(2)), "the wait slept past the send: {waited:?}");
     assert!(system.run_one());
   }
 
@@ -2541,14 +2544,14 @@ mod stage3 {
     let sender = system.dead_letters();
     let started = Instant::now();
     let sending = thread::spawn(move || {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(dilated(Duration::from_millis(50)));
       probe.tell(1_u32, sender);
     });
 
-    assert!(system.await_envelope(Duration::from_secs(5)));
+    assert!(system.await_envelope(dilated(Duration::from_secs(5))));
     let waited = started.elapsed();
     sending.join().unwrap();
-    assert!(waited < Duration::from_secs(2), "the wait slept past the message: {waited:?}");
+    assert!(waited < dilated(Duration::from_secs(2)), "the wait slept past the message: {waited:?}");
     assert_eq!(received.load(Ordering::SeqCst), 1);
   }
 
@@ -2559,9 +2562,10 @@ mod stage3 {
     actor.tell(1_u32, system.dead_letters());
     system.run_until_idle();
 
+    let max = dilated(Duration::from_millis(100));
     let started = Instant::now();
-    assert!(!system.await_envelope(Duration::from_millis(100)), "no work came");
-    assert!(started.elapsed() >= Duration::from_millis(100), "the wait ended before its deadline");
+    assert!(!system.await_envelope(max), "no work came");
+    assert!(started.elapsed() >= max, "the wait ended before its deadline");
   }
 
   // ----- run_one
@@ -3165,14 +3169,14 @@ mod stage3 {
     let sender = system.dead_letters();
     let started = Instant::now();
     let sending = thread::spawn(move || {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(dilated(Duration::from_millis(50)));
       actor.tell(1_u32, sender);
     });
 
-    assert!(system.await_envelope(Duration::from_secs(5)));
+    assert!(system.await_envelope(dilated(Duration::from_secs(5))));
     let waited = started.elapsed();
     sending.join().unwrap();
-    assert!(waited < Duration::from_secs(2), "the wait slept past the send: {waited:?}");
+    assert!(waited < dilated(Duration::from_secs(2)), "the wait slept past the send: {waited:?}");
   }
 
   #[test]
@@ -3182,9 +3186,10 @@ mod stage3 {
     actor.tell(1_u32, system.dead_letters());
     system.run_until_idle();
 
+    let max = dilated(Duration::from_millis(100));
     let started = Instant::now();
-    assert!(!system.await_envelope(Duration::from_millis(100)), "no work came");
-    assert!(started.elapsed() >= Duration::from_millis(100), "the wait ended before its deadline");
+    assert!(!system.await_envelope(max), "no work came");
+    assert!(started.elapsed() >= max, "the wait ended before its deadline");
   }
 
   #[test]
@@ -7817,7 +7822,7 @@ fn check_stop_releases_register_sender(same_stream: bool) {
     let _ = finished.send(());
   });
   assert!(
-    result.recv_timeout(std::time::Duration::from_secs(5)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+    result.recv_timeout(dilated(Duration::from_secs(5))) != Err(mpsc::RecvTimeoutError::Timeout),
     "stop_all waited for the Debug publication to return"
   );
   if let Err(cause) = driver.join() {
@@ -9485,7 +9490,7 @@ mod stage4c2_tests {
       assert!(runner_shared.run_one());
     });
 
-    if let Err(error) = entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
+    if let Err(error) = entered_rx.recv_timeout(dilated(RECEIVE_ENTER_TIMEOUT)) {
       drop(release_tx);
       panic!("blocking actor did not enter receive before timeout: {error}");
     }
@@ -9886,7 +9891,7 @@ mod stage4c2_tests {
     let thread_a = thread::spawn(move || {
       assert!(shared_a.run_one());
     });
-    if let Err(error) = a_entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
+    if let Err(error) = a_entered_rx.recv_timeout(dilated(RECEIVE_ENTER_TIMEOUT)) {
       drop((a_release_tx, b_release_tx));
       panic!("actor A did not enter receive before timeout: {error}");
     }
@@ -9896,7 +9901,7 @@ mod stage4c2_tests {
     let thread_b = thread::spawn(move || {
       assert!(shared_b.run_one());
     });
-    if let Err(error) = b_entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
+    if let Err(error) = b_entered_rx.recv_timeout(dilated(RECEIVE_ENTER_TIMEOUT)) {
       drop((a_release_tx, b_release_tx));
       panic!("actor B did not enter receive before timeout: {error}");
     }
@@ -9943,7 +9948,7 @@ mod stage4c2_tests {
     let runner = thread::spawn(move || {
       assert!(runner_shared.run_one());
     });
-    if let Err(error) = entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
+    if let Err(error) = entered_rx.recv_timeout(dilated(RECEIVE_ENTER_TIMEOUT)) {
       drop(release_tx);
       panic!("active worker did not enter receive before timeout: {error}");
     }
@@ -10070,7 +10075,7 @@ mod stage4c2_tests {
     let runner_actor = actor.clone();
     let runner = thread::spawn(move || runner_shared.receive_directly(&runner_actor, Message::new("go"), dead_letters));
 
-    if let Err(error) = entered_rx.recv_timeout(RECEIVE_ENTER_TIMEOUT) {
+    if let Err(error) = entered_rx.recv_timeout(dilated(RECEIVE_ENTER_TIMEOUT)) {
       drop(release_tx);
       panic!("direct-close actor did not enter receive before timeout: {error}");
     }

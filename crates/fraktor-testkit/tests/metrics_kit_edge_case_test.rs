@@ -21,6 +21,7 @@
 // These are not ports of Pekko cases and are not counted in the ledger.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::io;
 use std::io::Write;
@@ -607,14 +608,14 @@ fn scheduled_reports_print_until_shutdown() {
   let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::from_millis(20), false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
-  let deadline = Instant::now() + PROMPT;
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(PROMPT);
   while !output.text().contains("metrics-kit.avg-size") {
     assert!(Instant::now() < deadline, "no scheduled report within {PROMPT:?}");
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
   kit.shutdown_metrics();
   let printed = output.len();
-  thread::sleep(Duration::from_millis(200));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
 
   assert_eq!(output.len(), printed, "no scheduled report after shutdown_metrics");
 }
@@ -626,7 +627,11 @@ fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
 
   let started = Instant::now();
   kit.shutdown_metrics();
-  assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(PROMPT),
+    "shutdown_metrics waited {:?}",
+    started.elapsed()
+  );
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
     2,
@@ -636,7 +641,11 @@ fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
 
   let again = Instant::now();
   kit.shutdown_metrics();
-  assert!(again.elapsed() < PROMPT, "a second shutdown_metrics waited {:?}", again.elapsed());
+  assert!(
+    again.elapsed() < TestTimeFactor::from_env().dilated(PROMPT),
+    "a second shutdown_metrics waited {:?}",
+    again.elapsed()
+  );
   assert_eq!(output.len(), printed, "a second shutdown_metrics does not duplicate the final report");
   drop(kit);
   assert_eq!(output.len(), printed, "dropping after shutdown_metrics does not duplicate the final report");
@@ -646,17 +655,17 @@ fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
 fn dropping_the_kit_without_shutdown_stops_the_scheduled_reports() {
   let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::from_millis(20), false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
-  let deadline = Instant::now() + PROMPT;
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(PROMPT);
   while output.len() == 0 {
     assert!(Instant::now() < deadline, "no scheduled report within {PROMPT:?}");
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
 
   let started = Instant::now();
   drop(kit);
-  assert!(started.elapsed() < PROMPT, "drop waited {:?}", started.elapsed());
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(PROMPT), "drop waited {:?}", started.elapsed());
   let printed = output.len();
-  thread::sleep(Duration::from_millis(200));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
 
   assert_eq!(output.len(), printed, "no scheduled report after the drop");
 }
@@ -668,7 +677,7 @@ fn dropping_the_kit_ends_a_long_wait_at_once() {
   let started = Instant::now();
   drop(kit);
 
-  assert!(started.elapsed() < PROMPT, "drop waited {:?}", started.elapsed());
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(PROMPT), "drop waited {:?}", started.elapsed());
 }
 
 // --- final report on shutdown (#364) -------------------------------------------
@@ -681,7 +690,11 @@ fn shutdown_metrics_prints_final_report_once_when_started() {
 
   let started = Instant::now();
   kit.shutdown_metrics();
-  assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(PROMPT),
+    "shutdown_metrics waited {:?}",
+    started.elapsed()
+  );
 
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
@@ -790,7 +803,11 @@ fn shutdown_metrics_swallows_io_error_from_final_report() {
 
   let started = Instant::now();
   kit.shutdown_metrics();
-  assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(PROMPT),
+    "shutdown_metrics waited {:?}",
+    started.elapsed()
+  );
   assert!(
     write_attempts.load(Ordering::Acquire) > 0,
     "shutdown_metrics must attempt the final report even when the writer fails"
@@ -805,7 +822,7 @@ fn dropping_started_kit_without_shutdown_prints_final_report_once() {
 
   let started = Instant::now();
   drop(kit);
-  assert!(started.elapsed() < PROMPT, "drop waited {:?}", started.elapsed());
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(PROMPT), "drop waited {:?}", started.elapsed());
 
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),

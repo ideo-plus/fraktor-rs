@@ -28,6 +28,7 @@
 // are not counted in the ledger.
 
 use core::convert::Infallible;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   panic::{self, AssertUnwindSafe},
   sync::{mpsc, Arc},
@@ -113,7 +114,7 @@ fn switch_change_from_other_thread_does_not_complete_while_locked_is_held() {
     // is recorded first and asserted only after both threads are joined,
     // so a broken implementation fails this test instead of leaving the
     // holder waiting for a release that never comes.
-    let early = done_rx.recv_timeout(Duration::from_millis(300)).ok();
+    let early = done_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_millis(300))).ok();
     let completed_while_held = early.is_some();
 
     release_tx.send(()).expect("release the holder");
@@ -141,7 +142,9 @@ fn returns<T: Send + 'static>(start_on: bool, body: impl FnOnce(&Switch) -> T + 
   let (done_tx, done_rx) = mpsc::channel();
   let inner = Arc::clone(&s);
   thread::spawn(move || done_tx.send(body(&inner)).expect("report the value"));
-  let value = done_rx.recv_timeout(PATIENCE).expect("the operation entered the switch again and returned");
+  let value = done_rx
+    .recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE))
+    .expect("the operation entered the switch again and returned");
   (value, s)
 }
 
@@ -232,18 +235,18 @@ fn change_from_other_thread_waits_for_a_running_action_that_shows_the_new_state(
       Ok::<(), Infallible>(())
     })
   });
-  acting_rx.recv_timeout(PATIENCE).expect("the action runs");
+  acting_rx.recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE)).expect("the action runs");
   assert!(s.is_on(), "another thread reads the flipped state while the action runs");
 
   let changer_switch = Arc::clone(&s);
   let changer = thread::spawn(move || done_tx.send(changer_switch.switch_off()).expect("report completion"));
-  let early = done_rx.recv_timeout(Duration::from_millis(300)).ok();
+  let early = done_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_millis(300))).ok();
 
   finish_tx.send(()).expect("let the action finish");
   assert_eq!(holder.join().expect("the holder finishes"), Ok(true));
   let changed = match early {
     | Some(value) => value,
-    | None => done_rx.recv_timeout(PATIENCE).expect("the changer completes"),
+    | None => done_rx.recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE)).expect("the changer completes"),
   };
   changer.join().expect("the changer finishes");
 

@@ -17,6 +17,7 @@
 use core::any::Any;
 use core::fmt::Debug;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -140,7 +141,7 @@ fn string_literal_poison_pill_is_delivered_as_normal_message_and_does_not_stop_a
   let reply: &'static str = spec.expect_msg_type();
   assert_eq!(reply, "PoisonPill");
   assert!(!spec.system().is_actor_terminated(&actor));
-  watcher.expect_no_message(no_message_window());
+  watcher.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   actor.tell("ping", spec.test_actor());
   let ping_reply: &'static str = spec.expect_msg_type();
@@ -182,9 +183,9 @@ fn poison_pill_to_stopped_actor_dead_letters_and_unresolved_selection_is_suppres
   assert_eq!(selection_suppressed.message().downcast_ref::<PoisonPill>(), Some(&PoisonPill));
   assert_eq!(selection_suppressed.sender(), &test_actor);
 
-  suppressed_listener.expect_no_message(no_message_window());
-  dead_listener.expect_no_message(no_message_window());
-  info_listener.expect_no_message(no_message_window());
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  info_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }
@@ -226,8 +227,8 @@ fn string_literal_poison_pill_to_stopped_actor_dead_letters_and_unresolved_selec
   assert_eq!(selection_dead.sender(), &test_actor);
   assert_eq!(selection_dead.recipient().path(), dead_actor.path());
 
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }

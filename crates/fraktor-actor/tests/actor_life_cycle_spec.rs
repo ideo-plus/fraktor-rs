@@ -32,6 +32,7 @@
 use core::sync::atomic::AtomicI32;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -301,7 +302,7 @@ impl Actor for StopBeforeFutureFinishes {
           released = cvar.wait(released).unwrap();
         }
         drop(released);
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
         let dead_letters = weak_system.dead_letters();
         reply_to.tell("pong", dead_letters);
       });
@@ -347,12 +348,12 @@ impl ActorLifeCycleSpecCase {
   }
 
   fn expect_no_message(&mut self) {
-    self.fraktor_spec.test_kit_mut().expect_no_message(default_timeout());
+    self.fraktor_spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(default_timeout()));
   }
 
   // Original: `Await.result((supervisor ? props).mapTo[ActorRef], timeout.duration)`
   fn child_under(supervisor: &ActorRef, props: Props) -> ActorRef {
-    let reply = supervisor.ask(props).await_result(default_timeout());
+    let reply = supervisor.ask(props).await_result(TestTimeFactor::from_env().dilated(default_timeout()));
     reply.downcast_ref::<ActorRef>().cloned().expect("a child handle from the supervisor")
   }
 

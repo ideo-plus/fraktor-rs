@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::AskFuture;
 use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 const THREE_SECONDS: Duration = Duration::from_secs(3);
 const EXPECTED: &str = "hello";
@@ -64,17 +65,20 @@ fn echo(spec: &mut FraktorSpec) -> ActorRef {
 }
 
 fn ask_echo(spec: &mut FraktorSpec) -> AskFuture {
-  echo(spec).ask_with_reply_to(explicit_message, Timeout::new(THREE_SECONDS))
+  let timeout = spec.test_kit_settings().dilated(THREE_SECONDS);
+  echo(spec).ask_with_reply_to(explicit_message, Timeout::new(timeout))
 }
 
 fn ask_echo_selection(spec: &mut FraktorSpec) -> AskFuture {
   let echo = echo(spec);
   let selection = spec.system().actor_selection(&echo.path());
-  selection.ask_with_reply_to(explicit_message, Timeout::new(THREE_SECONDS))
+  let timeout = spec.test_kit_settings().dilated(THREE_SECONDS);
+  selection.ask_with_reply_to(explicit_message, Timeout::new(timeout))
 }
 
 fn assert_answers_expected(future: &AskFuture) {
-  let actual = future.try_await_result(THREE_SECONDS).expect("the echo answers the reply address");
+  let timeout = TestTimeFactor::from_env().dilated(THREE_SECONDS);
+  let actual = future.try_await_result(timeout).expect("the echo answers the reply address");
   assert_eq!(actual.downcast_ref::<&str>(), Some(&EXPECTED));
 }
 

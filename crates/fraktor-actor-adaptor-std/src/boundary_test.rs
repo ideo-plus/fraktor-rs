@@ -1,5 +1,6 @@
 //! Unit tests for [`ChannelBoundary`](super::ChannelBoundary).
 
+use crate::tests::dilated;
 use core::time::Duration;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ fn polling_an_idle_boundary_returns_none() {
 fn polling_within_returns_none_when_nothing_arrives() {
   let boundary = ChannelBoundary::<u32>::new();
 
-  assert!(boundary.poll_within(Duration::from_millis(10)).is_none());
+  assert!(boundary.poll_within(dilated(Duration::from_millis(10))).is_none());
 }
 
 #[test]
@@ -60,11 +61,11 @@ fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary<u32>) -> O
     let boundary = Arc::clone(&boundary);
     move || {
       started_tx.send(()).ok();
-      boundary.poll_within(Duration::from_secs(60))
+      boundary.poll_within(dilated(Duration::from_secs(60)))
     }
   });
   started_rx.recv().expect("the waiting thread starts");
-  thread::sleep(Duration::from_millis(200));
+  thread::sleep(dilated(Duration::from_millis(200)));
 
   let (polled_tx, polled_rx) = mpsc::channel();
   let poller = thread::spawn({
@@ -73,7 +74,7 @@ fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary<u32>) -> O
       polled_tx.send(poll(&boundary)).ok();
     }
   });
-  let polled = polled_rx.recv_timeout(DEADLINE);
+  let polled = polled_rx.recv_timeout(dilated(DEADLINE));
 
   boundary.post(7);
   let waited = waiter.join().expect("the waiting thread does not panic");
@@ -89,8 +90,8 @@ fn a_short_poll_within_keeps_its_max_while_another_thread_waits_long() {
 
   poll_while_another_thread_waits(|boundary| {
     let started = Instant::now();
-    let polled = boundary.poll_within(MAX);
-    assert!(started.elapsed() >= MAX, "the short poll waits its whole max");
+    let polled = boundary.poll_within(dilated(MAX));
+    assert!(started.elapsed() >= dilated(MAX), "the short poll waits its whole max");
     polled
   });
 }

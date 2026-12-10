@@ -107,6 +107,7 @@ where
 #[test]
 fn correctly_dilate_times() {
   let mut spec_case = TestTimeSpecCase::new();
+  let factor = TestTimeFactor::from_env();
 
   // assert(1.second.dilated.toNanos === 1000L * 1000L * 1000L * TestTimeFactor)
   let dilated = spec_case.fraktor_spec.test_kit_settings().dilated(one_second());
@@ -118,7 +119,7 @@ fn correctly_dilate_times() {
   let mut probe = spec_case.test_probe();
   let start = Instant::now();
   let payload = expect_failure(AssertUnwindSafe(|| {
-    probe.await_cond(|| false, one_second());
+    probe.await_cond(|| false, factor.dilated(one_second()));
   }));
   let elapsed = start.elapsed();
 
@@ -130,14 +131,17 @@ fn correctly_dilate_times() {
 
   // assert((stop - start) >= 1000L * 1000L * 1000L * 2)
   // assert((stop - start) < 1000L * 1000L * 1000L * 3)
-  assert!(elapsed >= Duration::from_secs(2), "the dilated wait must last at least two seconds, was {elapsed:?}");
-  assert!(elapsed < Duration::from_secs(3), "the dilated wait must last less than three seconds, was {elapsed:?}");
+  let lower = factor.dilated(Duration::from_secs(2));
+  let upper = factor.dilated(Duration::from_secs(3));
+  assert!(elapsed >= lower, "the dilated wait must last at least {lower:?}, was {elapsed:?}");
+  assert!(elapsed < upper, "the dilated wait must last less than {upper:?}, was {elapsed:?}");
 }
 
 // "A TestKit" must { "awaitAssert must throw correctly" in { ... } }
 #[test]
 fn await_assert_must_throw_correctly() {
   let mut spec_case = TestTimeSpecCase::new();
+  let factor = TestTimeFactor::from_env();
 
   // awaitAssert("foo" should ===("foo"))
   // The default single-expect-default timeout is read from the settings (the raw
@@ -145,16 +149,19 @@ fn await_assert_must_throw_correctly() {
   // here.
   let max = spec_case.fraktor_spec.test_kit_settings().single_expect_default_timeout();
   let actual = "foo";
-  spec_case.fraktor_spec.await_assert(max, Duration::from_millis(100), || assert_eq!(actual, "foo"));
+  let interval = factor.dilated(Duration::from_millis(100));
+  spec_case.fraktor_spec.await_assert(factor.dilated(max), interval, || assert_eq!(actual, "foo"));
 
   // within(300.millis, 2.seconds) {
   //   intercept[TestFailedException] {
   //     awaitAssert("foo" should ===("bar"), 500.millis, 300.millis)
   //   }
   // }
-  spec_case.fraktor_spec.within_range(Duration::from_millis(300), Duration::from_secs(2), |spec| {
+  let interval = factor.dilated(Duration::from_millis(300));
+  let max = factor.dilated(Duration::from_secs(2));
+  spec_case.fraktor_spec.within_range(interval, max, |spec| {
     let payload = expect_failure(AssertUnwindSafe(|| {
-      spec.await_assert(Duration::from_millis(500), Duration::from_millis(300), || {
+      spec.await_assert(factor.dilated(Duration::from_millis(500)), interval, || {
         let actual = "foo";
         let expected = "bar";
         assert_eq!(actual, expected);

@@ -21,6 +21,7 @@
 // These are not ports of Pekko cases and are not counted in the ledger.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::io;
 use std::io::Write;
@@ -206,7 +207,7 @@ fn successful_report_and_clear_removes_metrics_registered_during_flush() {
     let keys: Vec<_> = reporting_kit.registered_metrics().into_keys().collect();
     reported.send(keys).ok();
   });
-  flush_entered.recv_timeout(HANG_TIMEOUT).expect("first report entered flush");
+  flush_entered.recv_timeout(TestTimeFactor::from_env().dilated(HANG_TIMEOUT)).expect("first report entered flush");
 
   let (registered, registration_done) = mpsc::channel();
   let registering_kit = Arc::clone(&kit);
@@ -215,10 +216,13 @@ fn successful_report_and_clear_removes_metrics_registered_during_flush() {
     ok(registering_kit.average_gauge(&registering_key)).add(44);
     registered.send(()).ok();
   });
-  registration_done.recv_timeout(HANG_TIMEOUT).expect("a distinct key was registered while flush was held");
+  registration_done
+    .recv_timeout(TestTimeFactor::from_env().dilated(HANG_TIMEOUT))
+    .expect("a distinct key was registered while flush was held");
   drop(release_writer);
 
-  let registered_after_clear = report_done.recv_timeout(HANG_TIMEOUT).expect("report-and-clear returned");
+  let registered_after_clear =
+    report_done.recv_timeout(TestTimeFactor::from_env().dilated(HANG_TIMEOUT)).expect("report-and-clear returned");
   reporting.join().expect("reporting thread");
   registering.join().expect("registering thread");
   let first_report = output.take_text();

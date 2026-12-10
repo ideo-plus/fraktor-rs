@@ -37,6 +37,7 @@
 // sends a `StopEvent` of the test with the reason's name instead.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::{Arc, OnceLock};
 
@@ -494,7 +495,7 @@ fn allows_cancelling_state_timeout_by_issuing_for_max_infinite() {
 
   fsm.tell(OVERRIDE_TIMEOUT_TO_INF, spec.test_actor());
   probe.expect_msg(&OVERRIDE_TIMEOUT_TO_INF);
-  probe.expect_no_message(Duration::from_secs(1));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   spec.terminate();
 }
 
@@ -601,7 +602,7 @@ fn logs_events_and_transitions_if_asked_to_do_so() {
       }
     }
     assert!(cancel_seen && normal_seen);
-    spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
     spec.system().event_stream().unsubscribe(Some(spec.test_actor()), EventClass::of::<Debug>());
   });
   spec.terminate();

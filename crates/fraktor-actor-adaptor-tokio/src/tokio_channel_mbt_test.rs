@@ -17,6 +17,7 @@
 //! Model-based replay tests for [`TokioChannel`](crate::TokioChannel) against
 //! `crates/fraktor-actor/specs/tokio_channel.qnt`.
 
+use crate::tests::dilated;
 use std::{
   collections::BTreeMap,
   sync::{
@@ -124,6 +125,7 @@ impl Driver {
   }
 
   fn spawn_poll_within(&mut self, timeout: Duration) {
+    let timeout = dilated(timeout);
     let ch = Arc::clone(&self.channel);
     let (started_tx, started_rx) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -133,8 +135,8 @@ impl Driver {
       let item = ch.poll_within(timeout).map(|tracked| tracked.id);
       let _send = tx.send((item, start.elapsed()));
     });
-    started_rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within thread started");
-    thread::sleep(Duration::from_millis(10));
+    started_rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("poll_within thread started");
+    thread::sleep(dilated(Duration::from_millis(10)));
     self.poll_rx = Some(rx);
     self.poll_handle = Some(handle);
   }
@@ -190,7 +192,7 @@ impl Driver {
             | Err(TryRecvError::Empty) => {
               self.waiter_phase = "ChParked";
             },
-            | Ok((None, elapsed)) if elapsed >= EMPTY_POLL_TIMEOUT => {
+            | Ok((None, elapsed)) if elapsed >= dilated(EMPTY_POLL_TIMEOUT) => {
               // Parent thread was delayed past the deadline; preserve this exact result
               // for `timeoutPollWithin` to verify.
               if let Some(handle) = self.poll_handle.take() {
@@ -208,11 +210,11 @@ impl Driver {
           return;
         }
         let rx = self.poll_rx.take().expect("poll_within receiver exists");
-        let (item, elapsed) = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within received posted item");
+        let (item, elapsed) = rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("poll_within received posted item");
         if let Some(handle) = self.poll_handle.take() {
           handle.join().expect("poll_within thread did not panic");
         }
-        assert!(elapsed < WAKE_POLL_TIMEOUT, "poll_within must wake before its deadline");
+        assert!(elapsed < dilated(WAKE_POLL_TIMEOUT), "poll_within must wake before its deadline");
         let val = item.expect("posted item must be received by poll_within");
         self.last_polled = val;
         self.waiter_phase = "ChIdle";
@@ -222,17 +224,15 @@ impl Driver {
           completed
         } else {
           let rx = self.poll_rx.take().expect("poll_within receiver exists");
-          let received = rx.recv_timeout(SYNC_TIMEOUT).expect("poll_within finished");
+          let received = rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("poll_within finished");
           if let Some(handle) = self.poll_handle.take() {
             handle.join().expect("poll_within thread did not panic");
           }
           received
         };
         if action == "timeoutPollWithin" && item.is_none() {
-          assert!(
-            elapsed >= EMPTY_POLL_TIMEOUT,
-            "poll_within returned None early after {elapsed:?} (< {EMPTY_POLL_TIMEOUT:?})"
-          );
+          let expected = dilated(EMPTY_POLL_TIMEOUT);
+          assert!(elapsed >= expected, "poll_within returned None early after {elapsed:?} (< {expected:?})");
         }
         self.last_polled = item.unwrap_or(0);
         self.waiter_phase = "ChIdle";

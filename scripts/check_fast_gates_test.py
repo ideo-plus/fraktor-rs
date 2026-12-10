@@ -96,6 +96,7 @@ class FastGatesTest(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         actual = {gate for gate, command in GATE_COMMANDS.items() if command in calls}
         self.assertEqual(actual, set(expected), "\n".join(calls))
+        self.assertEqual("uv run python3 scripts/check_test_time_factor.py" in calls, "hygiene" in expected)
         needs_pekko = bool({"ledger", "license"} & set(expected)) and not (self.repo / "pekko/.git").exists()
         self.assertEqual("prepare_pekko_source.sh " in calls, needs_pekko)
         self.assertFalse(any(call.startswith("cargo ") for call in calls), calls)
@@ -117,6 +118,8 @@ class FastGatesTest(unittest.TestCase):
             "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
             "scripts/check_ignored_tests.py": ("python", "hygiene", "aislop"),
             "scripts/check_ignored_tests_test.py": ("python", "aislop"),
+            "scripts/check_test_time_factor.py": ("python", "hygiene", "aislop"),
+            "scripts/test-time-factor-baseline.json": ("hygiene",),
             "scripts/check_typed_actor_context_tests.py": ("python", "hygiene", "aislop"),
             "scripts/check_typed_actor_context_tests_test.py": ("python", "aislop"),
             "scripts/check_direct_spin_mutex.py": ("python", "hygiene", "aislop"),

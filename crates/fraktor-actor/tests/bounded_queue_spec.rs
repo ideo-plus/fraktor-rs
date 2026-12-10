@@ -17,6 +17,7 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 // actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::any::Any;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -199,7 +200,7 @@ fn offer_in_thread(queue: &Arc<BlockingBoundedQueue>, envelope: Envelope) -> Sen
     (offered, begun.elapsed())
   });
   has_started.recv().expect("the sender started");
-  thread::sleep(SETTLE);
+  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE));
   sender
 }
 
@@ -232,7 +233,7 @@ fn put_queues_the_messages_in_order_when_not_full() {
   let started = Instant::now();
   assert!(offer_waiting(&queue, probe.envelope("Hello")).is_ok());
   assert!(offer_waiting(&queue, probe.envelope("World")).is_ok());
-  assert!(started.elapsed() < LONG / 2, "a queue with room does not wait");
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(LONG) / 2, "a queue with room does not wait");
   assert_eq!(probe.payload(queue.dequeue().expect("the first message")), "Hello");
   assert_eq!(probe.payload(queue.dequeue().expect("the second message")), "World");
 }
@@ -273,7 +274,7 @@ fn put_checks_the_queue_size_again_after_a_wake_up() {
   let sender = offer_in_thread(&queue, probe.envelope("b"));
 
   queue.wake_waiting_senders();
-  thread::sleep(SETTLE);
+  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE));
   assert!(!sender.is_finished(), "the queue is still full, so the sender waits again");
   assert_eq!(queue.number_of_messages(), 1);
 
@@ -311,7 +312,7 @@ fn offer_with_timeout_does_not_wait_when_not_full() {
   let queue = blocking_queue(&probe, 1, LONG, &[]);
   let started = Instant::now();
   assert!(offer_waiting(&queue, probe.envelope("Hello")).is_ok());
-  assert!(started.elapsed() < LONG / 2, "a queue with room does not wait");
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(LONG) / 2, "a queue with room does not wait");
   assert_eq!(probe.payload(queue.dequeue().expect("the offered message")), "Hello");
 }
 
@@ -363,7 +364,7 @@ fn offer_with_timeout_checks_the_queue_size_again_after_a_wake_up() {
   let sender = offer_in_thread(&queue, probe.envelope("World"));
 
   queue.wake_waiting_senders();
-  thread::sleep(SETTLE);
+  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE));
   assert!(!sender.is_finished(), "the queue is still full, so the sender waits again");
   assert_eq!(queue.number_of_messages(), 1);
 
@@ -407,6 +408,8 @@ fn offer_never_takes_the_empty_marker_for_an_element() {
 // `QueueSetupHelper` injects them (#1385). The cases above run the same
 // section names against the mailbox queues.
 mod bounded_blocking_queue {
+  use fraktor_testkit::test_kit_extension::TestTimeFactor;
+
   use std::collections::VecDeque;
   use std::panic::{self, AssertUnwindSafe};
   use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -602,10 +605,10 @@ mod bounded_blocking_queue {
     // that a signal or a step of the clock reaches a caller that waits. The
     // original sleeps 50 milliseconds for this (`TimingTest`).
     fn await_enrolled(&self, count: usize) {
-      let deadline = time::Instant::now() + Duration::from_secs(3);
+      let deadline = time::Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(3));
       while *self.enrolled.lock().expect("the enrolment count") < count {
         assert!(std::time::Instant::now() < deadline, "no caller enrolled with the condition");
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
       }
     }
 
@@ -768,7 +771,7 @@ mod bounded_blocking_queue {
         // The test may have stopped waiting for a call that never returns.
         result_tx.send(body()).ok();
       });
-      started_rx.recv_timeout(Duration::from_secs(3)).expect("the thread started");
+      started_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(3))).expect("the thread started");
       Self { result }
     }
 
@@ -790,13 +793,16 @@ mod bounded_blocking_queue {
 
     // The original's `Await.result(f, 3.seconds)`.
     fn result(self) -> T {
-      self.result.recv_timeout(Duration::from_secs(3)).expect("the call returned within 3 seconds")
+      self
+        .result
+        .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(3)))
+        .expect("the call returned within 3 seconds")
     }
   }
 
   // The original's `Thread.sleep(50)` that lets the call start waiting.
   fn settle() {
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
   }
 
   // Constructor must: not accept a null backing Queue

@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -59,15 +60,21 @@ fn an_idle_system_wakes_for_mail_and_for_a_new_timer() {
   runtime.block_on(async {
     yield_now().await;
     actor.tell(1_u32, sender.clone());
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1), delivered.recv()).await.unwrap(), Some(1));
+    assert_eq!(
+      tokio::time::timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)), delivered.recv()).await.unwrap(),
+      Some(1)
+    );
     yield_now().await;
 
-    let delay = Duration::from_millis(40);
+    let delay = TestTimeFactor::from_env().dilated(Duration::from_millis(40));
     let since = time::Instant::now();
     scheduler
       .schedule_once_message(delay, actor, Message::new(2_u32), sender, executor)
       .expect("the wheel accepts the timer");
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1), delivered.recv()).await.unwrap(), Some(2));
+    assert_eq!(
+      tokio::time::timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)), delivered.recv()).await.unwrap(),
+      Some(2)
+    );
     assert!(since.elapsed() >= delay);
     running.shutdown().await.expect("the driver joins").expect("the system terminates");
   });
@@ -122,7 +129,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
       notice.recv().await.expect("the hook receives its notice");
       hook.tell("release", sender);
     });
-    timeout(Duration::from_secs(5), running.shutdown())
+    timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)), running.shutdown())
       .await
       .expect("the driver delivers the answer")
       .expect("the driver joins")
@@ -160,7 +167,7 @@ struct BlockingActor(mpsc::UnboundedSender<()>);
 
 impl Actor for BlockingActor {
   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
-    thread::sleep(BLOCKING_STEP);
+    thread::sleep(TestTimeFactor::from_env().dilated(BLOCKING_STEP));
     self.0.send(()).expect("the probe is waiting");
     Ok(())
   }
@@ -192,7 +199,7 @@ fn blocking_scheduler_callbacks_leave_the_runtime_worker_free() {
       (system.scheduler(), system.default_task_executor())
     });
   let callback = FnSchedulerTask::new(move || {
-    thread::sleep(BLOCKING_STEP);
+    thread::sleep(TestTimeFactor::from_env().dilated(BLOCKING_STEP));
     done.send(()).expect("the probe is waiting");
   });
 

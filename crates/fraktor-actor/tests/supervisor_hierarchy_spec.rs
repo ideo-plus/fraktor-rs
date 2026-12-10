@@ -19,6 +19,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::Arc;
 use std::thread;
@@ -359,7 +360,7 @@ fn suspend_children_while_failing() {
     // The original then waits until the worker's mailbox is suspended
     // (`awaitCond(...mailbox.isSuspended)`); observing that waits for #713.
     worker.tell("ping", sender.clone());
-    spec.test_kit_mut().expect_no_message(Duration::from_secs(2));
+    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(2)));
     latch.count_down();
   });
   spec.expect_msg(&"pong");
@@ -386,9 +387,9 @@ impl Actor for SlowResumer {
     let latch = self.latch.clone();
     one_for_one(move |_, _| {
       // Original: `Await.ready(latch, 4.seconds.dilated); SupervisorStrategy.Resume`.
-      let deadline = Instant::now() + Duration::from_secs(4);
+      let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(4));
       while !latch.is_open() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
       }
       // `Await.ready` throws `TimeoutException` when the latch stays closed.
       assert!(latch.is_open(), "the latch did not open within 4 seconds");

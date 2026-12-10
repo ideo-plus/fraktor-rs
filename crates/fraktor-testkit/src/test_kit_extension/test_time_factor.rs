@@ -39,7 +39,8 @@ impl TestTimeFactor {
     self.0
   }
 
-  pub(super) fn dilate(self, duration: Duration) -> Duration {
+  /// Scales a test duration, including a wall-clock wait outside an actor system.
+  pub fn dilated(self, duration: Duration) -> Duration {
     duration.mul_f64(self.0)
   }
 }

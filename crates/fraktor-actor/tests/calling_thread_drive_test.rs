@@ -24,6 +24,7 @@
 //! thread that drives the system meanwhile must wait for it, not fail.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,12 @@ struct Holds {
 impl Actor for Holds {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
-    self.release.lock().unwrap().recv_timeout(WAIT).expect("the test lets the actor go");
+    self
+      .release
+      .lock()
+      .unwrap()
+      .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+      .expect("the test lets the actor go");
     Ok(())
   }
 }
@@ -69,7 +75,7 @@ fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_does_not_
     let target = target.clone();
     move || target.tell("hold", target.clone())
   });
-  entered.recv_timeout(WAIT).expect("the sending thread runs the actor");
+  entered.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("the sending thread runs the actor");
 
   let (started, driving) = channel();
   let (finished, driven) = channel();
@@ -79,8 +85,10 @@ fn driving_the_system_while_another_thread_runs_a_calling_thread_actor_does_not_
     let outcome = catch_unwind(AssertUnwindSafe(|| system.run_until_idle()));
     finished.send(outcome.is_ok()).unwrap();
   });
-  driving.recv_timeout(WAIT).expect("the driving thread starts");
-  let outcome = driven.recv_timeout(WAIT).expect("the drive must not block on an unrelated calling-thread actor");
+  driving.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("the driving thread starts");
+  let outcome = driven
+    .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+    .expect("the drive must not block on an unrelated calling-thread actor");
 
   release.send(()).unwrap();
   driver.join().unwrap();

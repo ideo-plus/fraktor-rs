@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::tests::dilated;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -102,7 +103,7 @@ fn driver_executes_scheduled_task_and_close_is_idempotent() {
   );
   let driver = RevolverSchedulerDriver::start(Arc::clone(&wheel));
 
-  assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(7), "the driver steps the wheel past a sleep");
+  assert_eq!(rx.recv_timeout(dilated(Duration::from_secs(2))), Ok(7), "the driver steps the wheel past a sleep");
   driver.close();
   driver.close();
   assert!(wheel.is_closed());

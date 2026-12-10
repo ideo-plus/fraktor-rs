@@ -1171,6 +1171,7 @@ mod close_cell_race {
 }
 
 mod std_locks {
+  use crate::kernel::tests::dilated;
   use std::vec;
   // D1's second condition: the mailbox takes its shape from the std lock too.
   // Four senders and a pool of two threads; every message is handled once, and
@@ -1228,7 +1229,7 @@ mod std_locks {
     let cell = Counter { seen: Arc::clone(&seen), running: Arc::new(AtomicBool::new(false)) };
     let queue = Arc::new(UnboundedQueue::new(&StdLockFactory));
     let mailbox = Arc::new(Mailbox::new(cell, queue, RunLimits::new(Throughput::new(5)), &StdLockFactory));
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + dilated(Duration::from_secs(30));
     let (submit, submitted) = mpsc::channel::<MailboxRun<Counter>>();
     let submitted = Arc::new(Mutex::new(submitted));
 
@@ -1242,7 +1243,7 @@ mod std_locks {
             if remaining.is_zero() {
               return;
             }
-            submitted.recv_timeout(remaining.min(Duration::from_millis(10)))
+            submitted.recv_timeout(remaining.min(dilated(Duration::from_millis(10))))
           };
           match next {
             | Ok(run) => {

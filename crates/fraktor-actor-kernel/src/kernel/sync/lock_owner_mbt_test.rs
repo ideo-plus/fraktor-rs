@@ -25,6 +25,7 @@
 //! driver keeps each worker's stack of sections and whether it waits from
 //! what the workers acknowledge, and reads the cell's owner record itself.
 
+use crate::kernel::tests::dilated;
 use alloc::{
   boxed::Box,
   collections::BTreeMap,
@@ -189,7 +190,7 @@ impl Worker {
       context_tx.send(OwnerRecord::caller()).ok();
       serve(&locks, &cmd_rx, &ack_tx);
     });
-    let context = context_rx.recv_timeout(PATIENCE).expect("the worker names its context");
+    let context = context_rx.recv_timeout(dilated(PATIENCE)).expect("the worker names its context");
     Self { cmds: cmd_tx, acks: ack_rx, context }
   }
 }

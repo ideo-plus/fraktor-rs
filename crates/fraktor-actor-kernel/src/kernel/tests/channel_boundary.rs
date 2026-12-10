@@ -5,6 +5,7 @@
 
 extern crate std;
 
+use crate::kernel::tests::dilated;
 use core::time::Duration;
 use std::{
   collections::VecDeque,
@@ -151,14 +152,14 @@ fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary) -> Option
   let boundary = &ChannelBoundary { wait_started: Some(wait_started), ..ChannelBoundary::new() };
 
   thread::scope(|scope| {
-    let waiter = scope.spawn(|| boundary.poll_within(Duration::from_secs(60)));
-    waiting.recv_timeout(DEADLINE).expect("the waiting poll acquires the queue lock");
+    let waiter = scope.spawn(|| boundary.poll_within(dilated(Duration::from_secs(60))));
+    waiting.recv_timeout(dilated(DEADLINE)).expect("the waiting poll acquires the queue lock");
 
     let (polled_tx, polled_rx) = mpsc::channel();
     let poller = scope.spawn(move || {
       polled_tx.send(poll(boundary)).expect("the test waits for the poll result");
     });
-    let polled = polled_rx.recv_timeout(DEADLINE);
+    let polled = polled_rx.recv_timeout(dilated(DEADLINE));
 
     boundary.post(Envelope::new(recipient.clone(), Message::new(7_u32), recipient));
     let waited = waiter.join().expect("the waiting thread does not panic");
@@ -176,8 +177,8 @@ fn a_short_poll_within_keeps_its_max_while_another_thread_waits_long() {
 
   poll_while_another_thread_waits(|boundary| {
     let started = Instant::now();
-    let polled = boundary.poll_within(MAX);
-    assert!(started.elapsed() >= MAX, "the short poll waits its whole max");
+    let polled = boundary.poll_within(dilated(MAX));
+    assert!(started.elapsed() >= dilated(MAX), "the short poll waits its whole max");
     polled
   });
 }

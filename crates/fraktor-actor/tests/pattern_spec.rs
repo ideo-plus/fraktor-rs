@@ -35,6 +35,7 @@ use core::future::{pending, poll_fn, ready, Future};
 use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -95,8 +96,8 @@ fn remaining_or_default(spec: &FraktorSpec) -> Duration {
 fn graceful_stop_provides_a_future_for_stopping_an_actor() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = spec.system_mut().actor_of(Props::new(|| TargetActor));
-  let result = graceful_stop(&target, Duration::from_secs(5));
-  assert_eq!(result.try_await_result(Duration::from_secs(6)).ok(), Some(true));
+  let result = graceful_stop(&target, TestTimeFactor::from_env().dilated(Duration::from_secs(5)));
+  assert_eq!(result.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(6))).ok(), Some(true));
   spec.terminate();
 }
 
@@ -105,11 +106,13 @@ fn graceful_stop_provides_a_future_for_stopping_an_actor() {
 fn graceful_stop_completes_when_actor_already_terminated() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = spec.system_mut().actor_of(Props::new(|| TargetActor));
-  let first = graceful_stop(&target, Duration::from_secs(5)).try_await_result(Duration::from_secs(6));
+  let first = graceful_stop(&target, TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(6)));
   assert!(matches!(first, Ok(true)), "the first stop stops the target, so the second meets a terminated one");
   // `Await.ready` only: with a 1 ms timeout the stop may also time out before
   // the terminated target's answer to the watch is read, as in the original.
-  let second = graceful_stop(&target, Duration::from_millis(1)).try_await_result(Duration::from_secs(1));
+  let second = graceful_stop(&target, TestTimeFactor::from_env().dilated(Duration::from_millis(1)))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   assert!(!matches!(second, Err(AskError::WaitTimedOut)), "the stop of a terminated actor completes");
   spec.terminate();
 }
@@ -126,7 +129,7 @@ fn graceful_stop_after_system_termination_fails_at_once_as_the_scheduler_has_shu
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = spec.system_mut().actor_of(Props::new(|| TargetActor));
   spec.terminate();
-  let result = graceful_stop(&target, Duration::from_secs(5));
+  let result = graceful_stop(&target, TestTimeFactor::from_env().dilated(Duration::from_secs(5)));
   assert!(result.is_completed(), "the stop fails before it returns");
   match result.try_await_result(Duration::ZERO) {
     | Err(AskError::Failed(cause)) => assert_eq!(
@@ -145,12 +148,12 @@ fn graceful_stop_fails_with_ask_timeout_when_actor_not_terminated_within_timeout
   let latch = BlockingLatch::default();
   let remaining = remaining_or_default(&spec);
   target.tell(Block(latch.clone(), remaining), spec.system().dead_letters());
-  let result = Arc::new(graceful_stop(&target, Duration::from_millis(500)));
+  let result = Arc::new(graceful_stop(&target, TestTimeFactor::from_env().dilated(Duration::from_millis(500))));
   let opener = {
     let (result, latch) = (Arc::clone(&result), latch.clone());
     thread::spawn(move || {
       while !result.is_completed() {
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
       }
       latch.open();
     })
@@ -231,22 +234,25 @@ fn after_is_completed_abnormally_eventually() {
 #[test]
 fn timeout_is_completed_successfully_eventually() {
   let clock = Clock::default();
-  let f = timeout(Duration::from_millis(100), |delay| clock.after(delay), || ready(Ok::<i32, IllegalState>(5)));
-  assert_eq!(drive(&clock, f, Duration::from_millis(100)).ok(), Some(Ok(5)));
+  let delay = Duration::from_millis(100);
+  let f = timeout(delay, |delay| clock.after(delay), || ready(Ok::<i32, IllegalState>(5)));
+  assert_eq!(drive(&clock, f, delay).ok(), Some(Ok(5)));
 }
 
 // "pattern.timeout must" / "be completed abnormally eventually"
 #[test]
 fn timeout_is_completed_abnormally_eventually() {
   let clock = Clock::default();
-  let f = timeout(Duration::from_millis(100), |delay| clock.after(delay), || ready(Err::<i32, _>(IllegalState("ABC"))));
-  assert_eq!(drive(&clock, f, Duration::from_millis(100)).ok(), Some(Err(IllegalState("ABC"))));
+  let delay = Duration::from_millis(100);
+  let f = timeout(delay, |delay| clock.after(delay), || ready(Err::<i32, _>(IllegalState("ABC"))));
+  assert_eq!(drive(&clock, f, delay).ok(), Some(Err(IllegalState("ABC"))));
 }
 
 // "pattern.timeout must" / "be completed with a TimeoutException if not completed within the specified time"
 #[test]
 fn timeout_fails_with_timeout_exception_if_not_completed_within_the_specified_time() {
   let clock = Clock::default();
-  let f = timeout(Duration::from_millis(100), |delay| clock.after(delay), pending::<i32>);
-  assert!(drive(&clock, f, Duration::from_millis(100)).is_err(), "Future.never ends with a TimeoutException");
+  let delay = Duration::from_millis(100);
+  let f = timeout(delay, |delay| clock.after(delay), pending::<i32>);
+  assert!(drive(&clock, f, delay).is_err(), "Future.never ends with a TimeoutException");
 }

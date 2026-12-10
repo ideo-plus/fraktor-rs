@@ -17,6 +17,7 @@
 //! 1:1 MBT replay of `crates/fraktor-actor/specs/dispatcher_inheritance.qnt`
 //! against `ActorSystem`, `Dispatchers`, and `Deployer` (#1511).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -171,7 +172,7 @@ fn extract_rejected_dispatcher_tag(error: &ActorCreationError) -> String {
 fn observe_actor_dispatcher(system: &ActorSystem, actor: &ActorRef) -> (&'static str, u32) {
   let (tx, rx) = mpsc::channel();
   actor.tell(ProbeThread(Arc::new(Mutex::new(tx))), system.dead_letters());
-  let thread_name = rx.recv_timeout(TIMEOUT).expect("actor answered thread probe");
+  let thread_name = rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("actor answered thread probe");
   let prefix = format!("{SYSTEM_NAME}-");
   let rest = thread_name
     .strip_prefix(&prefix)
@@ -297,7 +298,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
           SpawnChildCmd { name: "child", props_tag: props_tag.to_string(), reply: Arc::new(Mutex::new(tx)) },
           system.dead_letters(),
         );
-        let result = rx.recv_timeout(TIMEOUT).expect("parent answered spawn");
+        let result = rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("parent answered spawn");
         observed.last_action = "spawnChild".to_string();
         observed.last_parent_at_spawn = observed.parent_disp.clone();
         observed.last_has_deploy = is_deploy_mutant;
@@ -340,7 +341,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
           SpawnChildCmd { name: "parent", props_tag: props_tag.clone(), reply: Arc::new(Mutex::new(tx)) },
           system.dead_letters(),
         );
-        rx.recv_timeout(TIMEOUT).expect("custom guardian answered spawn")
+        rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("custom guardian answered spawn")
       } else {
         system.try_actor_of(props_for_tag(&props_tag), Some("parent"))
       };
@@ -367,7 +368,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
         SpawnChildCmd { name: "child", props_tag: props_tag.clone(), reply: Arc::new(Mutex::new(tx)) },
         system.dead_letters(),
       );
-      let result = rx.recv_timeout(TIMEOUT).expect("parent answered spawn");
+      let result = rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("parent answered spawn");
       observed.last_action = "spawnChild".to_string();
       observed.last_parent_at_spawn = observed.parent_disp.clone();
       observed.last_has_deploy = has_deploy;
@@ -396,7 +397,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
         SpawnChildCmd { name: "grandchild", props_tag: props_tag.clone(), reply: Arc::new(Mutex::new(tx)) },
         system.dead_letters(),
       );
-      let result = rx.recv_timeout(TIMEOUT).expect("child answered spawn");
+      let result = rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("child answered spawn");
       observed.last_action = "spawnGrandchild".to_string();
       observed.last_parent_at_spawn = observed.child_disp.clone();
       observed.last_has_deploy = has_deploy;

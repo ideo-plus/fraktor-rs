@@ -26,6 +26,7 @@
 
 use core::any::type_name;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -119,7 +120,7 @@ fn reporting_props(reports: StopReports) -> Props {
 }
 
 fn child_under(supervisor: &ActorRef, props: Props) -> ActorRef {
-  let reply = supervisor.ask(props).await_result(default_timeout());
+  let reply = supervisor.ask(props).await_result(TestTimeFactor::from_env().dilated(default_timeout()));
   reply.downcast_ref::<ActorRef>().cloned().expect("a child handle from the supervisor")
 }
 
@@ -218,7 +219,7 @@ fn all_siblings_restart_and_only_the_failed_child_inherits_the_message_sender() 
   failing.tell("boom", sender.clone());
   spec.system_mut().run_until_idle();
   for child in [&failing, &sibling] {
-    let reply = child.ask("generation").await_result(default_timeout());
+    let reply = child.ask("generation").await_result(TestTimeFactor::from_env().dilated(default_timeout()));
     assert_eq!(reply.downcast_ref::<usize>(), Some(&2));
   }
   let dead_letters = spec.system().dead_letters().path().to_string();
@@ -348,7 +349,7 @@ fn kill_restarts_all_siblings_when_permitted_and_stops_them_when_exhausted() {
   first.tell(Kill, sender.clone());
   spec.system_mut().run_until_idle();
   for child in [&first, &second] {
-    let reply = child.ask("generation").await_result(default_timeout());
+    let reply = child.ask("generation").await_result(TestTimeFactor::from_env().dilated(default_timeout()));
     assert_eq!(reply.downcast_ref::<usize>(), Some(&2));
   }
   let dead_letters = spec.system().dead_letters().path().to_string();
@@ -384,7 +385,7 @@ fn initialization_retry_creates_the_failed_child_and_restarts_its_sibling() {
     }),
   );
   for child in [&failed, &sibling] {
-    let reply = child.ask("generation").await_result(default_timeout());
+    let reply = child.ask("generation").await_result(TestTimeFactor::from_env().dilated(default_timeout()));
     assert_eq!(reply.downcast_ref::<usize>(), Some(&2));
     assert!(!spec.system().is_actor_terminated(child));
   }
@@ -801,7 +802,7 @@ fn hooked_props(records: &HookRecords, script: Script) -> Props {
 }
 
 fn ask_pong(actor: &ActorRef) {
-  let reply = actor.ask("ping").await_result(default_timeout());
+  let reply = actor.ask("ping").await_result(TestTimeFactor::from_env().dilated(default_timeout()));
   assert!(reply == "pong", "the actor answers an ordinary message");
 }
 

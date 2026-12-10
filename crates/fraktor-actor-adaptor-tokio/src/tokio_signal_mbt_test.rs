@@ -17,6 +17,7 @@
 //! Model-based replay tests for [`TokioSignal`](crate::TokioSignal) against
 //! `crates/fraktor-actor/specs/tokio_signal.qnt`.
 
+use crate::tests::dilated;
 use core::{
   future::Future,
   pin::Pin,
@@ -184,13 +185,13 @@ impl<'a> Driver<'a> {
       let got = sig.wait(timeout);
       let _send = tx.send((got, start.elapsed()));
     });
-    started_rx.recv_timeout(SYNC_TIMEOUT).expect("waiter thread started");
-    thread::sleep(Duration::from_millis(10));
+    started_rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("waiter thread started");
+    thread::sleep(dilated(Duration::from_millis(10)));
     ParkedThread { rx, handle }
   }
 
   fn finish_parked(parked: ParkedThread) -> (bool, Duration) {
-    let result = parked.rx.recv_timeout(SYNC_TIMEOUT).expect("parked waiter finished");
+    let result = parked.rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("parked waiter finished");
     parked.handle.join().expect("waiter thread did not panic");
     result
   }
@@ -238,7 +239,7 @@ impl<'a> Driver<'a> {
       | "parkWaiter" => {
         if let Some(notified) = self.armed_notified.take() {
           if self.first_woken_by_notify {
-            let woke = block_until(notified, deadline_after(Duration::from_millis(50))).is_some();
+            let woke = block_until(notified, deadline_after(dilated(Duration::from_millis(50)))).is_some();
             if woke && self.signal.raised.swap(false, Ordering::SeqCst) {
               self.waiter_phase = "GotTrue";
               self.consume_count += 1;
@@ -285,7 +286,7 @@ impl<'a> Driver<'a> {
           return;
         }
         let (got, elapsed) = Self::finish_parked(self.parked_sync.take().expect("first waiter parked"));
-        assert!(elapsed < PARK_WAIT_TIMEOUT, "parked waiter must wake before timeout");
+        assert!(elapsed < dilated(PARK_WAIT_TIMEOUT), "parked waiter must wake before timeout");
         if got {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;

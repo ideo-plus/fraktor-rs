@@ -16,6 +16,7 @@
 
 //! Unit tests for the factory of condvar wake signals.
 
+use crate::tests::dilated;
 use std::time::Duration;
 
 use fraktor_actor_port::WakeSignalFactory;
@@ -29,6 +30,6 @@ fn each_signal_is_its_own() {
 
   first.notify();
 
-  assert!(!second.wait(Duration::from_millis(1)), "a notify of one signal raised another");
-  assert!(first.wait(Duration::from_millis(1)));
+  assert!(!second.wait(dilated(Duration::from_millis(1))), "a notify of one signal raised another");
+  assert!(first.wait(dilated(Duration::from_millis(1))));
 }

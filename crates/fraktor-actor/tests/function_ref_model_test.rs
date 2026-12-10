@@ -23,6 +23,7 @@
 // probe's observations are compared against it. These are not ports
 // of Pekko cases and are not counted in the ledger.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -317,6 +318,6 @@ fn function_ref_matches_the_registry_model() {
     assert_eq!(sorted(&observed), sorted(&expected), "seed {seed} round {round} parent stop");
     // Exactly once (design F2): nothing further may arrive after
     // the predicted deliveries of the parent's stop.
-    kit.expect_no_message(Duration::from_millis(300));
+    kit.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(300)));
   }
 }

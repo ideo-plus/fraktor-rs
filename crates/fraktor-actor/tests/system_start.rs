@@ -28,6 +28,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -123,7 +124,7 @@ fn default_listener_publishes_the_dead_letter_text_and_recipient_source() {
   let sender_uid = parse_actor_uid(sender_token, &sender.path());
   let recipient_uid = parse_actor_uid(recipient_token, &recipient);
   assert_ne!(sender_uid, recipient_uid);
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
 }
 
 #[test]
@@ -172,7 +173,7 @@ fn dead_letter_info_formats_function_ref_with_uid_and_undefined_uid_without_hash
   let (sender_token, recipient_token) = parse_dead_letter_parties(info.message(), "i32", 4);
   assert_eq!(sender_token, None, "deadLetters sender must be omitted");
   assert_eq!(recipient_token, format!("Actor[{missing_path}]"));
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
 }
 
 #[test]
@@ -209,7 +210,7 @@ fn recreated_actor_at_same_path_gets_a_distinct_uid_in_dead_letter_info() {
   let second_uid = parse_actor_uid(second_recipient, &second.path());
 
   assert_ne!(first_uid, second_uid, "recreated actor at the same path must carry a distinct #uid");
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
 }
 
 #[test]
@@ -225,7 +226,7 @@ fn default_listener_suspends_for_five_minutes_after_ten_messages() {
     let suffix = if count == 10 { ", no more dead letters will be logged in next [5.000 min]" } else { "" };
     assert!(info.message().contains(&format!("[{count}] dead letters encountered{suffix}. If this is ")));
   }
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
 }
 
 #[test]
@@ -275,7 +276,7 @@ fn subscription_from_pre_start_is_watched_without_restarting_the_actor() {
   actor.tell("ping", spec.test_actor());
   spec.expect_msg(&"pong");
   assert_eq!(starts.load(Ordering::SeqCst), 1);
-  errors.expect_no_message(Duration::from_millis(50));
+  errors.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
   spec.system_mut().stop(&actor);
   spec.system_mut().run_until_idle();
   assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()));
@@ -330,7 +331,7 @@ fn explicit_listener_replaces_the_default_listener() {
   let dead = stopped_echo(&mut spec);
   dead.tell(1_i32, spec.test_actor());
   let _: Info = probe.expect_msg_type();
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
 }
 
 #[test]
@@ -542,7 +543,7 @@ fn constructing_streams_on_another_thread_can_overlap_dispatch() {
   let weak = system.downgrade();
   let ready = Barrier::new(2);
   let done = AtomicBool::new(false);
-  let deadline = Instant::now() + Duration::from_secs(30);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(30));
   thread::scope(|scope| {
     let worker = scope.spawn(|| {
       ready.wait();
@@ -906,7 +907,7 @@ fn pause_debug(
         let gate = release.lock().unwrap().take();
         if let Some(gate) = gate {
           entered.send(()).unwrap();
-          gate.recv_timeout(DEBUG_WAIT).expect("driver was not released");
+          gate.recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT)).expect("driver was not released");
         }
       }
       logs.lock().unwrap().push(debug.message().to_owned());
@@ -931,7 +932,7 @@ fn stale_unregister_preserves_the_resubscribed_watch() {
   system.run_until_idle();
   stream.unsubscribe_all(Some(target.clone()));
   let driver = thread::spawn(move || weak.run_until_idle());
-  arrival.recv_timeout(DEBUG_WAIT).unwrap();
+  arrival.recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT)).unwrap();
   assert!(stream.subscribe(Some(target.clone()), class));
   system.run_one();
   resume.send(()).unwrap();
@@ -956,7 +957,7 @@ fn concurrent_unregister_follows_register() {
   let (arrival, resume) = pause_debug(&mut system, &stream, format!("watching {} ", target.path()), logs.clone());
   stream.subscribe(Some(target.clone()), EventClass::of::<i32>());
   let driver = thread::spawn(move || weak.run_until_idle());
-  arrival.recv_timeout(DEBUG_WAIT).unwrap();
+  arrival.recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT)).unwrap();
   stream.unsubscribe_all(Some(target.clone()));
   system.run_one();
   resume.send(()).unwrap();
@@ -985,7 +986,7 @@ fn weak_drivers_return_when_the_system_drops_during_watching() {
         weak.run_one();
       }
     });
-    arrival.recv_timeout(DEBUG_WAIT).unwrap();
+    arrival.recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT)).unwrap();
     drop(system);
     resume.send(()).unwrap();
     driver.join().is_ok()
@@ -1032,7 +1033,9 @@ impl PausedWatching {
         assert!(weak.run_one());
       }
     });
-    arrival.recv_timeout(DEBUG_WAIT).expect("watching did not reach the subscriber");
+    arrival
+      .recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT))
+      .expect("watching did not reach the subscriber");
     Self { stream, target, logs, resume, driver }
   }
 
@@ -1104,12 +1107,18 @@ fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
       let release = Mutex::new(release);
       let reply = system.function_ref("blockingReply", move |_: Option<&ActorRef>, _: Message| {
         entered.send(()).unwrap();
-        release.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("reply handler was not released");
+        release
+          .lock()
+          .unwrap()
+          .recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT))
+          .expect("reply handler was not released");
       });
       target.tell(1_i32, reply);
       let weak = system.downgrade();
       let second = thread::spawn(move || weak.run_one());
-      arrival.recv_timeout(DEBUG_WAIT).expect("second driver did not enter the reply handler");
+      arrival
+        .recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT))
+        .expect("second driver did not enter the reply handler");
       let publication = first.release();
       resume.send(()).unwrap();
       assert!(second.join().unwrap());
@@ -1283,11 +1292,19 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
       let wait_for_return = Mutex::new(wait_for_return);
       let reply = system.function_ref("blockingReply", move |_: Option<&ActorRef>, _: Message| {
         reply_entered.send(()).unwrap();
-        wait_for_return.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("resuming driver did not return");
+        wait_for_return
+          .lock()
+          .unwrap()
+          .recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT))
+          .expect("resuming driver did not return");
       });
       let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"], move || {
         debug_entered.send(()).unwrap();
-        wait_for_reply.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("second driver did not enter reply");
+        wait_for_reply
+          .lock()
+          .unwrap()
+          .recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT))
+          .expect("second driver did not enter reply");
       });
       let class = EventClass::of::<i32>();
       stream.subscribe(Some(target.clone()), class);
@@ -1297,7 +1314,9 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
       let echo = target.clone();
       let second_driver = weak.clone();
       let second = thread::spawn(move || {
-        wait_for_debug.recv_timeout(DEBUG_WAIT).expect("Debug publication did not resume");
+        wait_for_debug
+          .recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT))
+          .expect("Debug publication did not resume");
         echo.tell(1_i32, reply);
         second_driver.run_one()
       });

@@ -21,6 +21,7 @@
 //! in the original's configuration: each actor runs on a thread of its own
 //! (#256).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -85,7 +86,10 @@ fn support_tell() {
   let actor =
     system.actor_of(Props::new(move || OneWay { one_way: Arc::clone(&one_way) }).with_dispatcher(PINNED_DISPATCHER));
   actor.tell("OneWay", system.dead_letters());
-  assert!(counted.recv_timeout(Duration::from_secs(1)).is_ok(), "the latch was not counted down within 1 second");
+  assert!(
+    counted.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).is_ok(),
+    "the latch was not counted down within 1 second"
+  );
   system.stop(&actor);
 }
 
@@ -93,7 +97,7 @@ fn support_tell() {
 fn support_ask_reply() {
   let mut system = spec_system();
   let actor = system.actor_of(Props::new(|| TestActor).with_dispatcher(PINNED_DISPATCHER));
-  let reply = actor.ask("Hello").await_result(TIMEOUT);
+  let reply = actor.ask("Hello").await_result(TestTimeFactor::from_env().dilated(TIMEOUT));
   assert_eq!(reply.downcast_ref::<&str>(), Some(&"World"));
   system.stop(&actor);
 }

@@ -30,6 +30,7 @@
 // the eight ported cases are regression tests from the review of
 // this port, not ported cases.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -293,7 +294,7 @@ fn function_ref_created_in_post_stop_ends_with_its_parent() {
   // stopped function ref naming the dead letters handle itself as
   // the recipient (re-review 2, middle 1 of #192).
   assert!(dead.recipient() == &kit.system().dead_letters());
-  kit.expect_no_message(Duration::from_millis(300));
+  kit.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(300)));
 }
 
 // Regression (review of #192): registering the same pair through
@@ -316,7 +317,7 @@ fn function_ref_watched_through_both_tables_is_told_once() {
   // sender is the ended target itself, as the original's notice is
   // (re-review 2, low 3 of #192).
   assert_eq!(&forwarded.1, &target.as_actor_ref());
-  kit.expect_no_message(Duration::from_millis(300));
+  kit.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(300)));
 }
 
 // Regression (review of #192): a removed function ref subscribed to
@@ -336,5 +337,5 @@ fn removed_function_ref_subscribed_to_dead_letters_does_not_loop() {
   let dead = kit.expect_msg_type::<DeadLetter>();
   assert_eq!(dead.message().downcast_ref::<&'static str>().copied(), Some("hello"));
   assert!(dead.recipient() == &kit.system().dead_letters());
-  kit.expect_no_message(Duration::from_millis(500));
+  kit.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(500)));
 }

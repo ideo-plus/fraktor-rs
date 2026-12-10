@@ -1,5 +1,6 @@
 //! Unit tests for the real-time timer of an ask's deadline.
 
+use crate::tests::dilated;
 use core::time::Duration;
 use std::sync::{
   atomic::{AtomicUsize, Ordering},
@@ -26,7 +27,7 @@ fn a_cancel_before_the_deadline_stops_the_job() {
   );
 
   assert!(cancel.cancel(), "the job had not run");
-  thread::sleep(Duration::from_millis(150));
+  thread::sleep(dilated(Duration::from_millis(150)));
   assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
@@ -41,7 +42,7 @@ fn a_job_that_ran_cannot_be_cancelled_afterwards() {
     }),
   );
 
-  done.recv_timeout(Duration::from_secs(2)).expect("the job ran");
+  done.recv_timeout(dilated(Duration::from_secs(2))).expect("the job ran");
   assert!(!cancel.cancel(), "a cancel after the job ran does not report success");
 }
 
@@ -56,12 +57,12 @@ fn a_delivery_runs_off_the_timer_thread_and_a_blocked_one_does_not_delay_the_nex
       blocking.send(("decide", thread::current().name().map(String::from))).expect("the test listens");
       Some(Box::new(move || {
         blocking.send(("deliver", thread::current().name().map(String::from))).expect("the test listens");
-        let _released = blocked.recv_timeout(Duration::from_secs(5));
+        let _released = blocked.recv_timeout(dilated(Duration::from_secs(5)));
       }) as DeadlineJob)
     }),
   );
-  let (decide, timer_thread) = threads.recv_timeout(Duration::from_secs(2)).expect("the decision ran");
-  let (deliver, delivery_thread) = threads.recv_timeout(Duration::from_secs(2)).expect("the delivery ran");
+  let (decide, timer_thread) = threads.recv_timeout(dilated(Duration::from_secs(2))).expect("the decision ran");
+  let (deliver, delivery_thread) = threads.recv_timeout(dilated(Duration::from_secs(2))).expect("the delivery ran");
   assert_eq!((decide, deliver), ("decide", "deliver"));
   assert_ne!(timer_thread, delivery_thread, "the delivery runs outside the timer's context");
 
@@ -73,7 +74,8 @@ fn a_delivery_runs_off_the_timer_thread_and_a_blocked_one_does_not_delay_the_nex
       None
     }),
   );
-  let (next, _) = threads.recv_timeout(Duration::from_secs(2)).expect("the next deadline came while a delivery blocks");
+  let (next, _) =
+    threads.recv_timeout(dilated(Duration::from_secs(2))).expect("the next deadline came while a delivery blocks");
   assert_eq!(next, "next");
   release.send(()).expect("the blocked delivery waits");
 }
@@ -94,7 +96,7 @@ fn deliveries_beyond_initial_threads_do_not_starve_another_deadline_delivery() {
       Box::new(move || {
         Some(Box::new(move || {
           let _sent = entered.send(index);
-          let _released = release_rx.recv_timeout(Duration::from_secs(5));
+          let _released = release_rx.recv_timeout(dilated(Duration::from_secs(5)));
         }) as DeadlineJob)
       }),
     ));
@@ -102,7 +104,7 @@ fn deliveries_beyond_initial_threads_do_not_starve_another_deadline_delivery() {
 
   for _ in 0..BLOCKED_DELIVERIES {
     entered_rx
-      .recv_timeout(Duration::from_secs(2))
+      .recv_timeout(dilated(Duration::from_secs(2)))
       .expect("each blocked delivery should start without waiting for earlier blocked deliveries");
   }
 
@@ -116,7 +118,7 @@ fn deliveries_beyond_initial_threads_do_not_starve_another_deadline_delivery() {
     }),
   ));
 
-  let arrived = delivered_rx.recv_timeout(Duration::from_secs(1));
+  let arrived = delivered_rx.recv_timeout(dilated(Duration::from_secs(1)));
   for release in releases {
     let _sent = release.send(());
   }
@@ -132,11 +134,11 @@ fn block_core_workers(pool: &Arc<DeliveryPool>, count: usize) -> Vec<mpsc::Sende
     releases.push(release_tx);
     pool.submit(Box::new(move || {
       let _sent = entered.send(());
-      let _released = release_rx.recv_timeout(Duration::from_secs(5));
+      let _released = release_rx.recv_timeout(dilated(Duration::from_secs(5)));
     }));
   }
   for _ in 0..count {
-    entered_rx.recv_timeout(Duration::from_secs(2)).expect("core blocked jobs should start");
+    entered_rx.recv_timeout(dilated(Duration::from_secs(2))).expect("core blocked jobs should start");
   }
   releases
 }
@@ -150,18 +152,18 @@ fn delivery_pool_reuses_idle_workers_without_spawning_extra_threads() {
   pool.submit(Box::new(move || {
     let _sent = done_tx.send(());
   }));
-  done_rx.recv_timeout(Duration::from_secs(2)).expect("third job should run on an on-demand worker");
+  done_rx.recv_timeout(dilated(Duration::from_secs(2))).expect("third job should run on an on-demand worker");
   assert_eq!(lock(&pool.state).total_workers, 3);
 
-  let wait_idle_deadline = Instant::now() + Duration::from_secs(1);
+  let wait_idle_deadline = Instant::now() + dilated(Duration::from_secs(1));
   while lock(&pool.state).idle_workers < 1 && Instant::now() < wait_idle_deadline {
-    thread::sleep(Duration::from_millis(5));
+    thread::sleep(dilated(Duration::from_millis(5)));
   }
   let (reused_tx, reused_rx) = mpsc::channel::<()>();
   pool.submit(Box::new(move || {
     let _sent = reused_tx.send(());
   }));
-  reused_rx.recv_timeout(Duration::from_secs(2)).expect("fourth job should reuse the idle worker");
+  reused_rx.recv_timeout(dilated(Duration::from_secs(2))).expect("fourth job should reuse the idle worker");
   assert_eq!(lock(&pool.state).total_workers, 3, "reusing an idle worker should not spawn a fourth thread");
 
   for release in releases {
@@ -178,11 +180,11 @@ fn delivery_pool_retires_excess_idle_workers_after_keep_alive() {
   pool.submit(Box::new(move || {
     let _sent = done_tx.send(());
   }));
-  done_rx.recv_timeout(Duration::from_secs(2)).expect("third job should run on an on-demand worker");
+  done_rx.recv_timeout(dilated(Duration::from_secs(2))).expect("third job should run on an on-demand worker");
 
-  let retire_deadline = Instant::now() + Duration::from_secs(2);
+  let retire_deadline = Instant::now() + dilated(Duration::from_secs(2));
   while lock(&pool.state).total_workers > 2 && Instant::now() < retire_deadline {
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(dilated(Duration::from_millis(10)));
   }
   assert_eq!(lock(&pool.state).total_workers, 2, "excess idle worker should exit after keep-alive");
 

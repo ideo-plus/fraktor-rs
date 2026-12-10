@@ -30,6 +30,7 @@
 //! test binary and reads the child's standard output; the counts it can
 //! see in-process are checked in the child.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{self, AssertUnwindSafe};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -96,12 +97,12 @@ fn standard_out_of(case: &str, body: impl FnOnce()) -> Option<String> {
 }
 
 fn wait_until(condition: impl Fn() -> bool) -> bool {
-  let deadline = Instant::now() + WAIT_LIMIT;
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(WAIT_LIMIT);
   while !condition() {
     if Instant::now() >= deadline {
       return false;
     }
-    thread::sleep(Duration::from_millis(1));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
   }
   true
 }

@@ -49,6 +49,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
@@ -172,14 +173,14 @@ fn listen() {
 
   // The deafened listener stays alive (deafened, not stopped) and receives
   // nothing from either path.
-  a3_probe.expect_no_message(no_delivery_timeout());
+  a3_probe.expect_no_message(TestTimeFactor::from_env().dilated(no_delivery_timeout()));
   a3.tell("still alive", spec.test_actor());
   assert_eq!(next_message(&mut a3_probe), "still alive");
 
   // No delivery beyond the expected ones: a1 and a2 have consumed exactly one
   // `foo` and one `bar`, so their queues are empty.
-  a1_probe.expect_no_message(no_delivery_timeout());
-  a2_probe.expect_no_message(no_delivery_timeout());
+  a1_probe.expect_no_message(TestTimeFactor::from_env().dilated(no_delivery_timeout()));
+  a2_probe.expect_no_message(TestTimeFactor::from_env().dilated(no_delivery_timeout()));
 
   // The shared counter counts one `bar` per live listener on the real listeners.
   assert_eq!(bar_count.load(Ordering::SeqCst), 2, "expected bar delivered to exactly the two live listeners");
@@ -226,7 +227,7 @@ fn subscribe_same_listener_twice_delivers_once_per_path() {
 
   // No delivery beyond the expected ones: a duplicate entry would leave an
   // extra `foo` and an extra `bar` in the queue, which this check rejects.
-  a1_probe.expect_no_message(no_delivery_timeout());
+  a1_probe.expect_no_message(TestTimeFactor::from_env().dilated(no_delivery_timeout()));
 
   for actor in [&broadcast, &a1] {
     spec.system_mut().stop(actor);

@@ -38,6 +38,7 @@
 //! mistake the design avoids; each diverges at the step that shows it.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -159,7 +160,12 @@ struct Blocker {
 impl Actor for Blocker {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
-    self.release.lock().unwrap().recv_timeout(WAIT).expect("the replay releases the blocker");
+    self
+      .release
+      .lock()
+      .unwrap()
+      .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+      .expect("the replay releases the blocker");
     Ok(())
   }
 }
@@ -235,7 +241,7 @@ impl Replay {
     self.holder = Some(thread::spawn(move || {
       system.run_one();
     }));
-    self.entered.recv_timeout(WAIT).expect("the blocker holds the permit");
+    self.entered.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("the blocker holds the permit");
   }
 
   fn release_permit(&mut self) {

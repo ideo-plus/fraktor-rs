@@ -24,6 +24,7 @@
 
 use core::any::type_name;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
@@ -56,17 +57,23 @@ fn the_nine_types_are_built_and_named_after_their_definitions() {
 
   let ask: AskFuture = silent.ask("question");
   let wait: AskError = ask.try_await_result(Duration::ZERO).expect_err("nobody answers");
-  let status_ask: StatusAskFuture = silent.ask_with_status("question", Timeout::new(Duration::from_millis(1)));
-  let status_failure: StatusAskError = status_ask.try_await_result(Duration::from_secs(1)).expect_err("nobody answers");
+  let status_ask: StatusAskFuture =
+    silent.ask_with_status("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(1))));
+  let status_failure: StatusAskError = status_ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect_err("nobody answers");
   let reply: StatusReply = StatusReply::error_message("refused");
   let error: &ErrorMessage = reply.get_error().and_then(|error| error.downcast_ref()).expect("an error message");
   let ack: StatusReplyAck = StatusReplyAck;
   let missing = silent.path().root().with_child("user").with_child("missing");
-  let resolve: ResolveOneFuture = system.actor_selection(&missing).resolve_one(Timeout::new(Duration::from_millis(50)));
-  let not_found: ActorNotFound = match resolve.try_await_result(Duration::from_secs(1)) {
-    | Err(ResolveOneError::NotFound(not_found)) => not_found,
-    | other => panic!("nothing is there, so the resolve fails with ActorNotFound, got {other:?}"),
-  };
+  let resolve: ResolveOneFuture = system
+    .actor_selection(&missing)
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(50))));
+  let not_found: ActorNotFound =
+    match resolve.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))) {
+      | Err(ResolveOneError::NotFound(not_found)) => not_found,
+      | other => panic!("nothing is there, so the resolve fails with ActorNotFound, got {other:?}"),
+    };
 
   assert!(matches!(wait, AskError::WaitTimedOut));
   assert!(matches!(status_failure, StatusAskError::Ask(_)));

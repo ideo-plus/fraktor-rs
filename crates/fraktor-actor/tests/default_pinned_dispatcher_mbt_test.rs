@@ -50,13 +50,17 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 use fraktor_actor_port::{sync::LockFactory, DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use serde::Deserialize;
 
 const SYSTEM_NAME: &str = "DefaultPinnedMbt";
 const PINNED_ALIAS_TARGET: &str = "pinned-target";
 const PANICKING_MAILBOX: &str = "panicking-queue";
-const TIMEOUT: Duration = Duration::from_secs(10);
 const THROUGHPUT_PINNED_TAG: i64 = 999;
+
+fn test_timeout() -> Duration {
+  TestTimeFactor::from_env().dilated(Duration::from_secs(10))
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,7 +266,7 @@ impl Actor for ProbeActor {
     } else if let Some(hold) = message.downcast_ref::<HoldInFlight>() {
       hold.entered.lock().unwrap().send(()).unwrap();
       loop {
-        match hold.commands.lock().unwrap().recv_timeout(TIMEOUT).expect("in-flight command") {
+        match hold.commands.lock().unwrap().recv_timeout(test_timeout()).expect("in-flight command") {
           | InFlightCmd::SpawnChild(reply) => {
             let child = context.actor_of(Props::new(|| ProbeActor), "reentrant-actor2").expect("reentrant spawn");
             reply.lock().unwrap().send(child).unwrap();
@@ -372,7 +376,8 @@ impl Driver {
   }
 
   fn wait_for_shutdowns(&self, expected: usize, context: &str) {
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + test_timeout();
+    let poll = TestTimeFactor::from_env().dilated(Duration::from_millis(5));
     while self.counters.shut_down() < expected {
       assert!(
         Instant::now() < deadline,
@@ -380,7 +385,7 @@ impl Driver {
         self.counters.created(),
         self.counters.shut_down()
       );
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(poll);
     }
   }
 
@@ -419,7 +424,7 @@ impl Driver {
   fn probe_actor(system: &ActorSystem, actor: &ActorRef) -> (ThreadId, String) {
     let (tx, rx) = mpsc::channel();
     actor.tell(ProbeThread(Arc::new(Mutex::new(tx))), system.dead_letters());
-    rx.recv_timeout(TIMEOUT).expect("actor answered thread probe")
+    rx.recv_timeout(test_timeout()).expect("actor answered thread probe")
   }
 
   fn assert_distinct_pinned_threads(&self) {
@@ -515,7 +520,7 @@ impl Driver {
     let listener = system.start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None));
     let dead = system.dead_letters();
     dead.tell("mbt-dead-letter", dead.clone());
-    let (tid, name) = self.sink_rx.as_ref().unwrap().recv_timeout(TIMEOUT).expect("dead letter logged");
+    let (tid, name) = self.sink_rx.as_ref().unwrap().recv_timeout(test_timeout()).expect("dead letter logged");
     if self.is_pinned() {
       assert_eq!(self.counters.created(), before + 1, "deadLetterListener must allocate a dedicated pinned executor");
       assert!(!name.starts_with("bootstrap-mbt"), "pinned deadLetterListener must not run on bootstrap thread");
@@ -583,7 +588,7 @@ impl Driver {
       },
       system.dead_letters(),
     );
-    entered_rx.recv_timeout(TIMEOUT).expect("actor1 entered in-flight turn");
+    entered_rx.recv_timeout(test_timeout()).expect("actor1 entered in-flight turn");
     self.in_flight_cmd_tx = Some(cmd_tx);
     self.in_flight_done_rx = Some(done_rx);
     self.in_flight_actor = actor_idx;
@@ -599,7 +604,7 @@ impl Driver {
       .expect("actor1 in-flight")
       .send(InFlightCmd::SpawnChild(Arc::new(Mutex::new(reply_tx))))
       .unwrap();
-    let child = reply_rx.recv_timeout(TIMEOUT).expect("reentrant child spawned");
+    let child = reply_rx.recv_timeout(test_timeout()).expect("reentrant child spawned");
     let system = self.system.as_ref().expect("system configured");
     let (tid, _name) = Self::probe_actor(system, &child);
     assert_eq!(self.counters.created(), before + 1, "reentrant actor2 allocates dedicated pinned executor");
@@ -615,7 +620,7 @@ impl Driver {
 
   fn complete_in_flight(&mut self) {
     self.in_flight_cmd_tx.take().expect("in-flight active").send(InFlightCmd::Release).unwrap();
-    self.in_flight_done_rx.take().unwrap().recv_timeout(TIMEOUT).expect("in-flight turn completed");
+    self.in_flight_done_rx.take().unwrap().recv_timeout(test_timeout()).expect("in-flight turn completed");
     self.in_flight_actor = 0;
     self.last_action = "completeInFlight".to_string();
   }

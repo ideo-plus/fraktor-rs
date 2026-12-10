@@ -17,6 +17,7 @@
 // #454 regressions through the public APIs and the operating system.
 // The descriptor limit is changed only in isolated child processes.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   fmt,
   io::{self, Write},
@@ -115,7 +116,10 @@ impl Write for Output {
       let pause = self.pause_after_line.take().expect("pause at matching line");
       drop(capture);
       pause.reached.send(()).expect("failure line was written");
-      pause.resume.recv_timeout(DEADLINE).expect("resume after preparing the next report");
+      pause
+        .resume
+        .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+        .expect("resume after preparing the next report");
     }
     Ok(bytes.len())
   }
@@ -169,7 +173,10 @@ fn assert_no_reports_after_shutdown(kit: &MetricsKit, events: &mpsc::Receiver<Ev
   kit.shutdown_metrics();
   let printed = captured.lock().expect("capture").bytes.len();
   events.try_iter().for_each(drop);
-  assert_eq!(events.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout));
+  assert_eq!(
+    events.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_millis(40))),
+    Err(mpsc::RecvTimeoutError::Timeout)
+  );
   assert_eq!(captured.lock().expect("capture").bytes.len(), printed);
 }
 
@@ -297,7 +304,9 @@ fn assert_report_and_clear_shares_the_gauge(fault: Option<FailOnce>) {
     fail_once: fault,
     on_write: Some(Box::new(move || {
       writing_tx.send(()).expect("first write");
-      registered_rx.recv_timeout(DEADLINE).expect("registration finished before writer returned");
+      registered_rx
+        .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+        .expect("registration finished before writer returned");
     })),
     ..Output::default()
   };
@@ -313,7 +322,7 @@ fn assert_report_and_clear_shares_the_gauge(fault: Option<FailOnce>) {
   let registering_kit = Arc::clone(&kit);
   let original_for_writer = original.clone();
   let registering = thread::spawn(move || {
-    writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
+    writing_rx.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("report entered writer");
     let again = registering_kit.average_gauge(&same).expect("same gauge during reporting");
     again.add(33);
     let during = (original_for_writer.value(), again.value());
@@ -354,7 +363,9 @@ fn output_failure_during_clear_removes_explicit_replacement_too() {
       Box::new(Output {
         on_write: Some(Box::new(move || {
           writing_tx.send(()).expect("first write");
-          registered_rx.recv_timeout(DEADLINE).expect("registration during the report");
+          registered_rx
+            .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+            .expect("registration during the report");
         })),
         fail_once: Some(fault),
         ..Output::default()
@@ -365,7 +376,7 @@ fn output_failure_during_clear_removes_explicit_replacement_too() {
     register_average(&kit, "old-only", 22);
     let registering_kit = Arc::clone(&kit);
     let registering = thread::spawn(move || {
-      writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
+      writing_rx.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("report entered writer");
       registering_kit.clear_metrics();
       register_average(&registering_kit, "same", 33);
       registered_tx.send(()).expect("new gauge registered");
@@ -386,7 +397,9 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
     Box::new(Output {
       on_write: Some(Box::new(move || {
         writing_tx.send(()).expect("first write");
-        registered_rx.recv_timeout(DEADLINE).expect("registration during the report");
+        registered_rx
+          .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+          .expect("registration during the report");
       })),
       fail_once: fault,
       ..Output::default()
@@ -397,7 +410,7 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
   register_average(&kit, "old-only", 22);
   let registering_kit = Arc::clone(&kit);
   let registering = thread::spawn(move || {
-    writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
+    writing_rx.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("report entered writer");
     // Explicitly clear before registering a fresh gauge. Ordinary same-key
     // lookup now has its own tests and must reuse the original gauge.
     registering_kit.clear_metrics();
@@ -456,8 +469,11 @@ fn scheduled_reports_continue_after_write_and_flush_failures() {
     let kit = MetricsKit::with_output(scheduled_settings(), Box::new(output));
     register_average(&kit, "scheduled", 42);
 
-    assert_eq!(events_rx.recv_timeout(DEADLINE).expect("scheduled failure"), event);
-    assert_eq!(events_rx.recv_timeout(DEADLINE).expect("next scheduled flush"), Event::Flushed);
+    assert_eq!(events_rx.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("scheduled failure"), event);
+    assert_eq!(
+      events_rx.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("next scheduled flush"),
+      Event::Flushed
+    );
     assert_no_reports_after_shutdown(&kit, &events_rx, &captured);
     let capture = captured.lock().expect("scheduled capture");
     assert!(String::from_utf8_lossy(&capture.bytes).contains(&format!("avg = 42.00{NL}")));
@@ -473,14 +489,19 @@ fn scheduled_reports_continue_after_timer_formatting_failure() {
   let key = MetricKey::from_string("active-zero-ops");
   kit
     .timed_with_known_ops(&key, 0, || {
-      at_error_line.recv_timeout(DEADLINE).expect("scheduled report reached the unstopped timer's error");
+      at_error_line
+        .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+        .expect("scheduled report reached the unstopped timer's error");
     })
     .expect("register timer");
   // The first report has captured the unstopped timer. The next one can now read the stopped timer.
   reports.try_iter().for_each(drop);
   resume.send(()).expect("resume the first report");
 
-  assert_eq!(reports.recv_timeout(DEADLINE).expect("next scheduled flush"), Event::Flushed);
+  assert_eq!(
+    reports.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("next scheduled flush"),
+    Event::Flushed
+  );
   assert_no_reports_after_shutdown(&kit, &reports, &captured);
   let capture = captured.lock().expect("capture");
   assert!(String::from_utf8_lossy(&capture.bytes).contains(&format!("ops/s = -0.00{NL}-- ")));
@@ -697,7 +718,9 @@ mod child {
       let restore = RestoreLimit::exhaust();
       let kit = fd_kit(output, scheduled_settings());
 
-      at_error_line.recv_timeout(DEADLINE).expect("the failed FD key line was written");
+      at_error_line
+        .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+        .expect("the failed FD key line was written");
       let end_of_failure = {
         let capture = captured.lock().expect("capture");
         assert!(capture.bytes.ends_with(fd_failure_prefix().as_bytes()));
@@ -707,7 +730,10 @@ mod child {
       drop(restore);
       resume.send(()).expect("resume the report with the saved failure");
 
-      assert_eq!(reports.recv_timeout(DEADLINE).expect("next scheduled flush"), Event::Flushed);
+      assert_eq!(
+        reports.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("next scheduled flush"),
+        Event::Flushed
+      );
       assert_no_reports_after_shutdown(&kit, &reports, &captured);
       let capture = captured.lock().expect("capture");
       let after_failure = String::from_utf8_lossy(&capture.bytes[end_of_failure..]);

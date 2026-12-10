@@ -16,6 +16,7 @@
 
 //! Unit tests for the thread factory of the standard library.
 
+use crate::tests::dilated;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -30,7 +31,7 @@ fn started_thread_name(factory: &StdThreadFactory) -> String {
     let name = thread::current().name().map(String::from).unwrap_or_default();
     sender.send(name).expect("the test waits for the name");
   }));
-  receiver.recv_timeout(Duration::from_secs(3)).expect("the thread runs the task")
+  receiver.recv_timeout(dilated(Duration::from_secs(3))).expect("the thread runs the task")
 }
 
 #[test]
@@ -48,6 +49,6 @@ fn runs_the_task_on_another_thread() {
   factory.spawn(Box::new(move || {
     sender.send(thread::current().id()).expect("the test waits for the id");
   }));
-  let runner = receiver.recv_timeout(Duration::from_secs(3)).expect("the thread runs the task");
+  let runner = receiver.recv_timeout(dilated(Duration::from_secs(3))).expect("the thread runs the task");
   assert_ne!(runner, caller);
 }

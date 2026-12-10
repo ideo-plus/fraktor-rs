@@ -19,6 +19,7 @@
 //! a positive timeout (#1299, #1300, #1301), and through a selection before
 //! and after its system terminates (#1646).
 
+use crate::kernel::tests::dilated;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -148,14 +149,14 @@ impl Fixture {
       | "TerminateSystem" => {
         let terminated = self.system.terminate();
         self.system.run_until_idle();
-        if !terminated.try_await_result(POSITIVE).is_ok_and(|result| result.is_ok()) {
+        if !terminated.try_await_result(dilated(POSITIVE)).is_ok_and(|result| result.is_ok()) {
           return Err(IllegalStateException::new("the system did not terminate cleanly".into()).into());
         }
       },
       | "AskZero" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(Duration::ZERO))),
-      | "AskPositive" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(POSITIVE))),
+      | "AskPositive" => self.future = Some(self.recipient.ask_with_timeout(QUESTION, Timeout::new(dilated(POSITIVE)))),
       | "SelectZero" => self.select(Duration::ZERO),
-      | "SelectPositive" => self.select(POSITIVE),
+      | "SelectPositive" => self.select(dilated(POSITIVE)),
       | "Reply" => {
         let sender = self.received.lock().sender.clone();
         let sender = sender.ok_or_else(|| IllegalStateException::new("the question has no sender".into()))?;
@@ -163,7 +164,7 @@ impl Fixture {
       },
       | "Expire" => {
         let future = self.future.as_ref().ok_or_else(|| IllegalStateException::new("nothing was asked".into()))?;
-        drop(future.try_await_result(POSITIVE * 3));
+        drop(future.try_await_result(dilated(POSITIVE * 3)));
       },
       | other => return Err(IllegalStateException::new(format!("unexpected ask action {other}")).into()),
     }
@@ -187,7 +188,7 @@ impl Fixture {
     };
     let message_type = type_name::<&str>();
     let terminated = AskTimeoutException::recipient_terminated(asked, message_type);
-    let timed_out = AskTimeoutException::timed_out(asked, POSITIVE, message_type);
+    let timed_out = AskTimeoutException::timed_out(asked, dilated(POSITIVE), message_type);
     let not_sent = NonPositiveAskTimeoutError::new(asked, message_type);
     let refused = ScheduleError::SchedulerShutDown("cannot enqueue after timer shutdown".into());
     Ok(match future.try_await_result(Duration::ZERO) {

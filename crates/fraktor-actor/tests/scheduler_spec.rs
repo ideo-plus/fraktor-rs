@@ -22,6 +22,7 @@
 // `WeakActorSystem` / `ActorContext` / `RevolverSchedulerDriver` integration
 // cases.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, ThreadId};
@@ -419,7 +420,7 @@ impl Clock for PausableClock {
       return now;
     };
     if pause.captured.send(now).is_ok() {
-      match pause.resume.recv_timeout(CLOCK_READ_TIMEOUT) {
+      match pause.resume.recv_timeout(TestTimeFactor::from_env().dilated(CLOCK_READ_TIMEOUT)) {
         | Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {},
         | Err(mpsc::RecvTimeoutError::Timeout) => panic!("the clock read was not released"),
       }
@@ -474,7 +475,12 @@ fn clock_switch_during_tick_fire_counts(old_now: Duration, replacement_time: Opt
       tick_system.advance_scheduler_tick()
     });
 
-    assert_eq!(captured_rx.recv_timeout(CLOCK_READ_TIMEOUT).expect("tick did not read the old clock"), old_now);
+    assert_eq!(
+      captured_rx
+        .recv_timeout(TestTimeFactor::from_env().dilated(CLOCK_READ_TIMEOUT))
+        .expect("tick did not read the old clock"),
+      old_now
+    );
     if let Some(clock) = &replacement {
       system.set_clock(Arc::clone(clock) as Arc<dyn Clock>);
     }
@@ -664,7 +670,7 @@ fn slice_c_revolver_scheduler_driver_executes_real_time_task_and_stops_cleanly()
     )
     .expect("schedule_once on driver");
 
-  assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(42));
+  assert_eq!(rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok(42));
   driver.close();
   assert!(scheduler.is_closed());
 }
@@ -1586,7 +1592,7 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
         .schedule_once(Duration::ZERO, Arc::new(FnSchedulerTask::run_on_close(|| {})), Arc::clone(&exec))
         .is_ok()
       {
-        thread::sleep(Duration::from_millis(1));
+        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
         clock.advance(TICK);
         rounds += 1;
         progress.store(rounds, Ordering::Release);
@@ -1613,10 +1619,10 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
   // The original closes while the other thread is still enqueueing; wait for
   // it to have run more than 10 rounds so a slow thread start cannot skew the
   // count it reports.
-  let deadline = Instant::now() + Duration::from_secs(30);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(30));
   while progress.load(Ordering::Acquire) <= 10 {
     assert!(std::time::Instant::now() < deadline, "the enqueueing thread made no progress");
-    thread::sleep(Duration::from_millis(1));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
   }
   driver.close();
 

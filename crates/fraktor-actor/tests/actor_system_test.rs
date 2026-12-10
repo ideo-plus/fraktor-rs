@@ -25,6 +25,7 @@
 // block; the port's system is ended by `Drop` at the end of its scope.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -47,7 +48,11 @@ fn test_get_when_terminated() {
     .try_await_result(LIMIT.saturating_sub(started.elapsed()))
     .expect("the system ends within 2 seconds of terminate");
   assert!(outcome.is_ok(), "{outcome:?}");
-  assert!(started.elapsed() <= LIMIT, "the termination took {:?}", started.elapsed());
+  assert!(
+    started.elapsed() <= TestTimeFactor::from_env().dilated(LIMIT),
+    "the termination took {:?}",
+    started.elapsed()
+  );
 }
 
 #[test]
