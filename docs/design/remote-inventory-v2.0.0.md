@@ -121,14 +121,44 @@
 
 ### 6.1 機械集計の再現コマンド
 
-作業ツリー外の一時ディレクトリへ Pekko `v2.0.0` を浅くクローンし、`ledger/tools/stream_inventory_specs.py` の `inspect_spec_text` を用いて集計する（作業完了後に一時ディレクトリは削除）。
+作業ツリー外の一時ディレクトリへ Pekko `v2.0.0` を浅くクローンし、`ledger/tools/stream_inventory_specs.py` の `inspect_spec_text` 関数を直接呼び出して `remote/`（`src/main`・`src/test`）と `remote-tests/`（`src/test`・`src/multi-jvm`）を走査・集計する（既存の `stream_inventory_specs.py` CLI は `stream*` モジュール専用のため、`inspect_spec_text` のみを再利用する）。集計完了後に一時ディレクトリは削除する。
 
 ```sh
 TMPDIR=$(mktemp -d /tmp/pekko-v2.0.0-XXXXXX)
 git clone --depth 1 --branch v2.0.0 https://github.com/apache/pekko.git "$TMPDIR/pekko"
 git -C "$TMPDIR/pekko" rev-parse HEAD
 # => 9fbd2283b1cf701c90a1223bf621942c191db61f
-# remote/・remote-tests/ を inspect_spec_text で走査し、完了後に削除
+
+uv run --with pyyaml python3 - "$TMPDIR/pekko" <<'PY'
+import pathlib, re, sys, yaml
+sys.path.insert(0, "ledger/tools")
+from stream_inventory_specs import inspect_spec_text
+
+pekko = pathlib.Path(sys.argv[1])
+spec_re = re.compile(r"(Spec|Test|Tests|Suite)\.(scala|java)$")
+main_n = 0
+specs = []
+for mod in ("remote", "remote-tests"):
+    for p in sorted((pekko / mod).rglob("*")):
+        if not p.is_file() or not p.name.endswith((".scala", ".java")):
+            continue
+        rel = p.relative_to(pekko).as_posix()
+        if "/src/main/" in rel:
+            main_n += 1
+        elif ("/src/test/" in rel or "/src/multi-jvm/" in rel) and spec_re.search(rel):
+            res = inspect_spec_text(rel, p.read_text(encoding="utf-8", errors="replace"))
+            specs.append((rel, int(res["case_count"])))
+
+ledger = yaml.safe_load(pathlib.Path("ledger/nodes.yaml").read_text(encoding="utf-8"))
+nodes = ledger.get("nodes", []) if isinstance(ledger, dict) else ledger
+lids = {n["id"] for n in nodes if isinstance(n, dict) and str(n.get("id", "")).startswith(("remote/", "remote-tests/"))}
+sids = {rel for rel, _ in specs}
+print(f"main={main_n}, specs={len(specs)}, cases={sum(c for _, c in specs)}")
+print(f"ledger_remote={len(lids)}, in_spec_not_ledger={len(sids - lids)}, in_ledger_not_spec={len(lids - sids)}")
+# => main=99, specs=157, cases=629
+# => ledger_remote=112, in_spec_not_ledger=47, in_ledger_not_spec=2
+PY
+
 rm -rf "$TMPDIR"
 ```
 
