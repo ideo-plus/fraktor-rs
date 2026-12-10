@@ -17,6 +17,13 @@
 //! Stream testkit probe types mirroring Pekko `org.apache.pekko.stream.testkit`.
 
 mod graph_interpreter_spec_kit;
+mod graph_seq_sink;
+mod graph_sink_probe;
+mod graph_source_probe;
+mod graph_terminal_source;
+mod graph_two_streams_publisher;
+mod graph_two_streams_setup;
+mod graph_vec_source;
 mod interpreter_test_event;
 mod publisher_event;
 mod subscriber_event;
@@ -25,6 +32,13 @@ mod test_sink;
 mod test_subscriber;
 
 pub use graph_interpreter_spec_kit::GraphInterpreterSpecKit;
+pub use graph_seq_sink::GraphSeqSink;
+pub use graph_sink_probe::GraphSinkProbe;
+pub use graph_source_probe::GraphSourceProbe;
+pub use graph_terminal_source::GraphTerminalSource;
+pub use graph_two_streams_publisher::GraphTwoStreamsPublisher;
+pub use graph_two_streams_setup::GraphTwoStreamsSetup;
+pub use graph_vec_source::GraphVecSource;
 pub use interpreter_test_event::InterpreterTestEvent;
 pub use publisher_event::PublisherEvent;
 pub use subscriber_event::SubscriberEvent;

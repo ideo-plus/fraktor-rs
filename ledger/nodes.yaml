@@ -29357,10 +29357,10 @@ nodes:
     module: stream-tests
     class: FlowInterleaveSpec
     test_cases_approx: 14
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 5B-1 (#1891) で原典 14 件のうち 13 件を flow_interleave_spec.rs へ移植・緑化済み。原典 pending の 1 件（work with one delayed failed and one nonempty publisher）は #[ignore] のまま #1891 で追跡する。原典は `in assertAllStagesStopped {` 形式を含み台帳と要求追跡の数えが読めない（#1846）ため cases.total は空にする。"
   needs:
     testkit: ['stream-testkit']
     premise_flags: []
@@ -29369,12 +29369,34 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 13
+    passing: 13
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_interleave_spec.rs
+    tests_not_counted:
+    - test: work_with_two_immediately_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_completed_and_one_delayed_completed_publisher
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_immediately_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_1
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_2
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowIntersperseSpec.scala
   name: stream-tests:FlowIntersperseSpec
@@ -31154,7 +31176,7 @@ nodes:
     module: stream-tests
     class: GraphBalanceSpec
     test_cases_approx: 13
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31165,14 +31187,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 13
+    passing: 13
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_balance_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphBroadcastSpec.scala
   name: stream-tests:GraphBroadcastSpec
   kind: test
@@ -31180,7 +31203,7 @@ nodes:
     module: stream-tests
     class: GraphBroadcastSpec
     test_cases_approx: 13
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31191,14 +31214,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 13
+    passing: 13
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_broadcast_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphConcatSpec.scala
   name: stream-tests:GraphConcatSpec
   kind: test
@@ -31206,10 +31230,10 @@ nodes:
     module: stream-tests
     class: GraphConcatSpec
     test_cases_approx: 7
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 5B-1 (#1891) で原典 7 件を graph_concat_spec.rs へ移植し全件緑化済み。原典は `in assertAllStagesStopped {` 形式で台帳と要求追跡の数えが読めない（#1846）ため cases.total を空にし、green への切り替えは #1846 の数え対応後に行う。"
   needs:
     testkit: ['stream-testkit']
     premise_flags: []
@@ -31218,12 +31242,34 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_concat_spec.rs
+    tests_not_counted:
+    - test: work_with_two_immediately_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_completed_and_one_delayed_completed_publisher
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_immediately_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_1
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_2
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphDSLCompileSpec.scala
   name: stream-tests:GraphDSLCompileSpec
@@ -31479,7 +31525,7 @@ nodes:
     module: stream-tests
     class: GraphMergePrioritizedSpec
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31490,14 +31536,37 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_merge_prioritized_spec.rs
+    tests_not_counted:
+    - test: work_with_two_immediately_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_completed_and_one_delayed_completed_publisher
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_immediately_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_1
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_2
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphMergeSequenceSpec.scala
   name: stream-tests:GraphMergeSequenceSpec
   kind: test
@@ -31557,10 +31626,10 @@ nodes:
     module: stream-tests
     class: GraphMergeSpec
     test_cases_approx: 8
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "Stage 5B-1 (#1891) で原典 8 件のうち 6 件を graph_merge_spec.rs へ移植・緑化済み。原典 pending の 2 件（work with one immediately/delayed failed and one nonempty publisher）は #[ignore] のまま #1891 で追跡する。原典は `in assertAllStagesStopped {` 形式を含み台帳と要求追跡の数えが読めない（#1846）ため cases.total は空にする。"
   needs:
     testkit: ['stream-testkit']
     premise_flags: []
@@ -31569,12 +31638,34 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_merge_spec.rs
+    tests_not_counted:
+    - test: work_with_two_immediately_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_completed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_completed_and_one_delayed_completed_publisher
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_immediately_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_two_delayed_failed_publishers
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_1
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
+    - test: work_with_one_immediately_failed_and_one_delayed_failed_publisher_case_2
+      kind: auxiliary
+      reason: "#1891 で移植した、BaseTwoStreamsSetup.commonTests（stream-testkit/src/test/scala/org/apache/pekko/stream/testkit/BaseTwoStreamsSetup.scala:37-74）から継承するケース。この Spec ファイルが宣言するケースではないので件数に含めない。"
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphOpsIntegrationSpec.scala
   name: stream-tests:GraphOpsIntegrationSpec
@@ -31635,7 +31726,7 @@ nodes:
     module: stream-tests
     class: GraphPartitionSpec
     test_cases_approx: 15
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31646,14 +31737,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 15
+    ported: 15
+    passing: 15
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_partition_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/GraphStageLogicSpec.scala
   name: stream-tests:GraphStageLogicSpec
   kind: test
