@@ -3,14 +3,16 @@
   "source": "crates/fraktor-stream-kernel/tests/attributes_resolution_mbt_test.rs",
   "layer": "runtime",
   "target_crate": "fraktor-stream-kernel",
-  "mode": "quint-connect",
+  "role": "positive",
+  "mode": "fixture",
+  "fixture": "crates/fraktor-stream-kernel/tests/attributes_resolution_traces.json",
+  "generator": "scripts/quint_run_fixtures.py",
+  "negative_controls": [
+    "stream-attributes-resolution-mutants"
+  ],
   "package": "fraktor-stream-kernel",
   "target": "attributes_resolution_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "role": "positive",
-  "negative_controls": [
-    "stream-attributes-resolution-mutants"
-  ],
   "test": "attributes_resolution_runs_replay"
 }
