@@ -539,6 +539,16 @@ impl<'a> ActorContext<'a> {
     self.shared.spawn_pool_routee(&head, props)
   }
 
+  /// Starts an anonymous child of this actor using this actor's strategy.
+  ///
+  /// Mirrors `ActorContext.actorOf(props)`: the kernel generates a name such
+  /// as `$a`, and the child is placed under the strategy that this actor
+  /// reports through `Actor::supervisor_strategy`.
+  pub fn actor_of_anonymous(&mut self, props: Props) -> ActorRef {
+    let parent = self.self_ref();
+    self.shared.spawn_anonymous_child(&parent, props)
+  }
+
   /// Starts a child of this actor under `name`, using this actor's strategy.
   ///
   /// Mirrors `ActorContext.actorOf(props, name)`. The child is placed under the
