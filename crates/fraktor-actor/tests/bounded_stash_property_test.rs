@@ -30,7 +30,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor_kernel::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition, PushTimeout};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
 use fraktor_actor_kernel::kernel::event::EventClass;
@@ -107,7 +107,10 @@ fn bounded_stash_matches_the_vecdeque_model() {
     let count = rng.below(9) as usize; // 0..=8 messages
 
     let mut settings = DispatchSettings::new();
-    settings.define_dispatcher("model-dispatcher", MailboxDefinition::bounded(mailbox_cap, stash_cap));
+    settings.define_dispatcher(
+      "model-dispatcher",
+      MailboxDefinition::bounded(mailbox_cap, stash_cap).with_push_timeout(PushTimeout::ZERO),
+    );
     let setup = ActorSystemSetup::empty().with_setup(settings);
     let system = ActorSystem::with_setup_and_failure_catcher(
       "BoundedStashProperty",

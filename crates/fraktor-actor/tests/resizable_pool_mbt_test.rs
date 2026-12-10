@@ -274,7 +274,11 @@ fn refusing_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
 // pool's mailbox is bounded to one message and refuses at once.
 fn bounded_pool(delivered: &Arc<AtomicUsize>) -> (ActorSystem, ActorRef) {
   let mut settings = DispatchSettings::new();
-  settings.define_mailbox("bounded-head", MailboxDefinition::bounded(1, 0));
+  settings.define_mailbox(
+    "bounded-head",
+    MailboxDefinition::bounded(1, 0)
+      .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+  );
   let mut system = ActorSystem::with_setup(
     "ResizablePool",
     Arc::new(ChannelBoundary::new()),

@@ -28,3 +28,17 @@ import StreamDomain
 #print axioms StreamDomain.Proofs.resume_keeps_stage_open
 #print axioms StreamDomain.Proofs.restart_resets_and_keeps_open
 #print axioms StreamDomain.Proofs.stop_fails_stage
+#print axioms StreamDomain.Proofs.most_specific_picks_head_match
+#print axioms StreamDomain.Proofs.least_specific_picks_tail_match
+#print axioms StreamDomain.Proofs.is_async_iff_boundary_or_dispatcher
+#print axioms StreamDomain.Proofs.empty_attributes_not_async
+#print axioms StreamDomain.Proofs.keep_plans_reduce_two_values_to_one
+#print axioms StreamDomain.Proofs.transform_preserves_stack_depth
+#print axioms StreamDomain.Proofs.pop_on_empty_stack_rejected
+#print axioms StreamDomain.Proofs.local_in_slot_monotonic_after_step
+#print axioms StreamDomain.Proofs.exit_island_preserves_parent_next_local_slot
+#print axioms StreamDomain.Proofs.wire_locality_iff_same_island
+#print axioms StreamDomain.Proofs.buffer_selection_rejects_zero
+#print axioms StreamDomain.Proofs.buffer_selection_small_uses_fixed
+#print axioms StreamDomain.Proofs.modulo_rebase_preserves_used_and_residue
+#print axioms StreamDomain.Proofs.ring_bounds_valid_implies_power_of_two_and_ordered

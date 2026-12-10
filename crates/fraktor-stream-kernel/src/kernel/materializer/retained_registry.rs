@@ -16,19 +16,33 @@
 
 //! Active-boundary retention registry owned by `StreamMaterializer`.
 
-use alloc::collections::BTreeMap;
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::any::Any;
 
 use crate::kernel::sync::{Arc, LockCell};
 
-struct RegistryState {
-  next_id: u64,
-  entries: BTreeMap<u64, Arc<dyn Any + Send + Sync>>,
+pub(crate) type CleanupFn = Box<dyn FnOnce() + Send>;
+pub(crate) type TimeoutFn = Arc<dyn Fn(u64) + Send + Sync>;
+
+struct RetainedEntry {
+  resource: Arc<dyn Any + Send + Sync>,
+  on_shutdown: Option<CleanupFn>,
+  on_release: Option<CleanupFn>,
+  on_timeout: Option<TimeoutFn>,
 }
 
-/// Owns strong references to active materialized stream boundaries until termination or cancel.
+struct RegistryState {
+  next_id: u64,
+  shutdown: bool,
+  entries: BTreeMap<u64, RetainedEntry>,
+}
+
+/// Owns strong references to active materialized stream boundaries until termination, cancel,
+/// or materializer shutdown.
 ///
-/// Released entries are always dropped strictly outside the [`LockCell`] critical section.
+/// Shutdown state and boundary registration are synchronized under the same [`LockCell`] so
+/// `shutdown_all` can never race with concurrent boundary registration. Released entries and
+/// hooks always execute strictly outside the lock.
 pub(crate) struct RetainedRegistry {
   state: LockCell<RegistryState>,
 }
@@ -37,27 +51,92 @@ impl RetainedRegistry {
   /// Creates an empty retention registry.
   #[must_use]
   pub(crate) fn new() -> Self {
-    Self { state: LockCell::new(RegistryState { next_id: 1, entries: BTreeMap::new() }) }
+    Self { state: LockCell::new(RegistryState { next_id: 1, shutdown: false, entries: BTreeMap::new() }) }
   }
 
-  /// Retains `resource` and returns its unique release token.
-  pub(crate) fn retain(&self, resource: Arc<dyn Any + Send + Sync>) -> u64 {
-    let mut pending = Some(resource);
-    let (id, prev) = self.state.with(|st| {
+  /// Atomically retains `resource` with optional hooks if the registry is not shut down.
+  ///
+  /// Returns `Ok(id)` on registration, or `Err((on_shutdown, on_release))` if the registry
+  /// was already shut down so the caller can run cleanup hooks strictly outside the lock.
+  pub(crate) fn try_retain_with_hooks(
+    &self,
+    resource: Arc<dyn Any + Send + Sync>,
+    on_shutdown: Option<CleanupFn>,
+    on_release: Option<CleanupFn>,
+    on_timeout: Option<TimeoutFn>,
+  ) -> Result<u64, (Option<CleanupFn>, Option<CleanupFn>)> {
+    let mut pending = Some(RetainedEntry { resource, on_shutdown, on_release, on_timeout });
+    let (outcome, prev) = self.state.with(|st| {
+      if st.shutdown {
+        return (None, None);
+      }
       let id = st.next_id;
       st.next_id = st.next_id.wrapping_add(1);
+      if st.next_id == 0 {
+        st.next_id = 1;
+      }
       let prev = pending.take().and_then(|res| st.entries.insert(id, res));
-      (id, prev)
+      (Some(id), prev)
     });
-    drop(pending);
     drop(prev);
-    id
+    if let Some(id) = outcome {
+      drop(pending);
+      Ok(id)
+    } else if let Some(mut entry) = pending {
+      let sh = entry.on_shutdown.take();
+      let rel = entry.on_release.take();
+      drop(entry);
+      Err((sh, rel))
+    } else {
+      Err((None, None))
+    }
   }
 
-  /// Removes `id` from the registry and drops the retained resource outside the lock.
+  /// Removes `id` from the registry, invokes `on_release`, and drops the resource outside the lock.
   pub(crate) fn release(&self, id: u64) {
     let removed = self.state.with(|st| st.entries.remove(&id));
-    drop(removed);
+    if let Some(mut entry) = removed {
+      if let Some(on_release) = entry.on_release.take() {
+        on_release();
+      }
+      drop(entry);
+    }
+  }
+
+  /// Marks the registry shut down and aborts/clears all retained boundaries strictly outside the lock.
+  pub(crate) fn shutdown_all(&self) {
+    let entries = self.state.with(|st| {
+      st.shutdown = true;
+      core::mem::take(&mut st.entries)
+    });
+    let mut hooks: Vec<CleanupFn> = Vec::new();
+    let mut releases: Vec<CleanupFn> = Vec::new();
+    let mut resources: Vec<Arc<dyn Any + Send + Sync>> = Vec::new();
+    for (_id, mut entry) in entries {
+      if let Some(h) = entry.on_shutdown.take() {
+        hooks.push(h);
+      }
+      if let Some(r) = entry.on_release.take() {
+        releases.push(r);
+      }
+      resources.push(entry.resource);
+    }
+    for hook in hooks {
+      hook();
+    }
+    for rel in releases {
+      rel();
+    }
+    drop(resources);
+  }
+
+  /// Evaluates all registered subscription timeout hooks at `elapsed_millis` outside the lock.
+  pub(crate) fn advance_timeouts(&self, elapsed_millis: u64) {
+    let hooks: Vec<TimeoutFn> =
+      self.state.with(|st| st.entries.values().filter_map(|e| e.on_timeout.clone()).collect());
+    for hook in hooks {
+      hook(elapsed_millis);
+    }
   }
 
   /// Returns the number of currently retained active boundaries.

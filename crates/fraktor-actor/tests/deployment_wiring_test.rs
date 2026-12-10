@@ -71,8 +71,16 @@ fn section(dispatcher: &str, mailbox: &str) -> DeploymentSection {
 fn system(deployments: &[(&str, DeploymentSection)]) -> ActorSystem {
   let mut settings = DispatchSettings::new();
   settings
-    .define_mailbox(BOUNDED, MailboxDefinition::bounded(2, 0))
-    .define_dispatcher("bounded-dispatcher", MailboxDefinition::bounded(2, 0))
+    .define_mailbox(
+      BOUNDED,
+      MailboxDefinition::bounded(2, 0)
+        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+    )
+    .define_dispatcher(
+      "bounded-dispatcher",
+      MailboxDefinition::bounded(2, 0)
+        .with_push_timeout(fraktor_actor_kernel::kernel::actor::dispatch_settings::PushTimeout::ZERO),
+    )
     .set_dispatcher_mailbox_kind("bounded-dispatcher", MailboxKind::Bounded);
   let deployer = Deployer::from_sections(deployments.iter().map(|(path, section)| (path.to_string(), section.clone())))
     .expect("the deployments are valid");

@@ -18,14 +18,20 @@
 //! [`deadline_after`](crate::wait::deadline_after) against
 //! `crates/fraktor-actor/specs/tokio_wait.qnt`.
 
-use core::future::Future;
-use core::pin::Pin;
-use core::task::{Context, Poll, Waker};
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::thread::{self, JoinHandle, Thread};
-use std::time::{Duration, Instant};
+use core::{
+  future::Future,
+  pin::Pin,
+  task::{Context, Poll, Waker},
+};
+use std::{
+  collections::BTreeMap,
+  sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
+  },
+  thread::{self, JoinHandle, Thread},
+  time::{Duration, Instant},
+};
 
 use serde::Deserialize;
 
@@ -43,6 +49,7 @@ struct ExpectedState {
   future_ready: bool,
   phase: String,
   polls: usize,
+  future_dropped: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +67,8 @@ struct Diverged {
 
 struct SharedFuture {
   ready: AtomicBool,
+  self_wake_once: AtomicBool,
+  dropped: AtomicBool,
   polls: AtomicUsize,
   waker: Mutex<Option<Waker>>,
   poll_tx: Mutex<mpsc::Sender<(usize, bool)>>,
@@ -69,12 +78,24 @@ struct ControlledFuture {
   shared: Arc<SharedFuture>,
 }
 
+impl Drop for ControlledFuture {
+  fn drop(&mut self) {
+    self.shared.dropped.store(true, Ordering::SeqCst);
+  }
+}
+
 impl Future for ControlledFuture {
   type Output = u32;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let count = self.shared.polls.fetch_add(1, Ordering::SeqCst) + 1;
     *self.shared.waker.lock().expect("waker mutex is not poisoned") = Some(cx.waker().clone());
+    if self.shared.self_wake_once.swap(false, Ordering::SeqCst) {
+      self.shared.ready.store(true, Ordering::SeqCst);
+      cx.waker().wake_by_ref();
+      let _send_result = self.shared.poll_tx.lock().expect("poll_tx mutex is not poisoned").send((count, false));
+      return Poll::Pending;
+    }
     // Read `ready` BEFORE notifying the driver so the driver never mutates
     // `ready` before this poll finishes deciding `Pending` vs `Ready`.
     let is_ready = self.shared.ready.load(Ordering::SeqCst);
@@ -107,6 +128,8 @@ impl Driver {
     let (poll_tx, poll_rx) = mpsc::channel();
     let shared = Arc::new(SharedFuture {
       ready: AtomicBool::new(init.future_ready),
+      self_wake_once: AtomicBool::new(false),
+      dropped: AtomicBool::new(false),
       polls: AtomicUsize::new(0),
       waker: Mutex::new(None),
       poll_tx: Mutex::new(poll_tx),
@@ -231,6 +254,20 @@ impl Driver {
     }
     match action {
       | "checkAndPoll" => self.observe_after_check_and_poll(),
+      | "selfWakeInPoll" => {
+        self.shared.self_wake_once.store(true, Ordering::SeqCst);
+        if self.join_handle.is_none() {
+          self.spawn_block_until();
+        }
+        if next_action.is_none() {
+          self.wait_for_return();
+        } else {
+          let (count, is_ready) = self.poll_rx.recv_timeout(SYNC_TIMEOUT).expect("self-wake poll observed");
+          assert_eq!(count, 1);
+          assert!(!is_ready);
+          self.phase = "Running";
+        }
+      },
       | "spuriousUnpark" => {
         self.worker_thread.as_ref().expect("worker thread exists").unpark();
         if next_action.is_none() {
@@ -273,11 +310,23 @@ impl Driver {
         detail: format!("phase: expected {}, got {actual_phase}", expected.phase),
       });
     }
-    if action != "spuriousUnpark" && action != "wakeFuture" && actual_polls != expected.polls {
+    if action != "spuriousUnpark"
+      && action != "wakeFuture"
+      && action != "selfWakeInPoll"
+      && actual_polls != expected.polls
+    {
       return Err(Diverged {
         step,
         action: action.to_string(),
         detail: format!("polls: expected {}, got {actual_polls}", expected.polls),
+      });
+    }
+    let actual_dropped = self.shared.dropped.load(Ordering::SeqCst);
+    if !matches!(action, "advanceTime" | "wakeFuture" | "selfWakeInPoll") && actual_dropped != expected.future_dropped {
+      return Err(Diverged {
+        step,
+        action: action.to_string(),
+        detail: format!("futureDropped: expected {}, got {actual_dropped}", expected.future_dropped),
       });
     }
     Ok(())
@@ -324,6 +373,7 @@ fn tokio_wait_replays_positive_runs() {
     "wakeFromAnotherThreadEndsBlockTest",
     "spuriousUnparkRepollsUntilWakeTest",
     "withoutDeadlineWaitsForWakeTest",
+    "selfWakeInPollRepollsWithoutParkingTest",
   ] {
     replay(run).unwrap_or_else(|err| panic!("{run} diverged at step {} ({}): {}", err.step, err.action, err.detail));
   }
@@ -335,6 +385,7 @@ fn tokio_wait_rejects_negative_control_runs() {
     ("pollBeforeDeadlineCheckViolatesInvariantTest", "checkAndPoll", "phase: expected ReturnedSome, got ReturnedNone"),
     ("ignoreSpuriousUnparkViolatesInvariantTest", "spuriousUnpark", "phase: expected ReturnedNone, got Parked"),
     ("dropWakeWithoutDeadlineViolatesInvariantTest", "wakeFuture", "phase: expected ReturnedNone, got ReturnedSome"),
+    ("dropSelfWakeInPollViolatesInvariantTest", "selfWakeInPoll", "phase: expected Parked, got ReturnedSome"),
   ] {
     let err = replay(run).expect_err(&format!("broken run {run} must diverge from production block_until"));
     assert_eq!(err.action, expected_action, "unexpected divergence action for {run}: {}", err.detail);

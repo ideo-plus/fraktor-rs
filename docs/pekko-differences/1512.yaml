@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: 既定 `bounded` の `pushTimeOut > 0`（10 秒待機）
-pekko_source: '`dispatch/Mailbox.scala:581-595,628-653,729-750`、`dispatch/Mailboxes.scala:220`、`reference.conf:689-694`'
-current_behavior: '公開 API の bounded mailbox は `pushTimeOut = 0`（原典 `bounded-capacity:N` 相当）で即時あふれ → `DeadLetter` 配送のみ対応（#246）。既定 `bounded` の `pushTimeOut > 0`（10 秒待機）は未対応で、組み込みの名前 `bounded`（原典は `reference.conf` の節から `BoundedMailbox` を作る）も未登録なら `ConfigurationException` で拒否する。`BlockingBoundedQueue` を入れる #256 で対応する'
-issue: '#1512'
-resolution_plan: '#1512（#1223 の後半）'
-status: open

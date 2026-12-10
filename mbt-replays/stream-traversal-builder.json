@@ -4,6 +4,5 @@
   "target": "traversal_builder_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "traversal_builder_runs_replay",
-  "selection_tracking_issue": 1888
+  "test": "traversal_builder_runs_replay"
 }
