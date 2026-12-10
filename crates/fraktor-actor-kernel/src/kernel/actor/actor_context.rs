@@ -55,6 +55,7 @@ use crate::kernel::sync::LockCell;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::actor_path;
@@ -756,6 +757,25 @@ impl<'a> ActorContext<'a> {
   /// Panics when the pair already carries a different notice.
   pub fn watch_with<M: Any + Send + Sync + PartialEq>(&mut self, target: &ActorRef, message: M) -> ActorRef {
     self.watch_inner(target, Some(WatchNotice::new(message)));
+    target.clone()
+  }
+
+  /// Watches `target` as [`watch_with`](Self::watch_with) does, keeping the
+  /// `Display` text of `message`.
+  ///
+  /// The failure of a second registration renders each message as Pekko
+  /// renders its `toString`: with this text, where `watch_with` renders a
+  /// message of a type it cannot print by the name of the type.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`watch_with`](Self::watch_with) does.
+  pub fn watch_with_display<M: Any + Send + Sync + PartialEq + fmt::Display>(
+    &mut self,
+    target: &ActorRef,
+    message: M,
+  ) -> ActorRef {
+    self.watch_inner(target, Some(WatchNotice::with_display(message)));
     target.clone()
   }
 
