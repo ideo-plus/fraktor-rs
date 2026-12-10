@@ -2718,9 +2718,17 @@ impl SharedTables {
     self.internal_task_executor.enter_deferred_completion()
   }
 
-  /// Returns whether the current execution context is running deferred system
-  /// termination callbacks/completion, so a callback that calls
-  /// `terminate_and_run` does not spin waiting on itself.
+  fn enter_teardown_context(&self) -> DeferredCompletionContextGuard<'_> {
+    let context = self.effective_context_key();
+    self.inner.with(|s| {
+      *s.deferred_completion_contexts.entry(context).or_insert(0) += 1;
+    });
+    DeferredCompletionContextGuard { shared: self, context }
+  }
+
+  /// Returns whether the current execution context owns synchronous teardown
+  /// (`stop_all` / `boundary.close`) or deferred system termination callbacks,
+  /// so reentrant `terminate_and_run` never spins waiting on itself.
   pub(crate) fn is_in_deferred_completion(&self) -> bool {
     let context = self.effective_context_key();
     self.inner.with(|s| s.deferred_completion_contexts.get(&context).copied().unwrap_or(0) > 0)
@@ -6211,7 +6219,7 @@ impl SharedTables {
         if polled {
           continue;
         }
-        if !self.is_terminated() {
+        if !self.is_terminated() && !self.has_own_active_run() {
           if self.inner.with(|s| s.has_other_active_runs(context) || s.lifecycle.is_terminating()) {
             core::hint::spin_loop();
             continue;
@@ -6432,7 +6440,7 @@ impl SharedTables {
         | Err(_) => core::hint::spin_loop(),
       }
     };
-    let _guard = acquired.then_some(BoundaryPollGuard { owner: &self.boundary_poll_owner });
+    let _guard = acquired.then(|| BoundaryPollGuard { owner: &self.boundary_poll_owner });
     if let Some(envelope) = self.boundary.poll() {
       self.manual.submit(ManualTask::Envelope(envelope));
       true
@@ -7301,6 +7309,7 @@ impl SharedTables {
   }
 
   fn stop_all(&self) {
+    let _teardown_context = self.enter_teardown_context();
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.inner.with(|_| {
       self.routes_closed.store(true, Ordering::SeqCst);
@@ -9111,13 +9120,8 @@ impl Executor {
       None
     };
     let has_deferred = pending_completion.is_some() || !callbacks.is_empty();
-    let deferred_completion = has_deferred.then(|| {
-      let ctx_key = executor.effective_context_key();
-      executor.inner.with(|s| {
-        *s.deferred_completion_contexts.entry(ctx_key).or_insert(0) += 1;
-      });
-      (executor.enter_deferred_completion(), DeferredCompletionContextGuard { shared: executor, context: ctx_key })
-    });
+    let deferred_completion =
+      has_deferred.then(|| (executor.enter_deferred_completion(), executor.enter_teardown_context()));
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
     let run_callbacks = || Self::run_system_termination_callbacks(callbacks, catcher);
     let result = match result {
