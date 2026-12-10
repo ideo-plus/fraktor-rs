@@ -58,7 +58,17 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   ///
   /// Always panics: a child that starts runs no behavior yet.
   fn current_behavior(&self) -> Behavior<U> {
-    panic!("the child {} runs no behavior while it starts", self.erased.self_ref().path())
+    match self.erased.current_behavior_erased() {
+      | Some(boxed) => match boxed.downcast::<Behavior<U>>() {
+        | Ok(behavior) => *behavior,
+        | Err(_) => panic!(
+          "current_behavior on {} has a different message type than {}",
+          self.erased.self_ref().path(),
+          core::any::type_name::<U>(),
+        ),
+      },
+      | None => panic!("the child {} runs no behavior while it starts", self.erased.self_ref().path()),
+    }
   }
 
   fn on_unhandled(&mut self, message: U) {
@@ -97,7 +107,13 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   where
     U: PartialEq,
   {
-    self.erased.watch_ref_with(other, Box::new(message));
+    fn eq_typed<U: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
+      match (left.downcast_ref::<U>(), right.downcast_ref::<U>()) {
+        | (Some(l), Some(r)) => l == r,
+        | _ => false,
+      }
+    }
+    self.erased.watch_ref_with_eq(other, Box::new(message), eq_typed::<U>);
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -164,5 +180,29 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     signal: crate::internal::supervision::SupervisorSignal,
   ) -> Arc<dyn Cancellable> {
     self.erased.schedule_supervisor_signal(delay, signal)
+  }
+
+  fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
+    self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    self.erased.forget_behavior_on_failure();
+  }
+
+  fn take_behavior_on_failure(&mut self) -> Option<Behavior<U>> {
+    self.erased.take_behavior_on_failure_erased().and_then(|boxed| boxed.downcast::<Behavior<U>>().ok()).map(|b| *b)
+  }
+
+  fn publish_dropped(&mut self, reason: &str) {
+    self.erased.publish_dropped(reason);
+  }
+
+  fn restart_stash_capacity(&self) -> usize {
+    self.erased.restart_stash_capacity()
+  }
+
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    Some(self.erased)
   }
 }

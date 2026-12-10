@@ -217,8 +217,4 @@ impl<T: Clone + Send + Sync + 'static> ActorTimersHandle<T> for ActorTimers<T> {
       }
     }
   }
-
-  fn as_scheduler(self: Arc<Self>) -> Arc<dyn TimerSchedulerImpl<T>> {
-    self
-  }
 }

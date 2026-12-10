@@ -34,7 +34,7 @@ use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors},
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
-  internal::timer::TimerSchedulerImpl,
+  internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
   logging::ActorLogger,
   timer::TimerScheduler,
 };
@@ -602,5 +602,174 @@ impl<T: Send + 'static> ActorContext<T> for StubbedActorContext<T> {
     let ignore_ref = ActorRef::new(Arc::new(IgnoreRef::new(Self::system_root().with_child("ignore"), next_uid())));
     let effect = AskInitiated::emitted(request, ignore_ref);
     self.push_effect(Effect::AskInitiated(effect));
+  }
+
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    Some(self)
+  }
+}
+
+impl<T: Send + 'static> ErasedActorContext for StubbedActorContext<T> {
+  fn self_ref(&self) -> ActorRef<Box<dyn Any + Send>> {
+    self.self_inbox.actor_ref().unsafe_upcast()
+  }
+
+  fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
+    if let Ok(typed) = message.downcast::<T>() {
+      ActorContext::on_unhandled(self, *typed);
+    }
+  }
+
+  fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
+    if let Ok(typed) = message.downcast::<T>() {
+      ActorContext::send_to_dead_letters(self, *typed);
+    }
+  }
+
+  fn children(&self) -> Vec<ActorRef<Infallible>> {
+    ActorContext::children(self)
+  }
+
+  fn child(&self, name: &str) -> Option<ActorRef<Infallible>> {
+    ActorContext::child(self, name)
+  }
+
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
+    ActorContext::spawn_child(self, behavior, name)
+  }
+
+  fn stop_child(&mut self, child: &ActorRef<Infallible>) {
+    ActorContext::stop_child(self, child);
+  }
+
+  fn watch_ref(&mut self, other: &ActorRef<Infallible>) {
+    ActorContext::watch_ref(self, other);
+  }
+
+  fn unwatch_ref(&mut self, other: &ActorRef<Infallible>) {
+    ActorContext::unwatch_ref(self, other);
+  }
+
+  fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>) {
+    if let Ok(typed) = message.downcast::<T>() {
+      self.record_watched_with(other, *typed);
+    }
+  }
+
+  fn log(&self) -> &dyn ActorLogger {
+    ActorContext::log(self)
+  }
+
+  fn set_logger_name(&mut self, name: &str) {
+    ActorContext::set_logger_name(self, name);
+  }
+
+  fn timer_scheduler_erased(
+    &mut self,
+    clone_message: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send>,
+  ) -> Arc<dyn TimerSchedulerImpl<Arc<dyn Any + Send + Sync>>> {
+    let self_ref = self.self_inbox.actor_ref().unsafe_upcast::<Box<dyn Any + Send>>();
+    let deliver = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| self_ref.tell(clone_message(&**message)));
+    let record_message = Arc::new(move |message: &Arc<dyn Any + Send + Sync>| {
+      let boxed = clone_message(&**message);
+      match boxed.downcast::<T>() {
+        | Ok(typed) => *typed,
+        | Err(_) => panic!("StubbedActorContext<{}> timer recorded a message of another type", type_name::<T>(),),
+      }
+    });
+    Arc::new(StubbedTimerScheduler::delivering(
+      deliver,
+      record_message,
+      self.effects.clone(),
+      Arc::clone(&self.active_timers),
+    ))
+  }
+
+  fn schedule_once_erased(
+    &mut self,
+    delay: Duration,
+    target: &ActorRef<Infallible>,
+    payload: Box<dyn ScheduleOncePayload>,
+  ) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_once_erased(self, delay, target, payload)
+  }
+
+  fn spawn_message_adapter_erased(
+    &mut self,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+    name: Option<&str>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let typed_adapt: ErasedMessageAdapter<T> = Arc::new(move |msg| {
+      let adapted = adapt(msg);
+      match adapted.downcast::<T>() {
+        | Ok(typed) => *typed,
+        | Err(_) => {
+          panic!("StubbedActorContext<{}> message adapter produced a message of another type", type_name::<T>(),)
+        },
+      }
+    });
+    ActorContext::spawn_message_adapter_erased(self, typed_adapt, name)
+  }
+
+  fn message_adapter_erased(
+    &mut self,
+    message_type: TypeId,
+    message_type_name: &'static str,
+    adapt: ErasedMessageAdapter<Box<dyn Any + Send>>,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    let typed_adapt: ErasedMessageAdapter<T> = Arc::new(move |msg| {
+      let adapted = adapt(msg);
+      match adapted.downcast::<T>() {
+        | Ok(typed) => *typed,
+        | Err(_) => panic!(
+          "StubbedActorContext<{}> registered message adapter produced a message of another type",
+          type_name::<T>(),
+        ),
+      }
+    });
+    ActorContext::message_adapter_erased(self, message_type, message_type_name, typed_adapt)
+  }
+
+  fn ask_erased(&mut self, request: AskRequest<Box<dyn Any + Send>>) {
+    let typed_request = request.map_target(|boxed| match boxed.downcast::<T>() {
+      | Ok(typed) => *typed,
+      | Err(_) => panic!("StubbedActorContext<{}> ask produced a message of another type", type_name::<T>()),
+    });
+    ActorContext::ask_erased(self, typed_request);
+  }
+
+  fn cancel_all_timers(&mut self) {
+    ActorContext::cancel_all_timers(self);
+  }
+
+  fn now_monotonic(&self) -> Duration {
+    ActorContext::now_monotonic(self)
+  }
+
+  fn schedule_supervisor_signal(
+    &mut self,
+    delay: Duration,
+    signal: fraktor_actor_typed::internal::supervision::SupervisorSignal,
+  ) -> Arc<dyn Cancellable> {
+    ActorContext::schedule_supervisor_signal(self, delay, signal)
+  }
+
+  fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
+    self.current.as_ref().map(|b| Box::new(b.clone()) as Box<dyn Any>)
+  }
+
+  fn keep_behavior_on_failure_erased(&mut self, behavior: Box<dyn Any>) -> bool {
+    match behavior.downcast::<Behavior<T>>() {
+      | Ok(b) => ActorContext::keep_behavior_on_failure(self, &b),
+      | Err(_) => false,
+    }
+  }
+
+  fn forget_behavior_on_failure(&mut self) {
+    ActorContext::forget_behavior_on_failure(self);
+  }
+
+  fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
+    ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
   }
 }

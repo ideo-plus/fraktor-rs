@@ -324,14 +324,16 @@ impl Behaviors {
   /// Returns `behavior` wrapped in an interceptor that `interceptor` makes
   /// when the actor starts the behavior.
   ///
-  /// Mirrors `Behaviors.intercept`.
-  pub fn intercept<T, I, F>(interceptor: F, behavior: Behavior<T>) -> Behavior<T>
+  /// Mirrors `Behaviors.intercept[O, I]`. The outer message type `O` and inner
+  /// message type `I` may differ.
+  pub fn intercept<O, I, Int, F>(interceptor: F, behavior: Behavior<I>) -> Behavior<O>
   where
-    T: 'static,
-    I: BehaviorInterceptor<T> + 'static,
-    F: Fn() -> I + Send + Sync + 'static,
+    O: Send + 'static,
+    I: Send + 'static,
+    Int: BehaviorInterceptor<O, I> + 'static,
+    F: Fn() -> Int + Send + Sync + 'static,
   {
-    Self::try_setup(move |ctx: &mut dyn ActorContext<T>| {
+    Self::try_setup(move |ctx: &mut dyn ActorContext<O>| {
       InterceptorBehavior::new(Arc::new(interceptor()), behavior.clone()).pre_start(ctx)
     })
   }

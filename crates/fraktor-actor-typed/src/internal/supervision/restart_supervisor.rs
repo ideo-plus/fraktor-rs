@@ -31,8 +31,8 @@ use spin::Mutex;
 use crate::{
   actor_ref::ActorRef,
   behavior::{
-    BackoffSupervisorStrategy, Behavior, BehaviorInterceptor, Behaviors, PreStartTarget, ReceiveTarget,
-    RestartSupervisorStrategy, Signal, SignalTarget,
+    AnyBehaviorInterceptor, BackoffSupervisorStrategy, Behavior, BehaviorInterceptor, Behaviors, PreStartTarget,
+    ReceiveTarget, RestartSupervisorStrategy, Signal, SignalTarget,
   },
   context::ActorContext,
   internal::supervision::{FailureMatcher, StashedInput, SupervisorDecision, SupervisorSignal},
@@ -636,7 +636,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
     }
   }
 
-  fn is_same(&self, other: &dyn BehaviorInterceptor<T>) -> bool {
+  fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
     other.supervisor_matcher() == Some(self.matcher.target())
   }
 

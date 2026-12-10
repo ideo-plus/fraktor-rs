@@ -7456,10 +7456,10 @@ nodes:
     module: actor-typed-tests
     class: BehaviorSpec
     test_cases_approx: 24
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典24件のうち23件を #1273 で behavior_spec.rs に書き、移せる8変種（Full・Receive・ReceiveMessageWithSame・ImmutableWithSignalScala・ImmutableScala・MutableScala・DeferredScala・InterceptScala）で回して成功した。Java の DSL の6変種は Scala の同名の変種に畳んだ（オーナー、2026-12-06）。どのケースも transformMessages（T1）と supervise（T4）の変種でも回るので、変種が揃うまで23件を tests_not_counted に置く（#1311、docs/design/issue-1273-behavior-actor-context-specs.md）。'
+    reason: null
   needs:
     testkit: ['actor-test-kit', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: []
@@ -7468,8 +7468,8 @@ nodes:
     coverage: approx
   cases:
     total: 24
-    ported: 0
-    passing: 0
+    ported: 23
+    passing: 23
     excluded:
     - name: "must react to PreStart"
       reason: "原典（BehaviorSpec.scala:207-209）の本体は ScalaTest の pending だけで、確かめる中身が無い。typed に PreStart の signal も無い。オーナーが 2026-12-06 に外すことを承認した（元帥経由、docs/design/issue-1273-behavior-actor-context-specs.md）"
@@ -7478,77 +7478,8 @@ nodes:
   rust:
     crate: fraktor-testkit-typed
     test_file: crates/fraktor-testkit-typed/tests/behavior_spec.rs
-    tests_not_counted:
-    - test: lifecycle_must_react_to_post_stop
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_post_stop_after_a_message
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_pre_restart
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_pre_restart_after_a_message
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_terminated
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_terminated_after_a_message
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: lifecycle_must_react_to_a_message_after_terminated
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: messages_must_react_to_two_messages
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: messages_must_react_to_a_message_after_missing_one
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: messages_must_react_to_a_message_after_ignoring_one
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: unhandled_must_return_unhandled
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: stopping_must_stop
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: becoming_must_be_in_state_a
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: becoming_must_switch_to_state_b
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: becoming_must_switch_back_to_state_a
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_post_stop_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_post_stop_after_a_message_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_pre_restart_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_pre_restart_after_a_message_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_terminated_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_terminated_after_a_message_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: become_with_lifecycle_must_react_to_a_message_after_terminated_after_swap
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
-    - test: reuse_must_be_reusable
-      kind: deferred
-      reason: "足りない変種（transformMessages は T1、supervise は T4）が揃うまで数えない（#1311）。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/java/jdocs/org/apache/pekko/typed/BubblingSampleTest.java
   name: actor-typed-tests:BubblingSampleTest
   kind: test
@@ -8485,10 +8416,10 @@ nodes:
     module: actor-typed-tests
     class: InterceptSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典18件のうち Protocol transformer interceptor の2件（combine with another interceptor・combine with transformMessages）を #1822 で intercept_spec.rs へ移植済み。残りの同型 interceptor・MDC・PoisonPillInterceptor ケースは後続で移植する。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-terminated', 'await-assert', 'expect-message', 'receive-message', 'logging-test-kit', 'log-capturing']
     premise_flags: []
@@ -8496,13 +8427,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/intercept_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/InterceptTest.java
   name: actor-typed-tests:InterceptTest
@@ -9898,7 +9829,7 @@ nodes:
     module: actor-typed-tests
     class: TransformMessagesSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -9909,14 +9840,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/transform_messages_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/coexistence/TypedSupervisingClassicSpec.scala
   name: actor-typed-tests:TypedSupervisingClassicSpec
   kind: test

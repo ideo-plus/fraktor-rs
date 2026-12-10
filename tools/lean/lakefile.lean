@@ -57,6 +57,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedSupervise» {}
 
+@[default_target] lean_lib «TypedInterceptor» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where

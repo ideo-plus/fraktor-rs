@@ -43,6 +43,10 @@ impl<U: Send + 'static> ActorRefImpl<U> for AnyActorRef<U> {
     self.target.tell(Box::new(message));
   }
 
+  fn tell_any(&self, message: Box<dyn Any + Send>) {
+    self.target.tell_any(message);
+  }
+
   fn path(&self) -> &ActorPath {
     self.target.path()
   }

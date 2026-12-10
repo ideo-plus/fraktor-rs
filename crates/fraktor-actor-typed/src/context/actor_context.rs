@@ -30,7 +30,10 @@ use crate::{
   actor_ref::ActorRef,
   behavior::Behavior,
   context::{AskRequest, ChildBehavior, ScheduleOncePayload},
-  internal::{context::TypedScheduleOncePayload, supervision::SupervisorSignal},
+  internal::{
+    context::{ErasedActorContext, TypedScheduleOncePayload},
+    supervision::SupervisorSignal,
+  },
   logging::ActorLogger,
   pattern::StatusReply,
   timer::TimerScheduler,
@@ -241,6 +244,14 @@ pub trait ActorContext<T: 'static> {
   ///
   /// Behaviors call [`ask`](#method.ask).
   fn ask_erased(&mut self, request: AskRequest<T>);
+
+  /// Returns this context as an [`ErasedActorContext`] so interceptors whose
+  /// outer and inner message types differ can present a typed view to their
+  /// nested behavior.
+  #[doc(hidden)]
+  fn as_erased_context(&mut self) -> Option<&mut dyn ErasedActorContext> {
+    None
+  }
 }
 
 impl<T: 'static> dyn ActorContext<T> + '_ {

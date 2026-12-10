@@ -21,7 +21,9 @@ use core::{any::TypeId, marker::PhantomData};
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
 use crate::{
-  behavior::{Behavior, BehaviorInterceptor, PreStartTarget, ReceiveTarget, Signal, SignalTarget},
+  behavior::{
+    AnyBehaviorInterceptor, Behavior, BehaviorInterceptor, PreStartTarget, ReceiveTarget, Signal, SignalTarget,
+  },
   context::ActorContext,
   internal::supervision::{FailureMatcher, SupervisorSignal},
   logging::LogLevel,
@@ -52,7 +54,7 @@ impl<T: 'static> StopSupervisor<T> {
   }
 }
 
-impl<T: 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
+impl<T: Send + 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
   fn around_start(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -100,7 +102,7 @@ impl<T: 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
     }
   }
 
-  fn is_same(&self, other: &dyn BehaviorInterceptor<T>) -> bool {
+  fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
     other.supervisor_matcher() == Some(self.matcher.target())
   }
 

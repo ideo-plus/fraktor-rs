@@ -21,16 +21,17 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use crate::{
   behavior::{Behavior, Signal},
   context::ActorContext,
+  internal::context::ErasedContextView,
 };
 
 /// Passes a signal on to the intercepted behavior.
 ///
 /// Mirrors `BehaviorInterceptor.SignalTarget`.
-pub struct SignalTarget<'a, T: 'static> {
+pub struct SignalTarget<'a, T: Send + 'static> {
   nested: &'a Behavior<T>,
 }
 
-impl<'a, T: 'static> SignalTarget<'a, T> {
+impl<'a, T: Send + 'static> SignalTarget<'a, T> {
   pub(crate) const fn new(nested: &'a Behavior<T>) -> Self {
     Self { nested }
   }
@@ -41,8 +42,14 @@ impl<'a, T: 'static> SignalTarget<'a, T> {
   /// # Errors
   ///
   /// Returns [`ActorError`] when handling `signal` fails.
-  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
-    self.nested.interpret_signal(ctx, signal)
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ctx` does not provide an erased context view.
+  pub fn apply<O: 'static>(&self, ctx: &mut dyn ActorContext<O>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
+    let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for interception");
+    let mut view = ErasedContextView::<T>::new(erased);
+    self.nested.interpret_signal(&mut view, signal)
   }
 
   pub(crate) const fn behavior(&self) -> &'a Behavior<T> {

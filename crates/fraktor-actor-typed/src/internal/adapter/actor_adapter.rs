@@ -36,10 +36,10 @@ use crate::{
   internal::{
     adapter::{
       ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
-      ClassicRef, KernelActorLogger,
+      ClassicRef, ErasedWatchMessage, KernelActorLogger,
     },
     supervision::{SupervisorSignal, TypedActorFailedError},
-    timer::TimerMsg,
+    timer::{ActorTimersHandle, TimerMsg},
   },
   props::{MailboxSelector, Props as TypedProps},
 };
@@ -110,6 +110,25 @@ impl<T: Send + 'static> ActorAdapter<T> {
     Ok(())
   }
 
+  fn handle_any_message(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    message: Box<dyn Any + Send>,
+  ) -> Result<(), ActorError> {
+    let current = self.behavior.clone();
+    let logger = self.logger.get_or_insert_with(|| KernelActorLogger::from_classic(classic));
+    let mut context = ActorContextAdapter::new(classic, &current, &mut self.on_failure, &mut self.state, logger);
+    let next = current.interpret_any_message(&mut context, message)?;
+    if next.is_unhandled() {
+      self.on_failure = None;
+      classic.unhandled(CarriedMessage::<T>::empty());
+      return Ok(());
+    }
+    self.next(classic, &current, next)?;
+    self.on_failure = None;
+    Ok(())
+  }
+
   fn adapt_and_handle(
     &mut self,
     classic: &mut ClassicActorContext<'_>,
@@ -119,7 +138,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
     let adapter = self.state.message_adapters.iter().find(|(ty, _)| *ty == message_type).map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
       let adapted = adapt(payload);
-      self.handle_message(classic, adapted)?;
+      self.handle_any_message(classic, adapted)?;
     } else {
       classic.unhandled(CarriedMessage::new(payload));
     }
@@ -255,9 +274,9 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else if let Some(timer) = message.downcast_ref::<TimerMsg>() {
       // Mirrors `ActorAdapter.handleMessage`, which asks the timers before the
       // behavior sees a `TimerMsg` and drops one they no longer stand for.
-      let message = self.state.timers.as_ref().and_then(|timers| timers.intercept(timer));
-      if let Some(message) = message {
-        self.handle_message(classic, message)?;
+      let payload = self.state.timers.as_ref().and_then(|timers| timers.intercept(timer));
+      if let Some(payload) = payload {
+        self.handle_any_message(classic, payload.into_boxed())?;
       }
     } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<T>>() {
       if let Some(reply) = adapt.take_completed_reply() {
@@ -267,6 +286,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
         let adapted = run();
         self.handle_message(classic, adapted)?;
       }
+    } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<Box<dyn Any + Send>>>() {
+      if let Some(reply) = adapt.take_completed_reply() {
+        classic.remove_function_ref(&reply);
+      }
+      if let Some(run) = adapt.take() {
+        let adapted = run();
+        self.handle_any_message(classic, adapted)?;
+      }
     } else if let Some(registered) = message.downcast_ref::<AdaptWithRegisteredMessageAdapter>() {
       if let Some(payload) = registered.take() {
         self.adapt_and_handle(classic, payload)?;
@@ -274,6 +301,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
     } else if let Some(carried) = message.downcast_ref::<CarriedMessage<T>>() {
       if let Some(message) = carried.take() {
         self.handle_message(classic, message)?;
+      }
+    } else if let Some(carried) = message.downcast_ref::<CarriedMessage<Box<dyn Any + Send>>>() {
+      if let Some(payload) = carried.take() {
+        self.handle_any_message(classic, payload)?;
+      }
+    } else if let Some(watch_msg) = message.downcast_ref::<ErasedWatchMessage>() {
+      if let Some(payload) = watch_msg.take() {
+        self.handle_any_message(classic, payload)?;
       }
     } else {
       panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());

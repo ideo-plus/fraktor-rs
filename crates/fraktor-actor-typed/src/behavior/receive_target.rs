@@ -21,16 +21,17 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use crate::{
   behavior::{Behavior, Signal},
   context::ActorContext,
+  internal::context::ErasedContextView,
 };
 
 /// Passes a message on to the intercepted behavior.
 ///
 /// Mirrors `BehaviorInterceptor.ReceiveTarget`.
-pub struct ReceiveTarget<'a, T: 'static> {
+pub struct ReceiveTarget<'a, T: Send + 'static> {
   nested: &'a Behavior<T>,
 }
 
-impl<'a, T: 'static> ReceiveTarget<'a, T> {
+impl<'a, T: Send + 'static> ReceiveTarget<'a, T> {
   pub(crate) const fn new(nested: &'a Behavior<T>) -> Self {
     Self { nested }
   }
@@ -41,8 +42,14 @@ impl<'a, T: 'static> ReceiveTarget<'a, T> {
   /// # Errors
   ///
   /// Returns [`ActorError`] when handling `message` fails.
-  pub fn apply(&self, ctx: &mut dyn ActorContext<T>, message: T) -> Result<Behavior<T>, ActorError> {
-    self.nested.interpret_message(ctx, message)
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ctx` does not provide an erased context view.
+  pub fn apply<O: 'static>(&self, ctx: &mut dyn ActorContext<O>, message: T) -> Result<Behavior<T>, ActorError> {
+    let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for interception");
+    let mut view = ErasedContextView::<T>::new(erased);
+    self.nested.interpret_message(&mut view, message)
   }
 
   /// Delivers [`Signal::PreRestart`] to the intercepted behavior.
@@ -52,8 +59,14 @@ impl<'a, T: 'static> ReceiveTarget<'a, T> {
   /// # Errors
   ///
   /// Returns [`ActorError`] when the `PreRestart` handler fails.
-  pub fn signal_restart(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
-    self.nested.interpret_signal(ctx, &Signal::PreRestart)
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ctx` does not provide an erased context view.
+  pub fn signal_restart<O: 'static>(&self, ctx: &mut dyn ActorContext<O>) -> Result<Behavior<T>, ActorError> {
+    let erased = ctx.as_erased_context().expect("ActorContext must support erased context view for interception");
+    let mut view = ErasedContextView::<T>::new(erased);
+    self.nested.interpret_signal(&mut view, &Signal::PreRestart)
   }
 
   pub(crate) const fn behavior(&self) -> &'a Behavior<T> {

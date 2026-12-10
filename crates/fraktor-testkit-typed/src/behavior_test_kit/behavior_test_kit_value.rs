@@ -144,9 +144,19 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
           panic!("{err}");
         }
       },
-      | Err(raw) => {
-        let message = TestInbox::<T>::unbox_raw(raw);
-        self.run(message);
+      | Err(raw) => match raw.downcast::<T>() {
+        | Ok(message) => self.run(*message),
+        | Err(raw) => {
+          let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = self.context.enter_actor_thread();
+            let returned = self.current.interpret_any_message(&mut self.context, raw)?;
+            let current = returned.clone().canonicalize(&self.current, &mut self.context)?;
+            Ok((returned, current))
+          }));
+          if let Err(err) = self.advance(outcome) {
+            panic!("{err}");
+          }
+        },
       },
     }
   }

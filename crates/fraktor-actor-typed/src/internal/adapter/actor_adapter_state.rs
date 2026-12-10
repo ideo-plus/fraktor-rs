@@ -17,7 +17,10 @@
 //! What a typed actor keeps across its messages for its context.
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::any::{Any, TypeId};
+use core::{
+  any::{Any, TypeId},
+  marker::PhantomData,
+};
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef as ClassicActorRef;
 use spin::Mutex;
@@ -25,7 +28,10 @@ use spin::Mutex;
 use crate::{
   actor_ref::ActorRef,
   context::ErasedMessageAdapter,
-  internal::{supervision::SupervisorSignal, timer::ActorTimersHandle},
+  internal::{
+    supervision::SupervisorSignal,
+    timer::{ActorTimers, ActorTimersHandle, ErasedTimerPayload},
+  },
 };
 
 /// The registered message adapters, their shared reference, and the timers
@@ -35,11 +41,12 @@ use crate::{
 /// `messageAdapters`, `_messageAdapterRef` and the lazily made `timer`
 /// (`ActorContextImpl.scala:109-126`).
 pub(crate) struct ActorAdapterState<T: 'static> {
-  pub(crate) message_adapters: Vec<(TypeId, ErasedMessageAdapter<T>)>,
+  pub(crate) message_adapters: Vec<(TypeId, ErasedMessageAdapter<Box<dyn Any + Send>>)>,
   pub(crate) message_adapter_ref: Option<ActorRef<Box<dyn Any + Send>>>,
-  pub(crate) timers: Option<Arc<dyn ActorTimersHandle<T>>>,
+  pub(crate) timers: Option<Arc<ActorTimers<ErasedTimerPayload>>>,
   pub(crate) watched_refs: Arc<Mutex<Vec<ClassicActorRef>>>,
   pub(crate) pending_supervisor_signals: Arc<Mutex<Vec<SupervisorSignal>>>,
+  _message: PhantomData<fn(T)>,
 }
 
 impl<T: 'static> ActorAdapterState<T> {
@@ -51,6 +58,7 @@ impl<T: 'static> ActorAdapterState<T> {
       timers: None,
       watched_refs: Arc::new(Mutex::new(Vec::new())),
       pending_supervisor_signals: Arc::new(Mutex::new(Vec::new())),
+      _message: PhantomData,
     }
   }
 }

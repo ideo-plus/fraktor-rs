@@ -110,7 +110,7 @@ impl Decoration {
 /// `InterceptActorContextSpec.tap`.
 struct Tap;
 
-impl<T: 'static> BehaviorInterceptor<T> for Tap {
+impl<T: Send + 'static> BehaviorInterceptor<T> for Tap {
   fn around_receive(
     &self,
     ctx: &mut dyn ActorContext<T>,

@@ -82,6 +82,16 @@ pub trait ErasedActorContext {
   /// Watches `other`, to be sent the boxed `message` when it stops.
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>);
 
+  /// Watches `other` with a boxed `message` and a typed equality comparator.
+  fn watch_ref_with_eq(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    _eq: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+  ) {
+    self.watch_ref_with(other, message);
+  }
+
   /// Returns the logger of the actor, as
   /// [`ActorContext::log`](crate::context::ActorContext::log) does.
   fn log(&self) -> &dyn ActorLogger;
@@ -137,4 +147,30 @@ pub trait ErasedActorContext {
 
   /// Schedules an internal [`SupervisorSignal`].
   fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>;
+
+  /// Returns the current behavior erased as `Box<dyn Any>` when available.
+  fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
+    None
+  }
+
+  /// Keeps `behavior` (erased `Behavior<T>`) for failure recovery.
+  fn keep_behavior_on_failure_erased(&mut self, _behavior: Box<dyn Any>) -> bool {
+    false
+  }
+
+  /// Forgets any behavior kept for failure recovery.
+  fn forget_behavior_on_failure(&mut self) {}
+
+  /// Takes and clears the behavior kept for failure recovery.
+  fn take_behavior_on_failure_erased(&mut self) -> Option<Box<dyn Any>> {
+    None
+  }
+
+  /// Publishes a `Dropped` event for a message discarded by a full supervision stash buffer.
+  fn publish_dropped(&mut self, _reason: &str) {}
+
+  /// Returns the default stash capacity used while a supervisor waits for restart.
+  fn restart_stash_capacity(&self) -> usize {
+    1000
+  }
 }
