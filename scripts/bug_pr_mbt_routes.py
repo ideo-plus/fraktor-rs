@@ -112,8 +112,8 @@ def rust_tokens(source):
             yield token
 
 
-def rust_test_functions(tokens):
-    """Yield the in-file mod path, name and body start of every `fn` whose enclosing blocks are all inline mods."""
+def rust_module_items(tokens, kinds):
+    """Yield the inline module path and token index of each module-level item of the requested kinds."""
     scopes = []
     for index, token in enumerate(tokens):
         if token == "{":
@@ -121,8 +121,14 @@ def rust_test_functions(tokens):
             scopes.append(tokens[index - 1] if inline_mod else None)
         elif token == "}" and scopes:
             scopes.pop()
-        elif token == "fn" and index + 1 < len(tokens) and None not in scopes:
-            yield tuple(scopes), tokens[index + 1], index + 2
+        elif token in kinds and index + 1 < len(tokens) and None not in scopes:
+            yield tuple(scopes), index
+
+
+def rust_test_functions(tokens):
+    """Yield the in-file mod path, name, and signature offset of each module-level function."""
+    for scope, index in rust_module_items(tokens, {"fn"}):
+        yield scope, tokens[index + 1], index + 2
 
 
 def rust_test_path(test):

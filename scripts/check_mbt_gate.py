@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from check_mbt_gate_negative import check_negative_replays  # noqa: E402
 from check_mbt_gate_scan import (  # noqa: E402
     ReplayEntry,
     Violation,
@@ -245,6 +246,7 @@ def check_repository(root: Path) -> list[Violation]:
     check_qnt_files(root, replay_specs, quint_specs, violations)
     check_unregistered_mbt_files(root, registered_sources, violations)
     check_mbt_source_quality(root, replays, violations)
+    check_negative_replays(root, replays, violations)
     check_io_adaptor_coverage(root, replays, violations)
     return violations
 

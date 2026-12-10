@@ -27,7 +27,15 @@ def write_json(root: Path, rel: str, payload: dict) -> None:
     write_text(root, rel, json.dumps(payload, indent=2) + "\n")
 
 
-VALID_SAMPLE_MBT_RS = """\
+SAMPLE_NEGATIVE_TEST = """\
+#[test]
+fn sample_rejects_mutant() {
+  let mismatch = replay_fixture(include_str!("sample_traces.json")).expect_err("mutant must diverge");
+  assert_eq!(mismatch.action, "step");
+}
+"""
+
+SAMPLE_POSITIVE_TEST = """\
 use fraktor_actor::ActorSystem;
 
 enum Signal { PostStop, PreRestart }
@@ -50,18 +58,14 @@ fn step_action(action: &str) -> Result<(), String> {
 fn sample_replays_positive() {
   let _ = ActorSystem::new();
   handle_signal(Signal::PostStop);
-  for action in ["init"] {
-    assert!(step_action(action).is_ok());
-  }
-}
-
-#[test]
-fn sample_rejects_mutant() {
+  let _trace = include_str!("sample_traces.json");
   for action in ["init"] {
     assert!(step_action(action).is_ok());
   }
 }
 """
+
+VALID_SAMPLE_MBT_RS = SAMPLE_POSITIVE_TEST + SAMPLE_NEGATIVE_TEST
 
 VALID_IO_MBT_RS = """\
 use fraktor_actor_adaptor_tokio::TokioChannel;
@@ -76,15 +80,14 @@ fn channel_replays_positive() {
 
 #[test]
 fn channel_rejects_mutant() {
-  for step in 0..2 {
-    assert_eq!(step, step);
-  }
+  let mismatch = replay_fixture(include_str!("channel_traces.json")).expect_err("mutant must diverge");
+  assert_eq!(mismatch.action, "close");
 }
 """
 
 
 def build_valid_repo(root: Path) -> None:
-    """Create a minimal synthetic repository that passes all 13 MBT gate rules."""
+    """Create a minimal synthetic repository that passes the MBT gate."""
     members = [
         "crates/fraktor-actor",
         "crates/fraktor-actor-kernel",
@@ -337,7 +340,7 @@ class MbtGateTests(unittest.TestCase):
             "crates/fraktor-actor/tests/sample_mbt_test.rs",
             'use fraktor_actor::ActorSystem;\n'
             '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
-            '#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
+            + SAMPLE_NEGATIVE_TEST,
         )
         rc, err = run_cli(self.root)
         self.assertEqual(rc, 0, f"braces in string literal must not truncate loop body: {err}")
@@ -364,6 +367,119 @@ class MbtGateTests(unittest.TestCase):
         data["role"] = "other"
         write_json(self.root, "mbt-replays/sample.json", data)
         self.assert_fails_with("INVALID_SCHEMA", "mbt-replays/sample.json")
+
+    def write_negative_control(self, rust: str, **registration) -> None:
+        path = "mbt-replays/sample-mutants.json"
+        data = json.loads((self.root / path).read_text(encoding="utf-8"))
+        write_json(self.root, path, {**data, **registration})
+        write_text(self.root, data["source"], SAMPLE_POSITIVE_TEST + rust)
+
+    def test_pr_2237_boundary_demand_negative_control_never_reads_fixture(self) -> None:
+        self.write_negative_control("""\
+fn unused_loader() -> &'static str { include_str!("sample_traces.json") }
+
+#[test]
+fn boundary_demand_rejects_broken_modes() {
+  // include_str!("sample_traces.json");
+  let _ = r#"unused_loader() and "sample_traces.json""#;
+  assert!(BatchingActorInputBoundary::<i32>::try_new(0).is_err());
+  assert_eq!(ActorOutputBoundary::<i32>::new().delivered_count(), 0);
+}
+""", test="boundary_demand_rejects_broken_modes")
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1, error)
+        self.assertIn("[NEGATIVE_CONTROL_MISSING_TRACE] mbt-replays/sample-mutants.json", error)
+        self.assertNotIn("[NEGATIVE_CONTROL_STATUS_ONLY]", error)
+        self.assertIn("boundary_demand_rejects_broken_modes", error)
+        self.assertIn("sample_traces.json", error)
+
+    def test_pr_2260_negative_control_checks_only_replay_status(self) -> None:
+        for call, status in (("replay_fixture", "is_err"), ("replay_fixture::<Driver>", "is_ok")):
+            with self.subTest(call=call, status=status):
+                self.write_negative_control(f"""\
+#[test]
+fn typed_behavior_interceptor_rejects_broken_mutants() {{
+  let mutants = [("different_transform_allowed", include_str!("sample_traces.json"))];
+  for (name, json) in mutants {{
+    assert!({call}(json).{status}(), "mutant `{{name}}` must be rejected by Rust replay");
+  }}
+}}
+""", test="typed_behavior_interceptor_rejects_broken_mutants")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_unrelated_assertion_cannot_stand_in_for_a_replay_comparison(self) -> None:
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert_eq!(reject_invalid_request(), Err(RequestError::Invalid));
+  assert_eq!(replayed.is_err(), true);
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_setup_status_is_independent_of_the_replay_result(self) -> None:
+        self.write_negative_control("""\
+fn replay(json: &str) -> ReplayState {
+  let mut driver = Driver::new();
+  let started = driver.start();
+  assert!(started.is_ok());
+  driver.observe_first_difference(json)
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  assert_eq!(replay(include_str!("sample_traces.json")).action, "step");
+}
+""")
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, err)
+
+    def test_negative_control_reads_registered_fixtures_through_same_file_helpers(self) -> None:
+        other_fixture = "crates/fraktor-actor/tests/another_trace.json"
+        write_text(self.root, other_fixture, "[]\n")
+        self.write_negative_control("""\
+mod controls {
+  const TRACE: &str = include_str!(r#"sample_traces.json"#);
+
+  fn traces() -> [&'static str; 2] { [TRACE, include_str!("../tests/another_trace.json")] }
+
+  fn check_traces() {
+    for json in traces() {
+      let result = replay_fixture(json);
+      assert!(result.is_err());
+      let error = result.unwrap_err();
+      assert_eq!(error.action, " step }");
+    }
+  }
+
+  #[test]
+  fn sample_rejects_mutant() { self::check_traces(); }
+}
+""", test="crate_test::controls::sample_rejects_mutant", fixture=None,
+            fixtures=["crates/fraktor-actor/tests/sample_traces.json", other_fixture])
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, err)
+
+    def test_quint_connect_negative_control_must_call_replay(self) -> None:
+        header = "use quint_connect::runner::{run_test as replay_quint};\n"
+        self.write_negative_control(
+            header + '#[test]\nfn sample_rejects_mutant() { assert_eq!(outcome(), "step"); }\n',
+            mode="quint-connect", fixture=None,
+        )
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1, error)
+        self.assertIn("[NEGATIVE_CONTROL_MISSING_TRACE]", error)
+        self.assertIn("quint_connect::runner::run_test", error)
+
+        self.write_negative_control(header + """\
+fn replay() -> ReplayDifference { replay_quint(driver(), config()).expect_err("mutant") }
+
+#[test]
+fn sample_rejects_mutant() { assert_first_difference(replay, "step"); }
+""")
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, err)
 
 
 if __name__ == "__main__":
