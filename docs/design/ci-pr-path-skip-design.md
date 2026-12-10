@@ -4,7 +4,7 @@
 
 本設計書は、Issue #2281 の前段準備として `pull_request`（対 `main`）実行時に不要な 6 重ジョブを安全にスキップするためのフェイルクローズ変更パス判定スクリプト（`scripts/select_pr_ci_jobs.py`）、単体テスト（`scripts/select_pr_ci_jobs_test.py`）、規則 D 代替確認表、および直近 20 マージ済み PR への当て込み実測結果を記録する。
 
-- **ワークフロー未接続（元帥承認条件 4）**: 本コミットでは `.github/workflows/` を一切変更しない。規則 A の `merge_group` 10 グループ観測窓完了後に、本設計書と実測表を添付して `.github/workflows/ci.yml` への接続を改めて申請する。
+- **ワークフロー接続（規則 A 1 本目）**: `.github/workflows/ci.yml` の判定ジョブ `pr-ci-jobs` が `pull_request` のときだけ本スクリプトを流し、6 ジョブの `if:` が `false` の出力のときだけそのジョブを飛ばす。接続の形と `Fraktor CI Gate` の扱いは 6 節に書く。
 - **対象 6 ジョブ**:
   1. `no-std-reentry`
   2. `kernel-no-std`
@@ -50,8 +50,8 @@
 
 | ジョブ | PR でスキップされる条件（`false`） | 影響変更時に PR で必ず実行される根拠（`true`） | `merge_group` / `Fraktor CI Gate` / その他経路での安全性保証 |
 |---|---|---|---|
-| `no-std-reentry` | `pull_request`（対 `main`）かつ変更が `fraktor-actor-port` / `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor-adaptor-std` / `fraktor-actor-typed` / `tools/no-std-reentry-verify` / `job=="no-std-reentry"` の `mbt-replays` / グローバル影響パス・未知パスを一切含まない | `tools/no-std-reentry-verify/Cargo.toml` の全直接・推移依存クレートと `tools/no-std-reentry-verify/*`、グローバル設定・未知パスを `PATH_RULES` で `true` 固定。単体テストで負例を検証済み | `merge_group` では現行どおり `ci.yml` の `if` で非実行（`check`・`quint`・`Fraktor CI Gate` が必須）。マージ後は `push: main` で全ジョブが必ず実行され、接続後は `select_pr_ci_jobs.py` 自体も `push` イベントで全 `true` となる |
-| `kernel-no-std` | `pull_request`（対 `main`）かつ変更が `fraktor-actor-port` / `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor/tests` / `tools/kernel-source-tests` / `tools/kernel-test-host` / `job=="kernel-no-std"` の `mbt-replays` / グローバル影響パス・未知パスを一切含まない | `tools/kernel-source-tests/Cargo.toml`、`src/kernel_src` symlink、`include_str!` 先（`crates/fraktor-actor/tests/*`）、および `mbt-replays/*.json` の `job` 検査で `true` 固定。ローカル `check_pr.sh`（`select_check_pr_jobs.py`）とも整合 | `merge_group` では `check`（workspace 全 test/clippy/`no_std` check）・`quint`・`Fraktor CI Gate` が必須通過。マージ後は `push: main` で必ず全実行（`event == "push"` で全 `true`）。ローカル `check_pr.sh` でも入力変更時に実行 |
+| `no-std-reentry` | `pull_request`（対 `main`）かつ変更が `fraktor-actor-port` / `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor-adaptor-std` / `fraktor-actor-typed` / `tools/no-std-reentry-verify` / `job=="no-std-reentry"` の `mbt-replays` / グローバル影響パス・未知パスを一切含まない | `tools/no-std-reentry-verify/Cargo.toml` の全直接・推移依存クレートと `tools/no-std-reentry-verify/*`、グローバル設定・未知パスを `PATH_RULES` で `true` 固定。単体テストで負例を検証済み | `merge_group` では現行どおり `ci.yml` の `if` で非実行（`check`・`quint`・`Fraktor CI Gate` が必須）。マージ後は `push: main` で全ジョブが必ず実行される（`push` では判定ジョブ `pr-ci-jobs` が流れず出力が空になり、6 ジョブは `!= 'false'` で流れる。6 節） |
+| `kernel-no-std` | `pull_request`（対 `main`）かつ変更が `fraktor-actor-port` / `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor/tests` / `tools/kernel-source-tests` / `tools/kernel-test-host` / `job=="kernel-no-std"` の `mbt-replays` / グローバル影響パス・未知パスを一切含まない | `tools/kernel-source-tests/Cargo.toml`、`src/kernel_src` symlink、`include_str!` 先（`crates/fraktor-actor/tests/*`）、および `mbt-replays/*.json` の `job` 検査で `true` 固定。ローカル `check_pr.sh`（`select_check_pr_jobs.py`）とも整合 | `merge_group` では `check`（workspace 全 test/clippy/`no_std` check）・`quint`・`Fraktor CI Gate` が必須通過。マージ後は `push: main` で必ず全実行（判定ジョブが流れず出力が空のため。6 節）。ローカル `check_pr.sh` でも入力変更時に実行 |
 | `embedded-link-check` | `pull_request`（対 `main`）かつ変更が `fraktor-actor` / `fraktor-actor-adaptor-*` / `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor-port` / `tools/embedded-link-check` / グローバル影響パス・未知パスを一切含まない | `tools/embedded-link-check/Cargo.toml` の全直接・推移依存クレート（`fraktor-actor` 含む）と `tools/embedded-link-check/*` を `true` 固定 | `merge_group` では `check` の `cargo check (no_std, thumbv7em)` と `Fraktor CI Gate` が必須通過。マージ後は `push: main` で必ず全実行。ローカル `check_pr.sh` でも入力変更時に実行 |
 | `execution-host-link-check` | `pull_request`（対 `main`）かつ変更が `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor-port` / `tools/execution-host-link-check` / グローバル影響パス・未知パスを一切含まない | `tools/execution-host-link-check/**` の全サブワークスペースの依存先（`fraktor-actor-port`, `fraktor-actor-kernel`, `fraktor-actor-kernel-domain`）とツール本体を `true` 固定 | `merge_group` では `check` の `execution host definers carry links`・`no-test-support verify`・`Fraktor CI Gate` が必須通過。マージ後は `push: main` で Linux / macOS 両行が必ず全実行。ローカル `check_pr.sh` でも Linux 行を実行 |
 | `fsm-timer-scan-coverage` | `pull_request`（対 `main`）かつ変更が `fraktor-actor-port` / `fraktor-actor-kernel` / `fraktor-actor-kernel-domain` / `fraktor-actor/tests` / `tools/kernel-source-tests` / `tools/kernel-test-host` / グローバル影響パス（`scripts/*` 含む）・未知パスを一切含まない | `tools/kernel-source-tests` の全依存、`crates/fraktor-actor/tests/*`、および `scripts/*`（`scripts/fsm_timer_scan_coverage.py` を含む）を `true` 固定 | `merge_group` では `check`・`quint`・`Fraktor CI Gate` が必須通過。マージ後は `push: main` で必ず全実行。ローカル `check_pr.sh` でも入力変更時に実行 |
@@ -96,8 +96,13 @@
   - 今回の 20 PR には kernel/actor 本体変更 PR が 10 本含まれるため、理論上のスキップ上限は最大 60/120（50%）付近である。
   - さらに #2260・#2259（`actor-typed`＋`scripts/quint_fixtures/*`）および #2262（`.github/ISSUE_TEMPLATE/*`）は、現行のフェイルクローズ規則（`scripts/*`・`.github/*` を一律全 6 本 `true`）により安全側へ倒したため 18 本分が実行側へ計上されている。初回導入では安全性を最優先し、運用実績を積んだ後に `scripts/quint_fixtures/*` の切り出し等を別課題で検討する。
 
-## 6. 今後のワークフロー接続手順（規則 A 観測窓完了後）
+## 6. ワークフロー接続（`.github/workflows/ci.yml`）
 
-1. 規則 A の `merge_group` 10 グループ観測窓の完了と悪化なしを確認する。
-2. `.github/workflows/ci.yml` に軽量判定ジョブ（例: `pr-ci-jobs`、`ubuntu-latest`、`timeout-minutes: 5`）を追加し、`scripts/select_pr_ci_jobs.py` の出力を 6 ジョブの `if:` 条件へ接続する。
-3. 戻す基準: 接続後の `push: main` で PR スキップに起因する 6 ジョブの失敗が 1 件でも発生した場合、即座に当該ジョブのスキップ条件を解除し、漏れた依存パスを `PATH_RULES` と単体テストへ追加する。
+- **判定ジョブ `pr-ci-jobs`**: `if: github.event_name == 'pull_request'`、`ubuntu-latest`（`fraktor-pr` の枠を取らない）、`timeout-minutes: 5`。checkout は `fetch-depth: 2` で、テストマージを第一親と比べる（`--base HEAD^1 --head HEAD`、`scripts/ci_quint_parts.py` と同じ取り方）。判定の step は `continue-on-error: true` で、落ちたときは出力が空になる。
+- **6 ジョブの条件**: `needs: pr-ci-jobs` と `if: ${{ !cancelled() && <従来の条件> && needs.pr-ci-jobs.outputs.<job> != 'false' }}`。
+  - `!cancelled()` があるので、判定ジョブが skipped（`push`・`workflow_dispatch`・`merge_group`）でも、失敗しても、6 ジョブは skipped にならない。status 関数の無い `if` には暗黙の `success()` が付き、これが偽になって黙って飛ぶので外さない。
+  - 比較は `!= 'false'` にする。出力が空（判定の失敗・判定ジョブが流れないイベント）なら流す。
+  - `merge_group` では従来どおり流さない（`github.event_name != 'merge_group'` を残す）。
+- **`Fraktor CI Gate`**: `main-pr-ci.yml` は変えない。Gate が読むのは `needs.ci.result`・`check-result`・`full-check`・`quint-specs` だけで、6 ジョブの結果は直接読まない。再利用ワークフローの結果は、skipped のジョブを成功と数える。`merge_group` では従来から同じ 6 ジョブが skipped のまま Gate が success になっている（run 48546190723）。ジョブの失敗と `cancelled` は `needs.ci.result` を `success` 以外にし、Gate を落とす。ブランチ保護の必須チェックは `Check unresolved comments`・`Fraktor CI Gate`・`Quint Verify Gate`・`Lean Verify Gate` の 4 つで、6 ジョブは入っていない。
+- **試験**: `scripts/select_pr_ci_jobs_test.py` の `CiWorkflowWiringTests` は、ci.yml の `if:` を式として評価する。暗黙の `success()` も写し、イベント × 判定の出力（`true`・`false`・空）の表で 6 ジョブが流れるかを確かめる。`FraktorCiGateTests` は Gate の `Require CI success` を取り出し、`success` で通ること、`failure`・`cancelled`・`skipped`・空で落ちることを確かめる。
+- **戻す基準**: 接続後の `push: main` で、PR で飛ばしたことに起因する 6 ジョブの失敗が 1 件でも出たら、すぐにそのジョブの飛ばす条件を外す。漏れた依存パスは `PATH_RULES` と単体テストに足す。

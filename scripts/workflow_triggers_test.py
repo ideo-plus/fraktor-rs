@@ -925,7 +925,10 @@ def ci_job_runs(job: dict, event_name: str, base_ref: str = "", jobs_input: str 
         "github": {"event_name": event_name, "base_ref": base_ref},
         "inputs": {"jobs": jobs_input},
     }
-    return bool(evaluate(str(condition), ctx))
+    condition = str(condition)
+    for call, value in STATUS_FUNCTIONS:
+        condition = condition.replace(call, value)
+    return bool(evaluate(condition, ctx))
 
 
 def check_steps_run(job: dict, event_name: str, base_ref: str = "") -> list[str]:
