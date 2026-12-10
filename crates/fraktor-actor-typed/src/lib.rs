@@ -35,5 +35,6 @@ pub mod internal;
 pub mod logging;
 pub mod pattern;
 pub mod props;
+pub mod scheduler;
 pub mod stash;
 pub mod timer;

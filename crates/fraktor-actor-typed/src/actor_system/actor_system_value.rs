@@ -33,9 +33,11 @@ use fraktor_actor_port::ThreadFactory;
 use crate::{
   actor_ref::ActorRef,
   actor_system::Settings,
+  adapter::ClassicSchedulerOps,
   behavior::Behavior,
   internal::adapter::{ActorAdapter, ClassicRef},
   props::Props,
+  scheduler::Scheduler,
 };
 
 /// An actor system whose user guardian runs a typed behavior.
@@ -47,6 +49,7 @@ use crate::{
 pub struct ActorSystem<T: 'static> {
   classic: ClassicActorSystem,
   guardian: ActorRef<T>,
+  scheduler: Arc<dyn Scheduler>,
 }
 
 impl<T: Send + 'static> ActorSystem<T> {
@@ -126,7 +129,8 @@ impl<T: Send + 'static> ActorSystem<T> {
     let guardian = ActorAdapter::props_with(guardian_behavior, &guardian_props.into());
     let classic = ClassicActorSystem::with_guardian(name, boundary, setup, guardian);
     let guardian = ActorRef::new(Arc::new(ClassicRef::new(classic.guardian(), classic.dead_letters())));
-    Self { classic, guardian }
+    let scheduler = classic.scheduler().to_typed();
+    Self { classic, guardian, scheduler }
   }
 
   /// Sends `message` to the user guardian.
@@ -195,6 +199,13 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// on a bare-metal target, gives none.
   pub fn thread_factory(&self) -> Option<Arc<dyn ThreadFactory>> {
     self.classic.thread_factory()
+  }
+
+  /// Returns the typed view of this system's scheduler.
+  ///
+  /// Mirrors `ActorSystem.scheduler`. Each call returns a handle to the same view.
+  pub fn scheduler(&self) -> Arc<dyn Scheduler> {
+    Arc::clone(&self.scheduler)
   }
 
   /// Returns the executor of the system's default dispatcher.
