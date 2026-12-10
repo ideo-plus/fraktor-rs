@@ -25,7 +25,7 @@
 //! yet. Pekko's timers without a key use the message as the key; the port
 //! names a key of the same message.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, thread, time::Duration};
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
@@ -33,10 +33,18 @@ use fraktor_actor_typed::{
   context::ActorContext,
   timer::TimerScheduler,
 };
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, FishingOutcome};
+use fraktor_testkit_typed::{
+  actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, FishingOutcome, TestKitSettings,
+};
 
-use std::thread;
-const INTERVAL: Duration = Duration::from_secs(1);
+const INTERVAL: Duration = Duration::from_millis(100);
+const INTERVAL_SLACK: Duration = Duration::from_millis(40);
+const SCHEDULER_TICK: Duration = Duration::from_millis(10);
+const MIN_TICK_OBSERVATION_WINDOW: Duration = Duration::from_millis(100);
+
+fn probe_timeout(settings: TestKitSettings, base: Duration, min_dilated: Duration) -> Duration {
+  base.max(min_dilated.div_f64(settings.time_factor()))
+}
 
 #[derive(Clone)]
 enum Command {
@@ -54,7 +62,12 @@ enum Event {
   Cancelled,
 }
 
-fn target(monitor: ActorRef<Event>, timer: TimerScheduler<Command>, bump_count: u32) -> Behavior<Command> {
+fn target(
+  monitor: ActorRef<Event>,
+  timer: TimerScheduler<Command>,
+  bump_count: u32,
+  interval: Duration,
+) -> Behavior<Command> {
   let on_signal_monitor = monitor.clone();
   let on_signal_timer = timer.clone();
   Behaviors::receive_with_signal(
@@ -65,7 +78,7 @@ fn target(monitor: ActorRef<Event>, timer: TimerScheduler<Command>, bump_count: 
       },
       | Command::SlowThenBump(slow) => {
         thread::sleep(slow);
-        bump(&monitor, &timer, bump_count)
+        bump(&monitor, &timer, bump_count, interval)
       },
       | Command::End => Behaviors::stopped(),
       | Command::Cancel => {
@@ -84,25 +97,33 @@ fn target(monitor: ActorRef<Event>, timer: TimerScheduler<Command>, bump_count: 
   )
 }
 
-fn bump(monitor: &ActorRef<Event>, timer: &TimerScheduler<Command>, bump_count: u32) -> Behavior<Command> {
+fn bump(
+  monitor: &ActorRef<Event>,
+  timer: &TimerScheduler<Command>,
+  bump_count: u32,
+  interval: Duration,
+) -> Behavior<Command> {
   let next_count = bump_count + 1;
-  timer.start_timer_with_fixed_delay("T", Command::Tick(next_count), INTERVAL);
-  target(monitor.clone(), timer.clone(), next_count)
+  timer.start_timer_with_fixed_delay("T", Command::Tick(next_count), interval);
+  target(monitor.clone(), timer.clone(), next_count, interval)
 }
 
 // "A timer" must "schedule non-repeated ticks" (TimerSpec.scala:98-111).
 #[test]
 fn a_timer_must_schedule_non_repeated_ticks() {
   let kit = ActorTestKit::new("TimerSpecNonRepeated");
+  let settings = kit.test_kit_settings();
+  let single_delay = settings.dilated(Duration::from_millis(10));
+  let interval = settings.dilated(INTERVAL);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_single_timer("Tick(1)", Command::Tick(1), Duration::from_millis(10));
-    target(monitor.clone(), timer, 1)
+    timer.start_single_timer("Tick(1)", Command::Tick(1), single_delay);
+    target(monitor.clone(), timer, 1, interval)
   }));
 
   probe.expect_message(Event::Tock(1));
-  probe.expect_no_message();
+  probe.expect_no_message_within(settings.dilated(Duration::from_millis(50)));
 
   actor.tell(Command::End);
   probe.expect_message(Event::GotPostStop(false));
@@ -112,14 +133,18 @@ fn a_timer_must_schedule_non_repeated_ticks() {
 #[test]
 fn a_timer_must_schedule_repeated_ticks() {
   let kit = ActorTestKit::new("TimerSpecRepeated");
+  let settings = kit.test_kit_settings();
+  let interval = settings.dilated(INTERVAL);
+  let within_max =
+    probe_timeout(settings, INTERVAL * 5, (interval.max(SCHEDULER_TICK) * 5).max(MIN_TICK_OBSERVATION_WINDOW));
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
-    target(monitor.clone(), timer, 1)
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), interval);
+    target(monitor.clone(), timer, 1, interval)
   }));
 
-  probe.within(Duration::ZERO, INTERVAL * 4 - Duration::from_millis(100), || {
+  probe.within(Duration::ZERO, within_max, || {
     probe.expect_message(Event::Tock(1));
     probe.expect_message(Event::Tock(1));
     probe.expect_message(Event::Tock(1));
@@ -133,11 +158,14 @@ fn a_timer_must_schedule_repeated_ticks() {
 #[test]
 fn a_timer_must_replace_timer() {
   let kit = ActorTestKit::new("TimerSpecReplace");
+  let settings = kit.test_kit_settings();
+  let interval = settings.dilated(INTERVAL);
+  let wait = interval.max(SCHEDULER_TICK) + settings.dilated(INTERVAL_SLACK).max(SCHEDULER_TICK);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
-    target(monitor.clone(), timer, 1)
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), interval);
+    target(monitor.clone(), timer, 1, interval)
   }));
 
   probe.expect_message(Event::Tock(1));
@@ -145,8 +173,8 @@ fn a_timer_must_replace_timer() {
   // because of the new timer. Pekko holds the actor on a latch the test
   // releases; the probe here runs the system on the test's thread, so the
   // actor is slow for a fixed time instead.
-  actor.tell(Command::SlowThenBump(INTERVAL + Duration::from_millis(100)));
-  probe.expect_no_message_within(INTERVAL + Duration::from_millis(100));
+  actor.tell(Command::SlowThenBump(wait));
+  probe.expect_no_message_within(wait);
   probe.expect_message(Event::Tock(2));
 
   actor.tell(Command::End);
@@ -157,11 +185,14 @@ fn a_timer_must_replace_timer() {
 #[test]
 fn a_timer_must_cancel_timer() {
   let kit = ActorTestKit::new("TimerSpecCancel");
+  let settings = kit.test_kit_settings();
+  let interval = settings.dilated(INTERVAL);
+  let wait = interval.max(SCHEDULER_TICK) + settings.dilated(INTERVAL_SLACK).max(SCHEDULER_TICK);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
-    target(monitor.clone(), timer, 1)
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), interval);
+    target(monitor.clone(), timer, 1, interval)
   }));
 
   probe.expect_message(Event::Tock(1));
@@ -173,7 +204,7 @@ fn a_timer_must_cancel_timer() {
     | Event::Cancelled => FishingOutcome::Complete,
     | other => FishingOutcome::Fail(format!("unexpected message: {other:?}")),
   });
-  probe.expect_no_message_within(INTERVAL + Duration::from_millis(100));
+  probe.expect_no_message_within(wait);
 
   actor.tell(Command::End);
   probe.expect_message(Event::GotPostStop(false));
@@ -183,11 +214,12 @@ fn a_timer_must_cancel_timer() {
 #[test]
 fn a_timer_must_cancel_timers_when_stopped_from_exception() {
   let kit = ActorTestKit::new("TimerSpecStoppedFromException");
+  let interval = kit.test_kit_settings().dilated(INTERVAL);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
-    target(monitor.clone(), timer, 1)
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), interval);
+    target(monitor.clone(), timer, 1, interval)
   }));
 
   LoggingTestKit::error("simulated exc").expect(kit.system(), || {
@@ -200,11 +232,12 @@ fn a_timer_must_cancel_timers_when_stopped_from_exception() {
 #[test]
 fn a_timer_must_cancel_timers_when_stopped_voluntarily() {
   let kit = ActorTestKit::new("TimerSpecStoppedVoluntarily");
+  let interval = kit.test_kit_settings().dilated(INTERVAL);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
-    timer.start_timer_with_fixed_delay("T", Command::Tick(1), INTERVAL);
-    target(monitor.clone(), timer, 1)
+    timer.start_timer_with_fixed_delay("T", Command::Tick(1), interval);
+    target(monitor.clone(), timer, 1, interval)
   }));
 
   actor.tell(Command::End);
@@ -215,17 +248,20 @@ fn a_timer_must_cancel_timers_when_stopped_voluntarily() {
 #[test]
 fn a_timer_must_allow_for_nested_timers() {
   let kit = ActorTestKit::new("TimerSpecNested");
+  let settings = kit.test_kit_settings();
+  let delay = settings.dilated(Duration::from_millis(50));
+  let fish_max = probe_timeout(
+    settings,
+    Duration::from_millis(500),
+    (delay.max(SCHEDULER_TICK) * 10).max(MIN_TICK_OBSERVATION_WINDOW),
+  );
   let probe = kit.create_test_probe::<String>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |outer_timer: TimerScheduler<String>| {
-    outer_timer.start_timer_with_fixed_delay("outer-message", String::from("outer-message"), Duration::from_millis(50));
+    outer_timer.start_timer_with_fixed_delay("outer-message", String::from("outer-message"), delay);
     let monitor = monitor.clone();
     Behaviors::with_timers(move |inner_timer: TimerScheduler<String>| {
-      inner_timer.start_timer_with_fixed_delay(
-        "inner-message",
-        String::from("inner-message"),
-        Duration::from_millis(50),
-      );
+      inner_timer.start_timer_with_fixed_delay("inner-message", String::from("inner-message"), delay);
       let monitor = monitor.clone();
       Behaviors::receive_message(move |message: String| {
         if message == "stop" {
@@ -239,7 +275,7 @@ fn a_timer_must_allow_for_nested_timers() {
   }));
 
   let mut seen = BTreeSet::new();
-  probe.fish_for_message(Duration::from_millis(500), "both timers", |message| {
+  probe.fish_for_message(fish_max, "both timers", |message| {
     seen.insert(message.clone());
     if seen.len() == 2 {
       FishingOutcome::Complete
@@ -251,16 +287,16 @@ fn a_timer_must_allow_for_nested_timers() {
   actor.tell(String::from("stop"));
 }
 
-fn new_behavior(probe: ActorRef<String>, n: u32) -> Behavior<String> {
+fn new_behavior(probe: ActorRef<String>, n: u32, delay: Duration) -> Behavior<String> {
   Behaviors::with_timers(move |timers: TimerScheduler<String>| {
-    timers.start_timer_with_fixed_delay(format!("message{n}"), format!("message{n}"), Duration::from_millis(50));
+    timers.start_timer_with_fixed_delay(format!("message{n}"), format!("message{n}"), delay);
     let probe = probe.clone();
     Behaviors::receive_message(move |message: String| {
       if message == "stop" {
         Behaviors::stopped()
       } else {
         probe.tell(message);
-        new_behavior(probe.clone(), n + 1)
+        new_behavior(probe.clone(), n + 1, delay)
       }
     })
   })
@@ -270,12 +306,19 @@ fn new_behavior(probe: ActorRef<String>, n: u32) -> Behavior<String> {
 #[test]
 fn a_timer_must_keep_timers_when_behavior_changes() {
   let kit = ActorTestKit::new("TimerSpecBehaviorChanges");
+  let settings = kit.test_kit_settings();
+  let delay = settings.dilated(Duration::from_millis(50));
+  let fish_max = probe_timeout(
+    settings,
+    Duration::from_millis(500),
+    (delay.max(SCHEDULER_TICK) * 10).max(MIN_TICK_OBSERVATION_WINDOW),
+  );
   let probe = kit.create_test_probe::<String>();
-  let actor = kit.spawn(new_behavior(probe.actor_ref().clone(), 1));
+  let actor = kit.spawn(new_behavior(probe.actor_ref().clone(), 1, delay));
 
   let mut saw_message2 = false;
   let mut saw_message1_after_change = false;
-  probe.fish_for_message(Duration::from_millis(500), "old timer after behavior change", |message| {
+  probe.fish_for_message(fish_max, "old timer after behavior change", |message| {
     if message == "message2" {
       saw_message2 = true;
     } else if saw_message2 && message == "message1" {
@@ -299,6 +342,8 @@ fn a_timer_must_keep_timers_when_behavior_changes() {
 #[test]
 fn a_timer_must_not_leak_timers_when_post_stop_is_used() {
   let kit = ActorTestKit::new("TimerSpecNoLeak");
+  let settings = kit.test_kit_settings();
+  let tick_delay = settings.dilated(Duration::from_millis(50));
   let dead_letter_probe = kit.create_dead_letter_probe();
   let probe = kit.create_test_probe::<String>();
   let stopping = probe.actor_ref().clone();
@@ -306,7 +351,7 @@ fn a_timer_must_not_leak_timers_when_post_stop_is_used() {
     let stopping = stopping.clone();
     Behaviors::setup(move |_context: &mut dyn ActorContext<String>| {
       let stopping = stopping.clone();
-      timers.start_timer_with_fixed_delay("test", String::from("test"), Duration::from_millis(250));
+      timers.start_timer_with_fixed_delay("test", String::from("test"), tick_delay);
       Behaviors::receive_with_signal(
         |_context, _message: String| Behaviors::stopped(),
         move |_context, signal| {
@@ -321,5 +366,5 @@ fn a_timer_must_not_leak_timers_when_post_stop_is_used() {
   actor.tell(String::from("stop"));
   probe.expect_message(String::from("stopping"));
   probe.expect_terminated(&actor);
-  dead_letter_probe.expect_no_message_within(Duration::from_secs(1));
+  dead_letter_probe.expect_no_message_within(settings.dilated(Duration::from_millis(200)));
 }

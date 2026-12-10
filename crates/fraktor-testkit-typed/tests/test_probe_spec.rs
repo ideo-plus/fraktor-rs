@@ -23,6 +23,7 @@
 
 use std::{
   panic::{self, AssertUnwindSafe},
+  thread,
   time::Duration,
 };
 
@@ -30,8 +31,7 @@ use fraktor_actor_typed::behavior::Behaviors;
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe, FishingOutcome, TestKitSettings};
 
 /// TestProbeSpec.scala L27: `shortDuration`.
-use std::thread;
-const SHORT_DURATION: Duration = Duration::from_millis(400);
+const SHORT_DURATION: Duration = Duration::from_millis(80);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EventT {
@@ -85,10 +85,11 @@ fn allows_failing_when_fishing_for_message() {
 #[should_panic(expected = "during fishForMessage, seen messages [], hint: ")]
 fn panics_when_the_fishing_probe_times_out() {
   let kit = ActorTestKit::new("TestProbeSpecFishTimeout");
+  let sleep_duration = kit.test_kit_settings().dilated(Duration::from_millis(80));
   let probe = kit.create_test_probe::<&'static str>();
 
-  probe.fish_for_message(Duration::from_millis(100), "", |_| {
-    thread::sleep(Duration::from_millis(150));
+  probe.fish_for_message(Duration::from_millis(50), "", |_| {
+    thread::sleep(sleep_duration);
     FishingOutcome::Complete
   });
 }
@@ -169,7 +170,7 @@ fn times_out_if_expected_single_message_is_not_received_by_provided_timeout() {
   let probe = kit.create_test_probe::<EventT>();
 
   let result = panic::catch_unwind(AssertUnwindSafe(|| {
-    let _ = probe.receive_message_within(Duration::from_millis(100));
+    let _ = probe.receive_message_within(Duration::from_millis(50));
   }));
   assert!(result.is_err(), "receive_message_within must panic on timeout");
 }
@@ -189,9 +190,10 @@ fn supports_watch_and_stop_of_probe() {
 #[test]
 fn times_out_if_expected_single_message_is_not_received_by_default_timeout() {
   let kit = ActorTestKit::new("TestProbeSpecTimeoutDefault");
-  // Dilate the 3s default single-expect timeout down to ~100ms, mirroring
-  // TestProbeSpec.timeoutConfig (`default-timeout = 100ms`).
-  let settings = TestKitSettings::with_time_factor(1.0 / 30.0);
+  // Dilate the 3s default single-expect timeout down to ~50ms (scaled by
+  // FRAKTOR_TEST_TIME_FACTOR), mirroring TestProbeSpec.timeoutConfig
+  // (`default-timeout = 100ms`).
+  let settings = TestKitSettings::with_time_factor(kit.test_kit_settings().time_factor() / 60.0);
   let probe = TestProbe::<EventT>::with_settings(kit.system(), "timeout-probe", settings);
 
   let result = panic::catch_unwind(AssertUnwindSafe(|| {

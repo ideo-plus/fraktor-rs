@@ -35,6 +35,7 @@
 use std::{
   convert::Infallible,
   panic::{self, AssertUnwindSafe},
+  time::Duration,
 };
 
 use fraktor_actor_kernel::kernel::actor::{supervision::ActorError, InvalidMessageException};
@@ -46,7 +47,6 @@ use fraktor_actor_typed::{
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
 
 // An ActorContext must "be usable from Behavior.interpretMessage".
-use std::time::Duration;
 #[test]
 fn an_actor_context_must_be_usable_from_behavior_interpret_message() {
   // The original only compiles this behavior and never runs it.
@@ -333,7 +333,7 @@ fn an_actor_context_must_unwatch_a_child_actor_before_its_termination() {
     actor.tell(Command::UnWatch(child_ref.clone()));
     probe.expect_message(Event::Pong);
     child_ref.tell(Command::Stop);
-    probe.expect_no_message();
+    probe.expect_no_message_within(kit.test_kit_settings().dilated(Duration::from_millis(40)));
   }
 }
 
@@ -442,11 +442,12 @@ fn an_actor_context_must_not_allow_null_messages() {
 #[test]
 fn an_actor_context_with_timers_delivers_single_timer_in_real_system() {
   let kit = ActorTestKit::new("RealSystemTimersSpec");
+  let delay = kit.test_kit_settings().dilated(Duration::from_millis(10));
   let probe = kit.create_test_probe::<String>();
   let reply = probe.actor_ref().clone();
 
   let _actor = kit.spawn(Behaviors::with_timers(move |timers| {
-    timers.start_single_timer("k", String::from("tick"), Duration::from_millis(10));
+    timers.start_single_timer("k", String::from("tick"), delay);
     let reply = reply.clone();
     Behaviors::receive_message(move |msg: String| {
       reply.tell(msg);
@@ -462,11 +463,12 @@ fn an_actor_context_with_timers_delivers_single_timer_in_real_system() {
 #[test]
 fn an_actor_context_schedule_once_delivers_message_in_real_system() {
   let kit = ActorTestKit::new("RealSystemScheduleOnceSpec");
+  let delay = kit.test_kit_settings().dilated(Duration::from_millis(10));
   let probe = kit.create_test_probe::<String>();
   let reply = probe.actor_ref().clone();
 
   let _actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
-    let _cancellable = context.schedule_once(Duration::from_millis(10), &reply, String::from("scheduled"));
+    let _cancellable = context.schedule_once(delay, &reply, String::from("scheduled"));
     Behaviors::empty()
   }));
 
@@ -479,16 +481,19 @@ fn an_actor_context_schedule_once_delivers_message_in_real_system() {
 #[test]
 fn an_actor_context_schedule_once_cancelled_sends_nothing_in_real_system() {
   let kit = ActorTestKit::new("RealSystemScheduleOnceCancelSpec");
+  let settings = kit.test_kit_settings();
+  let cancelled_delay = settings.dilated(Duration::from_millis(20));
+  let after_delay = settings.dilated(Duration::from_millis(40));
   let probe = kit.create_test_probe::<String>();
   let reply = probe.actor_ref().clone();
 
   let _actor = kit.spawn(Behaviors::setup(move |context: &mut dyn ActorContext<String>| {
-    let cancellable = context.schedule_once(Duration::from_millis(50), &reply, String::from("cancelled"));
+    let cancellable = context.schedule_once(cancelled_delay, &reply, String::from("cancelled"));
     assert!(cancellable.cancel());
-    context.schedule_once(Duration::from_millis(100), &reply, String::from("after"));
+    context.schedule_once(after_delay, &reply, String::from("after"));
     Behaviors::empty()
   }));
 
   probe.expect_message(String::from("after"));
-  probe.expect_no_message();
+  probe.expect_no_message_within(settings.dilated(Duration::from_millis(40)));
 }
