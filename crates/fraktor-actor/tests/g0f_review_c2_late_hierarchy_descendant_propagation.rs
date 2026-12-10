@@ -56,6 +56,10 @@ fn wait() -> Duration {
   Duration::from_secs(1)
 }
 
+fn no_message_wait(spec: &FraktorSpec) -> Duration {
+  spec.test_kit_settings().dilated(Duration::from_millis(25))
+}
+
 #[test]
 fn g0f_review_c2_late_hierarchy_reaches_an_existing_descendant() {
   let mut spec = FraktorSpec::new("G0fReviewC2Descendant");
@@ -65,7 +69,8 @@ fn g0f_review_c2_late_hierarchy_reaches_an_existing_descendant() {
 
   // The child's channel exists before the hierarchy reaches it.
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   // `Middle` inherits the probe from `A`, and `Child` must inherit it from
   // `Middle` when the link is declared after the child's channel exists.
@@ -90,7 +95,8 @@ fn g0f_review_c2_late_hierarchy_does_not_reach_through_a_removed_intermediate() 
 
   // The child's channel exists before the hierarchy reaches it.
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   // `A` holds the probe and `Middle` inherits it. Remove the probe from
   // `Middle`, the intermediate channel `Child` inherits from.
@@ -101,7 +107,8 @@ fn g0f_review_c2_late_hierarchy_does_not_reach_through_a_removed_intermediate() 
   bus.declare_subclass::<Child, Middle>();
 
   bus.publish(Child);
-  probe.expect_no_message(wait());
+  spec.system_mut().run_until_idle();
+  probe.expect_no_message(no_message_wait(&spec));
 
   assert!(bus.unsubscribe(Some(subscriber), EventClass::of::<A>()));
   spec.terminate();

@@ -236,6 +236,21 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
+    let timeout = DefaultTimeout::timeout(system).duration();
+    Self::start_with_timeout(system, factory, supervisor, name, dispatcher, timeout)
+  }
+
+  fn start_with_timeout<F>(
+    system: &mut ActorSystem,
+    factory: F,
+    supervisor: Option<&ActorRef>,
+    name: Option<&str>,
+    dispatcher: Option<&str>,
+    timeout: Duration,
+  ) -> Result<Self, ActorCreationError>
+  where
+    F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
+  {
     let weak_system = system.downgrade();
     let tick_duration = weak_system.scheduler_tick_duration();
     let dead_letters = system.dead_letters();
@@ -277,7 +292,7 @@ where
     // `DefaultTimeout` ask in `TestActorRef.scala:124-133`) and drives the
     // system with `try_run_one`, so a pooled factory that blocks while
     // holding the permit never prevents the deadline check from firing.
-    let deadline = Instant::now() + DefaultTimeout::timeout(system).duration();
+    let deadline = Instant::now() + timeout;
     loop {
       // Read `actor_gone` before `has_started` so startup observed before
       // termination is never inverted by a worker completing both in between.
