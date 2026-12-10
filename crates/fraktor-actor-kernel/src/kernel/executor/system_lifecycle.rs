@@ -261,16 +261,15 @@ impl SystemLifecycle {
   }
 
   /// Records that `context` gave up a settle because the end is being
-  /// driven. A settle of the driving context itself, made from a run nested
-  /// in its drive, is left to that drive. A context the host cannot name
-  /// cannot be told from the driver, so its settle is owed: the drive only
-  /// looks once more.
-  pub(super) const fn owe_drive(&mut self, context: Option<usize>) {
-    let own = match (context, self.drive_context) {
-      | (Some(context), Some(driver)) => context == driver,
-      | _ => false,
-    };
-    if self.terminating_system && !own {
+  /// driven. A settle of the driving context itself, made from a call nested
+  /// in its drive, is left to that drive: owing it would make the drive go
+  /// round for as long as the stage waits. A context is the driver's when
+  /// both name the same one, or neither is named: two contexts that can be
+  /// live at once never share a value, and a host that names none has one
+  /// context alone driving the system (`ShardBoundary::reentry_context_id`;
+  /// a `std` host names every thread).
+  pub(super) fn owe_drive(&mut self, context: Option<usize>) {
+    if self.terminating_system && context != self.drive_context {
       self.drive_owed = true;
     }
   }

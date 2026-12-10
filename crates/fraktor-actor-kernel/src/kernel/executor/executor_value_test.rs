@@ -10491,11 +10491,16 @@ mod active_runs_termination_c7_tests {
     executor.settle_after_run();
     assert!(!executor.inner.with(|s| s.lifecycle.finish_drive()), "the drive's own settle owes nothing");
 
-    // A context the host cannot name cannot be told from the driver.
+    // A host that names no context has one context alone driving the
+    // system: an unnamed settle during an unnamed drive is a call back from
+    // the drive's own stack, and owing it would keep the drive going round.
     executor.inner.with(|s| {
       s.lifecycle.begin_terminating(None);
       s.lifecycle.owe_drive(None);
-      assert!(s.lifecycle.finish_drive(), "a settle of an unnamed context is owed");
+      assert!(!s.lifecycle.finish_drive(), "a settle of the unnamed driving context owes nothing");
+      s.lifecycle.begin_terminating(None);
+      s.lifecycle.owe_drive(Some(1));
+      assert!(s.lifecycle.finish_drive(), "a settle of a named context during an unnamed drive is owed");
     });
   }
 
