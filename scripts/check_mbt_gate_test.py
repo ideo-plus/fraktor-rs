@@ -27,7 +27,15 @@ def write_json(root: Path, rel: str, payload: dict) -> None:
     write_text(root, rel, json.dumps(payload, indent=2) + "\n")
 
 
-VALID_SAMPLE_MBT_RS = """\
+SAMPLE_NEGATIVE_TEST = """\
+#[test]
+fn sample_rejects_mutant() {
+  let mismatch = replay_fixture(include_str!("sample_traces.json")).expect_err("mutant must diverge");
+  assert_eq!(mismatch.action, "step");
+}
+"""
+
+SAMPLE_POSITIVE_TEST = """\
 use fraktor_actor::ActorSystem;
 
 enum Signal { PostStop, PreRestart }
@@ -50,18 +58,14 @@ fn step_action(action: &str) -> Result<(), String> {
 fn sample_replays_positive() {
   let _ = ActorSystem::new();
   handle_signal(Signal::PostStop);
-  for action in ["init"] {
-    assert!(step_action(action).is_ok());
-  }
-}
-
-#[test]
-fn sample_rejects_mutant() {
+  let _trace = include_str!("sample_traces.json");
   for action in ["init"] {
     assert!(step_action(action).is_ok());
   }
 }
 """
+
+VALID_SAMPLE_MBT_RS = SAMPLE_POSITIVE_TEST + SAMPLE_NEGATIVE_TEST
 
 VALID_IO_MBT_RS = """\
 use fraktor_actor_adaptor_tokio::TokioChannel;
@@ -76,15 +80,14 @@ fn channel_replays_positive() {
 
 #[test]
 fn channel_rejects_mutant() {
-  for step in 0..2 {
-    assert_eq!(step, step);
-  }
+  let mismatch = replay_fixture(include_str!("channel_traces.json")).expect_err("mutant must diverge");
+  assert_eq!(mismatch.action, "close");
 }
 """
 
 
 def build_valid_repo(root: Path) -> None:
-    """Create a minimal synthetic repository that passes all 13 MBT gate rules."""
+    """Create a minimal synthetic repository that passes the MBT gate."""
     members = [
         "crates/fraktor-actor",
         "crates/fraktor-actor-kernel",
@@ -337,7 +340,7 @@ class MbtGateTests(unittest.TestCase):
             "crates/fraktor-actor/tests/sample_mbt_test.rs",
             'use fraktor_actor::ActorSystem;\n'
             '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
-            '#[test]\nfn sample_rejects_mutant() { assert!(true); }\n',
+            + SAMPLE_NEGATIVE_TEST,
         )
         rc, err = run_cli(self.root)
         self.assertEqual(rc, 0, f"braces in string literal must not truncate loop body: {err}")
@@ -364,6 +367,725 @@ class MbtGateTests(unittest.TestCase):
         data["role"] = "other"
         write_json(self.root, "mbt-replays/sample.json", data)
         self.assert_fails_with("INVALID_SCHEMA", "mbt-replays/sample.json")
+
+    def write_negative_control(self, rust: str, **registration) -> None:
+        path = "mbt-replays/sample-mutants.json"
+        data = json.loads((self.root / path).read_text(encoding="utf-8"))
+        write_json(self.root, path, {**data, **registration})
+        write_text(self.root, data["source"], SAMPLE_POSITIVE_TEST + rust)
+
+    def test_pr_2237_boundary_demand_negative_control_never_reads_fixture(self) -> None:
+        self.write_negative_control("""\
+fn unused_loader() -> &'static str { include_str!("sample_traces.json") }
+
+#[test]
+fn boundary_demand_rejects_broken_modes() {
+  // include_str!("sample_traces.json");
+  let _ = r#"unused_loader() and "sample_traces.json""#;
+  assert!(BatchingActorInputBoundary::<i32>::try_new(0).is_err());
+  assert_eq!(ActorOutputBoundary::<i32>::new().delivered_count(), 0);
+}
+""", test="boundary_demand_rejects_broken_modes")
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1, error)
+        self.assertIn("[NEGATIVE_CONTROL_MISSING_TRACE] mbt-replays/sample-mutants.json", error)
+        self.assertNotIn("[NEGATIVE_CONTROL_STATUS_ONLY]", error)
+        self.assertIn("boundary_demand_rejects_broken_modes", error)
+        self.assertIn("sample_traces.json", error)
+
+    def test_pr_2260_negative_control_checks_only_replay_status(self) -> None:
+        for call, status in (("replay_fixture", "is_err"), ("replay_fixture::<Driver>", "is_ok")):
+            with self.subTest(call=call, status=status):
+                self.write_negative_control(f"""\
+#[test]
+fn typed_behavior_interceptor_rejects_broken_mutants() {{
+  let mutants = [("different_transform_allowed", include_str!("sample_traces.json"))];
+  for (name, json) in mutants {{
+    assert!({call}(json).{status}(), "mutant `{{name}}` must be rejected by Rust replay");
+  }}
+}}
+""", test="typed_behavior_interceptor_rejects_broken_mutants")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_unrelated_assertion_cannot_stand_in_for_a_replay_comparison(self) -> None:
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert_eq!(reject_invalid_request(), Err(RequestError::Invalid));
+  assert_eq!(replayed.is_err(), true);
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_setup_status_is_independent_of_the_replay_result(self) -> None:
+        self.write_negative_control("""\
+fn replay(json: &str) -> ReplayState {
+  let mut driver = Driver::new();
+  let started = driver.start();
+  assert!(started.is_ok());
+  driver.observe_first_difference(json)
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  assert_eq!(replay(include_str!("sample_traces.json")).action, "step");
+}
+""")
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, err)
+
+    def test_negative_control_reads_registered_fixtures_through_same_file_helpers(self) -> None:
+        other_fixture = "crates/fraktor-actor/tests/another_trace.json"
+        write_text(self.root, other_fixture, "[]\n")
+        self.write_negative_control("""\
+mod controls {
+  const TRACE: &str = include_str!(r#"sample_traces.json"#);
+
+  fn traces() -> [&'static str; 2] { [TRACE, include_str!("../tests/another_trace.json")] }
+
+  fn check_traces() {
+    for json in traces() {
+      let result = replay_fixture(json);
+      assert!(result.is_err());
+      let error = result.unwrap_err();
+      assert_eq!(error.action, " step }");
+    }
+  }
+
+  #[test]
+  fn sample_rejects_mutant() { self::check_traces(); }
+}
+""", test="crate_test::controls::sample_rejects_mutant", fixture=None,
+            fixtures=["crates/fraktor-actor/tests/sample_traces.json", other_fixture])
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, err)
+
+    def test_quint_connect_negative_control_must_call_replay(self) -> None:
+        header = "use quint_connect::runner::{run_test as replay_quint};\n"
+        self.write_negative_control(
+            header + '#[test]\nfn sample_rejects_mutant() { assert_eq!(outcome(), "step"); }\n',
+            mode="quint-connect", fixture=None,
+        )
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1, error)
+        self.assertIn("[NEGATIVE_CONTROL_MISSING_TRACE]", error)
+        self.assertIn("quint_connect::runner::run_test", error)
+
+        self.write_negative_control(header + """\
+fn replay() -> ReplayDifference { replay_quint(driver(), config()).expect_err("mutant") }
+
+#[test]
+fn sample_rejects_mutant() { assert_first_difference(replay, "step"); }
+""")
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 0, err)
+
+    def test_let_initializer_keeps_replay_after_nested_semicolon(self) -> None:
+        header = """\
+#[test]
+fn sample_rejects_mutant() {
+  let trace = include_str!("sample_traces.json");
+  let replayed = { prepare(); replay_fixture(trace) };
+  assert!(replayed.is_err());
+"""
+        self.write_negative_control(header + "}\n")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control(header + """\
+  let mismatch = (|| { prepare_report(); replayed.expect_err("mutant") })();
+  assert_eq!(mismatch.action, "step");
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_generic_commas_keep_the_complete_assertion_operand(self) -> None:
+        self.write_negative_control("""\
+fn retain_replay<T, Driver>(result: Result<(), ReplayError>) -> Result<(), ReplayError> { result }
+
+#[test]
+fn sample_rejects_mutant() {
+  let trace = include_str!("sample_traces.json");
+  let replayed = replay_fixture::<Trace, Driver>(trace);
+  assert!(replayed.is_err());
+  assert_eq!(
+    retain_replay::<Vec<Result<Row, DecodeError>>, Driver>(replayed).unwrap_err().step,
+    2,
+  );
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_fields_and_parameters_with_status_methods_are_not_replay_results(self) -> None:
+        for receiver in ("state.flag", "ready"):
+            with self.subTest(receiver=receiver):
+                self.write_negative_control(f"""\
+fn assert_ready(state: &State, ready: Result<(), SetupError>) {{
+  assert!({receiver}.is_ok());
+}}
+
+#[test]
+fn sample_rejects_mutant() {{
+  assert_ready(&state(), configure());
+  assert_eq!(replay_state(include_str!("sample_traces.json")).action, "step");
+}}
+""")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_presence_check_does_not_hide_a_payload_comparison(self) -> None:
+        header = """\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+"""
+        self.write_negative_control(header + '  assert!(replayed.is_err() && replayed.unwrap_err().action == "step");\n}\n')
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+        self.write_negative_control(header + '  assert!(replayed.is_err() && replayed.err().is_some());\n}\n')
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control(header + """\
+  assert!(replayed.is_err());
+  match replayed {
+    Err(mismatch) if mismatch.action == "step" => assert_eq!(mismatch.step, 2),
+    other => panic!("unexpected replay result {other:?}"),
+  }
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_glob_import_of_parent_helper_reaches_its_fixture(self) -> None:
+        self.write_negative_control("""\
+fn load_trace() -> &'static str { include_str!("sample_traces.json") }
+
+mod controls {
+  use super::*;
+
+  #[test]
+  fn sample_rejects_mutant() {
+    assert_eq!(replay_fixture(load_trace()).unwrap_err().action, "step");
+  }
+}
+""", test="runtime::controls::sample_rejects_mutant")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_grouped_glob_import_follows_constants_through_a_second_module(self) -> None:
+        self.write_negative_control("""\
+mod fixtures {
+  pub(crate) const TRACE: &str = include_str!("sample_traces.json");
+}
+mod unused {}
+
+mod support {
+  pub(crate) use super::fixtures::*;
+}
+
+mod controls {
+  use super::{support::*, unused};
+
+  #[test]
+  fn sample_rejects_mutant() {
+    assert_eq!(replay_fixture(TRACE).unwrap_err().action, "step");
+  }
+}
+""", test="runtime::controls::sample_rejects_mutant")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_unrelated_unwrapped_error_does_not_satisfy_a_replay_comparison(self) -> None:
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert!(replayed.is_err());
+  let request_error = reject_invalid_request().unwrap_err();
+  assert_eq!(request_error, RequestError::Invalid);
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert!(replayed.is_err());
+  if let Err(request_error) = reject_invalid_request() {
+    assert_eq!(request_error, RequestError::Invalid);
+  }
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_setup_helper_result_is_not_a_replay_result(self) -> None:
+        self.write_negative_control("""\
+fn start_driver(driver: &mut Driver) -> Result<(), SetupError> {
+  driver.start()
+}
+
+fn replay(json: &str) -> ReplayState {
+  let mut driver = Driver::new();
+  let started = start_driver(&mut driver);
+  assert!(started.is_ok());
+  driver.observe_first_difference(json)
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  assert_eq!(replay(include_str!("sample_traces.json")).action, "step");
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_local_wrapper_is_checked_when_it_returns_the_replay_result(self) -> None:
+        self.write_negative_control("""\
+fn run_control() -> Result<(), ReplayError> {
+  let result = replay_fixture(include_str!("sample_traces.json"));
+  result
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  assert!(run_control().is_err());
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_destructured_replay_error_fields_are_compared(self) -> None:
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert!(replayed.is_err());
+  match replayed {
+    Err(ReplayError { step: first_step, action, .. }) => {
+      assert_eq!((first_step, action.as_str()), (2, "close"));
+    },
+    other => panic!("unexpected replay result {other:?}"),
+  }
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_result_type_annotation_preserves_let_binding(self) -> None:
+        for annotation in ("", ": Result<(), ReplayError>"):
+            with self.subTest(annotation=annotation):
+                self.write_negative_control(f"""\
+#[test]
+fn sample_rejects_mutant() {{
+  let replayed{annotation} = replay_fixture(include_str!("sample_traces.json"));
+  assert!(replayed.is_err());
+}}
+""")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_reassignment_updates_the_owning_scope_and_clears_stale_origin(self) -> None:
+        for initial, assigned, expected in (
+            ("Ok(())", "replay_fixture(trace)", 1),
+            ("replay_fixture(trace)", "configure()", 0),
+        ):
+            with self.subTest(initial=initial, assigned=assigned):
+                self.write_negative_control(f"""\
+#[test]
+fn sample_rejects_mutant() {{
+  let trace = include_str!("sample_traces.json");
+  let mut result = {initial};
+  {{ result = {assigned}; }}
+  assert!(result.is_err());
+}}
+""")
+                if expected:
+                    self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+                else:
+                    self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_return_in_an_if_block_is_a_return_from_the_replay_helper(self) -> None:
+        self.write_negative_control("""\
+fn run_control() -> Result<(), ReplayError> {
+  if enabled() {
+    return replay_fixture(include_str!("sample_traces.json"));
+  }
+  panic!("disabled")
+}
+
+#[test]
+fn sample_rejects_mutant() { assert!(run_control().is_err()); }
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_return_in_a_closure_is_not_a_return_from_its_enclosing_helper(self) -> None:
+        self.write_negative_control("""\
+fn configure_driver() -> Result<(), SetupError> {
+  let check = || { return replay_fixture(include_str!("sample_traces.json")); };
+  store_callback(check);
+  configure()
+}
+
+#[test]
+fn sample_rejects_mutant() { assert!(configure_driver().is_ok()); }
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_whole_replay_result_can_be_compared_to_expected_error(self) -> None:
+        header = """\
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert!(replayed.is_err());
+"""
+        for comparison in (
+            'assert_eq!(replayed, Err(ReplayError { step: 2 }));',
+            'assert_eq!(Err(ReplayError { step: 2 }), replayed);',
+            'assert!(replayed == Err(ReplayError { step: 2 }));',
+        ):
+            with self.subTest(comparison=comparison):
+                self.write_negative_control(header + comparison + "\n}\n")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+        for comparison in (
+            "assert_eq!(replayed.is_err(), true);",
+            "assert_eq!(replayed.map_err(|_| ()), Err(()));",
+        ):
+            with self.subTest(comparison=comparison):
+                self.write_negative_control(header + comparison + "\n}\n")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_local_replay_name_does_not_override_the_returned_error_origin(self) -> None:
+        self.write_negative_control("""\
+fn replay(trace: &str) -> ReplayError {
+  let result = replay_fixture(trace);
+  assert!(result.is_err());
+  result.unwrap_err()
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  let mismatch = replay(include_str!("sample_traces.json"));
+  assert_eq!(mismatch.step, 2);
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_helper_parameter_origin_is_specific_to_each_call(self) -> None:
+        header = """\
+fn check_result(result: Result<(), ReplayError>) {
+  assert!(result.is_err());
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  let trace = include_str!("sample_traces.json");
+  check_result(configure());
+"""
+        self.write_negative_control(header + "  check_result(replay_fixture(trace));\n}\n")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control(header + "  assert_eq!(replay_state(trace).action, \"close\");\n}\n")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_comparing_replay_error_in_helper_with_other_arguments(self) -> None:
+        self.write_negative_control("""\
+fn compare(format_step: impl Fn(u32, u32) -> u32, error: ReplayError) {
+  assert_eq!(format_step(error.step, 1), 3);
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  let replayed = replay_fixture(include_str!("sample_traces.json"));
+  assert!(replayed.is_err());
+  compare(|step, offset| step + offset, replayed.unwrap_err());
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_local_loop_can_produce_a_replay_result_without_a_replay_name(self) -> None:
+        self.write_negative_control("""\
+fn run_steps(trace: &str) -> Result<(), ReplayError> {
+  for item in read_steps(trace) {
+    driver.apply(item.action);
+    if driver.observe() != item.expected {
+      return Err(ReplayError { step: item.index });
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  assert!(run_steps(include_str!("sample_traces.json")).is_err());
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_parenthesized_result_comparison_counts(self) -> None:
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let r = replay_fixture(include_str!("sample_traces.json"));
+  assert!(r.is_err());
+  assert!(((r == Err(ReplayError::Step(2)))));
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_only_required_error_comparisons_count_in_boolean_assertions(self) -> None:
+        header = """\
+fn compare_error(r: &Result<(), ReplayError>) -> bool {
+  assert_eq!(r.as_ref().unwrap_err().step, 2);
+  true
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  let r = replay_fixture(include_str!("sample_traces.json"));
+"""
+        for comparison in (
+            "assert!(r.is_err() || r == Err(ReplayError::Step(2)));",
+            "assert!(r.is_err() || r.unwrap_err().step == 2);",
+            "assert!((r.is_err() || compare_error(&r)));",
+            "assert!(r.is_err() || { assert_eq!(r.unwrap_err().step, 2); true });",
+        ):
+            with self.subTest(comparison=comparison):
+                self.write_negative_control(header + comparison + "\n}\n")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control(header + "assert!(r.is_err() && (r == Err(ReplayError::Step(2))));\n}\n")
+        self.assertEqual(run_cli(self.root), (0, ""))
+        self.write_negative_control(header + """\
+assert!(r.is_err() && (r == Err(ReplayError::Step(2)) || r == Err(ReplayError::Step(4))));
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_conditional_reassignment_joins_the_two_paths(self) -> None:
+        header = """\
+#[test]
+fn sample_rejects_mutant() {
+  let mut r = replay_fixture(include_str!("sample_traces.json"));
+"""
+        for assignment in (
+            "if use_setup() { r = configure(); }",
+            "if use_setup() { r = configure(); } else { observe(); }",
+        ):
+            with self.subTest(assignment=assignment):
+                self.write_negative_control(header + assignment + "\nassert!(r.is_err());\n}\n")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+        for assignment in (
+            "r = configure();",
+            "if predicate() { r = configure(); } else { r = configure_other(); }",
+            "if flag() { r = configure(); } else if other_flag() { r = configure(); } else { r = configure_other(); }",
+        ):
+            with self.subTest(assignment=assignment):
+                self.write_negative_control(header + assignment + "\nassert!(r.is_err());\n}\n")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_closure_comparison_counts_only_when_called(self) -> None:
+        header = """\
+fn compare_error(error: &ReplayError) { assert_eq!(error.step, 2); }
+
+#[test]
+fn sample_rejects_mutant() {
+  let r = replay_fixture(include_str!("sample_traces.json"));
+  let check = || { compare_error(r.as_ref().unwrap_err()); };
+  assert!(r.is_err());
+"""
+        self.write_negative_control(header + "}\n")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+        self.write_negative_control(header + "check();\n}\n")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_parenthesized_error_pattern_preserves_error_origin(self) -> None:
+        for pattern in ("Err(error)", "((Err(error)))"):
+            with self.subTest(pattern=pattern):
+                self.write_negative_control(f"""\
+#[test]
+fn sample_rejects_mutant() {{
+  let r = replay_fixture(include_str!("sample_traces.json"));
+  assert!(r.is_err());
+  if let {pattern} = r {{ assert_eq!(error.step, 2); }}
+}}
+""")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_rust_paths_use_nfc_for_definitions_imports_calls_and_registration(self) -> None:
+        self.write_negative_control("""\
+fn replay_helper(trace: &str) -> Result<(), ReplayError> { replay_fixture(trace) }
+
+mod cafe\u0301 {
+  use super::replay_helper as joue\u0301;
+
+  #[test]
+  fn rejet_e\u0301() {
+    let r = joué(include_str!("sample_traces.json"));
+    assert!(r.is_err());
+  }
+}
+""", test="runtime::café::rejet_é")
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1)
+        self.assertIn("[NEGATIVE_CONTROL_STATUS_ONLY] mbt-replays/sample-mutants.json", error)
+        self.assertNotIn("[DEAD_REGISTRATION]", error)
+
+    def test_other_replay_does_not_supply_the_missing_error_comparison(self) -> None:
+        other_fixture = "crates/fraktor-actor/tests/another_trace.json"
+        write_text(self.root, other_fixture, "[]\n")
+        header = """\
+fn run(trace: &str) -> Result<(), ReplayError> { replay_fixture(trace) }
+fn check_status(r: &Result<(), ReplayError>) { assert!(r.is_err()); }
+fn compare_error(r: Result<(), ReplayError>) { assert_eq!(r.unwrap_err().step, 2); }
+
+#[test]
+fn sample_rejects_mutant() {
+  let a = run(include_str!("sample_traces.json"));
+  let b = run(include_str!("another_trace.json"));
+  check_status(&a);
+"""
+        self.write_negative_control(header + "  compare_error(b);\n}\n")
+        self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+        self.write_negative_control(header + "  compare_error(a);\n}\n")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_same_basename_fixtures_are_checked_at_their_own_paths(self) -> None:
+        fixtures = [f"crates/fraktor-actor/tests/{directory}/trace.json" for directory in ("a", "b")]
+        for path in fixtures:
+            write_text(self.root, path, "[]\n")
+        header = """\
+#[test]
+fn sample_rejects_mutant() {
+  assert_eq!(replay_fixture(include_str!("a/trace.json")).unwrap_err().step, 2);
+"""
+        self.write_negative_control(header + "}\n", fixture=None, fixtures=fixtures)
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1)
+        self.assertIn("[NEGATIVE_CONTROL_MISSING_TRACE]", error)
+        self.assertIn("b/trace.json", error)
+
+        self.write_negative_control(header + '  assert_eq!(replay_fixture(include_str! { "b/trace.json" }).unwrap_err().step, 2);\n}\n')
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_fixture_filename_must_reach_a_file_read(self) -> None:
+        for statement in (
+            'assert!(true, "sample_traces.json");',
+            'assert_eq!(TRACE, "sample_traces.json");',
+            'assert!(replay_fixture(TRACE).is_err());',
+        ):
+            with self.subTest(statement=statement):
+                self.write_negative_control(f"""\
+const TRACE: &str = "sample_traces.json";
+
+#[test]
+fn sample_rejects_mutant() {{
+  {statement}
+}}
+""")
+                self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
+
+        self.write_negative_control("""\
+use std::fs::read_to_string as read_fixture;
+const TRACE: &str = "crates/fraktor-actor/tests/sample_traces.json";
+
+#[test]
+fn sample_rejects_mutant() {
+  let json = read_fixture(TRACE).unwrap();
+  assert_eq!(replay_fixture(&json).unwrap_err().step, 2);
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_negative_control_reports_an_unresolved_test_path(self) -> None:
+        rust = "mod actual {\n" + SAMPLE_NEGATIVE_TEST + "}\n"
+        self.write_negative_control(rust, test="wrong::sample_rejects_mutant")
+        rc, error = run_cli(self.root)
+        self.assertEqual(rc, 1)
+        self.assertIn("[DEAD_REGISTRATION] mbt-replays/sample-mutants.json", error)
+        self.assertIn("wrong::sample_rejects_mutant", error)
+        self.assertIn("sample_mbt_test.rs", error)
+
+        self.write_negative_control(rust, test="outside_file::actual::sample_rejects_mutant")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_fixture_file_read_follows_constants_from_their_definition_scope(self) -> None:
+        for definition in (
+            """\
+const BASE: &str = "crates/fraktor-actor/tests/sample_traces.json";
+const TRACE: &str = BASE;
+""",
+            """\
+use self::fixtures::TRACE;
+const BASE: &str = "unrelated.json";
+
+mod fixtures {
+  pub(super) const TRACE: &str = (BASE);
+  const BASE: &str = paths::BASE;
+
+  mod paths {
+    pub(super) const BASE: &str = "crates/fraktor-actor/tests/sample_traces.json";
+  }
+}
+""",
+        ):
+            with self.subTest(definition=definition):
+                self.write_negative_control(definition + """\
+#[test]
+fn sample_rejects_mutant() {
+  let json = std::fs::read_to_string(TRACE).unwrap();
+  assert_eq!(replay_fixture(&json).unwrap_err().step, 2);
+}
+""")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_fixture_file_read_reports_a_cyclic_constant_as_missing(self) -> None:
+        self.write_negative_control("""\
+const TRACE: &str = fixtures::BASE;
+
+mod fixtures {
+  pub(super) const BASE: &str = super::TRACE;
+}
+
+#[test]
+fn sample_rejects_mutant() {
+  let json = std::fs::read_to_string(TRACE).unwrap();
+  assert_eq!(replay_fixture(&json).unwrap_err().step, 2);
+}
+""")
+        self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
+
+    def test_raw_identifier_helper_returns_the_replay_result(self) -> None:
+        for helper in ("check_result", "r#match"):
+            with self.subTest(helper=helper):
+                self.write_negative_control(f"""\
+fn {helper}(trace: &str) -> Result<(), ReplayError> {{ replay_fixture(trace) }}
+
+#[test]
+fn sample_rejects_mutant() {{
+  assert!({helper}(include_str!("sample_traces.json")).is_err());
+}}
+""")
+                self.assert_fails_with("NEGATIVE_CONTROL_STATUS_ONLY", "mbt-replays/sample-mutants.json")
+
+    def test_include_path_uses_the_rust_literal_value(self) -> None:
+        for literal in (
+            '"sample_traces.json"',
+            r'"sample\u{5__f_}traces.json"',
+            r'"sample\x5ftraces.json"',
+            '"sample_\\\n    traces.json"',
+            'r#"sample_traces.json"#',
+        ):
+            with self.subTest(literal=literal):
+                self.write_negative_control(f"""\
+#[test]
+fn sample_rejects_mutant() {{
+  assert_eq!(replay_fixture(include_str!({literal})).unwrap_err().step, 2);
+}}
+""")
+                self.assertEqual(run_cli(self.root), (0, ""))
+
+        self.write_negative_control(r'''
+#[test]
+fn sample_rejects_mutant() {
+  assert_eq!(replay_fixture(include_str!(r#"sample\u{5f}traces.json"#)).unwrap_err().step, 2);
+}
+''')
+        self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
 
 
 if __name__ == "__main__":
