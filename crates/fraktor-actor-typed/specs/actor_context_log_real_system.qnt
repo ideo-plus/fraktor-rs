@@ -8,12 +8,13 @@
 //
 // In fraktor's real system, `KernelActorLogger` consults the system's
 // `EventStream::logging_filter()` (defaulting to `Info = 3`) before publishing
-// `Error (1)`, `Warn (2)`, `Info (3)`, or `Debug (4)` events. `Trace (5)` is
-// not enabled on the 4-level kernel stream (#1719). Only `Error` and `Warn`
-// carry a failure cause (`Info` and `Debug` drop `hasCause`). A custom logger
-// name set via `set_logger_name` (including an explicit empty string `""`,
-// distinct from the unset state `hasCustomLogger = false`) persists across
-// subsequent messages and `PostStop`.
+// `Error (1)`, `Warn (2)`, `Info (3)`, `Debug (4)`, or typed `Trace (5)`
+// (`TraceLogEvent`, #1719). Classic `EventStream` has no `Trace` threshold, so
+// `Trace` is enabled iff `Debug` is enabled (`currentStreamLevel == Debug`).
+// `Error`, `Warn`, and `Trace` carry an optional failure cause (`Info` and
+// `Debug` drop `hasCause`). A custom logger name set via `set_logger_name`
+// (including an explicit empty string `""`, distinct from the unset state
+// `hasCustomLogger = false`) persists across subsequent messages and `PostStop`.
 //
 // Scope & check size: one actor, bounded by `max_steps` in
 // `quint-verify/actor_context_log_real_system.json`.
@@ -41,10 +42,12 @@ module actor_context_log_real_system {
     if (hasCustom) custom else DefaultLogger
 
   pure def levelEnabled(lvl: int, currentStreamLevel: int): bool =
-    lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel
+    if (currentStreamLevel < Error or currentStreamLevel > Debug) false
+    else if (lvl == Trace) currentStreamLevel == Debug
+    else lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel
 
   pure def keepsCause(lvl: int): bool =
-    lvl == Error or lvl == Warn
+    lvl == Error or lvl == Warn or lvl == Trace
 
   action init = all {
     streamLevel' = Info,
@@ -124,16 +127,16 @@ module actor_context_log_real_system {
     stopAndLog,
   }
 
-  // Every published event has a valid kernel level (Error..Debug, never Off or
-  // Trace), never carries a cause on Info/Debug, and uses `DefaultLogger` while
-  // no custom logger name has been set.
+  // Every published event has a valid typed level (Error..Trace, never Off),
+  // never carries a cause on Info/Debug, and uses `DefaultLogger` while no
+  // custom logger name has been set.
   val invariant = all {
     streamLevel >= Off and streamLevel <= Debug,
     not(hasCustomLogger) implies customLogger == "",
     not(hasCustomLogger) implies published.indices().forall(i => published[i].logger == DefaultLogger),
     published.indices().forall(i =>
       published[i].level >= Error
-        and published[i].level <= Debug
+        and published[i].level <= Trace
         and (keepsCause(published[i].level) or not(published[i].hasCause))
     ),
   }
@@ -169,10 +172,19 @@ module actor_context_log_real_system {
           and published[3].logger == ""
       )
 
-  run traceNotPublishedTest =
+  run tracePublishedAtDebugAndSuppressedBelowTest =
     init
+      .then(logEvent(Trace, "", false))
       .then(setStreamLevel(Debug))
+      .then(logEvent(Trace, "M", true))
+      .then(setStreamLevel(Warn))
       .then(logEvent(Trace, "", false))
       .then(logEvent(Error, "", false))
-      .expect(published.length() == 1 and published[0].level == Error)
+      .expect(
+        published.length() == 2
+          and published[0].level == Trace
+          and published[0].marker == "M"
+          and published[0].hasCause
+          and published[1].level == Error
+      )
 }

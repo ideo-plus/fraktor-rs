@@ -29,7 +29,7 @@ FIXTURE = Fixture(
     runs=(
         "defaultInfoAndFilterTest",
         "setLoggerNamePersistsAcrossMessagesAndPostStopTest",
-        "traceNotPublishedTest",
+        "tracePublishedAtDebugAndSuppressedBelowTest",
     ),
     fields=("streamLevel", "hasCustomLogger", "customLogger", "published", "alive"),
     project=project,
@@ -39,7 +39,9 @@ FIXTURE = Fixture(
             "noop_logger",
             (
                 (
-                    "lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel",
+                    "if (currentStreamLevel < Error or currentStreamLevel > Debug) false\n"
+                    "    else if (lvl == Trace) currentStreamLevel == Debug\n"
+                    "    else lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel",
                     "false",
                 ),
             ),
@@ -61,11 +63,24 @@ FIXTURE = Fixture(
             "ignores_stream_level",
             (
                 (
-                    "lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel",
-                    "lvl >= Error and lvl <= Debug",
+                    "if (currentStreamLevel < Error or currentStreamLevel > Debug) false\n"
+                    "    else if (lvl == Trace) currentStreamLevel == Debug\n"
+                    "    else lvl >= Error and lvl <= Debug and lvl <= currentStreamLevel",
+                    "lvl >= Error and lvl <= Trace",
                 ),
             ),
             runs=("defaultInfoAndFilterTest",),
+        ),
+        # The pre-#1719 behavior: Trace is never published even when stream level is Debug.
+        Mutant(
+            "drops_trace",
+            (
+                (
+                    "else if (lvl == Trace) currentStreamLevel == Debug",
+                    "else if (lvl == Trace) false",
+                ),
+            ),
+            runs=("tracePublishedAtDebugAndSuppressedBelowTest",),
         ),
     ),
 )

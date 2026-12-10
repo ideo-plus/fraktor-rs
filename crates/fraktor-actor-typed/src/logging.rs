@@ -18,6 +18,8 @@
 
 mod actor_logger;
 mod log_level;
+mod trace_log_event;
 
 pub use actor_logger::ActorLogger;
 pub use log_level::LogLevel;
+pub use trace_log_event::TraceLogEvent;

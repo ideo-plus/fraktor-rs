@@ -23,8 +23,7 @@ use std::{
   sync::Arc,
 };
 
-use fraktor_actor_kernel::kernel::actor::logging::LogLevel;
-use fraktor_actor_typed::actor_system::ActorSystem;
+use fraktor_actor_typed::{actor_system::ActorSystem, logging::LogLevel};
 use fraktor_testkit::event_filter::CauseHierarchy;
 use regex_lite::Regex;
 
@@ -53,9 +52,9 @@ const DEAD_LETTERS_REGEX: &str = ".*was not delivered.*dead letters encountered.
 /// by default.
 ///
 /// Pekko listens to Logback, where the system's event stream ends; the port
-/// listens to the system's event stream itself, which carries the events the
-/// kernel and the actors' loggers publish. Pekko's `TRACE` level has no
-/// counterpart: the kernel logs with Pekko's classic levels, which have none.
+/// listens to the system's event stream itself, which carries the classic
+/// kernel events and typed `TraceLogEvent` entries published by actors'
+/// loggers.
 #[derive(Clone)]
 pub struct LoggingTestKit {
   occurrences: usize,
@@ -110,6 +109,14 @@ impl LoggingTestKit {
     Self::empty().with_message_contains(text)
   }
 
+  /// Returns a test kit for the trace events whose message contains
+  /// `message_includes`.
+  ///
+  /// Mirrors `LoggingTestKit.trace(messageIncludes)`.
+  pub fn trace(message_includes: impl Into<String>) -> Self {
+    Self::message_contains(message_includes).with_log_level(LogLevel::Trace)
+  }
+
   /// Returns a test kit for the debug events whose message contains
   /// `message_includes`.
   ///
@@ -131,14 +138,14 @@ impl LoggingTestKit {
   ///
   /// Mirrors `LoggingTestKit.warn(messageIncludes)`.
   pub fn warn(message_includes: impl Into<String>) -> Self {
-    Self::message_contains(message_includes).with_log_level(LogLevel::Warning)
+    Self::message_contains(message_includes).with_log_level(LogLevel::Warn)
   }
 
   /// Returns a test kit for the warnings whose cause has the type `A`.
   ///
   /// Mirrors `LoggingTestKit.warn[A]`.
   pub fn warn_cause<A: Any>() -> Self {
-    Self::empty().with_log_level(LogLevel::Warning).with_cause::<A>()
+    Self::empty().with_log_level(LogLevel::Warn).with_cause::<A>()
   }
 
   /// Returns a test kit for the errors whose message contains
@@ -283,6 +290,7 @@ impl LoggingTestKit {
     self.hierarchy.declare_subclass(child, parent);
     self
   }
+
   /// Returns this test kit knowing that a cause value of the type `C` is a
   /// subclass of the cause named `parent`.
   ///
@@ -341,7 +349,7 @@ impl LoggingTestKit {
   /// Mirrors `LoggingTestKitImpl.matches`. The logger name is not compared
   /// here: as in Pekko, it chooses which events the test kit is offered.
   pub fn matches(&self, event: &LoggingEvent) -> bool {
-    self.log_level.is_none_or(|level| level == event.level())
+    event.level().matches_filter(self.log_level)
       && self.source.as_deref().is_none_or(|source| source == event.source())
       && self.message_contains.as_deref().is_none_or(|text| event.message().contains(text))
       && self.message_regex.as_ref().is_none_or(|regex| regex.is_match(event.message()))
