@@ -9,7 +9,7 @@ English | [日本語](README.ja.md)
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`). Both the actor kernel and the stream kernel build without `std` (checked against `thumbv7em-none-eabihf` in CI), and behavior aligns with [Apache Pekko](https://pekko.apache.org/) v2.0.0 with remaining differences tracked in [docs/pekko-differences.md](docs/pekko-differences.md).
+> **Development in progress.** The crates are not on crates.io yet (every crate has `publish = false`). The actor kernel and typed crates build without `std` (checked against `thumbv7em-none-eabihf` in CI), and the stream kernel crates are also `no_std`. Behavior aligns with [Apache Pekko](https://pekko.apache.org/) v2.0.0 with remaining differences tracked in [docs/pekko-differences.md](docs/pekko-differences.md).
 
 ## Highlights
 
@@ -122,7 +122,7 @@ fn main() {
 | `fraktor-actor` | Bundle that assembles a system on `std`. Holds the `adaptor` module and exposes the `std` and `tokio` features. | Optional |
 | `fraktor-stream-kernel-domain` | Pure value objects and decision logic extracted from the stream kernel for Lean 4 / Aeneas verification. | `no_std` |
 | `fraktor-stream-kernel` | Reactive stream execution kernel built on `no_std` + `alloc`. | `no_std` |
-| `fraktor-stream-testkit` | Stream test probes (`TestSubscriber`, `TestPublisher`, `TestSink`, `TestSource`). | `std` |
+| `fraktor-stream-testkit` | Stream test probes (`TestSubscriber`, `TestPublisher`, `TestSink`). | `std` |
 | `fraktor-testkit-typed` | `BehaviorTestKit`, `ActorTestKit`, `TestProbe`, and `LoggingTestKit` for testing typed actors. | `std` |
 | `fraktor-testkit` | Test actors and probes for testing code built on the classic kernel. | `std` |
 

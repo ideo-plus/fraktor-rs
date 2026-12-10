@@ -9,7 +9,7 @@ Rust 向けの型付き（Typed ファースト）アクターおよびストリ
 [![Rust: stable](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 [![no_std](https://img.shields.io/badge/no__std-kernel-lightgrey.svg)](https://doc.rust-lang.org/reference/names/preludes.html#the-no_std-attribute)
 
-> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false` です）。アクターおよびストリームのカーネルは `std` なしでビルドでき、CI で `thumbv7em-none-eabihf` 向けのビルドを確認しています。振る舞いは [Apache Pekko](https://pekko.apache.org/) v2.0.0 に準拠しており、残っている差分は [docs/pekko-differences.md](docs/pekko-differences.md) で管理しています。
+> **開発中です。** crate はまだ crates.io に公開していません（すべての crate が `publish = false` です）。アクターのカーネルと型付き crate は `std` なしでビルドでき、CI で `thumbv7em-none-eabihf` 向けのビルドを確認しています（ストリームカーネルも `no_std` で構成しています）。振る舞いは [Apache Pekko](https://pekko.apache.org/) v2.0.0 に準拠しており、残っている差分は [docs/pekko-differences.md](docs/pekko-differences.md) で管理しています。
 
 ## 主な特徴
 
@@ -122,7 +122,7 @@ fn main() {
 | `fraktor-actor` | `std` 環境でシステムを組み立てるバンドル。`adaptor` モジュールを持ち、`std` と `tokio` の feature を提供する。 | 任意 |
 | `fraktor-stream-kernel-domain` | ストリームカーネルから切り出した純粋な値オブジェクトと判定ロジック（Lean 4 / Aeneas の証明対象）。 | `no_std` |
 | `fraktor-stream-kernel` | `no_std` + `alloc` で動くリアクティブストリームの実行カーネル。 | `no_std` |
-| `fraktor-stream-testkit` | ストリームのテスト用プローブ（`TestSubscriber`・`TestPublisher`・`TestSink`・`TestSource`）。 | `std` |
+| `fraktor-stream-testkit` | ストリームのテスト用プローブ（`TestSubscriber`・`TestPublisher`・`TestSink`）。 | `std` |
 | `fraktor-testkit-typed` | 型付きアクターを試験する `BehaviorTestKit`・`ActorTestKit`・`TestProbe`・`LoggingTestKit`。 | `std` |
 | `fraktor-testkit` | classic カーネル上に書いたコードを試験するテスト用アクターとプローブ。 | `std` |
 
