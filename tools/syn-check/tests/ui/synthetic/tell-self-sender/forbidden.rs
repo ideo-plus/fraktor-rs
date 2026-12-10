@@ -83,3 +83,20 @@ fn cloned_from_itself(target: ActorRef) {
   let sender = sender.clone();
   target.tell("cloned from itself", sender);
 }
+
+// The scrutinee of `if let` and `while let` reads the outer alias (PR #2312 review).
+fn scrutinee_reads_the_outer_alias(target: ActorRef, maybe: Option<ActorRef>) {
+  let sender = target.clone();
+  if let Some(sender) = {
+    target.tell("in the if let scrutinee", sender.clone());
+    maybe.clone()
+  } {
+    drop(sender);
+  }
+  while let Some(sender) = {
+    target.tell("in the while let scrutinee", sender.clone());
+    None::<ActorRef>
+  } {
+    drop(sender);
+  }
+}

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use quote::ToTokens;
 use syn::{
-  Arm, Block, Expr, ExprAssign, ExprClosure, ExprForLoop, ExprIf, ExprMethodCall, ExprWhile, ImplItemFn, ItemFn, Local,
-  Pat, PatIdent, TraitItemFn,
+  Arm, Block, Expr, ExprAssign, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprMethodCall, ExprWhile, ImplItemFn,
+  ItemFn, Local, Pat, PatIdent, TraitItemFn,
   visit::{self, Visit},
 };
 
@@ -166,6 +166,14 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     if let Some((_, else_branch)) = &expr_if.else_branch {
       self.visit_expr(else_branch);
     }
+  }
+
+  fn visit_expr_let(&mut self, expr_let: &'ast ExprLet) {
+    // The scrutinee of `if let` and `while let` reads the outer names, so it
+    // is read before the pattern binds. The enclosing `if` or `while` holds
+    // the scope where the pattern's names last.
+    self.visit_expr(&expr_let.expr);
+    self.visit_pat(&expr_let.pat);
   }
 
   fn visit_expr_while(&mut self, expr_while: &'ast ExprWhile) {
