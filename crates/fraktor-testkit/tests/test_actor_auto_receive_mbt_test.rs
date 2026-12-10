@@ -369,7 +369,7 @@ fn assert_rejected(json: &str, steps: &[&str], fixed: impl Fn(&Observed, &Observ
   for (run, rows) in runs(json) {
     match replay(&rows) {
       | Err(Diverged { step, model, probe }) if steps.contains(&step.as_str()) && fixed(&model, &probe) => {},
-      | Ok(()) => panic!("{run}: the probe follows the copy from before #1192"),
+      | Ok(()) => panic!("{run}: the probe matches the mutant"),
       | Err(diverged) => panic!("{run}: the probe must leave the copy at one of {steps:?}: {diverged:?}"),
     }
   }
@@ -390,6 +390,15 @@ fn test_actor_auto_receive_rejects_the_queued_identify() {
     include_str!("test_actor_auto_receive_identify_is_a_message_traces.json"),
     &["sendIdentify"],
     |model, probe| probe.identified == model.identified + 1,
+  );
+}
+
+#[test]
+fn test_actor_auto_receive_rejects_the_missing_identify_reply_after_stop() {
+  assert_rejected(
+    include_str!("test_actor_auto_receive_stopped_thread_identify_no_reply_traces.json"),
+    &["sendIdentifyFromAnotherThread"],
+    |model, probe| !probe.sender_failed && probe.unidentified == model.unidentified + 1,
   );
 }
 
