@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: '`BehaviorSpec` を回す behavior の変種のうち、`transformMessages` と `supervise` で作るもの'
-pekko_source: '`actor/typed/BehaviorSpec.scala:506-512`（TransformMessagesScala）・`:555-559`（RestarterScala）・`:623-633`（TransformMessagesJava）・`:676-680`（RestarterJava）'
-current_behavior: 原典は24のケースを16の変種で回す。fraktor には `Behavior.transformMessages`（T1）と `Behaviors.supervise`（T4）が無いので、`crates/fraktor-testkit-typed/tests/behavior_spec.rs` はこの4変種を回さない（Java の DSL の変種は、DSL を1つにまとめた設計に伴い Scala の同名の変種に畳んだ。オーナー、2026-12-06）。どのケースもこの4変種でも回るので、台帳はケースを移植済みに数えない（`rust.tests_not_counted`）
-issue: '#1311'
-resolution_plan: transformMessages は T1、supervise は T4
-status: open

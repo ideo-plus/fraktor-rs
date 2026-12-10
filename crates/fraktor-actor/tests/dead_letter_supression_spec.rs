@@ -40,6 +40,7 @@ use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
 // Original: `case object NormalMsg`
+use fraktor_actor_kernel::kernel::actor::AllDeadLetters;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NormalMsg;
 
@@ -96,7 +97,7 @@ fn suppress_message_sent_to_a_dead_actor() {
   let mut suppressed_listener = TestProbe::new(spec.system_mut());
   subscribe(&spec, &suppressed_listener, EventClass::of::<SuppressedDeadLetter>());
   let mut all_listener = TestProbe::new(spec.system_mut());
-  subscribe(&spec, &all_listener, EventClass::of::<fraktor_actor_kernel::kernel::actor::AllDeadLetters>());
+  subscribe(&spec, &all_listener, EventClass::of::<AllDeadLetters>());
 
   dead_actor.tell(SuppressedMsg, test_actor.clone());
   dead_actor.tell(NormalMsg, test_actor.clone());
@@ -143,7 +144,7 @@ fn suppress_message_sent_to_dead_letters() {
   let mut suppressed_listener = TestProbe::new(spec.system_mut());
   subscribe(&spec, &suppressed_listener, EventClass::of::<SuppressedDeadLetter>());
   let mut all_listener = TestProbe::new(spec.system_mut());
-  subscribe(&spec, &all_listener, EventClass::of::<fraktor_actor_kernel::kernel::actor::AllDeadLetters>());
+  subscribe(&spec, &all_listener, EventClass::of::<AllDeadLetters>());
 
   dead_letters.tell(SuppressedMsg, test_actor.clone());
   dead_letters.tell(NormalMsg, test_actor.clone());

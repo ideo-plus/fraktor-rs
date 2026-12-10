@@ -26,6 +26,7 @@ use core::fmt;
 /// `Dispatcher.registerForExecution` catches to try once more
 /// (`Dispatcher.scala:153-166`). The task comes back because a Rust task is
 /// moved into `execute`.
+use core::error;
 pub struct RejectedExecution {
   task: Box<dyn FnOnce() + Send>,
 }
@@ -54,4 +55,4 @@ impl fmt::Display for RejectedExecution {
   }
 }
 
-impl core::error::Error for RejectedExecution {}
+impl error::Error for RejectedExecution {}

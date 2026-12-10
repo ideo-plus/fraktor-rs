@@ -29,6 +29,9 @@ use crate::kernel::actor::test_support::FsmTimerKind;
 use crate::kernel::actor::test_support::FsmTimerRecord;
 use crate::kernel::actor::ActorContext;
 
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::FsmTimerMode;
+use crate::kernel::executor::FsmTimerRequest;
 /// Flushes the pending timer operations once when the value it guards
 /// unwinds, so operations a handler made before it failed still reach
 /// the executor. The normal path disarms it and flushes itself, so the
@@ -36,6 +39,7 @@ use crate::kernel::actor::ActorContext;
 /// path is swallowed, so the original failure keeps propagating. The
 /// guard holds the machine and the context as plain mutable borrows
 /// and the transition runs through them, so no raw pointer is needed.
+use core::mem;
 pub(super) struct TimerFlushGuard<'g, 'c, S: Clone + PartialEq + Send + Sync + 'static, D: Send + 'static> {
   pub(super) fsm: &'g mut Fsm<S, D>,
   pub(super) context: &'g mut ActorContext<'c>,
@@ -85,22 +89,15 @@ where
     let mut failed_names: Vec<String> = Vec::new();
     // The debug lines of the starts and cancels go out first, in the
     // order the calls were made, as Pekko logs each at its call.
-    let debug_lines: Vec<String> = self.timer_state.with(|state| core::mem::take(&mut state.debug_lines));
+    let debug_lines: Vec<String> = self.timer_state.with(|state| mem::take(&mut state.debug_lines));
     for line in &debug_lines {
       context.log_debug(line);
     }
-    let ops: Vec<FsmTimerOp> = self.timer_state.with(|state| core::mem::take(&mut state.pending_ops));
+    let ops: Vec<FsmTimerOp> = self.timer_state.with(|state| mem::take(&mut state.pending_ops));
     for op in ops {
       match op {
         | FsmTimerOp::Start { name, generation, mode, message, delay, started_at } => {
-          let request = crate::kernel::executor::FsmTimerRequest {
-            mode,
-            message,
-            delay,
-            started_at,
-            instance_id: self.instance_id,
-            generation,
-          };
+          let request = FsmTimerRequest { mode, message, delay, started_at, instance_id: self.instance_id, generation };
           match context.schedule_fsm_named_timer(&name, request) {
             | Ok(()) => {
               failed_names.retain(|used| used != &name);
@@ -139,9 +136,9 @@ where
       self.timer_state.with(|state| {
         for (name, entry) in &state.timers {
           let kind = match entry.mode {
-            | crate::kernel::actor::FsmTimerMode::Single => FsmTimerKind::Single,
-            | crate::kernel::actor::FsmTimerMode::FixedDelay => FsmTimerKind::FixedDelay,
-            | crate::kernel::actor::FsmTimerMode::FixedRate => FsmTimerKind::FixedRate,
+            | FsmTimerMode::Single => FsmTimerKind::Single,
+            | FsmTimerMode::FixedDelay => FsmTimerKind::FixedDelay,
+            | FsmTimerMode::FixedRate => FsmTimerKind::FixedRate,
           };
           handle.set_timer_record(name, FsmTimerRecord::new(entry.generation, kind, Duration::ZERO));
         }

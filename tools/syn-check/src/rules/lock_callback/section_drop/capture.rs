@@ -12,6 +12,8 @@ use crate::rules::lock_callback::{
 /// Returns true when `receiver.with(...)` resolves to a same-file `with`
 /// method whose body only invokes its own closure parameter directly without
 /// calling any lock or helper function (for example `Runner::with`).
+use syn::visit;
+use syn::visit::Visit;
 pub(super) fn is_known_non_locking_with(receiver: &Expr, receiver_fields: &[FieldUse], cx: &FnContext<'_>) -> bool {
   let Some(receiver_id) = receiver_struct_id(receiver, receiver_fields, cx) else {
     return false;
@@ -20,11 +22,7 @@ pub(super) fn is_known_non_locking_with(receiver: &Expr, receiver_fields: &[Fiel
     .fn_bodies("with")
     .iter()
     .filter(|body| {
-      body
-        .owner_path
-        .as_ref()
-        .and_then(|path| cx.resolve_struct(&body.scope, path))
-        .is_some_and(|id| id == receiver_id)
+      body.owner_path.as_ref().and_then(|path| cx.resolve_struct(&body.scope, path)).is_some_and(|id| id == receiver_id)
     })
     .collect();
   if bodies.is_empty() {
@@ -83,10 +81,10 @@ fn outer_type_path(ty: &Type) -> Option<&syn::Path> {
 fn is_direct_closure_only_body(block: &Block, params: &[Option<String>]) -> bool {
   let allowed: BTreeSet<&str> = params.iter().filter_map(Option::as_deref).collect();
   struct DirectOnly<'a> {
-    allowed:    &'a BTreeSet<&'a str>,
+    allowed: &'a BTreeSet<&'a str>,
     other_call: bool,
   }
-  impl<'ast> syn::visit::Visit<'ast> for DirectOnly<'_> {
+  impl<'ast> Visit<'ast> for DirectOnly<'_> {
     fn visit_expr_method_call(&mut self, _call: &'ast ExprMethodCall) {
       self.other_call = true;
     }
@@ -99,7 +97,7 @@ fn is_direct_closure_only_body(block: &Block, params: &[Option<String>]) -> bool
       if !is_param_call {
         self.other_call = true;
       }
-      syn::visit::visit_expr_call(self, call);
+      visit::visit_expr_call(self, call);
     }
 
     fn visit_macro(&mut self, _mac: &'ast syn::Macro) {
@@ -107,7 +105,7 @@ fn is_direct_closure_only_body(block: &Block, params: &[Option<String>]) -> bool
     }
   }
   let mut finder = DirectOnly { allowed: &allowed, other_call: false };
-  syn::visit::Visit::visit_block(&mut finder, block);
+  Visit::visit_block(&mut finder, block);
   !finder.other_call
 }
 
@@ -235,14 +233,14 @@ pub(super) fn remove_pat_names(pat: &Pat, names: &mut BTreeSet<String>) {
 
 pub(super) fn collect_pat_names(pat: &Pat, names: &mut BTreeSet<String>) {
   struct Finder<'a>(&'a mut BTreeSet<String>);
-  impl<'ast> syn::visit::Visit<'ast> for Finder<'_> {
+  impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
       self.0.insert(pat.ident.to_string());
-      syn::visit::visit_pat_ident(self, pat);
+      visit::visit_pat_ident(self, pat);
     }
   }
   let mut finder = Finder(names);
-  syn::visit::Visit::visit_pat(&mut finder, pat);
+  Visit::visit_pat(&mut finder, pat);
 }
 
 pub(super) fn captures_by_value(expr: &Expr, tracked: &BTreeSet<String>, is_move: bool) -> bool {
@@ -261,14 +259,14 @@ pub(super) fn mentions_any_block(block: &Block, tracked: &BTreeSet<String>) -> b
 
 fn find_used_name(expr: &Expr, tracked: &BTreeSet<String>, include_refs: bool) -> Option<String> {
   let mut finder = ScopeFinder { tracked: tracked.clone(), include_refs, found: None };
-  syn::visit::Visit::visit_expr(&mut finder, expr);
+  Visit::visit_expr(&mut finder, expr);
   finder.found
 }
 
 struct ScopeFinder {
-  tracked:      BTreeSet<String>,
+  tracked: BTreeSet<String>,
   include_refs: bool,
-  found:        Option<String>,
+  found: Option<String>,
 }
 
 impl ScopeFinder {
@@ -282,15 +280,15 @@ impl ScopeFinder {
         | Stmt::Local(local) => {
           if let Some(init) = &local.init {
             if !(!self.include_refs && is_wildcard_place_read(&local.pat, &init.expr)) {
-              syn::visit::Visit::visit_expr(self, &init.expr);
+              Visit::visit_expr(self, &init.expr);
             }
             if let Some((_, diverge)) = &init.diverge {
-              syn::visit::Visit::visit_expr(self, diverge);
+              Visit::visit_expr(self, diverge);
             }
           }
           remove_pat_names(&local.pat, &mut self.tracked);
         },
-        | Stmt::Expr(expr, _) => syn::visit::Visit::visit_expr(self, expr),
+        | Stmt::Expr(expr, _) => Visit::visit_expr(self, expr),
         | Stmt::Item(_) | Stmt::Macro(_) => {},
       }
     }
@@ -298,7 +296,7 @@ impl ScopeFinder {
   }
 }
 
-impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
+impl<'ast> Visit<'ast> for ScopeFinder {
   fn visit_block(&mut self, block: &'ast Block) {
     self.walk_block(block);
   }
@@ -308,7 +306,7 @@ impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
     for input in &closure.inputs {
       remove_pat_names(input, &mut self.tracked);
     }
-    syn::visit::Visit::visit_expr(self, &closure.body);
+    Visit::visit_expr(self, &closure.body);
     self.tracked = saved;
   }
 
@@ -316,14 +314,14 @@ impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
     let saved = self.tracked.clone();
     remove_pat_names(&arm.pat, &mut self.tracked);
     if let Some((_, guard)) = &arm.guard {
-      syn::visit::Visit::visit_expr(self, guard);
+      Visit::visit_expr(self, guard);
     }
-    syn::visit::Visit::visit_expr(self, &arm.body);
+    Visit::visit_expr(self, &arm.body);
     self.tracked = saved;
   }
 
   fn visit_expr_for_loop(&mut self, for_loop: &'ast syn::ExprForLoop) {
-    syn::visit::Visit::visit_expr(self, &for_loop.expr);
+    Visit::visit_expr(self, &for_loop.expr);
     let saved = self.tracked.clone();
     remove_pat_names(&for_loop.pat, &mut self.tracked);
     self.walk_block(&for_loop.body);
@@ -336,16 +334,16 @@ impl<'ast> syn::visit::Visit<'ast> for ScopeFinder {
       && matches!(strip_parens(&call.receiver), Expr::Path(path) if path.path.get_ident().is_some())
     {
       for arg in &call.args {
-        syn::visit::Visit::visit_expr(self, arg);
+        Visit::visit_expr(self, arg);
       }
       return;
     }
-    syn::visit::visit_expr_method_call(self, call);
+    visit::visit_expr_method_call(self, call);
   }
 
   fn visit_expr_reference(&mut self, reference: &'ast syn::ExprReference) {
     if self.include_refs || !is_place_expr(&reference.expr) {
-      syn::visit::visit_expr_reference(self, reference);
+      visit::visit_expr_reference(self, reference);
     }
   }
 

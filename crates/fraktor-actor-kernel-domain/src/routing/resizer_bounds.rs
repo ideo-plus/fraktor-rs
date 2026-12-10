@@ -16,6 +16,10 @@
 
 //! The pure bound and schedule judgments of `DefaultResizer`.
 
+#[cfg(test)]
+#[path = "resizer_bounds_test.rs"]
+mod tests;
+
 /// The pool size bounds and resize interval of a default resizer.
 ///
 /// Mirrors the pure integer judgments of `org.apache.pekko.routing.DefaultResizer`:

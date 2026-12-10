@@ -283,7 +283,10 @@ dependencies = [
  "fraktor-actor",
  "fraktor-actor-kernel",
  "fraktor-actor-port",
+ "fraktor-actor-typed",
+ "fraktor-stream-kernel",
  "fraktor-testkit",
+ "fraktor-testkit-typed",
 ]
 
 [[package]]

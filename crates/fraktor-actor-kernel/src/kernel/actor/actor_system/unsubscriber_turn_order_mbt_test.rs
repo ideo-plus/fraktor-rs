@@ -72,6 +72,7 @@ use crate::kernel::{
   tests::{assert_all_rejected, pick_bool, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/unsubscriber_turn_order.qnt";
 const SEED: &str = "0x1429";
 const SAMPLES: usize = 40;
@@ -142,7 +143,7 @@ struct UnsubscriberTurnOrderDriver {
 
 impl UnsubscriberTurnOrderDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no system before init").into())
   }
 
   fn register_again(&mut self) -> Result {
@@ -174,7 +175,7 @@ impl UnsubscriberTurnOrderDriver {
 
 impl State<UnsubscriberTurnOrderDriver> for UnsubscriberTurnOrderState {
   fn from_driver(driver: &UnsubscriberTurnOrderDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no system before init"))?;
     Ok(Self { log: world.records.lock().clone() })
   }
 }
@@ -192,7 +193,7 @@ impl Driver for UnsubscriberTurnOrderDriver {
       | "take" => self.take(),
       | "targetDies" | "bugTargetDies" => self.target_dies(),
       | "publish" => self.publish(),
-      | other => Err(std::io::Error::other(format!("unexpected unsubscriber turn action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected unsubscriber turn action `{other}`")).into()),
     }
   }
 }

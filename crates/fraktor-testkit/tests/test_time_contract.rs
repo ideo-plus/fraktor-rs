@@ -52,13 +52,17 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 use fraktor_testkit::test_kit_extension::{TestKitSettings, TestTimeFactor};
 
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::panic;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "Issue121TimeContractSpec";
 
 fn one_second() -> Duration {
   Duration::from_secs(1)
 }
 
-fn failure_message(payload: &(dyn core::any::Any + Send)) -> String {
+fn failure_message(payload: &(dyn Any + Send)) -> String {
   payload
     .downcast_ref::<String>()
     .cloned()
@@ -66,9 +70,9 @@ fn failure_message(payload: &(dyn core::any::Any + Send)) -> String {
     .unwrap_or_else(|| "the failure carried no message".to_string())
 }
 
-fn expect_failure<F>(block: F) -> Box<dyn core::any::Any + Send>
+fn expect_failure<F>(block: F) -> Box<dyn Any + Send>
 where
-  F: FnOnce() + std::panic::UnwindSafe,
+  F: FnOnce() + panic::UnwindSafe,
 {
   match catch_unwind(block) {
     | Ok(()) => panic!("expected the block to fail, but it returned"),
@@ -171,11 +175,7 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
   }
 
   impl Actor for Flip {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if message.downcast_ref::<&'static str>().is_some() {
         *self.done.lock().unwrap() = true;
       };
@@ -196,8 +196,8 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
   // true because the wait drives the system and delivers the envelope.
   let sender = {
     let actor = actor.clone();
-    std::thread::spawn(move || {
-      std::thread::sleep(Duration::from_millis(50));
+    thread::spawn(move || {
+      thread::sleep(Duration::from_millis(50));
       actor.tell("flip", actor.clone());
     })
   };
@@ -252,7 +252,7 @@ fn within_accepts_a_body_between_the_raw_and_dilated_minimum_and_returns_its_val
   let started = Instant::now();
   let (value, body_elapsed) = spec.within_range(min, max, |_spec| {
     let body_started = Instant::now();
-    std::thread::sleep(Duration::from_millis(1500));
+    thread::sleep(Duration::from_millis(1500));
     (expected, body_started.elapsed())
   });
   let elapsed = started.elapsed();

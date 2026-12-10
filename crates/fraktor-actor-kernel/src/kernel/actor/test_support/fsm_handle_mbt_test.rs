@@ -39,6 +39,7 @@ use crate::kernel::{
   tests::{assert_rejects_mutants, pick_value, run_mbt, TraceMutant},
 };
 
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/fsm_handle_reentry.qnt";
 
 /// What the user code read, recorded when the hook runs.
@@ -136,7 +137,7 @@ impl HandleDriver {
   }
 
   fn published(&self, name: &str) -> Result<(Arc<Hook>, Arc<Hook>)> {
-    self.published.clone().ok_or_else(|| std::io::Error::other(format!("`{name}` before a snapshot")).into())
+    self.published.clone().ok_or_else(|| io::Error::other(format!("`{name}` before a snapshot")).into())
   }
 
   /// Runs `call` with `hooks` armed and records what its user code read:
@@ -151,17 +152,15 @@ impl HandleDriver {
     for hook in hooks {
       hook.armed.lock().take();
       let nested = hook.nested.lock().take();
-      let nested = nested.ok_or_else(|| std::io::Error::other(format!("`{name}` ran not all its user code")))?;
+      let nested = nested.ok_or_else(|| io::Error::other(format!("`{name}` ran not all its user code")))?;
       match read {
         | None => read = Some(nested),
         | Some(first) if (first.holds_lock, first.name, first.data) == (nested.holds_lock, nested.name, nested.data) =>
           {},
-        | Some(_) => {
-          return Err(std::io::Error::other(format!("the user code of `{name}` read different values")).into())
-        },
+        | Some(_) => return Err(io::Error::other(format!("the user code of `{name}` read different values")).into()),
       }
     }
-    self.nested = read.ok_or_else(|| std::io::Error::other(format!("`{name}` armed no user code")))?;
+    self.nested = read.ok_or_else(|| io::Error::other(format!("`{name}` armed no user code")))?;
     Ok(answer)
   }
 
@@ -190,7 +189,7 @@ impl State<HandleDriver> for HandleState {
       | None => (0, 0),
     });
     let Some((snap_name, snap_data)) = snapshot else {
-      return Err(std::io::Error::other("the handle's lock is held between steps").into());
+      return Err(io::Error::other("the handle's lock is held between steps").into());
     };
     Ok(Self {
       snap_name,
@@ -235,7 +234,7 @@ impl Driver for HandleDriver {
           self.with_user_code("hasState", &[&hook], |driver| driver.handle.has_state_function(&asked))?;
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected handle action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected handle action `{other}`")).into()),
     }
   }
 }

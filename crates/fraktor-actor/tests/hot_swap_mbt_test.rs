@@ -63,6 +63,8 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::mem;
 const RESUME: &str = "resume";
 const RESTART: &str = "restart";
 
@@ -120,9 +122,7 @@ fn handle(number: u8, shared: &Arc<Shared>, context: &mut ActorContext<'_>, mess
 fn behavior(
   number: u8,
   shared: &Arc<Shared>,
-) -> impl FnMut(&mut ActorContext<'_>, Message) -> Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError>
-     + Send
-     + 'static {
+) -> impl FnMut(&mut ActorContext<'_>, Message) -> Result<(), ActorError> + Send + 'static {
   let shared = Arc::clone(shared);
   move |context: &mut ActorContext<'_>, message: Message| {
     handle(number, &shared, context, &message);
@@ -134,20 +134,13 @@ fn behavior(
 struct Swapper(Arc<Shared>);
 
 impl Actor for Swapper {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let calls = self.0.constructions.lock().unwrap().pop_front().expect("the run constructs the actor this often");
     make(&calls, context, &self.0);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     handle(0, &self.0, context, &message);
     Ok(())
   }
@@ -230,7 +223,7 @@ fn constructions(rows: &[Row]) -> VecDeque<Vec<Call>> {
   for row in rows {
     match row.name() {
       | "ctorBecomeWith" => calls.push(row.call()),
-      | "finishConstructWith" => all.push_back(std::mem::take(&mut calls)),
+      | "finishConstructWith" => all.push_back(mem::take(&mut calls)),
       | "init"
       | "beginReceiveWith"
       | "becomeInReceiveWith"

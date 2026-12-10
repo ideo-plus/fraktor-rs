@@ -70,9 +70,11 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 use fraktor_testkit::test_kit::{AutoPilot, AutoPilotControl, ReceiveWhile, TestProbe};
+use fraktor_testkit::test_kit_extension::TestKitSettings;
 use serde::Deserialize;
 
-const DRAIN: Duration = Duration::from_millis(100);
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+const DRAIN: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,11 +142,7 @@ struct Relay {
 }
 
 impl Actor for Relay {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(request) = message.downcast_ref::<FromAnotherThread>() else {
       return Ok(());
     };
@@ -196,20 +194,12 @@ struct FailingChild {
 }
 
 impl Actor for FailingChild {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != "fail", "simulated child failure");
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
@@ -308,8 +298,10 @@ impl Replay {
   }
 
   fn observe(&mut self) -> Observed {
+    self.system.run_until_idle();
     let target_ref = self.target_ref.clone();
-    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(DRAIN), |message: &Message| {
+    let idle = TestKitSettings::from_system(&self.system).dilated(DRAIN);
+    let seen = self.observer.receive_while(ReceiveWhile::new().max(DRAIN).idle(idle), |message: &Message| {
       Some(classify(message, &target_ref))
     });
     for kind in seen {

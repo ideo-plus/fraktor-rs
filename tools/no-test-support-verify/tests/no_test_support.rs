@@ -33,6 +33,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<String>>>);
 
@@ -53,7 +54,7 @@ impl Actor for TargetActor {
     &mut self,
     _context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -68,7 +69,7 @@ impl Actor for SystemProbeActor {
     &mut self,
     context: &mut ActorContext<'_>,
     message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"probe") {
       let weak = context.system();
       let dead_letters = weak.dead_letters();
@@ -90,14 +91,14 @@ impl Actor for RegistersInPostStop {
     &mut self,
     _context: &mut ActorContext<'_>,
     _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     Ok(())
   }
 
   fn post_stop_with_context(
     &mut self,
     context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.log.push(format!("post_stop:{}", self.name));
     let log = self.log.clone();
     let label = format!("cb:from_post_stop:{}", self.name);
@@ -123,7 +124,7 @@ impl Actor for CombinedParityActor {
     &mut self,
     context: &mut ActorContext<'_>,
     message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"inspect") {
       let weak = context.system();
       let dead_letters = weak.dead_letters();
@@ -137,7 +138,7 @@ impl Actor for CombinedParityActor {
   fn post_stop_with_context(
     &mut self,
     context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.log.push("post_stop:parity");
     let log = self.log.clone();
     let ok = context

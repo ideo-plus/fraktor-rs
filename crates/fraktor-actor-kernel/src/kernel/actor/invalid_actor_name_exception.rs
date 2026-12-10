@@ -28,6 +28,8 @@ use core::fmt;
 /// from `Children.attachChild` when a name is taken; the port returns it from
 /// `ActorContext::actor_of` so a caller can react to it without unwinding. The
 /// name may be reused once the child that held it has stopped.
+use core::any::TypeId;
+use core::error;
 #[derive(Clone, PartialEq, Eq)]
 pub struct InvalidActorNameException {
   cause: String,
@@ -77,7 +79,7 @@ impl InvalidActorNameException {
   /// exception. The port keeps the shape on the error so a caller reads a
   /// single value instead of matching a wrapper.
   pub fn is<T: Any>(&self) -> bool {
-    core::any::TypeId::of::<T>() == core::any::TypeId::of::<Self>()
+    TypeId::of::<T>() == TypeId::of::<Self>()
   }
 }
 
@@ -93,4 +95,4 @@ impl fmt::Debug for InvalidActorNameException {
   }
 }
 
-impl core::error::Error for InvalidActorNameException {}
+impl error::Error for InvalidActorNameException {}

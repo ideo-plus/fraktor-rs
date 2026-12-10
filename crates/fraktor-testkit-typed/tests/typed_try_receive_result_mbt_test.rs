@@ -65,7 +65,7 @@ struct Diverged {
 
 struct ForwardingInterceptor;
 
-impl<T: 'static> BehaviorInterceptor<T> for ForwardingInterceptor {
+impl<T: Send + 'static> BehaviorInterceptor<T> for ForwardingInterceptor {
   fn around_receive(
     &self,
     ctx: &mut dyn ActorContext<T>,

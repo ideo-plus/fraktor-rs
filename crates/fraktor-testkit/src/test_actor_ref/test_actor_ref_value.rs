@@ -39,6 +39,9 @@ mod tests;
 /// How long a read of the underlying actor waits for its probe, the
 /// test kit's default timeout, which is what Pekko's `underlyingActor`
 /// waits with (`DefaultTimeout`).
+use core::fmt;
+use std::panic;
+use std::thread;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The two shapes a creation reaches this handle through: the system a
@@ -378,7 +381,7 @@ impl TestActorRef {
         | StartWaitStep::DriveNonBlocking => {
           if StartWaitStep::should_sleep(self.system.try_run_one()) {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
+            thread::sleep(StartWaitStep::bounded_sleep(remaining, Duration::from_millis(1)));
           }
         },
       }
@@ -448,7 +451,7 @@ impl TestActorRef {
     if let RunOutcome::Failed { message, payload, .. } = outcome {
       match (message, payload) {
         | (Some(message), _) => panic!("{message}"),
-        | (None, Some(payload)) => std::panic::resume_unwind(payload),
+        | (None, Some(payload)) => panic::resume_unwind(payload),
         | (None, None) => panic!("the actor failed without a message"),
       }
     }
@@ -554,7 +557,7 @@ impl TestActorRef {
         self.actor_ref.path()
       );
       if !self.system.run_one() {
-        std::thread::sleep(Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
       }
     }
     assert!(!self.actor_gone(), "underlying actor is terminated");
@@ -575,9 +578,9 @@ impl TestActorRef {
   }
 }
 
-impl core::fmt::Display for TestActorRef {
+impl fmt::Display for TestActorRef {
   /// Mirrors `TestActorRef.toString`, which is `TestActor[<path>]`.
-  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(formatter, "TestActor[{}]", self.actor_ref.path())
   }
 }

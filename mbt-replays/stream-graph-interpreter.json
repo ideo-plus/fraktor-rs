@@ -1,8 +1,16 @@
 {
   "spec": "crates/fraktor-stream-kernel/specs/graph_interpreter.qnt",
+  "source": "crates/fraktor-stream-kernel/tests/graph_interpreter_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-stream-kernel",
+  "mode": "quint-connect",
   "package": "fraktor-stream-kernel",
   "target": "graph_interpreter_mbt_test",
   "job": "check",
   "step": "cargo test",
+  "role": "positive",
+  "negative_controls": [
+    "stream-graph-interpreter-mutants"
+  ],
   "test": "graph_interpreter_runs_replay"
 }

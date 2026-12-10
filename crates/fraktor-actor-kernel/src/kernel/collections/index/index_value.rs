@@ -55,6 +55,7 @@ mod tests;
 /// `Index` is not `Clone`: share one instance between threads through an
 /// `Arc`. The `map_size` given to [`new`](Self::new) is only a capacity hint,
 /// as in the original; it is not observable.
+use core::mem;
 pub struct Index<K, V> {
   table: LockCell<Arc<Table<K, V>>>,
   comparator: Box<Comparator<V>>,
@@ -95,7 +96,7 @@ impl<K, V> Index<K, V> {
   /// The removed keys and values are dropped after the lock is released.
   pub fn clear(&self) {
     let empty = Arc::new(BTreeMap::new());
-    let taken = self.table.with(|table| core::mem::replace(table, empty));
+    let taken = self.table.with(|table| mem::replace(table, empty));
     drop(taken);
   }
 
@@ -116,15 +117,7 @@ impl<K, V> Index<K, V> {
   /// released.
   fn publish(&self, seen: &Arc<Table<K, V>>, next: Arc<Table<K, V>>) -> bool {
     let outcome =
-      self.table.with(
-        |current| {
-          if Arc::ptr_eq(current, seen) {
-            Ok(core::mem::replace(current, next))
-          } else {
-            Err(next)
-          }
-        },
-      );
+      self.table.with(|current| if Arc::ptr_eq(current, seen) { Ok(mem::replace(current, next)) } else { Err(next) });
     let published = outcome.is_ok();
     drop(outcome);
     published

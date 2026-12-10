@@ -35,6 +35,8 @@ use crate::kernel::{
   traversal::{IslandTracking, MatValue, Traversal, TraversalStep},
 };
 
+use alloc::vec;
+use core::mem;
 struct SnapshotRegistry {
   next_id: u64,
   entries: BTreeMap<u64, StreamSnapshot>,
@@ -129,7 +131,7 @@ impl StreamMaterializer {
   pub fn shutdown(&self) {
     self.shutdown_flag.store(true, Ordering::Release);
     self.registry.shutdown_all();
-    let cleared = self.snapshots.with(|reg| core::mem::take(&mut reg.entries));
+    let cleared = self.snapshots.with(|reg| mem::take(&mut reg.entries));
     drop(cleared);
   }
 
@@ -223,7 +225,7 @@ impl StreamMaterializer {
     if self.is_shutdown() {
       return Err(StreamError::from_message("IllegalStateException: Materializer has been shut down"));
     }
-    let mut attr_stack = alloc::vec![self.default_attributes.clone()];
+    let mut attr_stack = vec![self.default_attributes.clone()];
     let mut island_tracking = IslandTracking::new();
     let mut mat_stack: Vec<MatValue> = Vec::new();
     let mut depth: u32 = 0;
@@ -381,7 +383,7 @@ impl StreamMaterializer {
   ) -> Result<(Weak<RetainedRegistry>, u64), StreamError> {
     let snap = StreamSnapshot::new(
       stream_name.clone(),
-      alloc::vec![InterpreterSnapshot::Running {
+      vec![InterpreterSnapshot::Running {
         logics: alloc::vec![LogicSnapshot::new(0, stream_name, false)],
         connections: alloc::vec![ConnectionSnapshotState::ShouldPull],
         stopped_logics: Vec::new(),

@@ -43,16 +43,14 @@ use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::env;
 const SYSTEM_NAME: &str = "TerminationSpec";
 
 struct DyingActor;
 
 impl Actor for DyingActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message.downcast_ref::<&'static str>() != Some(&"die"), "hello");
     Ok(())
   }
@@ -61,11 +59,7 @@ impl Actor for DyingActor {
 struct IdleActor;
 
 impl Actor for IdleActor {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -408,7 +402,7 @@ fn uncaught_delivery_completes_system_termination_when_exit_is_disabled() {
 #[test]
 fn uncaught_delivery_exits_process_by_default() {
   const CHILD_ENV: &str = "FRAKTOR_UNCAUGHT_DELIVERY_CHILD";
-  if std::env::var_os(CHILD_ENV).is_some() {
+  if env::var_os(CHILD_ENV).is_some() {
     let mut system =
       ActorSystem::with_failure_catcher(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(PassThroughCatcher));
     let child = system.actor_of(Props::new(|| DyingActor));
@@ -418,7 +412,7 @@ fn uncaught_delivery_exits_process_by_default() {
     return;
   }
 
-  let output = Command::new(std::env::current_exe().expect("test executable"))
+  let output = Command::new(env::current_exe().expect("test executable"))
     .args(["--exact", "uncaught_delivery_exits_process_by_default", "--nocapture"])
     .env(CHILD_ENV, "1")
     .output()
@@ -502,11 +496,7 @@ struct DrivesAnotherSystem {
 }
 
 impl Actor for DrivesAnotherSystem {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.other.run_until_idle();
     Ok(())
   }

@@ -30,6 +30,8 @@ use fraktor_actor_kernel::kernel::routing::{
 };
 use fraktor_actor_port::Clock;
 
+use core::hint;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -135,7 +137,7 @@ fn timeout_releases_the_original_sender_and_permits_drop_to_reenter_routing() {
   let marker = Arc::new(());
   let weak = Arc::downgrade(&marker);
   let sender = external.function_ref("sender", move |_, _| {
-    core::hint::black_box((&captured, &marker));
+    hint::black_box((&captured, &marker));
   });
   pool.tell("work", sender.clone());
   external.stop(&sender);
@@ -155,11 +157,7 @@ fn router_uses_supplied_dead_letters_for_cellless_routee_and_sender() {
 
   struct CaptureSender(mpsc::Sender<ActorRef>);
   impl Actor for CaptureSender {
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       self.0.send(context.sender()).ok();
       Ok(())
     }

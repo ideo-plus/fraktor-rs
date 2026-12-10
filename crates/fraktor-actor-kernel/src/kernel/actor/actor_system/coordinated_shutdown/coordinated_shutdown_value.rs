@@ -52,6 +52,8 @@ use fraktor_actor_port::sync::LockFactory;
 mod tests;
 
 /// Where the coordinated shutdown publishes its log lines.
+use core::mem;
+use fraktor_actor_port::PanicPayload;
 pub(crate) type ShutdownLog = Arc<dyn Fn(LogLevel, String) + Send + Sync>;
 
 /// The phase whose task terminates the actor system
@@ -413,7 +415,7 @@ struct TaskPanicked {
 }
 
 impl TaskPanicked {
-  fn boxed(payload: fraktor_actor_port::PanicPayload) -> Box<dyn Error + Send + Sync> {
+  fn boxed(payload: PanicPayload) -> Box<dyn Error + Send + Sync> {
     let message = match payload.downcast_ref::<&'static str>() {
       | Some(text) => String::from(*text),
       | None => payload.downcast_ref::<String>().cloned().unwrap_or_else(|| String::from("a panic")),
@@ -505,7 +507,7 @@ struct Shared {
   log: ShutdownLog,
   terminates_system: AtomicBool,
   /// The unwind of the system's end, kept for the call that drives the run.
-  termination_panic: LockCell<Option<fraktor_actor_port::PanicPayload>>,
+  termination_panic: LockCell<Option<PanicPayload>>,
   system: WeakActorSystem,
   termination_watcher: Arc<TerminationWatcher>,
 }
@@ -539,7 +541,7 @@ impl Shared {
         }
       }
       driver.inputs.push_back(input);
-      core::mem::replace(&mut driver.driving, true)
+      mem::replace(&mut driver.driving, true)
     });
     if already_driving {
       return;
@@ -548,12 +550,28 @@ impl Shared {
   }
 
   /// Dispatches [`drive`](Self::drive) onto `self.executor`, resetting
-  /// `driver.driving` if `execute` itself unwinds before accepting the task.
+  /// `driver.driving` if `execute` itself unwinds before accepting the task or
+  /// if the executor drops the queued task without running it (e.g. during
+  /// shutdown).
   fn schedule_drive(&self) {
+    struct DroppedTaskGuard {
+      this: Weak<Shared>,
+      ran: bool,
+    }
+    impl Drop for DroppedTaskGuard {
+      fn drop(&mut self) {
+        if !self.ran {
+          if let Some(shared) = self.this.upgrade() {
+            shared.driver.with(|driver| driver.driving = false);
+          }
+        }
+      }
+    }
     let mut guard = DrivingGuard { driver: &self.driver, armed: true };
-    let this = self.this.clone();
+    let mut task_guard = DroppedTaskGuard { this: self.this.clone(), ran: false };
     self.executor.execute(Box::new(move || {
-      if let Some(shared) = this.upgrade() {
+      task_guard.ran = true;
+      if let Some(shared) = task_guard.this.upgrade() {
         shared.drive();
       }
     }));

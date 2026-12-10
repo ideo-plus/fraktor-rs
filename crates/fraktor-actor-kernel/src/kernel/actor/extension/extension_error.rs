@@ -26,6 +26,7 @@ use core::fmt;
 /// port cannot carry an arbitrary exception as a value, so a failure is
 /// kept as the name of its cause and a message: two requests that fail for
 /// the same reason return equal values.
+use core::error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionError {
   cause_name: &'static str,
@@ -82,4 +83,4 @@ impl fmt::Display for ExtensionError {
   }
 }
 
-impl core::error::Error for ExtensionError {}
+impl error::Error for ExtensionError {}

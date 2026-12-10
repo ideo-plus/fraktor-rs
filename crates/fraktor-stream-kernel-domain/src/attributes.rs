@@ -20,6 +20,10 @@ mod attribute_entry;
 mod attribute_kind;
 mod attribute_lookup;
 
+#[cfg(test)]
+#[path = "attributes_test.rs"]
+mod tests;
+
 pub use attribute_entry::AttributeEntry;
 pub use attribute_kind::AttributeKind;
 pub use attribute_lookup::AttributeLookup;

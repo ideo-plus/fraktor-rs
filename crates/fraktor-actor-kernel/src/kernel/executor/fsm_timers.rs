@@ -40,7 +40,11 @@ use crate::kernel::{
 };
 use fraktor_actor_port::Clock;
 
+use crate::kernel::actor::StateTimeout;
 /// The slot of one FSM timer of one actor in the executor's FSM table.
+use alloc::string;
+#[cfg(feature = "test-support")]
+use core::iter;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FsmTimerSlot {
   /// The state timer.
@@ -206,12 +210,12 @@ impl SharedTables {
     key: ActorKey,
     slot: FsmTimerSlot,
     request: FsmTimerRequest,
-  ) -> Result<(), alloc::string::String> {
+  ) -> Result<(), string::String> {
     let FsmTimerRequest { mode, message, delay, started_at, instance_id, generation } = request;
     let old = self.inner.with(|s| s.remove_fsm_timer(key, &slot));
     drop(old);
     let Some(now) = self.now_opt() else {
-      return Err(alloc::string::String::from(
+      return Err(string::String::from(
         "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none",
       ));
     };
@@ -266,7 +270,7 @@ impl SharedTables {
     key: ActorKey,
     name: &str,
     request: FsmTimerRequest,
-  ) -> Result<(), alloc::string::String> {
+  ) -> Result<(), string::String> {
     let slot = FsmTimerSlot::Named { instance_id: request.instance_id, name: name.to_string() };
     self.insert_fsm_timer(key, slot, request)
   }
@@ -278,10 +282,10 @@ impl SharedTables {
     generation: u64,
     delay: Duration,
     instance_id: u64,
-  ) -> Result<(), alloc::string::String> {
+  ) -> Result<(), string::String> {
     let request = FsmTimerRequest {
       mode: FsmTimerMode::Single,
-      message: Message::new(crate::kernel::actor::StateTimeout),
+      message: Message::new(StateTimeout),
       delay,
       started_at: None,
       instance_id,
@@ -299,10 +303,10 @@ impl SharedTables {
     generation: u64,
     delay: Duration,
     instance_id: u64,
-  ) -> Result<(), alloc::string::String> {
+  ) -> Result<(), string::String> {
     let request = FsmTimerRequest {
       mode: FsmTimerMode::Single,
-      message: Message::new(crate::kernel::actor::StateTimeout),
+      message: Message::new(StateTimeout),
       delay,
       started_at: None,
       instance_id,
@@ -345,7 +349,7 @@ impl SharedTables {
       #[cfg(feature = "test-support")]
       if let Some(extras) = s.fsm_state_extra_slots.get(&key).cloned() {
         let mut latest: Option<(u64, FsmTimerSlot)> = None;
-        for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
+        for slot in iter::once(FsmTimerSlot::State).chain(extras) {
           if let Some(timer) = s.fsm_timers.get(&(key, slot.clone())) {
             if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
               latest = Some((timer.seq, slot));

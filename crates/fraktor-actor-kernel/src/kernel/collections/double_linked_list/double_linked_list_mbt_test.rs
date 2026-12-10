@@ -14,9 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Model-based tests that replay `crates/fraktor-actor/specs/double_linked_list_test.qnt`
-//! (`main = "fixed"`) traces against [`DoubleLinkedList`](super::super::DoubleLinkedList)
-//! via `quint-connect`.
+//! Replays the list model and the foreign-handle probe through `DoubleLinkedList`.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet},
@@ -24,13 +22,20 @@ use alloc::{
   vec::Vec,
 };
 
-use quint_connect::{Driver, Result, State, Step};
+use quint_connect::{
+  runner::{run_test, Config, RunConfig},
+  Driver, Result, State, Step,
+};
 use serde::Deserialize;
+use std::io;
 
 use super::super::{DoubleLinkedList, NodeId};
 use crate::kernel::tests::{
-  assert_all_rejected, pick_enum, pick_i64, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
+  assert_all_rejected, pick_enum, pick_i64, pick_value, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
 };
+
+const SPEC: &str = "../../crates/fraktor-actor/specs/double_linked_list.qnt";
+const PROBE_SPEC: &str = "../../crates/fraktor-actor/specs/double_linked_list_test.qnt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -53,11 +58,23 @@ struct GEntry {
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct DoubleLinkedListState {
-  #[serde(rename = "fixed::double_linked_list_model::ghost")]
+  #[serde(
+    rename = "fixed::double_linked_list_model::ghost",
+    alias = "buggy::double_linked_list_model::ghost",
+    alias = "double_linked_list::double_linked_list_model::ghost"
+  )]
   ghost: BTreeMap<i64, Vec<GEntry>>,
-  #[serde(rename = "fixed::double_linked_list_model::issueCount")]
+  #[serde(
+    rename = "fixed::double_linked_list_model::issueCount",
+    alias = "buggy::double_linked_list_model::issueCount",
+    alias = "double_linked_list::double_linked_list_model::issueCount"
+  )]
   issue_count: i64,
-  #[serde(rename = "fixed::double_linked_list_model::resultOk")]
+  #[serde(
+    rename = "fixed::double_linked_list_model::resultOk",
+    alias = "buggy::double_linked_list_model::resultOk",
+    alias = "double_linked_list::double_linked_list_model::resultOk"
+  )]
   result_ok: bool,
 }
 
@@ -130,8 +147,8 @@ impl DoubleLinkedListDriver {
       let handle = *self
         .id_to_handle
         .get(&id)
-        .ok_or_else(|| std::io::Error::other(format!("unregistered NodeId {id:?} in list {list_idx}")))?;
-      let value = *list.get(id).ok_or_else(|| std::io::Error::other("NodeId from forward_iter missing value"))?;
+        .ok_or_else(|| io::Error::other(format!("unregistered NodeId {id:?} in list {list_idx}")))?;
+      let value = *list.get(id).ok_or_else(|| io::Error::other("NodeId from forward_iter missing value"))?;
       out.push(GEntry { h: handle, v: value });
     }
     Ok(out)
@@ -141,7 +158,7 @@ impl DoubleLinkedListDriver {
     self.lists[list_idx]
       .forward_iter()
       .nth(index)
-      .ok_or_else(|| std::io::Error::other(format!("index {index} out of bounds for list {list_idx}")).into())
+      .ok_or_else(|| io::Error::other(format!("index {index} out of bounds for list {list_idx}")).into())
   }
 }
 
@@ -181,6 +198,17 @@ impl Driver for DoubleLinkedListDriver {
           self.result_ok = false;
         }
         self.verify_links(l);
+      },
+      | "lookupNode" => {
+        let l = pick_i64(step, "l")? as usize;
+        let h: Handle = pick_value(step, "h")?;
+        let id = self
+          .id_to_handle
+          .iter()
+          .find_map(|(&id, &handle)| (handle == h).then_some(id))
+          .ok_or_else(|| io::Error::other(format!("never issued handle {h:?}")))?;
+        let list = &self.lists[l];
+        self.result_ok = list.get(id).is_some() == list.forward_iter().any(|node| node == id);
       },
       | "removeNode" => {
         let l = pick_i64(step, "l")? as usize;
@@ -346,7 +374,7 @@ impl Driver for DoubleLinkedListDriver {
         self.verify_links(l);
       },
       | action => {
-        return Err(std::io::Error::other(format!("unexpected action `{action}`")).into());
+        return Err(io::Error::other(format!("unexpected action `{action}`")).into());
       },
     }
     Ok(())
@@ -358,32 +386,47 @@ impl Driver for DoubleLinkedListDriver {
 fn double_linked_list_matches_quint_spec() {
   run_mbt(
     "double_linked_list_matches_quint_spec",
-    "../../crates/fraktor-actor/specs/double_linked_list_test.qnt",
+    PROBE_SPEC,
     Some("fixed"),
     "0x12345",
     50,
     20,
     DoubleLinkedListDriver::default(),
   );
+  run_test(DoubleLinkedListDriver::default(), foreign_handle_trace("fixed")).expect("a foreign handle names no node");
 }
 
-// The model `crates/fraktor-actor/specs/double_linked_list.qnt` on its own (#739, item
-// 29), instantiated as the `fixed` module of `double_linked_list_test.qnt`
-// does, from a seed of its own.
+fn foreign_handle_trace(main: &str) -> Config<RunConfig> {
+  Config {
+    test_name: format!("double_linked_list_foreign_handle_{main}"),
+    gen_config: RunConfig {
+      spec: PROBE_SPEC.into(),
+      main: Some(main.into()),
+      init: None,
+      step: Some("foreignHandleProbe".into()),
+      max_samples: Some(1),
+      max_steps: Some(3),
+      seed: "0x29".into(),
+    },
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_a_foreign_handle_lookup() {
+  assert_all_rejected([rejected_as_named(
+    "foreign handle aliases the first local node",
+    DoubleLinkedListDriver::default(),
+    Some("lookupNode"),
+    |model, rust| !model.result_ok && rust.result_ok && model.ghost == rust.ghost && model.issue_count == 2,
+    |observed| run_test(observed, foreign_handle_trace("buggy")),
+  )]);
+}
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn double_linked_list_model_matches_rust() {
-  let entry = ModelEntry::new("double_linked_list", "fixed", "IgnoreList = false", None);
-  replay_mbt(
-    "double_linked_list_model_matches_rust",
-    entry.spec(),
-    Some("fixed"),
-    "0x29",
-    50,
-    20,
-    DoubleLinkedListDriver::default(),
-  )
-  .expect("the list follows the model");
+  run_mbt("double_linked_list_model_matches_rust", SPEC, None, "0x29", 50, 20, DoubleLinkedListDriver::default());
 }
 
 // Negative control: a copy of the model whose `append` puts the new node first
@@ -394,15 +437,21 @@ fn rust_rejects_a_model_whose_append_puts_the_node_first() {
   let entry = ModelEntry::new(
     "double_linked_list",
     "fixed",
-    "IgnoreList = false",
+    "IgnoreList = false, MaxLen = 5",
     Some(("ghost.get(l).append({ h: made.h, v: v })", "List({ h: made.h, v: v }).concat(ghost.get(l))")),
   );
-  // The real append puts the node last, so the ghost order differs (#979).
   assert_all_rejected([rejected_as_named(
     "double_linked_list_append_first",
     DoubleLinkedListDriver::default(),
-    None,
-    |model, rust| model.ghost != rust.ghost,
+    Some("appendValue"),
+    |model, rust| {
+      [0, 1].into_iter().any(|list| {
+        let order = &rust.ghost[&list];
+        order.len() > 1
+          && model.ghost[&(1 - list)] == rust.ghost[&(1 - list)]
+          && model.ghost[&list].split_first() == order.split_last()
+      })
+    },
     |observed| replay_mbt("double_linked_list_append_first", entry.spec(), Some("fixed"), "0x29", 50, 20, observed),
   )]);
 }

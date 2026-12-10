@@ -30,6 +30,7 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::message::Message;
 use serde::Deserialize;
 
+use std::any::Any;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(tag = "tag")]
 enum ModelReason {
@@ -96,8 +97,8 @@ impl Reason for CustomReason {}
 fn reason_of(co: &CoordinatedShutdown) -> ModelReason {
   match co.shutdown_reason() {
     | None => ModelReason::Unset,
-    | Some(reason) if (&*reason as &dyn std::any::Any).is::<ActorSystemTerminateReason>() => ModelReason::Terminate,
-    | Some(reason) if (&*reason as &dyn std::any::Any).is::<CustomReason>() => ModelReason::Custom,
+    | Some(reason) if (&*reason as &dyn Any).is::<ActorSystemTerminateReason>() => ModelReason::Terminate,
+    | Some(reason) if (&*reason as &dyn Any).is::<CustomReason>() => ModelReason::Custom,
     | Some(reason) => panic!("the replay starts no run with {reason:?}"),
   }
 }

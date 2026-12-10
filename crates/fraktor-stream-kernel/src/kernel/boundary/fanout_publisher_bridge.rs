@@ -33,6 +33,7 @@ use crate::kernel::{
   sync::{Arc, LockCell, Weak},
 };
 
+use core::mem;
 type UpstreamCancelHook = Box<dyn FnOnce() + Send>;
 type PendingErrorStep<T> = (FanoutDelivery<T>, Vec<Arc<T>>, Option<UpstreamCancelHook>);
 type DeliveryStep<T> = (Option<FanoutDelivery<T>>, Vec<Arc<T>>, Option<UpstreamCancelHook>);
@@ -216,7 +217,7 @@ impl<T: Clone + Send + Sync + 'static> FanoutPublisherBridge<T> {
       if st.upstream_cancel_requested {
         true
       } else {
-        core::mem::swap(&mut st.on_upstream_cancel, &mut slot);
+        mem::swap(&mut st.on_upstream_cancel, &mut slot);
         false
       }
     });

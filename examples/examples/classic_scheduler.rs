@@ -36,6 +36,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_actor_port::Clock;
 
+use fraktor_examples::run_example;
 const TICK_STEP: Duration = Duration::from_millis(10);
 
 struct ManualClock {
@@ -220,5 +221,5 @@ fn run(out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-  fraktor_examples::run_example(run)
+  run_example(run)
 }

@@ -17,6 +17,8 @@ use loom::sync::{Condvar, Mutex};
 
 /// A wait signal on loom's condition variable: a raise before the wait is
 /// kept, and the wait lowers it. A wait ends only when the signal is raised.
+use core::mem;
+use fraktor_actor_port::define_execution_host;
 #[derive(Default)]
 struct LoomWaitSignal {
   raised: Mutex<bool>,
@@ -35,7 +37,7 @@ impl WakeSignal for LoomWaitSignal {
     while !*raised {
       raised = self.wakeup.wait(raised).unwrap_or_else(|poisoned| poisoned.into_inner());
     }
-    core::mem::replace(&mut *raised, false)
+    mem::replace(&mut *raised, false)
   }
 }
 
@@ -69,7 +71,7 @@ impl ExecutionHost for LoomHost {
   }
 }
 
-fraktor_actor_port::define_execution_host!(LoomHost);
+define_execution_host!(LoomHost);
 
 /// Runs `model` under loom, prints how many interleavings it tried and how
 /// long that took, and returns the message of the failure it found, if any.

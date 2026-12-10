@@ -21,11 +21,11 @@
 // but it was not safe together with `narrow`, so Pekko removed it. The spec
 // stays to show how functions can be used for composition.
 
-use std::{any::Any, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget},
+  behavior::{AnyBehaviorInterceptor, Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget},
 };
 use fraktor_testkit_typed::behavior_test_kit::{BehaviorTestKit, TestInbox};
 
@@ -147,9 +147,10 @@ mod composition_with_partial_function {
 }
 
 mod composition_with_interceptor {
+  use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
   use std::sync::Mutex;
 
-  use super::{Any, Behavior, BehaviorInterceptor, Behaviors, Ping, Pong, ReceiveTarget};
+  use super::{AnyBehaviorInterceptor, Behavior, BehaviorInterceptor, Behaviors, Ping, Pong, ReceiveTarget};
   use fraktor_actor_typed::context::ActorContext;
 
   // This is much more useful for independent composition than the original
@@ -175,7 +176,7 @@ mod composition_with_interceptor {
       ctx: &mut dyn ActorContext<Ping>,
       message: Ping,
       target: &ReceiveTarget<'_, Ping>,
-    ) -> Result<Behavior<Ping>, fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    ) -> Result<Behavior<Ping>, ActorError> {
       let mut index = 0;
       while let Some(handler) = self.handler(index) {
         let next = handler.interpret_message(ctx, message.clone())?;
@@ -194,8 +195,7 @@ mod composition_with_interceptor {
 
     // Could do the same for signals.
 
-    fn is_same(&self, other: &dyn BehaviorInterceptor<Ping>) -> bool {
-      let other: &dyn Any = other;
+    fn is_same(&self, other: &AnyBehaviorInterceptor<'_>) -> bool {
       other.is::<OrElseInterceptor>()
     }
   }

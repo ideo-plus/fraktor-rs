@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::sync::switch::Switch;
 // crate defines; the binary links it only when it names the crate.
 use fraktor_actor as _;
 
+use std::thread;
 #[test]
 fn switch_no_argument_forms_change_state_once() {
   let s = Switch::new(false);
@@ -91,7 +92,7 @@ fn switch_change_from_other_thread_does_not_complete_while_locked_is_held() {
   let (release_tx, release_rx) = mpsc::channel::<()>();
   let (done_tx, done_rx) = mpsc::channel::<bool>();
 
-  std::thread::scope(|scope| {
+  thread::scope(|scope| {
     let holder = scope.spawn(move || {
       s.locked(move |_held| {
         held_tx.send(()).expect("report that the lock is held");
@@ -139,7 +140,7 @@ fn returns<T: Send + 'static>(start_on: bool, body: impl FnOnce(&Switch) -> T + 
   let s = Arc::new(Switch::new(start_on));
   let (done_tx, done_rx) = mpsc::channel();
   let inner = Arc::clone(&s);
-  std::thread::spawn(move || done_tx.send(body(&inner)).expect("report the value"));
+  thread::spawn(move || done_tx.send(body(&inner)).expect("report the value"));
   let value = done_rx.recv_timeout(PATIENCE).expect("the operation entered the switch again and returned");
   (value, s)
 }
@@ -224,7 +225,7 @@ fn change_from_other_thread_waits_for_a_running_action_that_shows_the_new_state(
   let (done_tx, done_rx) = mpsc::channel::<bool>();
 
   let actor = Arc::clone(&s);
-  let holder = std::thread::spawn(move || {
+  let holder = thread::spawn(move || {
     actor.switch_on_with(|| {
       acting_tx.send(()).expect("report that the action runs");
       finish_rx.recv().expect("wait for the finish signal");
@@ -235,7 +236,7 @@ fn change_from_other_thread_waits_for_a_running_action_that_shows_the_new_state(
   assert!(s.is_on(), "another thread reads the flipped state while the action runs");
 
   let changer_switch = Arc::clone(&s);
-  let changer = std::thread::spawn(move || done_tx.send(changer_switch.switch_off()).expect("report completion"));
+  let changer = thread::spawn(move || done_tx.send(changer_switch.switch_off()).expect("report completion"));
   let early = done_rx.recv_timeout(Duration::from_millis(300)).ok();
 
   finish_tx.send(()).expect("let the action finish");

@@ -70,6 +70,9 @@ use crate::kernel::{
   timing::timeout::Timeout,
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
+use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/temp_container.qnt";
 const SEED: &str = "0x1648";
 const SAMPLES: usize = 60;
@@ -88,11 +91,7 @@ struct Holder {
 }
 
 impl Actor for Holder {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> result::Result<(), ActorError> {
     self.senders.lock().expect("the senders are not poisoned").push(context.sender());
     Ok(())
   }
@@ -130,7 +129,7 @@ impl World {
     let kept = Arc::clone(&senders);
     let holder = system
       .actor_of_named(Props::new(move || Holder { senders: Arc::clone(&kept) }), "holder")
-      .map_err(|error| std::io::Error::other(format!("the holder does not start: {error:?}")))?;
+      .map_err(|error| io::Error::other(format!("the holder does not start: {error:?}")))?;
     system.run_until_idle();
     let mut world = Self { system, holder, senders, dead, asks: Vec::new(), delivered: -1 };
     world.quiet();
@@ -145,7 +144,7 @@ impl World {
       .lock()
       .expect("the senders are not poisoned")
       .pop()
-      .ok_or_else(|| std::io::Error::other("the holder kept no reply address"))?;
+      .ok_or_else(|| io::Error::other("the holder kept no reply address"))?;
     self.asks.push(Ask { future, address, ended: false });
     self.quiet();
     Ok(())
@@ -153,7 +152,7 @@ impl World {
 
   fn ask_at(&self, k: i64) -> Result<&Ask> {
     let index = usize::try_from(k - 1)?;
-    self.asks.get(index).ok_or_else(|| std::io::Error::other(format!("no ask {k}")).into())
+    self.asks.get(index).ok_or_else(|| io::Error::other(format!("no ask {k}")).into())
   }
 
   fn finish(&mut self, k: i64) -> Result {
@@ -212,7 +211,7 @@ impl World {
   }
 
   fn registered(&self) -> Result<BTreeSet<i64>> {
-    let tree = self.holder.actor_tree().ok_or_else(|| std::io::Error::other("the holder reaches no actor tree"))?;
+    let tree = self.holder.actor_tree().ok_or_else(|| io::Error::other("the holder reaches no actor tree"))?;
     Ok(
       self
         .asks
@@ -242,7 +241,7 @@ struct TempContainerDriver {
 
 impl TempContainerDriver {
   fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no system before init").into())
+    self.world.as_mut().ok_or_else(|| io::Error::other("no system before init").into())
   }
 
   fn select_path(&mut self, path: &str) -> Result {
@@ -261,7 +260,7 @@ impl TempContainerDriver {
 
 impl State<TempContainerDriver> for TempContainerState {
   fn from_driver(driver: &TempContainerDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no system before init"))?;
+    let world = driver.world.as_ref().ok_or_else(|| io::Error::other("no system before init"))?;
     Ok(Self {
       started: i64::try_from(world.asks.len())?,
       pending: world.pending(),
@@ -291,7 +290,7 @@ impl Driver for TempContainerDriver {
       | "selectWildcard" => self.select_path("/temp/*"),
       | "selectMissing" => self.select_path("/temp/missing"),
       | "selectContainer" => self.select_path("/temp"),
-      | other => Err(std::io::Error::other(format!("unexpected temp container action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected temp container action `{other}`")).into()),
     }
   }
 }

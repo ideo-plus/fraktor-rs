@@ -42,6 +42,8 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestException, TestKitSettings};
 
+use std::any;
+use std::mem;
 const SHORT: Duration = Duration::from_millis(50);
 
 fn panic_message(action: impl FnOnce()) -> String {
@@ -198,12 +200,12 @@ fn shutting_down_drops_the_behaviors_of_the_actors() {
 
 #[test]
 fn a_default_expectation_dilates_its_timeout_once() {
-  let kit = ActorTestKit::with_settings("ActorTestKitTest", TestKitSettings::with_time_factor(0.5));
+  let kit = ActorTestKit::with_settings("ActorTestKitTest", TestKitSettings::with_time_factor(0.03125));
   let probe = kit.create_test_probe::<String>();
   let message = panic_message(|| {
     probe.expect_message(String::from("b"));
   });
-  assert_eq!(message, "timeout (1.5s) during expectMessage while waiting for \"b\"");
+  assert_eq!(message, "timeout (93.75ms) during expectMessage while waiting for \"b\"");
 }
 
 #[test]
@@ -262,7 +264,7 @@ struct LoggedFailure {
 
 /// Spawns an actor on `kit` that panics with what `payload` returns when it
 /// gets a message, sends it one, and returns the errors the system published.
-fn failures_of<P: std::any::Any + Send + 'static>(
+fn failures_of<P: any::Any + Send + 'static>(
   kit: &ActorTestKit,
   payload: impl Fn() -> P + Send + Sync + 'static,
 ) -> Vec<LoggedFailure> {
@@ -281,7 +283,7 @@ fn failures_of<P: std::any::Any + Send + 'static>(
   let actor = kit.spawn(Behaviors::receive_message(move |(): ()| -> Behavior<()> { panic_any(payload()) }));
   actor.tell(());
   system.run_until_idle();
-  let logged = std::mem::take(&mut *logged.lock().expect("lock logged"));
+  let logged = mem::take(&mut *logged.lock().expect("lock logged"));
   logged
 }
 

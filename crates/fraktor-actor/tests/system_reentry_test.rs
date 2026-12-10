@@ -27,7 +27,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_adaptor_std::CondvarSignal;
+use fraktor_actor_adaptor_std::CondvarSignalFactory;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogEvent};
@@ -38,12 +38,11 @@ use fraktor_actor_kernel::kernel::actor::{
 };
 use fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites;
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
-use fraktor_actor_kernel::kernel::executor::ShardBoundary;
-use fraktor_actor_kernel::kernel::message::{Envelope, Message};
-use fraktor_actor_port::supervision::FailureCatcher;
-use fraktor_actor_port::{WakeSignal, WakeSignalFactory};
+use fraktor_actor_kernel::kernel::message::Message;
 
-const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::any::Any;
+use std::thread;
 const HANG_LIMIT: Duration = Duration::from_secs(10);
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -56,7 +55,7 @@ fn entries(log: &Log) -> Vec<String> {
   log.lock().unwrap().clone()
 }
 
-fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_text(payload: Box<dyn Any + Send>) -> String {
   payload
     .downcast_ref::<&str>()
     .map(|text| (*text).to_string())
@@ -70,11 +69,7 @@ struct Recorder {
 }
 
 impl Actor for Recorder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let text = message.downcast_ref::<&str>().copied().unwrap_or("other");
     record(&self.log, format!("{} got {text}", self.name));
     Ok(())
@@ -93,11 +88,7 @@ impl<F> Actor for OnReceive<F>
 where
   F: FnOnce(&mut ActorContext<'_>) + Send + 'static,
 {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     if let Some(body) = self.0.take() {
       body(context);
     };
@@ -167,13 +158,13 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
 }
 
 #[test]
-fn another_thread_is_refused_while_a_receive_drives_the_system() {
+fn another_thread_runs_concurrently_while_a_receive_drives_the_system() {
   let mut system = ActorSystem::new("ReentryOtherThread", Arc::new(ChannelBoundary::new()));
   let log: Log = Log::default();
   let outer_log = log.clone();
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
-    let refused = std::thread::scope(|scope| {
+    let refused = thread::scope(|scope| {
       scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
     });
     record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
@@ -181,66 +172,33 @@ fn another_thread_is_refused_while_a_receive_drives_the_system() {
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
-  assert_eq!(entries(&log), [ALREADY_BORROWED]);
+  assert_eq!(entries(&log), ["accepted"]);
 }
 
-/// Makes signals that report on `waits` each time a caller starts waiting
-/// for the permit.
-struct ReportingSignals {
-  waits: Mutex<mpsc::Sender<()>>,
-}
-
-/// A signal that reports when a caller waits on it.
-struct ReportingSignal {
-  signal: CondvarSignal,
-  waits: mpsc::Sender<()>,
-}
-
-impl WakeSignal for ReportingSignal {
-  fn notify(&self) {
-    self.signal.notify();
-  }
-
-  fn wait(&self, max: Duration) -> bool {
-    self.waits.send(()).ok();
-    self.signal.wait(max)
-  }
-}
-
-impl WakeSignalFactory for ReportingSignals {
-  fn new_signal(&self) -> Box<dyn WakeSignal> {
-    Box::new(ReportingSignal { signal: CondvarSignal::new(), waits: self.waits.lock().unwrap().clone() })
-  }
-}
-
-/// A system whose setup holds `DispatcherPrerequisites` lets a call from
-/// another thread wait for the thread that drives it instead of refusing it
-/// (#256). The receive keeps the permit until the other thread is seen
-/// waiting on a signal of the system.
+/// #1224: Without a system-wide execution permit, another thread calling into
+/// a system with `DispatcherPrerequisites` runs immediately without waiting
+/// for an unrelated actor's `receive` to return.
 #[test]
-fn another_thread_waits_while_a_receive_drives_a_system_with_prerequisites() {
-  let (waits, waited) = mpsc::channel();
-  let signals = Arc::new(ReportingSignals { waits: Mutex::new(waits) });
-  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(signals));
-  let mut system = ActorSystem::with_setup("ReentryOtherThreadWaits", Arc::new(ChannelBoundary::new()), setup);
+fn another_thread_does_not_wait_for_an_unrelated_receive_on_a_system_with_prerequisites() {
+  let setup = ActorSystemSetup::empty().with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)));
+  let mut system = ActorSystem::with_setup("ReentryOtherThreadConcurrent", Arc::new(ChannelBoundary::new()), setup);
   let log: Log = Log::default();
-  let caller: Arc<Mutex<Option<std::thread::JoinHandle<Option<String>>>>> = Arc::default();
-  let waited = Arc::new(Mutex::new(waited));
   let outer_log = log.clone();
-  let outer_caller = Arc::clone(&caller);
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
-    *outer_caller.lock().unwrap() =
-      Some(std::thread::spawn(move || catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)));
-    let seen = waited.lock().unwrap().recv_timeout(HANG_LIMIT).is_ok();
-    record(&outer_log, if seen { "the other thread waits" } else { "the other thread never waited" });
+    let (done_tx, done_rx) = mpsc::channel();
+    let caller = thread::spawn(move || {
+      let outcome = catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text);
+      done_tx.send(outcome).ok();
+    });
+    let outcome = done_rx.recv_timeout(HANG_LIMIT).expect("concurrent call must not block on unrelated receive");
+    caller.join().unwrap();
+    record(&outer_log, outcome.unwrap_or_else(|| "completed concurrently".to_string()));
   }));
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
-  let refused = caller.lock().unwrap().take().expect("the receive ran").join().unwrap();
-  assert_eq!(entries(&log), ["the other thread waits"]);
-  assert_eq!(refused, None, "the call from the other thread waited instead of being refused");
+  assert_eq!(entries(&log), ["completed concurrently"]);
 }
 
 /// A thread that is not driving the system asks the guardian to stop a
@@ -255,7 +213,7 @@ fn another_thread_asks_the_guardian_to_stop_while_a_receive_drives_the_system() 
   let outer_log = log.clone();
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
     let system = context.system();
-    let sent = std::thread::scope(|scope| {
+    let sent = thread::scope(|scope| {
       scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.stop_through_guardian(&requested)))).join().unwrap()
     });
     record(&outer_log, format!("sent {}", sent.map_or_else(panic_text, |sent| sent.to_string())));
@@ -273,59 +231,6 @@ fn another_thread_asks_the_guardian_to_stop_while_a_receive_drives_the_system() 
 fn a_target_outside_the_guardians_is_not_stopped_through_a_guardian() {
   let system = ActorSystem::new("StopThroughGuardianOutside", Arc::new(ChannelBoundary::new()));
   assert!(!system.downgrade().stop_through_guardian(&system.dead_letters()));
-}
-
-/// A boundary that names one execution context for every caller (#689).
-struct OneContextBoundary(ChannelBoundary);
-
-impl ShardBoundary for OneContextBoundary {
-  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
-    self.0.failure_catcher()
-  }
-
-  fn post(&self, envelope: Envelope) {
-    self.0.post(envelope);
-  }
-
-  fn poll(&self) -> Option<Envelope> {
-    self.0.poll()
-  }
-
-  fn poll_within(&self, max: Duration) -> Option<Envelope> {
-    self.0.poll_within(max)
-  }
-
-  fn has_pending(&self) -> bool {
-    self.0.has_pending()
-  }
-
-  fn close(&self) {
-    self.0.close();
-  }
-
-  fn reentry_context_id(&self) -> Option<usize> {
-    Some(7)
-  }
-}
-
-/// The `std` build ignores the context a boundary names: a constant does
-/// not let another thread through (#689), and D5 holds until stage 5 (#256).
-#[test]
-fn a_boundary_naming_one_context_does_not_let_another_thread_through() {
-  let mut system = ActorSystem::new("ReentryOneContext", Arc::new(OneContextBoundary(ChannelBoundary::new())));
-  let log: Log = Log::default();
-  let outer_log = log.clone();
-  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
-    let system = context.system();
-    let refused = std::thread::scope(|scope| {
-      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
-    });
-    record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
-  }));
-  system.run_until_idle();
-  outer.tell("go", system.dead_letters());
-  system.run_until_idle();
-  assert_eq!(entries(&log), [ALREADY_BORROWED]);
 }
 
 #[test]
@@ -368,7 +273,7 @@ fn the_system_is_free_again_after_a_nested_call_unwinds() {
   outer.tell("go", system.dead_letters());
   let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(panic_text);
   assert_eq!(unwound.as_deref(), Some("inner failed"));
-  let from_another_thread = std::thread::spawn({
+  let from_another_thread = thread::spawn({
     let weak = weak.clone();
     move || catch_unwind(AssertUnwindSafe(|| weak.run_until_idle())).err().map(panic_text)
   })
@@ -431,19 +336,12 @@ struct ReleasedHook {
 }
 
 impl Actor for ReleasedHook {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<TerminationHook>() {
       record(&self.log, "hook asked");
     } else if message == "release" {
@@ -454,7 +352,7 @@ impl Actor for ReleasedHook {
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     record(&self.log, "hook stopped");
     Ok(())
   }
@@ -500,19 +398,12 @@ struct FailingReleasedHook {
 }
 
 impl Actor for FailingReleasedHook {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.tell(&self.system_guardian, RegisterTerminationHook);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message == "release" {
       context.tell(&self.system_guardian, TerminationHookDone);
       context.system().run_until_idle();
@@ -565,15 +456,11 @@ fn post_stop_registers_a_termination_callback_while_the_system_ends() {
     log: Log,
   }
   impl Actor for Registers {
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
 
-    fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn post_stop(&mut self) -> Result<(), ActorError> {
       let log = self.log.clone();
       let accepted = self.system.register_on_termination(move || record(&log, "late callback ran"));
       record(&self.log, format!("post_stop registration ok {}", accepted.is_ok()));
@@ -593,7 +480,7 @@ fn post_stop_registers_a_termination_callback_while_the_system_ends() {
 #[test]
 fn a_termination_callback_may_stop_another_function_reference() {
   let (done, finished) = mpsc::channel();
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     let mut system = ActorSystem::new("ReentryCallback", Arc::new(ChannelBoundary::new()));
     let log: Log = Log::default();
     let first = system.function_ref("first", |_: Option<&ActorRef>, _: Message| {});
@@ -676,7 +563,7 @@ struct EndFromCallback {
 /// system (#707).
 fn end_the_system_from_a_termination_callback() -> EndFromCallback {
   let (done, finished) = mpsc::channel();
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     let mut system = ActorSystem::new("ReentryCallbackEnd", Arc::new(ChannelBoundary::new()));
     let log: Log = Log::default();
     let worker = system.actor_of(recorder("worker", &log));
@@ -750,17 +637,13 @@ struct TerminatesFromReceive {
 }
 
 impl Actor for TerminatesFromReceive {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let future = self.system.lock().unwrap().as_mut().expect("the shared system").terminate();
     record(&self.log, format!("receive returns, terminated {}", future.is_completed()));
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     record(&self.log, "post_stop");
     Ok(())
   }
@@ -819,7 +702,7 @@ enum TerminateInCallback {
 /// (#836).
 fn terminate_the_system_from_a_termination_callback(order: TerminateInCallback) -> EndFromCallback {
   let (done, finished) = mpsc::channel();
-  std::thread::spawn(move || {
+  thread::spawn(move || {
     let shared: Arc<Mutex<Option<ActorSystem>>> =
       Arc::new(Mutex::new(Some(ActorSystem::new("ReentryCallbackTerminate", Arc::new(ChannelBoundary::new())))));
     let log: Log = Log::default();

@@ -19,8 +19,14 @@
 //! Mirrors Pekko's `org.apache.pekko.actor.typed.internal.BehaviorImpl`
 //! and `InterceptorImpl`.
 
+mod erased_interceptor_behavior;
 mod interceptor_behavior;
+mod interceptor_decision;
 mod receive_behavior;
+mod transform_messages_interceptor;
 
+pub(crate) use erased_interceptor_behavior::ErasedInterceptorBehavior;
 pub(crate) use interceptor_behavior::InterceptorBehavior;
+pub(crate) use interceptor_decision::InterceptorDecision;
 pub(crate) use receive_behavior::ReceiveBehavior;
+pub(crate) use transform_messages_interceptor::TransformMessagesInterceptor;

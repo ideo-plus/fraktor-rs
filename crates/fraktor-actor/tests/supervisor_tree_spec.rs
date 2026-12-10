@@ -32,6 +32,8 @@ use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 const SPEC_SYSTEM_NAME: &str = "SupervisorTreeSpec";
 
 // Original: the anonymous `Actor` of the single case, reused for all three
@@ -48,11 +50,7 @@ impl Actor for TreeLinkActor {
   // The original asks for a child with no name, so each child gets a generated
   // name. The port's `actor_of` takes a name, and the tree is linked once at
   // startup, so a fixed name per level keeps the paths stable.
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(props) = message.downcast_ref::<Props>() else {
       return Ok(());
     };
@@ -79,9 +77,9 @@ impl Actor for TreeLinkActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let path = context.self_ref().path();
     self.test_actor.tell(path, self.test_actor.clone());
     Ok(())
@@ -126,7 +124,9 @@ fn be_able_to_kill_the_middle_actor_and_see_itself_and_its_child_restarted() {
     middle.tell(Kill, sender);
     expect_path(spec, &middle.path());
     expect_path(spec, &last.path());
-    spec.test_kit_mut().expect_no_message(Duration::from_secs(2));
+    spec.system_mut().run_until_idle();
+    let no_message_wait = spec.test_kit_settings().dilated(Duration::from_millis(50));
+    spec.test_kit_mut().expect_no_message(no_message_wait);
     spec.system_mut().stop(&head);
     spec.system_mut().run_until_idle();
   });

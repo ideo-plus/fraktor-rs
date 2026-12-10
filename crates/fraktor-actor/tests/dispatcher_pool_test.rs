@@ -44,6 +44,16 @@ use fraktor_actor_port::{
   DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
 };
 
+use core::future;
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::supervision;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::any::Any;
+use std::panic;
+use std::sync::atomic;
+use std::sync::Barrier;
+use std::thread;
+use std::time::Instant;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Reports the name of the thread each message runs on, as the original's
@@ -53,12 +63,8 @@ struct ThreadNameEcho {
 }
 
 impl Actor for ThreadNameEcho {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    let name = std::thread::current().name().unwrap_or("").to_string();
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    let name = thread::current().name().unwrap_or("").to_string();
     self.names.lock().unwrap().send(name).unwrap();
     Ok(())
   }
@@ -112,11 +118,7 @@ struct Holder {
 }
 
 impl Actor for Holder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.names.lock().unwrap().send(String::from("received")).unwrap();
     Ok(())
   }
@@ -138,10 +140,10 @@ fn dropping_a_pooled_system_releases_its_actors() {
   named.recv_timeout(WAIT).expect("the actor ran on the pool");
   drop(holder);
   drop(system);
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   while weak.upgrade().is_some() {
     assert!(std::time::Instant::now() < deadline, "the dropped system still holds its actor");
-    std::thread::sleep(Duration::from_millis(10));
+    thread::sleep(Duration::from_millis(10));
   }
 }
 
@@ -182,7 +184,7 @@ struct NamedThreads;
 
 impl TaskExecutor for NamedThreads {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) {
-    std::thread::Builder::new().name(String::from("bootstrap-context")).spawn(task).unwrap();
+    thread::Builder::new().name(String::from("bootstrap-context")).spawn(task).unwrap();
   }
 }
 
@@ -202,16 +204,12 @@ fn the_default_dispatcher_runs_on_the_execution_context_of_the_bootstrap_setup()
 
 /// Reports the name and id of the thread it runs on.
 struct ThreadEcho {
-  threads: Arc<Mutex<mpsc::Sender<(String, std::thread::ThreadId)>>>,
+  threads: Arc<Mutex<mpsc::Sender<(String, thread::ThreadId)>>>,
 }
 
 impl Actor for ThreadEcho {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
-    let current = std::thread::current();
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    let current = thread::current();
     let name = current.name().unwrap_or("").to_string();
     self.threads.lock().unwrap().send((name, current.id())).unwrap();
     Ok(())
@@ -252,11 +250,7 @@ struct SelfSender {
 }
 
 impl Actor for SelfSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     if self.left == 0 {
       self.done.lock().unwrap().send(()).unwrap();
       return Ok(());
@@ -305,7 +299,7 @@ fn the_default_dispatcher_cannot_be_pinned() {
 /// An execution context that panics when it is next handed a task, and runs
 /// every other task on the caller's thread.
 struct PanicsOnce {
-  armed: Arc<std::sync::atomic::AtomicBool>,
+  armed: Arc<atomic::AtomicBool>,
 }
 
 impl TaskExecutor for PanicsOnce {
@@ -319,7 +313,7 @@ impl TaskExecutor for PanicsOnce {
 /// able to hand its next tasks over.
 #[test]
 fn the_default_dispatcher_hands_tasks_over_after_its_context_panicked() {
-  let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let armed = Arc::new(atomic::AtomicBool::new(false));
   let context = PanicsOnce { armed: Arc::clone(&armed) };
   let setup = ActorSystemSetup::empty()
     .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
@@ -327,9 +321,9 @@ fn the_default_dispatcher_hands_tasks_over_after_its_context_panicked() {
   let mut system = ActorSystem::with_setup("PoolContextPanic", Arc::new(ChannelBoundary::new()), setup);
   let (names, _named) = mpsc::channel();
   let first = system.actor_of(thread_name_echo(&names));
-  armed.store(true, std::sync::atomic::Ordering::SeqCst);
+  armed.store(true, atomic::Ordering::SeqCst);
   let sender = system.dead_letters();
-  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.tell("lost", sender.clone())));
+  let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| first.tell("lost", sender.clone())));
   assert!(unwound.is_err(), "the context panicked on the task it was handed");
   let (second_names, second_named) = mpsc::channel();
   let second = system.actor_of(thread_name_echo(&second_names));
@@ -343,11 +337,7 @@ struct DebugForward {
 }
 
 impl Actor for DebugForward {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(debug) = message.downcast_ref::<Debug>() {
       self.texts.lock().unwrap().send(debug.message().to_string()).unwrap();
     };
@@ -361,8 +351,8 @@ struct LateThreads;
 
 impl TaskExecutor for LateThreads {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) {
-    std::thread::spawn(move || {
-      std::thread::sleep(Duration::from_millis(100));
+    thread::spawn(move || {
+      thread::sleep(Duration::from_millis(100));
       task();
     });
   }
@@ -385,9 +375,9 @@ fn a_pool_thread_publishes_the_debug_event_of_the_unsubscriber() {
   assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()));
   system.run_one();
   let watching = format!("watching {} in order to unsubscribe from EventStream when it terminates", observer.path());
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   loop {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let left = deadline.saturating_duration_since(Instant::now());
     let text = received.recv_timeout(left).expect("the unsubscriber published its debug event");
     if text == watching {
       break;
@@ -410,22 +400,14 @@ struct FailsOnce {
 }
 
 impl Actor for FailsOnce {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&str>() == Some(&"fail") {
-      std::panic::panic_any("the actor fails");
+      panic::panic_any("the actor fails");
     };
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     self.restarts.lock().unwrap().send(()).unwrap();
     Ok(())
   }
@@ -603,14 +585,14 @@ fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
   let manual_actor = system.actor_of(thread_name_echo(&names).with_dispatcher("manual-disp"));
   manual_actor.tell("ping", system.dead_letters());
   assert!(named.recv_timeout(Duration::from_millis(50)).is_err(), "manual-disp must not run on a background pool");
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   let manual_thread = loop {
     system.run_until_idle();
     match named.try_recv() {
       | Ok(name) => break name,
       | Err(mpsc::TryRecvError::Empty) => {
         assert!(std::time::Instant::now() < deadline, "manual-disp ran when driven manually");
-        std::thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(5));
       },
       | Err(mpsc::TryRecvError::Disconnected) => panic!("manual-disp sender disconnected"),
     }
@@ -620,14 +602,14 @@ fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
   let (names, named) = mpsc::channel();
   let calling_actor = system.actor_of(thread_name_echo(&names).with_dispatcher("calling-disp"));
   calling_actor.tell("ping", system.dead_letters());
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   let calling_thread = loop {
     system.run_until_idle();
     match named.try_recv() {
       | Ok(name) => break name,
       | Err(mpsc::TryRecvError::Empty) => {
         assert!(std::time::Instant::now() < deadline, "calling-disp ran without a dedicated pool");
-        std::thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(5));
       },
       | Err(mpsc::TryRecvError::Disconnected) => panic!("calling-disp sender disconnected"),
     }
@@ -725,7 +707,7 @@ impl EventSink for HoldingSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }
@@ -759,21 +741,21 @@ fn a_refusal_on_another_thread_during_a_report_is_reported_too() {
   }
   refuse.store(true, Ordering::SeqCst);
   let sender = system.dead_letters();
-  let reporting = std::thread::spawn({
+  let reporting = thread::spawn({
     let sender = sender.clone();
     move || one.tell("refused", sender)
   });
   first.recv_timeout(WAIT).expect("the first refusal is being reported");
-  let other = std::thread::spawn(move || two.tell("refused too", sender));
+  let other = thread::spawn(move || two.tell("refused too", sender));
   // The other thread's ticket is refused twice (the first thread's two are
   // counted already) before the first report is let go, so its report comes
   // while the first one is under way.
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   while refused.load(Ordering::SeqCst) < 4 {
     assert!(std::time::Instant::now() < deadline, "the other thread's ticket is refused");
-    std::thread::yield_now();
+    thread::yield_now();
   }
-  std::thread::sleep(Duration::from_millis(100));
+  thread::sleep(Duration::from_millis(100));
   release.send(()).unwrap();
   reporting.join().unwrap();
   other.join().unwrap();
@@ -787,11 +769,7 @@ struct PermitHolder {
 }
 
 impl Actor for PermitHolder {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.holding.lock().unwrap().send(()).unwrap();
     self.release.lock().unwrap().recv_timeout(WAIT).expect("test releases permit holder");
     Ok(())
@@ -800,19 +778,15 @@ impl Actor for PermitHolder {
 
 /// Sends a message to `target` in another system and reports whether `tell` returned cleanly.
 struct CrossSystemSender {
-  target: fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef,
+  target: ActorRef,
   sent: Arc<Mutex<mpsc::Sender<Result<(), String>>>>,
 }
 
 impl Actor for CrossSystemSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let target = self.target.clone();
     let sender = context.self_ref();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
       target.tell("from-a", sender);
     }))
     .map_err(|payload| {
@@ -834,11 +808,7 @@ struct DeliveryProbe {
 }
 
 impl Actor for DeliveryProbe {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(text) = message.downcast_ref::<&str>() {
       self.delivered.lock().unwrap().send((*text).to_string()).unwrap();
     };
@@ -847,11 +817,12 @@ impl Actor for DeliveryProbe {
 }
 
 /// Sending from an actor of system A to an actor of system B whose default
-/// dispatcher runs on an inline execution context does not panic or block
-/// while another dispatcher of B holds B's permit, and delivers once B's
-/// permit is free (#1630).
+/// #1630 / #1224: Telling an actor in system B whose default dispatcher runs on
+/// an inline execution context from an actor running in system A delivers
+/// immediately in parallel even while another actor in system B is busy on a
+/// worker dispatcher.
 #[test]
-fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while_permit_is_held() {
+fn telling_an_inline_default_dispatcher_from_another_system_delivers_in_parallel() {
   let dispatchers_a =
     Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
   let mut system_a = pooled_system("PoolCrossA", dispatchers_a);
@@ -881,23 +852,66 @@ fn telling_an_inline_default_dispatcher_from_another_system_does_not_panic_while
   let sender_actor = system_a
     .actor_of(Props::new(move || CrossSystemSender { target: target_for_a.clone(), sent: Arc::clone(&sent_tx) }));
 
-  // Ensure target is started before holding B's permit.
   target.tell("warmup", system_b.dead_letters());
   assert_eq!(delivered_rx.recv_timeout(WAIT).expect("warmup delivered"), "warmup");
 
-  // Hold B's permit on B's worker dispatcher.
+  // Keep an unrelated actor in B busy on B's worker dispatcher.
   holder.tell("hold", system_b.dead_letters());
-  holding_rx.recv_timeout(WAIT).expect("worker holds B's permit");
+  holding_rx.recv_timeout(WAIT).expect("worker entered receive in B");
 
-  // Tell target in B from an actor running in A (holding A's permit).
+  // Tell target in B from an actor running in A; delivery must happen
+  // immediately without waiting for the unrelated worker actor in B.
   sender_actor.tell("go", system_a.dead_letters());
   let tell_result = sent_rx.recv_timeout(WAIT).expect("sender in A completed without blocking on B");
-  assert_eq!(tell_result, Ok(()), "cross-system tell must not panic while B's permit is held");
-  assert!(delivered_rx.try_recv().is_err(), "target must wait until B's permit is free");
+  assert_eq!(tell_result, Ok(()), "cross-system tell must not panic while an unrelated actor in B runs");
+  assert_eq!(
+    delivered_rx.recv_timeout(WAIT).expect("message delivered in parallel while unrelated actor in B is busy"),
+    "from-a"
+  );
 
-  // Release B's permit and verify the deferred ticket runs and delivers the message.
   release_tx.send(()).unwrap();
-  assert_eq!(delivered_rx.recv_timeout(WAIT).expect("deferred message delivered after B's permit freed"), "from-a");
+}
+
+struct BarrierActor {
+  barrier: Arc<Barrier>,
+  done: Arc<Mutex<mpsc::Sender<()>>>,
+}
+
+impl Actor for BarrierActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), supervision::ActorError> {
+    self.barrier.wait();
+    self.done.lock().unwrap().send(()).unwrap();
+    Ok(())
+  }
+}
+
+/// #1224 / #2230: Physical proof of true multi-thread mailbox parallelism.
+/// Two actors must be inside `receive` at the exact same instant to pass the
+/// `Barrier(2)`; under a single system-wide permit this deadlocks.
+#[test]
+fn two_actors_run_in_parallel_across_barrier() {
+  let dispatchers =
+    Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
+  let mut system = pooled_system("PoolBarrierParallel", dispatchers);
+  let barrier = Arc::new(Barrier::new(2));
+  let (done_tx, done_rx) = mpsc::channel();
+  let done_tx = Arc::new(Mutex::new(done_tx));
+  let a = system.actor_of(Props::new({
+    let barrier = Arc::clone(&barrier);
+    let done = Arc::clone(&done_tx);
+    move || BarrierActor { barrier: Arc::clone(&barrier), done: Arc::clone(&done) }
+  }));
+  let b = system.actor_of(Props::new({
+    let barrier = Arc::clone(&barrier);
+    let done = Arc::clone(&done_tx);
+    move || BarrierActor { barrier: Arc::clone(&barrier), done: Arc::clone(&done) }
+  }));
+  a.tell("go", system.dead_letters());
+  b.tell("go", system.dead_letters());
+  done_rx.recv_timeout(WAIT).expect("first actor passed Barrier(2)");
+  done_rx.recv_timeout(WAIT).expect("second actor passed Barrier(2)");
+  let end = system.terminate_and_run();
+  assert!(end.is_completed());
 }
 
 /// A config-only `Pinned` dispatcher does not inherit a `BootstrapSetup`
@@ -920,14 +934,14 @@ fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
     named.recv_timeout(Duration::from_millis(50)).is_err(),
     "config-only pinned dispatcher must not run on BootstrapSetup execution context"
   );
-  let deadline = std::time::Instant::now() + WAIT;
+  let deadline = Instant::now() + WAIT;
   let thread_name = loop {
     system.run_until_idle();
     match named.try_recv() {
       | Ok(name) => break name,
       | Err(mpsc::TryRecvError::Empty) => {
         assert!(std::time::Instant::now() < deadline, "manual pinned actor ran when driven");
-        std::thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(5));
       },
       | Err(mpsc::TryRecvError::Disconnected) => panic!("pinned sender disconnected"),
     }
@@ -1021,7 +1035,7 @@ fn terminate_and_run_waits_for_in_flight_internal_task_on_pool_worker() {
       if let Some(rx) = release_rx.lock().unwrap().take() {
         rx.recv_timeout(WAIT).expect("test releases in-flight internal worker");
       }
-      core::future::ready(Ok(()))
+      future::ready(Ok(()))
     })
     .expect("task registered");
 

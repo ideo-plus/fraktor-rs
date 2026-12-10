@@ -28,6 +28,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 struct SplitMix64(u64);
 
 impl SplitMix64 {
@@ -58,11 +59,7 @@ struct NamedMaker {
 }
 
 impl Actor for NamedMaker {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(name) = message.downcast_ref::<String>() {
       let result = context.actor_of(Props::empty(), name);
       let reply_to = self.reply_to.clone();

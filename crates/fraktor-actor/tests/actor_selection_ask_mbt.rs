@@ -37,6 +37,9 @@ use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe};
 use quint_connect::{quint_test, runner, Config, Driver, Result, State, Step};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
+use core::result;
+use std::env;
+use std::fs;
 struct FixedClock(Duration);
 
 impl Clock for FixedClock {
@@ -334,7 +337,7 @@ struct Watched {
 }
 
 impl<'de> Deserialize<'de> for Watched {
-  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> result::Result<Self, D::Error> {
     Observation::deserialize(deserializer).map(|observation| Self { observation, watch: None })
   }
 }
@@ -459,15 +462,15 @@ const MUTANTS: [Mutant; 3] = [
 /// Replays the run of `mutant` and returns the replay's result with the first
 /// divergence.
 fn replay_mutant(mutant: &Mutant) -> (Result, Option<Divergence>) {
-  let mut source = std::fs::read_to_string(SPEC).expect("read the spec");
+  let mut source = fs::read_to_string(SPEC).expect("read the spec");
   for (from, to) in mutant.edits {
     assert_eq!(source.matches(from).count(), 1, "the {} mutation names one place in the spec", mutant.name);
     source = source.replacen(from, to, 1);
   }
-  let dir = std::env::temp_dir().join(format!("fraktor-selection-ask-mutant-{}-{}", std::process::id(), mutant.name));
-  std::fs::create_dir_all(&dir).expect("create the mutant directory");
+  let dir = env::temp_dir().join(format!("fraktor-selection-ask-mutant-{}-{}", std::process::id(), mutant.name));
+  fs::create_dir_all(&dir).expect("create the mutant directory");
   let spec = dir.join("actor_selection_ask.qnt");
-  std::fs::write(&spec, without_expects(&source)).expect("write the mutant");
+  fs::write(&spec, without_expects(&source)).expect("write the mutant");
   let config = runner::Config {
     test_name: format!("{} {}", mutant.run, mutant.name),
     gen_config: runner::TestConfig {
@@ -480,7 +483,7 @@ fn replay_mutant(mutant: &Mutant) -> (Result, Option<Divergence>) {
   };
   let watch = Rc::new(RefCell::new(Watch::default()));
   let result = runner::run_test(WatchedDriver { driver: SelectionAskDriver::new(), watch: Rc::clone(&watch) }, config);
-  let _ = std::fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
   let divergence = watch.borrow_mut().divergence.take();
   (result, divergence)
 }

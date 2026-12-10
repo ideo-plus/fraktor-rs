@@ -43,8 +43,13 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «ResizerBounds» {}
 
+@[default_target] lean_lib «RouterDelivery» {}
+
 @[default_target] lean_lib «LoggerInit» {}
 
+@[default_target] lean_lib «UtcTimeOfDay» {}
+
+@[default_target] lean_lib «DispatcherResolution» {}
 @[default_target] lean_lib «TerminationSettle» {}
 
 @[default_target] lean_lib «FatalDelivery» {}
@@ -62,6 +67,9 @@ lean_lib «CoreTime» {}
 @[default_target] lean_lib «TypedLogLevel» {}
 
 @[default_target] lean_lib «BoundedPushWait» {}
+
+@[default_target] lean_lib «TypedInterceptor» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where

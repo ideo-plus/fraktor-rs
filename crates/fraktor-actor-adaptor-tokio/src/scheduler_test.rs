@@ -35,6 +35,7 @@ use super::TokioTickDriver;
 
 /// A wheel that reports the scripted outcomes in turn, then the closing one.
 /// The second outcome's step sends on `reached`.
+use tokio::time;
 struct ScriptedTick {
   outcomes: Mutex<VecDeque<TickOutcome>>,
   reached: Mutex<Option<oneshot::Sender<()>>>,
@@ -79,7 +80,7 @@ fn the_driver_sleeps_on_the_runtime_timer_so_a_paused_clock_skips_the_sleep() {
 
   let driver = TokioTickDriver::start(runtime.handle(), Arc::clone(&wheel));
   let slept = runtime.block_on(async {
-    let before = tokio::time::Instant::now();
+    let before = time::Instant::now();
     step_after_sleep.await.expect("the driver steps the wheel past the sleep");
     before.elapsed()
   });

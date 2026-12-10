@@ -81,6 +81,8 @@ use fraktor_actor_kernel::kernel::message::Message;
 
 /// The original's `TestExtension`: an extension that keeps the system it was
 /// created for. The port keeps the system's name.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::library_extension;
 #[derive(Debug)]
 struct TestExtension {
   system_name: String,
@@ -170,10 +172,10 @@ impl ExtensionId for InstanceCountingExtensionId {
 
 // The original's `reference.conf` entry
 // `pekko.library-extensions += "org.apache.pekko.actor.InstanceCountingExtension"`.
-fraktor_actor_kernel::library_extension!(InstanceCountingExtensionId);
+library_extension!(InstanceCountingExtensionId);
 // The original's case 6 lists the extension three times; the second offer
 // is a second link-time registration of the same id.
-fraktor_actor_kernel::library_extension!(InstanceCountingExtensionId);
+library_extension!(InstanceCountingExtensionId);
 
 /// The start and the stop of the actor [`StartingExtensionId`] starts, in
 /// order.
@@ -182,23 +184,16 @@ type Lifecycle = Arc<Mutex<Vec<&'static str>>>;
 struct RecordsLifecycle(Lifecycle);
 
 impl Actor for RecordsLifecycle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 
-  fn pre_start(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.0.lock().expect("the lifecycle").push("pre_start");
     Ok(())
   }
 
-  fn post_stop(&mut self) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop(&mut self) -> Result<(), ActorError> {
     self.0.lock().expect("the lifecycle").push("post_stop");
     Ok(())
   }

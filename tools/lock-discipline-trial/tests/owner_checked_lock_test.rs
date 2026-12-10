@@ -22,6 +22,9 @@ use lock_discipline_trial::{OwnerCheckedLock, OwnerCheckedLockFactory, SpinRawLo
 /// A lock on `std::sync::Mutex`. Taking it again on the same thread blocks
 /// that thread for good without burning a core, which lets a test watch a
 /// hang from the outside.
+use std::panic;
+use std::sync::TryLockError;
+use std::thread;
 #[derive(Default)]
 struct StdRawLock(Mutex<()>);
 
@@ -36,8 +39,8 @@ unsafe impl RawLock for StdRawLock {
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
     let _guard = match self.0.try_lock() {
       | Ok(guard) => guard,
-      | Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(std::sync::TryLockError::WouldBlock) => return false,
+      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+      | Err(TryLockError::WouldBlock) => return false,
     };
     section();
     true
@@ -151,7 +154,7 @@ fn another_thread_waits_and_is_not_taken_for_a_reentry() {
     .map(|_| {
       let lock = Arc::clone(&lock);
       let count = Arc::clone(&count);
-      std::thread::spawn(move || {
+      thread::spawn(move || {
         for _ in 0..10_000 {
           lock.lock(&mut || {
             let seen = count.load(Ordering::Relaxed);
@@ -170,7 +173,7 @@ fn another_thread_waits_and_is_not_taken_for_a_reentry() {
 #[test]
 fn an_unwound_section_frees_the_owner_record() {
   let lock = OwnerCheckedLock::new(Box::new(StdRawLock::default()), "unwound");
-  let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lock.lock(&mut || panic!("in section"))));
+  let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| lock.lock(&mut || panic!("in section"))));
   assert!(unwound.is_err());
   let mut entered = false;
   lock.lock(&mut || entered = true);

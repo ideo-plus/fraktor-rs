@@ -38,6 +38,10 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, Rejected
 use serde::Deserialize;
 use std::any::Any;
 
+#[cfg(feature = "tokio")]
+use fraktor_actor::adaptor;
+#[cfg(feature = "tokio")]
+use tokio::runtime::{Builder, Handle};
 const WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -384,13 +388,12 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
 #[cfg(feature = "tokio")]
 #[test]
 fn tokio_spawn_system_with_empty_setup_runs_execution_context_off_caller() {
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("build tokio runtime");
+  let runtime = Builder::new_current_thread().enable_all().build().expect("build tokio runtime");
   runtime.block_on(async {
-    let handle = tokio::runtime::Handle::current();
-    let (spawned, exec) =
-      fraktor_actor::adaptor::spawn_system(&handle, "tokio-ec-default", ActorSystemSetup::empty(), |system| {
-        system.execution_context()
-      });
+    let handle = Handle::current();
+    let (spawned, exec) = adaptor::spawn_system(&handle, "tokio-ec-default", ActorSystemSetup::empty(), |system| {
+      system.execution_context()
+    });
     let caller = thread::current().id();
     let (started_tx, started_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel::<()>();

@@ -34,6 +34,7 @@ mod tests;
 /// Mirrors `org.apache.pekko.pattern.StatusReply[T]` for typed actors. Textual
 /// errors are wrapped in [`ErrorMessage`]; custom errors keep their concrete
 /// type so recipients can downcast them.
+use core::any;
 pub struct StatusReply<T> {
   result: Result<T, Arc<dyn Error + Send + Sync>>,
   error_type: Option<&'static str>,
@@ -53,7 +54,7 @@ impl<T> StatusReply<T> {
   /// Creates a failed reply preserving the original error and its concrete type.
   pub fn error<E: Error + Send + Sync + 'static>(error: E) -> Self {
     let boxed: Box<dyn Error + Send + Sync> = Box::new(error);
-    Self { result: Err(Arc::from(boxed)), error_type: Some(core::any::type_name::<E>()) }
+    Self { result: Err(Arc::from(boxed)), error_type: Some(any::type_name::<E>()) }
   }
 
   /// Creates a reply from `result`, keeping only the text of an error.
@@ -67,7 +68,7 @@ impl<T> StatusReply<T> {
       | Err(error) => {
         let text = error.to_string();
         if text.is_empty() {
-          Self::error_message(core::any::type_name::<E>())
+          Self::error_message(any::type_name::<E>())
         } else {
           Self::error_message(text)
         }

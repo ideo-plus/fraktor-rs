@@ -76,6 +76,8 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
 use serde::Deserialize;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const SPEC_SYSTEM_NAME: &str = "TestActorRefMbt";
 const SECONDS_PER_TICK: u64 = 5;
 // The model's `Period`.
@@ -130,21 +132,14 @@ struct Target {
 }
 
 impl Actor for Target {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if let Some(period) = self.period {
       context.set_receive_timeout(ReceiveTimeoutSetting::Finite(period));
     };
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<ReceiveTimeout>() {
       self.timeouts.fetch_add(1, Ordering::Relaxed);
     };
@@ -226,13 +221,9 @@ struct Observer {
 }
 
 impl Actor for Observer {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     let read = || answer(&self.target, self.read);
-    let seen = if self.concurrent { std::thread::scope(|scope| scope.spawn(read).join().unwrap()) } else { read() };
+    let seen = if self.concurrent { thread::scope(|scope| scope.spawn(read).join().unwrap()) } else { read() };
     *self.seen.lock().unwrap() = Some(seen);
     Ok(())
   }
@@ -527,10 +518,7 @@ impl Counted {
 }
 
 impl Actor for Counted {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     assert!(!self.shared.fail_start.load(Ordering::SeqCst), "the start fails");
     if let Some(period) = self.shared.period {
       context.set_receive_timeout(ReceiveTimeoutSetting::Finite(period));
@@ -538,21 +526,13 @@ impl Actor for Counted {
     Ok(())
   }
 
-  fn post_restart(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
     assert!(!self.shared.fail_restart.load(Ordering::SeqCst), "the restart fails");
     self.pre_start(context)?;
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<ReceiveTimeout>() {
       self.shared.timeouts.fetch_add(1, Ordering::SeqCst);
     } else if message.is::<Work>() {
@@ -582,11 +562,7 @@ impl Actor for Counted {
 struct Parent;
 
 impl Actor for Parent {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -599,11 +575,7 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Terminated>() {
       *self.seen.lock().unwrap() = Some(self.handle.is_terminated());
     };

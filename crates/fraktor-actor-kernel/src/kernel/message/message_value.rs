@@ -22,6 +22,7 @@ use core::any::Any;
 use core::any::TypeId;
 use core::fmt;
 
+use crate::kernel::routing::{ConsistentHashKey, ConsistentHashable};
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -39,11 +40,17 @@ mod tests;
 /// The trait is implemented only by the two private wrappers below, so
 /// the accessors on [`Message`] call through the trait object and answer
 /// for the payload the wrapper holds.
+use alloc::format;
+use alloc::string::String;
+use core::any;
 trait Payload: Any + Send + Sync {
   fn type_name(&self) -> &'static str;
   fn as_any(&self) -> &dyn Any;
   fn fmt_display(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result>;
   fn has_display(&self) -> bool;
+  fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
+    None
+  }
 }
 
 /// The plain wrapper [`Message::new`] uses: it carries no `Display`
@@ -52,7 +59,7 @@ struct PlainPayload<M>(M);
 
 impl<M: Any + Send + Sync> Payload for PlainPayload<M> {
   fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+    any::type_name::<M>()
   }
 
   fn as_any(&self) -> &dyn Any {
@@ -74,7 +81,7 @@ struct DisplayPayload<M: fmt::Display>(M);
 
 impl<M: Any + Send + Sync + fmt::Display> Payload for DisplayPayload<M> {
   fn type_name(&self) -> &'static str {
-    core::any::type_name::<M>()
+    any::type_name::<M>()
   }
 
   fn as_any(&self) -> &dyn Any {
@@ -87,6 +94,33 @@ impl<M: Any + Send + Sync + fmt::Display> Payload for DisplayPayload<M> {
 
   fn has_display(&self) -> bool {
     true
+  }
+}
+
+/// The wrapper [`Message::from_hashable`] uses: it carries a
+/// [`ConsistentHashable`] payload so consistent-hashing routers can read its
+/// key without an envelope or mapping.
+struct HashablePayload<M: ConsistentHashable>(M);
+
+impl<M: Any + ConsistentHashable> Payload for HashablePayload<M> {
+  fn type_name(&self) -> &'static str {
+    any::type_name::<M>()
+  }
+
+  fn as_any(&self) -> &dyn Any {
+    &self.0
+  }
+
+  fn fmt_display(&self, _formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
+    None
+  }
+
+  fn has_display(&self) -> bool {
+    false
+  }
+
+  fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
+    Some(self.0.consistent_hash_key())
   }
 }
 
@@ -146,6 +180,20 @@ impl Message {
     Self { payload: Arc::from(boxed) }
   }
 
+  /// Wraps a [`ConsistentHashable`] value as a message, preserving its
+  /// consistent hash key for consistent-hashing routers.
+  pub fn from_hashable<M: Any + ConsistentHashable>(payload: M) -> Self {
+    let boxed: Box<dyn Payload> = Box::new(HashablePayload(payload));
+    Self { payload: Arc::from(boxed) }
+  }
+
+  /// Returns the consistent hash key when this message was built with
+  /// [`from_hashable`](Self::from_hashable).
+  #[must_use]
+  pub fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
+    (*self.payload).consistent_hash_key()
+  }
+
   /// Returns the text Pekko's `value.toString` would print for the
   /// payload.
   ///
@@ -153,14 +201,14 @@ impl Message {
   /// with its `Display`; a plain string, an integer, or a boolean
   /// answers with its own text, without quotes; anything else answers
   /// with the name of its type.
-  pub fn display_text(&self) -> alloc::string::String {
+  pub fn display_text(&self) -> String {
     if (*self.payload).has_display() {
-      return alloc::format!("{}", DisplayAdapter(&*self.payload));
+      return format!("{}", DisplayAdapter(&*self.payload));
     }
     if let Some(text) = self.downcast_ref::<&'static str>() {
       return (*text).to_string();
     }
-    if let Some(text) = self.downcast_ref::<alloc::string::String>() {
+    if let Some(text) = self.downcast_ref::<String>() {
       return text.clone();
     }
     if let Some(value) = self.downcast_ref::<i32>() {

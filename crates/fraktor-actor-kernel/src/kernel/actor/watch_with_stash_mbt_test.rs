@@ -39,6 +39,8 @@ use crate::kernel::tests::{
   assert_all_rejected, assert_rejects_run_mutants, rejected_as_named, ChannelBoundary, RunMutant,
 };
 
+use crate::kernel::actor::supervision::ActorError;
+use core::result;
 const SPEC: &str = "../../crates/fraktor-actor/specs/watch_with_stash.qnt";
 const SEED: &str = "0x1837";
 const RUNS: [&str; 5] = [
@@ -89,11 +91,7 @@ struct WatchStashActor {
 }
 
 impl Actor for WatchStashActor {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), crate::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(control) = message.downcast_ref::<Control>() {
       match control {
         | Control::WatchWith => {

@@ -6,6 +6,8 @@ use archunit::{enumerate_source_files, locate_project_from, ProjectLocator, Sour
 
 use super::{violations, BUNDLE, KERNEL, PORT, STD, TESTKIT_TYPED, TOKIO, TYPED};
 
+use std::env;
+use std::io;
 #[test]
 fn kernel_call_to_an_adaptor_is_rejected() {
   let fixture = Fixture::new("kernel-adaptor");
@@ -404,13 +406,13 @@ impl Fixture {
 /// existing path, so the fixture never writes into or removes a tree it did
 /// not create.
 fn reserve_root(name: &str) -> PathBuf {
-  let base = std::env::temp_dir();
+  let base = env::temp_dir();
   let mut attempt = 0_u32;
   loop {
     let root = base.join(format!("actor-architecture-{}-{name}-{attempt}", std::process::id()));
     match fs::create_dir(&root) {
       | Ok(()) => return root,
-      | Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
       | Err(error) => panic!("create fixture workspace {}: {error}", root.display()),
     }
   }

@@ -47,6 +47,10 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 
+use core::num;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::Dropped;
+use fraktor_actor_kernel::kernel::actor::UnhandledMessage;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NormalMsg(i32);
 
@@ -227,7 +231,7 @@ fn listener_core_matches_the_model_for_random_sequences() {
   for seed in 0..24_u64 {
     let mut rng = SplitMix64::new(seed.wrapping_mul(0x2000) + 13);
     let limit = 1 + rng.below(5) as u32;
-    let limit = DeadLetterLogLimit::Count(core::num::NonZeroU32::new(limit).expect("the limit is not zero"));
+    let limit = DeadLetterLogLimit::Count(num::NonZeroU32::new(limit).expect("the limit is not zero"));
     let settings = DeadLetterSettings::new(limit, Some(Duration::from_secs(2)));
     // The dead letters handle of a scratch system stands in for the
     // listener's own handle; only its identity is compared.
@@ -252,14 +256,8 @@ fn listener_core_matches_the_model_for_random_sequences() {
             sender.clone(),
             recipient.clone(),
           );
-          let dropped = fraktor_actor_kernel::kernel::actor::Dropped::new(
-            NormalMsg(1),
-            "reason",
-            Some(sender.clone()),
-            recipient.clone(),
-          );
-          let unhandled =
-            fraktor_actor_kernel::kernel::actor::UnhandledMessage::new(NormalMsg(1), sender.clone(), recipient.clone());
+          let dropped = Dropped::new(NormalMsg(1), "reason", Some(sender.clone()), recipient.clone());
+          let unhandled = UnhandledMessage::new(NormalMsg(1), sender.clone(), recipient.clone());
           let event = match kind {
             | 0 => AnyDeadLetter::DeadLetter(&dl_normal),
             | 1 => AnyDeadLetter::DeadLetter(&dl_wrapped),
@@ -405,7 +403,7 @@ fn selection_message_is_not_overtaken_by_a_later_direct_send() {
 fn listener_with_no_suspend_duration_stops_itself_at_the_limit() {
   let mut spec = FraktorSpec::new("DeadLetterListenerSelfStop");
   let sender = spec.test_actor();
-  let limit = DeadLetterLogLimit::Count(core::num::NonZeroU32::new(2).expect("the limit is not zero"));
+  let limit = DeadLetterLogLimit::Count(num::NonZeroU32::new(2).expect("the limit is not zero"));
   let listener = spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(limit, None));
   spec.test_kit_mut().watch(&listener);
 
@@ -430,7 +428,7 @@ fn listener_with_no_suspend_duration_stops_itself_at_the_limit() {
 fn listener_with_no_suspend_duration_stops_itself_after_an_unresolved_selection() {
   let mut spec = FraktorSpec::new("DeadLetterSelectionSelfStop");
   let sender = spec.test_actor();
-  let limit = DeadLetterLogLimit::Count(core::num::NonZeroU32::new(1).expect("the limit is not zero"));
+  let limit = DeadLetterLogLimit::Count(num::NonZeroU32::new(1).expect("the limit is not zero"));
   let listener = spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(limit, None));
   spec.test_kit_mut().watch(&listener);
 
@@ -454,7 +452,7 @@ fn listener_with_no_suspend_duration_stops_itself_after_an_unresolved_selection(
 fn listener_with_no_suspend_duration_stops_itself_after_a_direct_tell_to_dead_letters() {
   let mut spec = FraktorSpec::new("DeadLetterDirectTellSelfStop");
   let sender = spec.test_actor();
-  let limit = DeadLetterLogLimit::Count(core::num::NonZeroU32::new(1).expect("the limit is not zero"));
+  let limit = DeadLetterLogLimit::Count(num::NonZeroU32::new(1).expect("the limit is not zero"));
   let listener = spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(limit, None));
   spec.test_kit_mut().watch(&listener);
 
@@ -471,11 +469,7 @@ fn listener_with_no_suspend_duration_stops_itself_after_a_direct_tell_to_dead_le
 struct StashAndStop;
 
 impl Actor for StashAndStop {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(text) = message.downcast_ref::<&'static str>() else {
       return Ok(());
     };
@@ -500,7 +494,7 @@ impl Actor for StashAndStop {
 fn listener_with_no_suspend_duration_stops_itself_when_a_stopped_actors_stash_reaches_the_limit() {
   let mut spec = FraktorSpec::new("DeadLetterStashSelfStop");
   let sender = spec.test_actor();
-  let limit = DeadLetterLogLimit::Count(core::num::NonZeroU32::new(1).expect("the limit is not zero"));
+  let limit = DeadLetterLogLimit::Count(num::NonZeroU32::new(1).expect("the limit is not zero"));
   let listener = spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(limit, None));
   spec.test_kit_mut().watch(&listener);
 

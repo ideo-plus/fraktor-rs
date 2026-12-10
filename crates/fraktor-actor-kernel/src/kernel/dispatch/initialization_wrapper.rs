@@ -23,6 +23,7 @@ use crate::kernel::actor::actor_path::ActorPath;
 
 /// Which `ActorInitializationException` wraps the cause of an
 /// initialization failure, and so the text it carries.
+use alloc::format;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum InitializationWrapper {
   /// The actor's constructor or `pre_start` threw: Pekko's `ActorCell.create`
@@ -43,9 +44,9 @@ impl InitializationWrapper {
     match self {
       | Self::Creation => {
         let root = message.unwrap_or("No message available");
-        alloc::format!("{origin}: exception during creation, root cause message: [{root}]")
+        format!("{origin}: exception during creation, root cause message: [{root}]")
       },
-      | Self::CellCreation => alloc::format!("{origin}: failure while creating ActorCell"),
+      | Self::CellCreation => format!("{origin}: failure while creating ActorCell"),
     }
   }
 }

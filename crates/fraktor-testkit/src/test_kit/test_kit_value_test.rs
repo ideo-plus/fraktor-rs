@@ -35,6 +35,11 @@ use crate::test_kit::ReceiveWhile;
 
 mod receive_while_mbt_test;
 
+use crate::fraktorspec::FraktorSpec;
+use crate::test_kit_extension::TestTimeFactor;
+use core::any::Any;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 fn test_kit() -> TestKit {
   TestKit::new(ActorSystem::new("TestKitSpec", Arc::new(ChannelBoundary::new())))
 }
@@ -59,7 +64,7 @@ impl ShardBoundary for SlowBoundary {
   }
 
   fn poll_within(&self, max: Duration) -> Option<Envelope> {
-    std::thread::sleep(max);
+    thread::sleep(max);
     self.inner.poll()
   }
 
@@ -78,11 +83,7 @@ struct GreetThenBurst {
 }
 
 impl Actor for GreetThenBurst {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>().is_some() {
       self.test_actor.tell("hello", context.self_ref());
       self.burst_target.forward(Message::new(1usize), context);
@@ -96,11 +97,7 @@ struct BurstOnly {
 }
 
 impl Actor for BurstOnly {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(next) = message.downcast_ref::<usize>().copied() else {
       return Ok(());
     };
@@ -140,7 +137,7 @@ fn expect_msg_fails_on_a_different_value() {
 fn expect_msg_times_out_when_nothing_arrives() {
   let mut kit = test_kit();
 
-  kit.expect_msg("hello");
+  kit.expect_msg_within(Duration::from_millis(50), "hello");
 }
 
 #[test]
@@ -149,7 +146,7 @@ fn expect_msg_receives_a_message_that_arrives_at_the_deadline() {
   let test_actor = kit.test_actor();
   test_actor.tell("hello", test_actor.clone());
 
-  let received = kit.expect_msg("hello");
+  let received = kit.expect_msg_within(Duration::from_millis(50), "hello");
 
   assert_eq!(received, *"hello");
 }
@@ -186,12 +183,12 @@ fn expect_msg_times_out_while_an_actor_keeps_sending() {
   actor.tell(1usize, actor.clone());
   let started = Instant::now();
 
-  let outcome = catch_unwind(AssertUnwindSafe(|| kit.expect_msg("hello")));
+  let outcome = catch_unwind(AssertUnwindSafe(|| kit.expect_msg_within(Duration::from_millis(100), "hello")));
 
   let elapsed = started.elapsed();
   assert!(outcome.is_err(), "expect_msg returned although the expected message never arrived");
   assert!(
-    elapsed < kit.test_kit_settings().dilated(core::time::Duration::from_secs(4)),
+    elapsed < kit.test_kit_settings().dilated(Duration::from_secs(2)),
     "expect_msg checked its deadline after {elapsed:?}, only once the burst had drained"
   );
 }
@@ -199,11 +196,7 @@ fn expect_msg_times_out_while_an_actor_keeps_sending() {
 struct EndlessSender;
 
 impl Actor for EndlessSender {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<usize>().is_some() {
       context.self_ref().tell(1usize, context.self_ref());
     };
@@ -262,7 +255,7 @@ fn eventually_retries_within_the_remaining_time_when_the_interval_is_longer() {
   assert!(attempts >= 2, "eventually failed before the remaining time could be retried");
 }
 
-fn failure_text(failure: Box<dyn core::any::Any + Send>) -> String {
+fn failure_text(failure: Box<dyn Any + Send>) -> String {
   match failure.downcast::<String>() {
     | Ok(text) => *text,
     | Err(failure) => failure.downcast::<&'static str>().map(|text| text.to_string()).unwrap_or_default(),
@@ -443,7 +436,7 @@ fn receive_while_with_no_match_returns_nothing_and_leaves_the_message_queued() {
 
 #[test]
 fn receive_while_without_max_uses_the_remaining_time_of_within() {
-  let mut spec = crate::fraktorspec::FraktorSpec::new("TestKitSpec");
+  let mut spec = FraktorSpec::new("TestKitSpec");
   let started = Instant::now();
 
   let received =
@@ -456,8 +449,8 @@ fn receive_while_without_max_uses_the_remaining_time_of_within() {
 
 #[test]
 fn receive_while_dilates_max() {
-  let factor = crate::test_kit_extension::TestTimeFactor::new(3.0);
-  let mut spec = crate::fraktorspec::FraktorSpec::with_time_factor("TestKitSpec", factor);
+  let factor = TestTimeFactor::new(3.0);
+  let mut spec = FraktorSpec::with_time_factor("TestKitSpec", factor);
   let started = Instant::now();
 
   let received = spec.test_kit_mut().receive_while(ReceiveWhile::new().max(Duration::from_millis(100)), small);
@@ -492,11 +485,7 @@ struct SetFlag {
 }
 
 impl Actor for SetFlag {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     *self.seen.lock().unwrap() = true;
     Ok(())
   }

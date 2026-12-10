@@ -29,6 +29,7 @@ use std::{
   time::Duration,
 };
 
+use core::ptr;
 pub const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 pub const HANG_LIMIT: Duration = Duration::from_secs(10);
 
@@ -43,7 +44,7 @@ thread_local! {
 /// The context the caller runs on: the active interrupt, else the thread.
 pub fn context() -> usize {
   match INTERRUPT.with(Cell::get) {
-    | 0 => MARK.with(|mark| core::ptr::from_ref(mark) as usize),
+    | 0 => MARK.with(|mark| ptr::from_ref(mark) as usize),
     | irq => irq,
   }
 }

@@ -39,9 +39,13 @@ mod tests;
 
 /// The next thread's name. It starts at 1 and only grows, so it never
 /// reaches `usize::MAX`, which names no context.
+use std::panic;
+use std::process;
+use std::thread;
+use std::thread_local;
 static NEXT_THREAD: AtomicUsize = AtomicUsize::new(1);
 
-std::thread_local! {
+thread_local! {
   static THREAD: usize = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -62,11 +66,11 @@ pub struct StdExecutionHost;
 
 impl ExecutionHost for StdExecutionHost {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
-    std::panic::catch_unwind(AssertUnwindSafe(body))
+    panic::catch_unwind(AssertUnwindSafe(body))
   }
 
   fn resume(&self, payload: PanicPayload) -> ! {
-    std::panic::resume_unwind(payload)
+    panic::resume_unwind(payload)
   }
 
   fn context_id(&self) -> Option<usize> {
@@ -87,7 +91,7 @@ impl ExecutionHost for StdExecutionHost {
     // hash differs between states and between processes. A child forked from
     // a process inherits the keys, so the process id goes into the hash too.
     let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
+    hasher.write_u32(process::id());
     hasher.finish()
   }
 
@@ -118,10 +122,10 @@ impl ExecutionHost for StdExecutionHost {
   }
 
   fn current_thread_name(&self) -> Option<String> {
-    let thread = std::thread::current();
+    let thread = thread::current();
     Some(match thread.name() {
       | Some(name) => String::from(name),
-      | None => std::format!("{:?}", thread.id()),
+      | None => format!("{:?}", thread.id()),
     })
   }
 

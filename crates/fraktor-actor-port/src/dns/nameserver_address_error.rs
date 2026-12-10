@@ -37,6 +37,7 @@ use core::fmt;
 /// Mirrors the failures `org.apache.pekko.io.dns.DnsSettings.parseNameserverAddress`
 /// turns into exceptions: a port that is not a valid `u16`, a host that is not a
 /// numeric IP literal, or text the original's regular expression does not match.
+use core::error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameserverAddressError {
   /// The text after the last `:` is a run of digits but not a `u16` port.
@@ -58,4 +59,4 @@ impl fmt::Display for NameserverAddressError {
   }
 }
 
-impl core::error::Error for NameserverAddressError {}
+impl error::Error for NameserverAddressError {}

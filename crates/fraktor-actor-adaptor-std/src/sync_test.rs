@@ -28,6 +28,7 @@ use fraktor_actor_port::sync::{LockFactory, RawLock};
 
 use super::StdLockFactory;
 
+use std::vec::Vec;
 #[test]
 fn each_call_runs_the_section_once() {
   let lock = StdLockFactory.new_lock();
@@ -59,7 +60,7 @@ fn two_sections_never_overlap() {
   let lock: Arc<dyn RawLock> = Arc::from(StdLockFactory.new_lock());
   let inside = Arc::new(AtomicU32::new(0));
   let overlaps = Arc::new(AtomicU32::new(0));
-  let workers: std::vec::Vec<_> = (0..8)
+  let workers: Vec<_> = (0..8)
     .map(|_| {
       let (lock, inside, overlaps) = (Arc::clone(&lock), Arc::clone(&inside), Arc::clone(&overlaps));
       thread::spawn(move || {

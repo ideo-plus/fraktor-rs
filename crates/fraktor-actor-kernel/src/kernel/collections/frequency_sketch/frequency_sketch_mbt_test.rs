@@ -31,12 +31,16 @@ use crate::kernel::tests::{
   assert_all_rejected, pick_i64, pick_value, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
 };
 
+use std::io;
+type CounterMap = BTreeMap<(i64, i64), i64>;
+type RowSizeMap = BTreeMap<i64, i64>;
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
   #[serde(rename = "narrow::frequency_sketch_model::counters")]
-  counters: Vec<Vec<i64>>,
+  counters: CounterMap,
   #[serde(rename = "narrow::frequency_sketch_model::rowSizes")]
-  row_sizes: Vec<i64>,
+  row_sizes: RowSizeMap,
   #[serde(rename = "narrow::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
@@ -44,9 +48,9 @@ struct NarrowState {
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct WideState {
   #[serde(rename = "wide::frequency_sketch_model::counters")]
-  counters: Vec<Vec<i64>>,
+  counters: CounterMap,
   #[serde(rename = "wide::frequency_sketch_model::rowSizes")]
-  row_sizes: Vec<i64>,
+  row_sizes: RowSizeMap,
   #[serde(rename = "wide::frequency_sketch_model::updatedSize")]
   updated_size: i64,
 }
@@ -93,14 +97,14 @@ impl CounterMatrixCore {
         self.place = place;
         Ok(())
       },
-      | "step" => {
+      | "step" | "stepNoReset" | "stepAndReset" => {
         let v = pick_i64(step, "v")?;
         let mut updated = false;
         for r in 0..self.matrix.depth() {
           let pos = *self
             .place
             .get(&(v, r as i64))
-            .ok_or_else(|| std::io::Error::other(format!("missing placement for ({v}, {r})")))?;
+            .ok_or_else(|| io::Error::other(format!("missing placement for ({v}, {r})")))?;
           if self.matrix.increment(r, pos as i32) {
             updated = true;
           }
@@ -110,23 +114,21 @@ impl CounterMatrixCore {
         }
         Ok(())
       },
-      | other => Err(std::io::Error::other(format!("unexpected frequency_sketch action `{other}`")).into()),
+      | other => Err(io::Error::other(format!("unexpected frequency_sketch action `{other}`")).into()),
     }
   }
 
-  fn snapshot(&self) -> (Vec<Vec<i64>>, Vec<i64>, i64) {
-    let mut counters = Vec::with_capacity(self.matrix.depth());
-    let mut row_sizes = Vec::with_capacity(self.matrix.depth());
+  fn snapshot(&self) -> (CounterMap, RowSizeMap, i64) {
+    let mut counters = BTreeMap::new();
+    let mut row_sizes = BTreeMap::new();
     for r in 0..self.matrix.depth() {
-      let mut row = Vec::with_capacity(self.shape.cells);
       let mut sum = 0_i64;
       for pos in 0..self.shape.cells {
         let c = i64::from(self.matrix.counter(r, pos as i32));
         sum += c;
-        row.push(c);
+        counters.insert((r as i64, pos as i64), c);
       }
-      counters.push(row);
-      row_sizes.push(sum);
+      row_sizes.insert(r as i64, sum);
     }
     (counters, row_sizes, i64::from(self.matrix.size()))
   }
@@ -264,12 +266,7 @@ fn frequency_sketch_model_matches_rust() {
   .expect("the counter matrix follows the model");
 }
 
-// Negative controls: the model's own broken variants whose counters or sizes
-// leave the fixed model within these traces. `maxFrequency` changes only the
-// frequency the model reads, which the compared state does not hold.
-#[test]
-#[ignore = "requires quint CLI on PATH; run via quint job"]
-fn rust_rejects_the_broken_counter_models() {
+fn assert_rejects_broken_counter_models(label: &str) {
   // Each broken model is rejected on what its defect decides (#979).
   let bugs: [(&str, NarrowDiffers); 4] = [
     ("noOddAdjust", |model, rust| model.row_sizes != rust.row_sizes),
@@ -280,7 +277,22 @@ fn rust_rejects_the_broken_counter_models() {
   assert_all_rejected(bugs.map(|(bug, differs)| {
     let entry = ModelEntry::new("frequency_sketch", "narrow", &narrow_params(bug), None);
     rejected_as_named(bug, NarrowDriver::default(), None, differs, |observed| {
-      replay_mbt("frequency_sketch_broken_model", entry.spec(), Some("narrow"), "0x2a01", 40, 25, observed)
+      replay_mbt(label, entry.spec(), Some("narrow"), "0x2a01", 40, 25, observed)
     })
   }));
+}
+
+// Negative controls: the model's own broken variants whose counters or sizes
+// leave the fixed model within these traces. `maxFrequency` changes only the
+// frequency the model reads, which the compared state does not hold.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_the_broken_counter_models() {
+  assert_rejects_broken_counter_models("frequency_sketch_broken_model");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_frequency_sketch_model_mutants() {
+  assert_rejects_broken_counter_models("frequency_sketch_model_broken_model");
 }

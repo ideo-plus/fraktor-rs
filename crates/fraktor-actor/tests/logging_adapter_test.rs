@@ -90,6 +90,7 @@ use fraktor_testkit::test_kit::TestProbe;
 // The original passes `this.getClass` as the log source; the port keeps the
 // suite's fully qualified name, the same name the marker logging milestone uses
 // for its suite.
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 const SPEC_CLASS: &str = "org.apache.pekko.event.LoggingAdapterTest";
 
 /// The system of `LoggingAdapterTest.java:39`, made with `pekko.loglevel = DEBUG`.
@@ -280,11 +281,7 @@ impl ActorWithMdc {
 }
 
 impl Actor for ActorWithMdc {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     let Some(log) = message.downcast_ref::<Log>() else {
       return Ok(());
     };

@@ -26,6 +26,7 @@ use crate::kernel::sync::Arc;
 
 /// The path of the logger's reference, which belongs to no system
 /// (`Logging.scala`: `RootActorPath(Address("pekko", "all-systems"), "/StandardOutLogger")`).
+use core::any::Any;
 const PATH: &str = "pekko://all-systems/StandardOutLogger";
 
 /// The one reference of the logger, shared by every event stream.
@@ -53,7 +54,7 @@ impl EventSink for StandardOutLogger {
     self.print(event);
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }

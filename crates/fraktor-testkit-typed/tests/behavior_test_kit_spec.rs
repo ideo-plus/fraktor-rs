@@ -38,6 +38,8 @@ use fraktor_testkit_typed::behavior_test_kit::{
   SpawnedAnonymousAdapter, TestInbox,
 };
 
+use std::any::Any;
+use std::sync::Mutex;
 #[derive(Clone)]
 struct AdapterFn<U>(Arc<dyn Fn(U) -> Command + Send + Sync>);
 
@@ -229,7 +231,7 @@ fn child_initial() -> Behavior<Action> {
   INITIAL.get_or_init(|| Behaviors::receive(|_, message: Action| match message {})).clone()
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+fn panic_message(payload: &(dyn Any + Send)) -> String {
   match (payload.downcast_ref::<String>(), payload.downcast_ref::<&str>()) {
     | (Some(message), _) => message.clone(),
     | (None, Some(message)) => (*message).to_owned(),
@@ -879,7 +881,7 @@ fn a_spawned_child_can_use_with_timers_and_record_timer_effects() {
     SpawnTimerChild,
   }
 
-  let child_slot: Arc<std::sync::Mutex<Option<ActorRef<ChildMsg>>>> = Arc::new(std::sync::Mutex::new(None));
+  let child_slot: Arc<Mutex<Option<ActorRef<ChildMsg>>>> = Arc::new(Mutex::new(None));
   let child_slot_in = Arc::clone(&child_slot);
   let parent = Behaviors::receive(move |context, msg| match msg {
     | ParentMsg::SpawnTimerChild => {
@@ -915,7 +917,7 @@ fn spawn_message_adapter_child_is_a_test_kit_of_the_input_type() {
     Adapted(u32),
   }
 
-  let adapter_slot: Arc<std::sync::Mutex<Option<ActorRef<u32>>>> = Arc::new(std::sync::Mutex::new(None));
+  let adapter_slot: Arc<Mutex<Option<ActorRef<u32>>>> = Arc::new(Mutex::new(None));
   let adapter_slot_in = Arc::clone(&adapter_slot);
   let parent = Behaviors::setup(move |context| {
     let adapter = context.spawn_message_adapter_named(|n: u32| ParentMsg::Adapted(n), "num");

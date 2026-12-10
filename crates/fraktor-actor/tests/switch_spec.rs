@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::sync::switch::Switch;
 // crate defines; the binary links it only when it names the crate.
 use fraktor_actor as _;
 
+use std::thread;
 #[derive(Debug, PartialEq, Eq)]
 struct Boom;
 
@@ -122,7 +123,7 @@ fn switch_locked_allows_reentry_and_then_other_thread_changes() {
   });
   assert!(s.is_on());
 
-  let handle = std::thread::spawn(move || {
+  let handle = thread::spawn(move || {
     assert!(off(&s));
   });
   // The handle owns the switch now; recover it through the join result is

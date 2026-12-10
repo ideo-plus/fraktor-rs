@@ -100,6 +100,7 @@ use fraktor_actor_kernel::kernel::bytes::byte_string::{
 };
 
 // The original's `new UnsynchronizedByteArrayInputStream("abc".getBytes(UTF_8))`.
+use core::str;
 fn abc_stream() -> ByteStringInputStream {
   ByteString::from_string("abc").as_input_stream()
 }
@@ -148,7 +149,7 @@ fn stream_of(text: &str) -> ByteStringInputStream {
 
 // The original's `str(b)`.
 fn str_of(bytes: &[u8]) -> &str {
-  core::str::from_utf8(bytes).expect("the case reads UTF-8 text")
+  str::from_utf8(bytes).expect("the case reads UTF-8 text")
 }
 
 // "support skipNBytes"

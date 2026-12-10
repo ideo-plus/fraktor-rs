@@ -8,6 +8,7 @@ use std::{
 
 use syn_check::pub_api;
 
+use std::env;
 struct TempCrate {
   root: PathBuf,
 }
@@ -15,7 +16,7 @@ struct TempCrate {
 impl TempCrate {
   fn new(label: &str) -> Self {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-    let root = std::env::temp_dir().join(format!("syn-check-pub-api-{label}-{}-{stamp}", std::process::id()));
+    let root = env::temp_dir().join(format!("syn-check-pub-api-{label}-{}-{stamp}", std::process::id()));
     fs::create_dir_all(root.join("src")).expect("create src dir");
     Self { root }
   }

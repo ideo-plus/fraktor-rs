@@ -21,6 +21,10 @@ mod buffer_selection;
 mod modulo_rebase;
 mod ring_buffer_bounds;
 
+#[cfg(test)]
+#[path = "buffer_test.rs"]
+mod tests;
+
 pub use buffer_allocation_kind::BufferAllocationKind;
 pub use buffer_selection::BufferSelection;
 pub use modulo_rebase::ModuloRebase;

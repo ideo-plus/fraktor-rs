@@ -27,6 +27,7 @@ use crate::kernel::{
   sync::{Arc, LockCell, Weak},
 };
 
+use core::mem;
 struct OutputBoundaryState<T> {
   subscriber: Option<Arc<dyn Subscriber<T>>>,
   subscribing: bool,
@@ -158,7 +159,7 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
         st.upstream_error = rejected_error.take();
         st.fail_after_drain = false;
         st.failed = true;
-        core::mem::take(&mut st.pending_elements)
+        mem::take(&mut st.pending_elements)
       } else {
         VecDeque::new()
       }
@@ -180,7 +181,7 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
         st.upstream_error = rejected_error.take();
         st.fail_after_drain = false;
         st.failed = true;
-        (core::mem::take(&mut st.pending_elements), prev)
+        (mem::take(&mut st.pending_elements), prev)
       } else {
         (VecDeque::new(), None)
       }
@@ -226,7 +227,7 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
           if st.upstream_error.is_none() {
             st.upstream_error = Some(StreamError::from_error(SpecViolationError::non_positive_request()));
           }
-          core::mem::take(&mut st.pending_elements)
+          mem::take(&mut st.pending_elements)
         },
       }
     });
@@ -238,7 +239,7 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
   pub fn cancel_downstream(&self) {
     let (dropped_elements, dropped_error, dropped_sub) = self.state.with(|st| {
       st.downstream_cancelled = true;
-      (core::mem::take(&mut st.pending_elements), st.upstream_error.take(), st.subscriber.take())
+      (mem::take(&mut st.pending_elements), st.upstream_error.take(), st.subscriber.take())
     });
     drop(dropped_elements);
     drop(dropped_error);

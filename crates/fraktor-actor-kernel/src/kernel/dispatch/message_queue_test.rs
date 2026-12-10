@@ -44,6 +44,9 @@ use crate::kernel::sync::SpinLockFactory;
 
 // A message: its number, and a class in 0..3 that is its priority or, for the
 // control-aware queue, a control message when it is 0.
+use core::any::Any;
+use std::string::String;
+use std::vec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Item {
   id: u32,
@@ -80,8 +83,8 @@ const ALPHABET: [Op; 4] = [Op::Enqueue(0), Op::Enqueue(1), Op::Enqueue(2), Op::D
 /// Every sequence over the alphabet up to `max` long: enqueues of every class,
 /// with repeats, mixed with dequeues.
 fn sequences(max: usize) -> Vec<Vec<Op>> {
-  let mut all = std::vec![Vec::new()];
-  let mut frontier: Vec<Vec<Op>> = std::vec![Vec::new()];
+  let mut all = vec![Vec::new()];
+  let mut frontier: Vec<Vec<Op>> = vec![Vec::new()];
   for _ in 0..max {
     let mut next = Vec::new();
     for sequence in &frontier {
@@ -296,22 +299,21 @@ fn bounded_control_aware_queue_delivers_control_messages_first_and_never_exceeds
     );
   }
   let queue = BoundedControlAwareQueue::new(2, |message| class_of(message) == 0, &SpinLockFactory);
-  let refused = queue
-    .enqueue_first(std::vec![envelope(Item { id: 1, class: 0 })])
-    .expect_err("control-aware queue is not deque-based");
+  let refused =
+    queue.enqueue_first(vec![envelope(Item { id: 1, class: 0 })]).expect_err("control-aware queue is not deque-based");
   assert_eq!(refused.len(), 1);
 }
 
 #[test]
 fn logger_queue_clean_up_emits_only_log_events_within_level() {
-  struct RecordingSink(spin::Mutex<Vec<(LogLevel, std::string::String)>>);
+  struct RecordingSink(spin::Mutex<Vec<(LogLevel, String)>>);
 
   impl EventSink for RecordingSink {
     fn publish(&self, event: &dyn LogEvent) {
-      self.0.lock().push((event.level(), std::string::String::from(event.message())));
+      self.0.lock().push((event.level(), String::from(event.message())));
     }
 
-    fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
       self
     }
   }
@@ -350,7 +352,7 @@ fn logger_queue_clean_up_emits_only_log_events_within_level() {
   assert!(off_sink.0.lock().is_empty());
 
   let refused =
-    queue.enqueue_first(std::vec![raw_envelope(Message::new("x"))]).expect_err("logger queue is not deque-based");
+    queue.enqueue_first(vec![raw_envelope(Message::new("x"))]).expect_err("logger queue is not deque-based");
   assert_eq!(refused.len(), 1);
 }
 
@@ -369,7 +371,7 @@ fn bounded_queue_enqueue_first_respects_capacity_and_returns_victims_newest_firs
   assert!(queue.enqueue(envelope(item(10))).is_ok());
   assert!(queue.enqueue(envelope(item(11))).is_ok());
   let victims = queue
-    .enqueue_first(std::vec![envelope(item(0)), envelope(item(1)), envelope(item(2))])
+    .enqueue_first(vec![envelope(item(0)), envelope(item(1)), envelope(item(2))])
     .expect_err("partial overflow must return rejected older envelopes");
   let victim_ids: Vec<u32> = victims.iter().map(|e| item_of(e).id).collect();
   assert_eq!(victim_ids, [1, 0], "overflow victims must be ordered newest victim first");
@@ -377,8 +379,7 @@ fn bounded_queue_enqueue_first_respects_capacity_and_returns_victims_newest_firs
   assert_eq!(drained, [2, 10, 11]);
 
   let zero = BoundedQueue::new(0, &SpinLockFactory);
-  let victims =
-    zero.enqueue_first(std::vec![envelope(item(0)), envelope(item(1))]).expect_err("zero capacity rejects all");
+  let victims = zero.enqueue_first(vec![envelope(item(0)), envelope(item(1))]).expect_err("zero capacity rejects all");
   let victim_ids: Vec<u32> = victims.iter().map(|e| item_of(e).id).collect();
   assert_eq!(victim_ids, [1, 0]);
   assert_eq!(zero.number_of_messages(), 0);

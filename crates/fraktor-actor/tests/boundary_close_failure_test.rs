@@ -49,6 +49,8 @@ use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
 use fraktor_actor_port::supervision::FailureCatcher;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::any::Any;
 const ALWAYS: usize = usize::MAX;
 
 struct CloseFailingBoundary {
@@ -170,11 +172,7 @@ fn payload() -> (Released, Arc<AtomicUsize>) {
 struct Idle;
 
 impl Actor for Idle {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     Ok(())
   }
 }
@@ -232,7 +230,7 @@ impl EventSink for ErrorSink {
     }
   }
 
-  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
     self
   }
 }

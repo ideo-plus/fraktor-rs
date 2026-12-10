@@ -16,22 +16,28 @@
 
 //! The logger that hands the event stream's log events to `tracing`.
 
-use std::any::type_name;
-use std::collections::BTreeMap;
+use std::{any::type_name, collections::BTreeMap};
 
-use fraktor_actor_kernel::kernel::actor::dispatch_settings::{MailboxRequirement, MailboxSemantics};
-use fraktor_actor_kernel::kernel::actor::logging::{
-  Debug, Error, Info, InitializeLogger, LogEvent, LoggerInitialized, Mdc, Warning,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    dispatch_settings::{MailboxRequirement, MailboxSemantics},
+    logging::{Debug, Error, Info, InitializeLogger, LogEvent, LoggerInitialized, Mdc, Warning},
+    supervision::ActorError,
+    Actor, ActorContext,
+  },
+  message::Message,
+  text::helpers::current_time_millis_to_utc_string,
 };
-use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext};
-use fraktor_actor_kernel::kernel::message::Message;
 use tracing_core::metadata::Level;
 
 use crate::adaptor::tracing_callsites;
 
 /// The field that carries the source of the event.
 const SOURCE_FIELD: &str = "pekkoSource";
+/// The field that carries the thread name of the event.
+const THREAD_FIELD: &str = "sourceThread";
+/// The field that carries the UTC timestamp of the event.
+const TIMESTAMP_FIELD: &str = "pekkoTimestamp";
 /// The field that carries the name of the actor system.
 const ACTOR_SYSTEM_FIELD: &str = "sourceActorSystem";
 /// The field that carries the address of the actor system.
@@ -46,32 +52,29 @@ const UID_FIELD: &str = "pekkoUid";
 /// `LoggerInitialized`, as Pekko's does. Each `Error`, `Warning`, `Info` and
 /// `Debug` becomes one `tracing` event of the level of the same name.
 ///
-/// - The target is the logger name: the type name of the actor that logged,
-///   or the log source when the event names no actor type. Pekko names the
-///   SLF4J logger after the log class, or after the log source for a string
-///   source.
-/// - The field `message` carries the message. An event with a marker has the
-///   field `marker` with its name, and an event with a cause the field `cause`
-///   with the cause's name and message, the parts SLF4J takes as the marker
-///   and the `Throwable`.
-/// - Each property of the marker is one field, written as a context value is.
-///   Pekko puts the properties in the MDC first (`Slf4jLogger.withMdc`), then
-///   the logger's names below, then the context, so each name has one value:
-///   one of the logger's names replaces a property of its name, and a context entry
-///   replaces either. A property named `message`, `marker` or `cause` is a
-///   second field of that name, in the fallback event too, since SLF4J keeps
-///   the MDC apart from the message, the marker and the cause.
-/// - The fields `pekkoSource`, `sourceActorSystem`, `pekkoAddress` and `pekkoUid`, and one
-///   field for each entry of the event's diagnostic context, carry what
-///   Pekko puts in SLF4J's MDC under the same names. A context entry named
-///   like one of these three replaces it, as Pekko puts the context last. A
-///   context entry named `message`, `marker` or `cause` is a second field of
-///   that name, since SLF4J keeps the MDC apart from the message. Pekko
-///   writes each MDC value with `String.valueOf`; a string value (`String`,
-///   `&'static str`, or one of them in `Some`) is its text here, the `None`
-///   of `Option<String>` or `Option<&'static str>` in place of Pekko's `null`
-///   is `null`, and any other value, another `Option` included, its `Debug`
-///   text.
+/// - The target is the logger name: the type name of the actor that logged, or the log source when
+///   the event names no actor type. Pekko names the SLF4J logger after the log class, or after the
+///   log source for a string source.
+/// - The field `message` carries the message. An event with a marker has the field `marker` with
+///   its name, and an event with a cause the field `cause` with the cause's name and message, the
+///   parts SLF4J takes as the marker and the `Throwable`.
+/// - Each property of the marker is one field, written as a context value is. Pekko puts the
+///   properties in the MDC first (`Slf4jLogger.withMdc`), then the logger's names below, then the
+///   context, so each name has one value: one of the logger's names replaces a property of its
+///   name, and a context entry replaces either. A property named `message`, `marker` or `cause` is
+///   a second field of that name, in the fallback event too, since SLF4J keeps the MDC apart from
+///   the message, the marker and the cause.
+/// - The fields `pekkoSource`, `sourceThread`, `pekkoTimestamp`, `sourceActorSystem`,
+///   `pekkoAddress` and `pekkoUid`, and one field for each entry of the event's diagnostic context,
+///   carry what Pekko puts in SLF4J's MDC under the same names. `sourceThread` carries
+///   [`LogEvent::thread_name`] when the host provides it, and `pekkoTimestamp` formats
+///   [`LogEvent::timestamp`] via `current_time_millis_to_utc_string` (`HH:mm:ss.SSSUTC`) when the
+///   host has a wall clock. A context entry named like one of these six replaces it, as Pekko puts
+///   the context last. A context entry named `message`, `marker` or `cause` is a second field of
+///   that name, since SLF4J keeps the MDC apart from the message. Pekko writes each MDC value with
+///   `String.valueOf`; a string value (`String`, `&'static str`, or one of them in `Some`) is its
+///   text here, the `None` of `Option<String>` or `Option<&'static str>` in place of Pekko's `null`
+///   is `null`, and any other value, another `Option` included, its `Debug` text.
 /// - The field `pekkoUid` carries the system's uid
 ///   ([`ActorSystem::uid`](fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem::uid)),
 ///   as Pekko puts `ActorSystem.uid` in the MDC.
@@ -112,6 +115,12 @@ impl TracingLogger {
       insert_mdc(&mut attributes, marker.properties());
     }
     attributes.insert(String::from(SOURCE_FIELD), String::from(event.log_source()));
+    if let Some(thread_name) = event.thread_name() {
+      attributes.insert(String::from(THREAD_FIELD), String::from(thread_name));
+    }
+    if let Some(timestamp) = event.timestamp() {
+      attributes.insert(String::from(TIMESTAMP_FIELD), current_time_millis_to_utc_string(timestamp));
+    }
     if let Some(system) = &self.system {
       attributes.insert(String::from(ACTOR_SYSTEM_FIELD), system.name.clone());
       attributes.insert(String::from(ADDRESS_FIELD), system.address.clone());

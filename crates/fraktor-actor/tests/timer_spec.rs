@@ -48,6 +48,9 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 
+use core::mem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
 const TICK: Duration = Duration::from_millis(10);
 const INTERVAL: Duration = Duration::from_millis(200);
 
@@ -151,11 +154,7 @@ struct EventProbe {
 }
 
 impl Actor for EventProbe {
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(event) = message.downcast_ref::<Event>() {
       self.events.lock().unwrap().push(event.clone());
     };
@@ -172,7 +171,7 @@ fn spawn_event_probe(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<Vec<Event
 }
 
 fn take_events(events: &Arc<Mutex<Vec<Event>>>) -> Vec<Event> {
-  core::mem::take(&mut *events.lock().unwrap())
+  mem::take(&mut *events.lock().unwrap())
 }
 
 struct Watcher {
@@ -181,19 +180,12 @@ struct Watcher {
 }
 
 impl Actor for Watcher {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.watch(&self.target);
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<Terminated>() {
       self.saw_terminated.store(true, Ordering::Release);
     };
@@ -239,10 +231,7 @@ impl Target {
 }
 
 impl Actor for Target {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     if self.repeat {
       context.timers().start_timer_with_fixed_delay("T", Message::new(Tick(self.bump_count)), self.interval);
     } else {
@@ -254,28 +243,21 @@ impl Actor for Target {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let active = context.timers().is_timer_active("T");
     context.tell(&self.monitor, Event::GotPreRestart(active));
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     let active = context.timers().is_timer_active("T");
     context.tell(&self.monitor, Event::GotPostStop(active));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(Tick(n)) = message.downcast_ref::<Tick>() {
       context.tell(&self.monitor, Event::Tock(*n));
     } else if message.is::<Bump>() {
@@ -361,19 +343,16 @@ impl FsmTarget {
 }
 
 impl Actor for FsmTarget {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.fsm.pre_start(context)
   }
 
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    reason: &FailureCause,
     message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     self.restarting = true;
     self.fsm.pre_restart(context, reason, message)?;
     let active = self.fsm.is_timer_active("T");
@@ -381,10 +360,7 @@ impl Actor for FsmTarget {
     Ok(())
   }
 
-  fn post_stop_with_context(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     self.fsm.post_stop_with_context(context)?;
     if !self.restarting {
       let active = self.fsm.is_timer_active("T");
@@ -393,11 +369,7 @@ impl Actor for FsmTarget {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     self.fsm.receive(context, message)
   }
 }
@@ -707,20 +679,13 @@ fn fsm_timers_is_timer_active_follows_the_live_table_outside_state_functions() {
   }
 
   impl Actor for ActiveTimerRecorder {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       self.target.pre_start(context)?;
       self.record();
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       self.target.receive(context, message)?;
       self.record();
       Ok(())
@@ -766,20 +731,16 @@ impl Actor for FailingTimerActor {
   fn pre_restart(
     &mut self,
     context: &mut ActorContext<'_>,
-    _reason: &fraktor_actor_kernel::kernel::actor::supervision::FailureCause,
+    _reason: &FailureCause,
     message: Option<&Message>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     let extracted = message.and_then(|msg| msg.downcast_ref::<Scheduled>().copied());
     self.observed.lock().unwrap().push(extracted);
     self.post_stop_with_context(context)?;
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<StartTimer>() {
       context.timers().start_single_timer("key", Message::new(Scheduled), Duration::from_millis(10));
     } else if message.is::<Scheduled>() {
@@ -822,19 +783,12 @@ struct ActorWithTimerAndStash {
 }
 
 impl Actor for ActorWithTimerAndStash {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.timers().start_single_timer("key", Message::new("scheduled"), Duration::from_millis(50));
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<StopStashing>() {
       let log = Arc::clone(&self.log);
       context.change_behavior(move |_ctx, msg| {
@@ -919,10 +873,7 @@ struct ReceiveTimeoutTimerActor {
 }
 
 impl Actor for ReceiveTimeoutTimerActor {
-  fn pre_start(
-    &mut self,
-    context: &mut ActorContext<'_>,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_millis(100)));
     context.timers().start_timer_with_fixed_delay(
       "transparent",
@@ -932,11 +883,7 @@ impl Actor for ReceiveTimeoutTimerActor {
     Ok(())
   }
 
-  fn receive(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.is::<TransparentTimerTick>() {
       self.ticks.fetch_add(1, Ordering::AcqRel);
     } else if message.is::<ReceiveTimeout>() {
@@ -978,10 +925,7 @@ fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
   }
 
   impl Actor for FlakyStartChild {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
       if attempt == 1 {
         context.timers().start_single_timer("stale-only", Message::new(Tick(99)), Duration::from_millis(20));
@@ -995,11 +939,7 @@ fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      context: &mut ActorContext<'_>,
-      message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
       if let Some(Tick(n)) = message.downcast_ref::<Tick>() {
         context.tell(&self.probe, Event::Tock(*n));
       };
@@ -1014,10 +954,7 @@ fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
   }
 
   impl Actor for RestartingParent {
-    fn pre_start(
-      &mut self,
-      context: &mut ActorContext<'_>,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
       let attempts = Arc::clone(&self.attempts);
       let probe = self.probe.clone();
       let saw_active_on_retry = Arc::clone(&self.saw_active_on_retry);
@@ -1032,11 +969,7 @@ fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
       Ok(())
     }
 
-    fn receive(
-      &mut self,
-      _context: &mut ActorContext<'_>,
-      _message: Message,
-    ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
       Ok(())
     }
   }

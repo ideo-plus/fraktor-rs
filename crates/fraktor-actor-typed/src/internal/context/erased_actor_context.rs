@@ -24,7 +24,10 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
+use fraktor_actor_kernel::kernel::actor::{
+  actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+  ActorCreationError, Props as ClassicProps,
+};
 
 use crate::{
   actor_ref::ActorRef,
@@ -68,6 +71,24 @@ pub trait ErasedActorContext {
   /// does.
   fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
 
+  /// Starts a classic child, as
+  /// [`ActorContext::classic_actor_of`](crate::context::ActorContext::classic_actor_of)
+  /// does, or answers `None` when no kernel actor runs the behavior.
+  fn classic_actor_of(
+    &mut self,
+    _props: ClassicProps,
+    _name: Option<&str>,
+  ) -> Option<Result<ClassicActorRef, ActorCreationError>> {
+    None
+  }
+
+  /// Lends the kernel's context, as
+  /// [`ActorContext::lend_classic`](crate::context::ActorContext::lend_classic)
+  /// does, and answers whether a kernel actor runs the behavior.
+  fn lend_classic(&mut self, _use_classic: &mut dyn FnMut(&mut ClassicActorContext<'_>)) -> bool {
+    false
+  }
+
   /// Stops `child`, as
   /// [`ActorContext::stop_child`](crate::context::ActorContext::stop_child)
   /// does.
@@ -81,6 +102,16 @@ pub trait ErasedActorContext {
 
   /// Watches `other`, to be sent the boxed `message` when it stops.
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>);
+
+  /// Watches `other` with a boxed `message` and a typed equality comparator.
+  fn watch_ref_with_eq(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    _eq: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+  ) {
+    self.watch_ref_with(other, message);
+  }
 
   /// Returns the logger of the actor, as
   /// [`ActorContext::log`](crate::context::ActorContext::log) does.
@@ -137,4 +168,64 @@ pub trait ErasedActorContext {
 
   /// Schedules an internal [`SupervisorSignal`].
   fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>;
+
+  /// Returns whether a heterogeneous (`O != I`) interceptor boundary has been
+  /// crossed between the actor's root context and this view.
+  fn has_heterogeneous_boundary(&self) -> bool {
+    false
+  }
+
+  /// Returns the interceptor nesting depth of this context (0 at root).
+  fn nesting_depth(&self) -> usize {
+    0
+  }
+
+  /// Returns the current behavior erased as `Box<dyn Any>` when available.
+  fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
+    None
+  }
+
+  /// Keeps `behavior` (erased `Behavior<T>`) for failure recovery.
+  fn keep_behavior_on_failure_erased(&mut self, _behavior: Box<dyn Any>) -> bool {
+    false
+  }
+
+  /// Keeps nested `Behavior<I>` layers (tagged with their nesting depth)
+  /// together with the re-wrapped outer `Behavior<O>` when interceptors are
+  /// active.
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    _nested_layers: Vec<(usize, Box<dyn Any + Send>)>,
+    outer: Box<dyn Any + Send>,
+  ) -> bool {
+    self.keep_behavior_on_failure_erased(outer)
+  }
+
+  /// Forgets any behavior kept for failure recovery.
+  fn forget_behavior_on_failure(&mut self) {}
+
+  /// Takes and clears the behavior kept for failure recovery when its runtime
+  /// type matches `expected_type`.
+  fn take_behavior_on_failure_erased(&mut self, _expected_type: TypeId) -> Option<Box<dyn Any>> {
+    None
+  }
+
+  /// Takes and clears a nested `Behavior<I>` kept for failure recovery when its
+  /// nesting depth and runtime type match `(expected_depth, expected_type)`,
+  /// clearing the outer failure behavior slot at the same time.
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    _expected_type: TypeId,
+    _expected_depth: usize,
+  ) -> Option<Box<dyn Any + Send>> {
+    None
+  }
+
+  /// Publishes a `Dropped` event for a message discarded by a full supervision stash buffer.
+  fn publish_dropped(&mut self, _reason: &str) {}
+
+  /// Returns the default stash capacity used while a supervisor waits for restart.
+  fn restart_stash_capacity(&self) -> usize {
+    1000
+  }
 }

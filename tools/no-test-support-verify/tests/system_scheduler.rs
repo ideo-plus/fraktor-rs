@@ -31,6 +31,8 @@ use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
 
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use std::thread;
 const TIMER: Duration = Duration::from_millis(50);
 const WAIT_LIMIT: Duration = Duration::from_secs(2);
 
@@ -42,7 +44,7 @@ impl Actor for Ticker {
     &mut self,
     context: &mut ActorContext<'_>,
     message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  ) -> Result<(), ActorError> {
     match message.downcast_ref::<&str>().copied() {
       | Some("start") => context.timers().start_single_timer("T", Message::new("tick"), TIMER),
       | Some("tick") => self.0.store(true, Ordering::SeqCst),
@@ -61,7 +63,7 @@ fn drive_until(system: &mut ActorSystem, ticked: &AtomicBool) -> bool {
       return true;
     }
     if !system.run_one() {
-      std::thread::sleep(Duration::from_millis(1));
+      thread::sleep(Duration::from_millis(1));
     }
   }
   ticked.load(Ordering::SeqCst)

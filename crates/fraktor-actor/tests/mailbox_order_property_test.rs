@@ -19,9 +19,11 @@
 //! recipient arrive in the order they were sent (invariant I9), and every
 //! message arrives once or goes to dead letters (invariant I8).
 //!
-//! Every sequence of up to eight steps over two actors is tried; longer
-//! sequences over up to six actors come from a fixed seed, so a failure
-//! names a sequence that replays. No case is left out.
+//! Every non-redundant sequence of up to eight steps over two actors is tried
+//! (pruning no-op `RunOne` on empty queues, trailing `RunOne` subsumed by
+//! `run_until_idle`, and suffixes after returning to idle); longer sequences
+//! over up to six actors come from a fixed seed, so a failure names a sequence
+//! that replays.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -33,6 +35,7 @@ use std::sync::Mutex;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
@@ -89,11 +92,7 @@ struct Node {
 }
 
 impl Actor for Node {
-  fn receive(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    message: Message,
-  ) -> core::result::Result<(), fraktor_actor_kernel::kernel::actor::supervision::ActorError> {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(tagged) = message.downcast_ref::<Tagged>() {
       let mut record = self.shared.record.lock().unwrap();
       record.received.push((self.index, tagged.from, tagged.seq));
@@ -198,10 +197,11 @@ impl World {
     }
   }
 
-  /// Drains the system and checks I9 and I8.
-  fn check(mut self, steps: &[Step], context: &str) {
+  /// Drains the system, checks I9 and I8, and clears the recorded trace so the
+  /// idle world can be reused for the next sequence.
+  fn check_and_reset(&mut self, steps: &[Step], context: &str) {
     self.system.run_until_idle();
-    let record = self.shared.record.lock().unwrap();
+    let mut record = self.shared.record.lock().unwrap();
     let mut last: BTreeMap<(usize, usize), u64> = BTreeMap::new();
     for &(to, from, seq) in &record.received {
       let previous = last.insert((from, to), seq).unwrap_or(0);
@@ -213,7 +213,19 @@ impl World {
     }
     let sent: BTreeSet<u64> = record.sent.iter().copied().collect();
     assert_eq!(seen, sent, "{context}: a message was lost or made up; steps {steps:?}");
-    drop(record);
+    record.received.clear();
+    record.delivered.clear();
+    record.dead.clear();
+    record.sent.clear();
+  }
+
+  /// Drains the system, checks I9 and I8, and terminates the system.
+  fn check(mut self, steps: &[Step], context: &str) {
+    self.check_and_reset(steps, context);
+    self.terminate();
+  }
+
+  fn terminate(mut self) {
     self.shared.actors.lock().unwrap().clear();
     self.system.terminate();
   }
@@ -226,28 +238,61 @@ const SHORT_STEPS: [Step; 4] = [
   Step::RunOne,
 ];
 
-#[test]
-fn every_sequence_of_up_to_eight_steps_keeps_the_order_and_loses_nothing() {
-  let mut tried = 0_u64;
-  for length in 0..=8_u32 {
-    for code in 0..SHORT_STEPS.len().pow(length) {
-      let mut code = code;
-      let steps: Vec<Step> = (0..length)
-        .map(|_| {
-          let step = SHORT_STEPS[code % SHORT_STEPS.len()];
-          code /= SHORT_STEPS.len();
-          step
-        })
-        .collect();
-      let mut world = World::new(2, 1);
-      for &step in &steps {
-        world.apply(step);
+const MAX_EXHAUSTIVE_STEPS: usize = 8;
+const EXPECTED_PRUNED_SEQUENCES: u64 = 38_152;
+
+fn remaining_deliveries_delta(step: Step) -> isize {
+  match step {
+    | Step::Send { .. } => 1,
+    | Step::Forward { .. } => 2,
+    | Step::RunOne => -1,
+    | Step::RunUntilIdle | Step::Stop { .. } => 0,
+  }
+}
+
+struct ExhaustiveSearch {
+  world: World,
+  steps: Vec<Step>,
+  tried: u64,
+}
+
+impl ExhaustiveSearch {
+  fn new() -> Self {
+    Self { world: World::new(2, 1), steps: Vec::with_capacity(MAX_EXHAUSTIVE_STEPS), tried: 0 }
+  }
+
+  fn visit(&mut self, remaining_deliveries: usize, last_was_run_one: bool, returned_to_idle: bool) {
+    if !last_was_run_one {
+      for &step in &self.steps {
+        self.world.apply(step);
       }
-      world.check(&steps, "exhaustive");
-      tried += 1;
+      self.world.check_and_reset(&self.steps, "exhaustive");
+      self.tried += 1;
+    }
+    if self.steps.len() == MAX_EXHAUSTIVE_STEPS || returned_to_idle {
+      return;
+    }
+    for &step in &SHORT_STEPS {
+      let is_run_one = matches!(step, Step::RunOne);
+      if is_run_one && remaining_deliveries == 0 {
+        continue;
+      }
+      let next_remaining = remaining_deliveries.checked_add_signed(remaining_deliveries_delta(step)).unwrap();
+      let next_idle = is_run_one && next_remaining == 0;
+      self.steps.push(step);
+      self.visit(next_remaining, is_run_one, next_idle);
+      self.steps.pop();
     }
   }
-  assert_eq!(tried, (0..=8).map(|length| 4_u64.pow(length)).sum::<u64>());
+}
+
+#[test]
+fn every_sequence_of_up_to_eight_steps_keeps_the_order_and_loses_nothing() {
+  let mut search = ExhaustiveSearch::new();
+  search.visit(0, false, false);
+  let tried = search.tried;
+  search.world.terminate();
+  assert_eq!(tried, EXPECTED_PRUNED_SEQUENCES);
 }
 
 // SplitMix64: a fixed seed, so a failure names a sequence that replays.
