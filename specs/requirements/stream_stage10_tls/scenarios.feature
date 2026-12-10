@@ -10,10 +10,10 @@
     ならば EagerClose では平文を暗号化してから close_notify を送り、IgnoreCancel では送信を続ける
 
   @SCN-STL-002 @EARS-STL-002 @status:reverse-draft
-  シナリオ: 平文入力の完了で IgnoreComplete でなければ送信側を閉じる
+  シナリオ: 平文入力の完了で送信側を閉じ IgnoreComplete では相手の close_notify まで送信側を保つ
     前提 TLS ステージは確立したセッションを持つ
-    もし 平文入力が完了し、相手から close_notify が届く
-    ならば EagerClose では送信側を閉じて完了し、IgnoreComplete では送信側を開いたままにする
+    もし 平文入力が完了し、その後に相手から close_notify が届く
+    ならば EagerClose では送信側を閉じて完了し、IgnoreComplete では close_notify を受けるまで送信側を開いたままにし、受けた後は close_notify を flush して完了する
 
   @SCN-STL-003 @EARS-STL-003 @EARS-STL-007 @status:reverse-draft
   シナリオ: 転送出力の取り消しで確立済みセッションの打ち切りを報告してから完了する
