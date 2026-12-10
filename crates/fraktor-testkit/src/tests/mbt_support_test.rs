@@ -22,9 +22,14 @@
 
 use std::{
   cell::RefCell,
-  fmt::{Debug, Formatter},
-  path::PathBuf,
+  env,
+  fmt::{self, Debug, Formatter},
+  fs,
+  io::ErrorKind,
+  path::{Path, PathBuf},
+  process,
   rc::Rc,
+  result,
 };
 
 use quint_connect::{
@@ -35,10 +40,6 @@ use serde::{Deserialize, Deserializer};
 
 /// Replays `samples` random traces of `spec`, of at most `steps` steps, from
 /// `seed`, against `driver`.
-use std::env;
-use std::fmt;
-use std::fs;
-use std::result;
 pub(crate) fn run_mbt<D: Driver>(
   test_name: &str,
   spec: &str,
@@ -62,10 +63,47 @@ pub(crate) fn run_mbt<D: Driver>(
   run_test(driver, config)
 }
 
+struct TempDir {
+  path: PathBuf,
+}
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    Self::new_in(&env::temp_dir(), prefix)
+  }
+
+  fn new_in(base: &Path, prefix: &str) -> Self {
+    Self { path: reserve_temp_dir_in(base, prefix) }
+  }
+
+  fn path(&self) -> &Path {
+    &self.path
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    drop(fs::remove_dir_all(&self.path));
+  }
+}
+
+fn reserve_temp_dir_in(base: &Path, prefix: &str) -> PathBuf {
+  let pid = process::id();
+  let mut attempt = 0_u32;
+  loop {
+    let dir = base.join(format!("{prefix}-{pid}-{attempt}"));
+    match fs::create_dir(&dir) {
+      | Ok(()) => return dir,
+      | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+      | Err(error) => panic!("create temporary directory {}: {error}", dir.display()),
+    }
+  }
+}
+
 /// A copy of a spec with one text changed, written to its own temporary
 /// directory and removed on drop. A negative control replays its traces.
 pub(crate) struct Mutant {
-  dir: PathBuf,
+  _dir: TempDir,
   spec: PathBuf,
 }
 
@@ -74,23 +112,16 @@ impl Mutant {
   pub(crate) fn new(name: &str, spec: &str, from: &str, to: &str) -> Self {
     let text = fs::read_to_string(spec).expect("read the spec");
     assert_eq!(text.matches(from).count(), 1, "the mutation `{name}` names one place in {spec}");
-    let dir = env::temp_dir().join(format!("fraktor-testkit-mbt-{}-{name}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create the mutant directory");
+    let dir = TempDir::new(&format!("fraktor-testkit-mbt-{name}"));
     let file = PathBuf::from(spec).file_name().map(PathBuf::from).expect("the spec names a file");
-    let spec = dir.join(file);
+    let spec = dir.path().join(file);
     fs::write(&spec, text.replace(from, to)).expect("write the mutant");
-    Self { dir, spec }
+    Self { _dir: dir, spec }
   }
 
   /// The path of the mutated spec.
   pub(crate) fn spec(&self) -> &str {
     self.spec.to_str().expect("a UTF-8 temporary path")
-  }
-}
-
-impl Drop for Mutant {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.dir);
   }
 }
 
@@ -212,4 +243,26 @@ pub(super) fn assert_rejected<D: Driver>(
     ),
     | (result, _) => panic!("{name}: expected a rejection{expected_at}, got {result:?}"),
   }
+}
+
+#[test]
+fn temp_dir_allocates_fresh_name_without_touching_existing_dir() {
+  let sandbox = TempDir::new("fraktor-testkit-mbt-collision");
+  let prefix = "fraktor-testkit-mbt-dup";
+  let existing = sandbox.path().join(format!("{prefix}-{}-0", process::id()));
+  fs::create_dir(&existing).expect("create pre-existing dir");
+  let sentinel = existing.join("sentinel.txt");
+  fs::write(&sentinel, "keep").expect("write sentinel");
+
+  let allocated_path = {
+    let allocated = TempDir::new_in(sandbox.path(), prefix);
+    assert_ne!(allocated.path(), existing);
+    assert!(allocated.path().is_dir());
+    assert_eq!(fs::read_to_string(&sentinel).expect("read sentinel"), "keep");
+    allocated.path().to_path_buf()
+  };
+
+  assert!(!allocated_path.exists());
+  assert!(existing.is_dir());
+  assert_eq!(fs::read_to_string(&sentinel).expect("sentinel survives drop"), "keep");
 }
