@@ -86,8 +86,9 @@ pub(super) struct SystemLifecycle {
   termination_reserved: bool,
   end_requested: bool,
   terminating_system: bool,
-  // The context that drives the end while `terminating_system` is set.
-  drive_context: usize,
+  // The context that drives the end while `terminating_system` is set, when
+  // the host can name it.
+  drive_context: Option<usize>,
   // Whether another context gave up a settle while the end was driven.
   drive_owed: bool,
   fatal_delivery: FatalDeliveryState,
@@ -116,7 +117,7 @@ impl SystemLifecycle {
       termination_reserved: false,
       end_requested: false,
       terminating_system: false,
-      drive_context: 0,
+      drive_context: None,
       drive_owed: false,
       fatal_delivery: FatalDeliveryState::Idle,
       pending_termination_completion: false,
@@ -247,7 +248,7 @@ impl SystemLifecycle {
   }
 
   /// Records that `context` drives the ordinary end.
-  pub(super) const fn begin_terminating(&mut self, context: usize) {
+  pub(super) const fn begin_terminating(&mut self, context: Option<usize>) {
     self.terminating_system = true;
     self.drive_context = context;
     self.drive_owed = false;
@@ -261,9 +262,15 @@ impl SystemLifecycle {
 
   /// Records that `context` gave up a settle because the end is being
   /// driven. A settle of the driving context itself, made from a run nested
-  /// in its drive, is left to that drive.
-  pub(super) const fn owe_drive(&mut self, context: usize) {
-    if self.terminating_system && context != self.drive_context {
+  /// in its drive, is left to that drive. A context the host cannot name
+  /// cannot be told from the driver, so its settle is owed: the drive only
+  /// looks once more.
+  pub(super) const fn owe_drive(&mut self, context: Option<usize>) {
+    let own = match (context, self.drive_context) {
+      | (Some(context), Some(driver)) => context == driver,
+      | _ => false,
+    };
+    if self.terminating_system && !own {
       self.drive_owed = true;
     }
   }

@@ -1059,7 +1059,12 @@ impl ExecutorState {
   /// does, and records one that `context` gives up only because another
   /// context drives the end, so that the driver looks again before it lets
   /// go (#2317).
-  fn settle_decision_from(&mut self, context: usize, start_now: bool, manual_empty: bool) -> TerminationSettleDecision {
+  fn settle_decision_from(
+    &mut self,
+    context: Option<usize>,
+    start_now: bool,
+    manual_empty: bool,
+  ) -> TerminationSettleDecision {
     let decision = self.termination_settle_decision(start_now, manual_empty);
     if decision == TerminationSettleDecision::Idle && self.can_settle_termination() {
       self.lifecycle.owe_drive(context);
@@ -6547,7 +6552,7 @@ impl SharedTables {
 
   /// Drives a requested fatal shutdown once no actor's cell is out.
   fn finish_requested_fatal_shutdown(&self) {
-    let context = self.effective_context_key();
+    let context = self.effective_context_id();
     let fatal_shutdown = self
       .inner
       .with(|s| s.settle_decision_from(context, false, false) == TerminationSettleDecision::DriveFatalShutdown);
@@ -6987,10 +6992,12 @@ impl SharedTables {
   /// waits that drive it) takes it from there, stage by stage. With a pool,
   /// the call also hands the pool an internal task, so a thread of the pool
   /// drives the end as Pekko's dispatcher threads do, even when no further
-  /// run or call into the system follows (#2317). A default executor that
-  /// runs a task on the thread that hands it over has no thread of its own:
-  /// the task is left for the caller's drive, as every internal task is
-  /// there (#1229), and the end goes on as the caller drives the system.
+  /// run or call into the system follows (#2317). The task goes to the
+  /// executor of the default dispatcher. Without one (a pool that runs only
+  /// other dispatchers), or with one that runs a task on the thread that
+  /// hands it over and so has no thread of its own, the task is left for the
+  /// caller's drive, as every internal task is there (#1229), and the end
+  /// goes on as the caller drives the system.
   /// Wherever it is called
   /// from - outside every run, inside an actor's `receive`, or inside a
   /// termination callback - the call itself never stops an actor, runs a
@@ -7071,7 +7078,7 @@ impl SharedTables {
     if self.is_terminated() {
       return false;
     }
-    let context = self.effective_context_key();
+    let context = self.effective_context_id();
     let started = self.inner.with(|s| {
       let manual_empty = self.manual.is_empty();
       let decision = if owe {

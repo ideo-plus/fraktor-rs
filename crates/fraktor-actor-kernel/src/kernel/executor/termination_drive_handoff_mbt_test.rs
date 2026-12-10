@@ -109,8 +109,8 @@ impl TerminationDriveHandoffDriver {
     }
   }
 
-  fn context(thread: i64) -> Result<usize> {
-    Ok(Self::slot(thread)? + 1)
+  fn context(thread: i64) -> Result<Option<usize>> {
+    Ok(Some(Self::slot(thread)? + 1))
   }
 
   fn end_requested(&self) -> bool {
