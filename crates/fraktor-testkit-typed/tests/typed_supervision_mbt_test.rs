@@ -425,6 +425,30 @@ impl fraktor_actor_typed::internal::context::ErasedActorContext for ReplayContex
     )
   }
 
+  fn keep_nested_behavior_on_failure_erased(
+    &mut self,
+    nested_layers: Vec<(usize, Box<dyn std::any::Any + Send>)>,
+    outer: Box<dyn std::any::Any + Send>,
+  ) -> bool {
+    fraktor_actor_typed::internal::context::ErasedActorContext::keep_nested_behavior_on_failure_erased(
+      &mut self.inner,
+      nested_layers,
+      outer,
+    )
+  }
+
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    expected_type: std::any::TypeId,
+    expected_depth: usize,
+  ) -> Option<Box<dyn std::any::Any + Send>> {
+    fraktor_actor_typed::internal::context::ErasedActorContext::take_nested_behavior_on_failure_erased(
+      &mut self.inner,
+      expected_type,
+      expected_depth,
+    )
+  }
+
   fn publish_dropped(&mut self, reason: &str) {
     ActorContext::publish_dropped(self, reason);
   }
