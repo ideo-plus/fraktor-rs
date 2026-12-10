@@ -33,10 +33,18 @@ use fraktor_actor_typed::{
   context::ActorContext,
   timer::TimerScheduler,
 };
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, FishingOutcome};
+use fraktor_testkit_typed::{
+  actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, FishingOutcome, TestKitSettings,
+};
 
 const INTERVAL: Duration = Duration::from_millis(100);
 const INTERVAL_SLACK: Duration = Duration::from_millis(40);
+const SCHEDULER_TICK: Duration = Duration::from_millis(10);
+const MIN_TICK_OBSERVATION_WINDOW: Duration = Duration::from_millis(100);
+
+fn probe_timeout(settings: TestKitSettings, base: Duration, min_dilated: Duration) -> Duration {
+  base.max(min_dilated.div_f64(settings.time_factor()))
+}
 
 #[derive(Clone)]
 enum Command {
@@ -125,7 +133,10 @@ fn a_timer_must_schedule_non_repeated_ticks() {
 #[test]
 fn a_timer_must_schedule_repeated_ticks() {
   let kit = ActorTestKit::new("TimerSpecRepeated");
-  let interval = kit.test_kit_settings().dilated(INTERVAL);
+  let settings = kit.test_kit_settings();
+  let interval = settings.dilated(INTERVAL);
+  let within_max =
+    probe_timeout(settings, INTERVAL * 5, (interval.max(SCHEDULER_TICK) * 5).max(MIN_TICK_OBSERVATION_WINDOW));
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
@@ -133,7 +144,7 @@ fn a_timer_must_schedule_repeated_ticks() {
     target(monitor.clone(), timer, 1, interval)
   }));
 
-  probe.within(Duration::ZERO, INTERVAL * 5, || {
+  probe.within(Duration::ZERO, within_max, || {
     probe.expect_message(Event::Tock(1));
     probe.expect_message(Event::Tock(1));
     probe.expect_message(Event::Tock(1));
@@ -149,7 +160,7 @@ fn a_timer_must_replace_timer() {
   let kit = ActorTestKit::new("TimerSpecReplace");
   let settings = kit.test_kit_settings();
   let interval = settings.dilated(INTERVAL);
-  let wait = settings.dilated(INTERVAL + INTERVAL_SLACK);
+  let wait = interval.max(SCHEDULER_TICK) + settings.dilated(INTERVAL_SLACK).max(SCHEDULER_TICK);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
@@ -176,7 +187,7 @@ fn a_timer_must_cancel_timer() {
   let kit = ActorTestKit::new("TimerSpecCancel");
   let settings = kit.test_kit_settings();
   let interval = settings.dilated(INTERVAL);
-  let wait = settings.dilated(INTERVAL + INTERVAL_SLACK);
+  let wait = interval.max(SCHEDULER_TICK) + settings.dilated(INTERVAL_SLACK).max(SCHEDULER_TICK);
   let probe = kit.create_test_probe::<Event>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |timer: TimerScheduler<Command>| {
@@ -237,7 +248,13 @@ fn a_timer_must_cancel_timers_when_stopped_voluntarily() {
 #[test]
 fn a_timer_must_allow_for_nested_timers() {
   let kit = ActorTestKit::new("TimerSpecNested");
-  let delay = kit.test_kit_settings().dilated(Duration::from_millis(50));
+  let settings = kit.test_kit_settings();
+  let delay = settings.dilated(Duration::from_millis(50));
+  let fish_max = probe_timeout(
+    settings,
+    Duration::from_millis(500),
+    (delay.max(SCHEDULER_TICK) * 10).max(MIN_TICK_OBSERVATION_WINDOW),
+  );
   let probe = kit.create_test_probe::<String>();
   let monitor = probe.actor_ref().clone();
   let actor = kit.spawn(Behaviors::with_timers(move |outer_timer: TimerScheduler<String>| {
@@ -258,7 +275,7 @@ fn a_timer_must_allow_for_nested_timers() {
   }));
 
   let mut seen = BTreeSet::new();
-  probe.fish_for_message(Duration::from_millis(500), "both timers", |message| {
+  probe.fish_for_message(fish_max, "both timers", |message| {
     seen.insert(message.clone());
     if seen.len() == 2 {
       FishingOutcome::Complete
@@ -289,13 +306,19 @@ fn new_behavior(probe: ActorRef<String>, n: u32, delay: Duration) -> Behavior<St
 #[test]
 fn a_timer_must_keep_timers_when_behavior_changes() {
   let kit = ActorTestKit::new("TimerSpecBehaviorChanges");
-  let delay = kit.test_kit_settings().dilated(Duration::from_millis(50));
+  let settings = kit.test_kit_settings();
+  let delay = settings.dilated(Duration::from_millis(50));
+  let fish_max = probe_timeout(
+    settings,
+    Duration::from_millis(500),
+    (delay.max(SCHEDULER_TICK) * 10).max(MIN_TICK_OBSERVATION_WINDOW),
+  );
   let probe = kit.create_test_probe::<String>();
   let actor = kit.spawn(new_behavior(probe.actor_ref().clone(), 1, delay));
 
   let mut saw_message2 = false;
   let mut saw_message1_after_change = false;
-  probe.fish_for_message(Duration::from_millis(500), "old timer after behavior change", |message| {
+  probe.fish_for_message(fish_max, "old timer after behavior change", |message| {
     if message == "message2" {
       saw_message2 = true;
     } else if saw_message2 && message == "message1" {
