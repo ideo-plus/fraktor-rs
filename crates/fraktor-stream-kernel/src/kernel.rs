@@ -23,6 +23,7 @@ pub mod buffer;
 pub mod dsl;
 pub mod error;
 pub mod fusing;
+pub mod graph_ops;
 pub mod interpreter;
 pub mod materializer;
 pub mod operators;

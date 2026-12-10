@@ -42,7 +42,10 @@ scenarios:
     - interleaveUpstreamFail
     mbt_replays:
     - mbt-replays/stream-concat-interleave-orelse.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/concat_interleave_orelse_mbt_test.rs::concat_interleave_orelse_runs_replay
+    - crates/fraktor-stream-testkit/tests/graph_concat_spec.rs::work_in_the_happy_case
+    - crates/fraktor-stream-testkit/tests/flow_interleave_spec.rs::work_in_the_happy_case
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:469-541
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1411-1459

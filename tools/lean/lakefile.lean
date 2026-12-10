@@ -74,6 +74,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedBehaviorStep» {}
 
+@[default_target] lean_lib «StreamStage5» {}
+
 lean_lib «RoundUpModel» {}
 
 lean_exe «round_up_cases» where
