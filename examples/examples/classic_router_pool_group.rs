@@ -3,8 +3,9 @@
 //! Classic pool and group router strategies and routee management.
 //!
 //! Teaches:
-//! - Pool and group routers for `RoundRobin`, `Random`, `Broadcast`, `SmallestMailbox`, and
+//! - Pool and group routers for `RoundRobin`, `Random`, `Broadcast`, and
 //!   `ScatterGatherFirstCompleted`
+//! - `SmallestMailbox` pool router and direct `SmallestMailboxRoutingLogic::select`
 //! - Management messages: `GetRoutees`, `AdjustPoolSize`, `AddRoutee`, `RemoveRoutee`
 //! - `Broadcast` envelopes and shutting down a pool with `Broadcast(PoisonPill)`
 //!
