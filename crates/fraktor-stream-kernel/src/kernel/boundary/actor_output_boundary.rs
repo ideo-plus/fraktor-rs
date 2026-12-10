@@ -148,7 +148,8 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
     self.drain();
   }
 
-  /// Signals immediate upstream failure without waiting for demand (`ActorGraphInterpreter.scala:527-535`).
+  /// Signals immediate upstream failure without waiting for demand
+  /// (`ActorGraphInterpreter.scala:527-535`).
   pub fn fail_upstream(&self, error: StreamError) {
     let mut rejected_error = Some(error);
     let dropped_elements = self.state.with(|st| {
@@ -163,6 +164,29 @@ impl<T: Send + 'static> ActorOutputBoundary<T> {
       }
     });
     drop(dropped_elements);
+    drop(rejected_error);
+    self.drain();
+  }
+
+  /// Abruptly terminates this boundary (e.g., on materializer shutdown), discarding any buffered
+  /// elements even if upstream already signalled completion, as long as downstream has not yet
+  /// received a terminal signal or cancelled.
+  pub fn abort(&self, error: StreamError) {
+    let mut rejected_error = Some(error);
+    let (dropped_elements, prev_error) = self.state.with(|st| {
+      if !st.downstream_cancelled && !st.terminal_sent {
+        st.upstream_completed = true;
+        let prev = st.upstream_error.take();
+        st.upstream_error = rejected_error.take();
+        st.fail_after_drain = false;
+        st.failed = true;
+        (core::mem::take(&mut st.pending_elements), prev)
+      } else {
+        (VecDeque::new(), None)
+      }
+    });
+    drop(dropped_elements);
+    drop(prev_error);
     drop(rejected_error);
     self.drain();
   }

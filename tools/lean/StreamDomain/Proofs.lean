@@ -32,6 +32,20 @@ Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint s
 | `resume_keeps_stage_open` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `superviseResume`, `supervisionDirectiveConsistent` |
 | `restart_resets_and_keeps_open` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `superviseRestart`, `supervisionDirectiveConsistent` |
 | `stop_fails_stage` | `crates/fraktor-stream-kernel/specs/graph_interpreter.qnt` | `superviseStop`, `supervisionDirectiveConsistent` |
+| `most_specific_picks_head_match` | `crates/fraktor-stream-kernel/specs/attributes_resolution.qnt` | `pushGraphAttributes` / `pushStageAttributes`, `mostSpecificWinsOverDefault` |
+| `least_specific_picks_tail_match` | `crates/fraktor-stream-kernel/specs/attributes_resolution.qnt` | `pushGraphAttributes`, `leastSpecificMatchesTail` |
+| `is_async_iff_boundary_or_dispatcher` | `crates/fraktor-stream-kernel/specs/attributes_resolution.qnt` | `pushGraphAsyncBoundaryOnly` / `pushGraphAttributes`, `isAsyncMatchesBoundaryOrDispatcher` |
+| `empty_attributes_not_async` | `crates/fraktor-stream-kernel/specs/attributes_resolution.qnt` | `init`, `isAsyncMatchesBoundaryOrDispatcher` |
+| `keep_plans_reduce_two_values_to_one` | `crates/fraktor-stream-kernel/specs/traversal_builder.qnt` | `applyKeepLeft/Right/Both/None`, `matStackNonNegativeAndFinalOne` |
+| `transform_preserves_stack_depth` | `crates/fraktor-stream-kernel/specs/traversal_builder.qnt` | `applyTransformMat`, `matStackNonNegativeAndFinalOne` |
+| `pop_on_empty_stack_rejected` | `crates/fraktor-stream-kernel/specs/traversal_builder.qnt` | `matStackNonNegativeAndFinalOne` |
+| `local_in_slot_monotonic_after_step` | `crates/fraktor-stream-kernel/specs/async_island_boundary.qnt` | `wireInSlot`, `localSlotMonotonicPerIsland` |
+| `exit_island_preserves_parent_next_local_slot` | `crates/fraktor-stream-kernel/specs/async_island_boundary.qnt` | `enterIsland` / `exitIsland`, `localSlotMonotonicPerIsland` |
+| `wire_locality_iff_same_island` | `crates/fraktor-stream-kernel/specs/async_island_boundary.qnt` | `wireOutSameIsland` / `wireOutCrossIsland`, `crossIslandAlwaysUsesBoundary` |
+| `buffer_selection_rejects_zero` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `selectZeroSizeBuffer`, `bufferSelectionMatchesPekko` |
+| `buffer_selection_small_uses_fixed` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `selectBufferKind`, `bufferSelectionMatchesPekko` |
+| `modulo_rebase_preserves_used_and_residue` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `bufModuloRebase`, `ringGrowthPreservesCount` |
+| `ring_bounds_valid_implies_power_of_two_and_ordered` | `crates/fraktor-stream-kernel/specs/fanout_ring_buffer.qnt` | `bufWrite` / `bufWriteRejectedFull`, `ringSizeWithinMaxAndCursorOrder` |
 -/
 import StreamDomain.Types
 import StreamDomain.Funs
@@ -60,6 +74,15 @@ abbrev EventBudget := interpreter.event_budget.EventBudget
 abbrev ChaseBudget := interpreter.chase_budget.ChaseBudget
 abbrev SupervisionDirective := supervision.supervision_directive.SupervisionDirective
 abbrev SupervisionOutcome := supervision.supervision_outcome.SupervisionOutcome
+abbrev AttributeKind := attributes.attribute_kind.AttributeKind
+abbrev AttributeEntry := attributes.attribute_entry.AttributeEntry
+abbrev KeepKind := traversal.keep_kind.KeepKind
+abbrev MatOpKind := traversal.mat_op_kind.MatOpKind
+abbrev IslandCursor := traversal.island_cursor.IslandCursor
+abbrev WireLocality := traversal.wire_locality.WireLocality
+abbrev BufferAllocationKind := buffer.buffer_allocation_kind.BufferAllocationKind
+abbrev ModuloRebase := buffer.modulo_rebase.ModuloRebase
+abbrev RingBufferBounds := buffer.ring_buffer_bounds.RingBufferBounds
 
 -- ============================================================================
 -- 1. Port protocol (`port_protocol.qnt`)
@@ -380,5 +403,457 @@ theorem restart_resets_and_keeps_open :
 
 theorem stop_fails_stage :
     supervision.supervision_outcome.SupervisionOutcome.resolve .Stop = ok .FailStage := rfl
+
+-- ============================================================================
+-- 8. Stage 3 Attributes priority resolution (`attributes_resolution.qnt`, #1888)
+-- ============================================================================
+
+private lemma attr_kind_eq_self (a : AttributeKind) :
+    attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq a a = ok true := by
+  cases a <;>
+    simp [attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq,
+      attributes.attribute_kind.AttributeKind.read_discriminant]
+
+private lemma attr_kind_eq_true_iff (a b : AttributeKind) :
+    attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq a b = ok true ↔ a = b := by
+  cases a <;> cases b <;>
+    simp [attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq,
+      attributes.attribute_kind.AttributeKind.read_discriminant]
+
+private lemma attr_kind_eq_false_iff (a b : AttributeKind) :
+    attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq a b = ok false ↔ a ≠ b := by
+  cases a <;> cases b <;>
+    simp [attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq,
+      attributes.attribute_kind.AttributeKind.read_discriminant]
+
+/- Informal: when the head entry of `entries` matches `kind`, `resolve_most_specific`
+returns `some head.value_id` on the first iteration (`Attributes.scala:126-145`). -/
+theorem most_specific_picks_head_match
+    (entries : Slice AttributeEntry) (head : AttributeEntry) (tail : List AttributeEntry)
+    (kind : AttributeKind)
+    (hlist : entries.val = head :: tail)
+    (hkind : head.kind = kind) :
+    attributes.attribute_lookup.AttributeLookup.resolve_most_specific entries kind =
+      ok (some head.value_id) := by
+  unfold attributes.attribute_lookup.AttributeLookup.resolve_most_specific
+  unfold attributes.attribute_lookup.AttributeLookup.resolve_most_specific_loop
+  have hlen : 0 < entries.val.length := by simp [hlist]
+  have hlt : 0#usize < Slice.len entries := by scalar_tac
+  have hidx : Slice.index_usize entries 0#usize = ok head := by
+    simp [Slice.index_usize, hlist]
+  simp [hlt, hidx, hkind, attr_kind_eq_self]
+
+/- Informal: when the last entry of `entries` matches `kind`, `resolve_least_specific`
+returns `some last.value_id` on the first backward iteration (`Attributes.scala:331-347`). -/
+theorem least_specific_picks_tail_match
+    (entries : Slice AttributeEntry) (init_part : List AttributeEntry) (last : AttributeEntry)
+    (kind : AttributeKind)
+    (hlist : entries.val = init_part ++ [last])
+    (hkind : last.kind = kind) :
+    attributes.attribute_lookup.AttributeLookup.resolve_least_specific entries kind ⦃ r =>
+      r = some last.value_id ⦄ := by
+  unfold attributes.attribute_lookup.AttributeLookup.resolve_least_specific
+  unfold attributes.attribute_lookup.AttributeLookup.resolve_least_specific_loop
+  have hlen : entries.val.length = init_part.length + 1 := by simp [hlist]
+  have hgt : Slice.len entries > 0#usize := by scalar_tac
+  simp only [hgt, ↓reduceIte]
+  step as ⟨ i1, hi1 ⟩
+  have hi1_val : i1.val = init_part.length := by scalar_tac
+  have hidx : Slice.index_usize entries i1 = ok last := by
+    simp [Slice.index_usize, hlist, hi1_val]
+  simp [hidx, hkind, attr_kind_eq_self]
+
+private theorem is_async_loop_spec (entries : Slice AttributeEntry) :
+    ∀ (k : Nat) (i : Usize),
+      i.val + k = entries.val.length →
+      attributes.attribute_lookup.AttributeLookup.is_async_loop entries i ⦃ b =>
+        b = true ↔ ∃ (j : Nat) (hj : j < entries.val.length), i.val ≤ j ∧
+          ((entries.val[j]'hj).kind = .AsyncBoundary ∨ (entries.val[j]'hj).kind = .Dispatcher) ⦄ := by
+  intro k
+  induction k with
+  | zero =>
+    intro i hi
+    unfold attributes.attribute_lookup.AttributeLookup.is_async_loop
+    have hnotlt : ¬ (i < Slice.len entries) := by scalar_tac
+    simp only [hnotlt, ↓reduceIte, WP.spec_ok]
+    constructor
+    · intro h; cases h
+    · rintro ⟨j, hj2, hj1, _⟩; omega
+  | succ k ih =>
+    intro i hi
+    unfold attributes.attribute_lookup.AttributeLookup.is_async_loop
+    have hlt : i < Slice.len entries := by scalar_tac
+    have hlt_nat : i.val < entries.val.length := by omega
+    have hidx : Slice.index_usize entries i = ok (entries.val[i.val]'hlt_nat) := by
+      simp [Slice.index_usize, hlt_nat]
+    simp [hlt, hidx]
+    by_cases h1 : (entries.val[i.val]'hlt_nat).kind = .AsyncBoundary
+    · have heq1 : attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+          (entries.val[i.val]'hlt_nat).kind .AsyncBoundary = ok true :=
+        (attr_kind_eq_true_iff _ _).mpr h1
+      simp [heq1]
+      exact ⟨i.val, Nat.le_refl _, hlt_nat, Or.inl h1⟩
+    · have hne1 : attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+          (entries.val[i.val]'hlt_nat).kind .AsyncBoundary = ok false :=
+        (attr_kind_eq_false_iff _ _).mpr h1
+      simp [hne1]
+      by_cases h2 : (entries.val[i.val]'hlt_nat).kind = .Dispatcher
+      · have heq2 : attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+            (entries.val[i.val]'hlt_nat).kind .Dispatcher = ok true :=
+          (attr_kind_eq_true_iff _ _).mpr h2
+        simp [heq2]
+        exact ⟨i.val, Nat.le_refl _, hlt_nat, Or.inr h2⟩
+      · have hne2 : attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+            (entries.val[i.val]'hlt_nat).kind .Dispatcher = ok false :=
+          (attr_kind_eq_false_iff _ _).mpr h2
+        simp [hne2]
+        step as ⟨ i2, hi2 ⟩
+        have hi2_k : i2.val + k = entries.val.length := by scalar_tac
+        have hrec := ih i2 hi2_k
+        eapply WP.spec_mono hrec
+        intro b hb
+        rw [hb]
+        constructor
+        · rintro ⟨j, hj2, hj1, hj3⟩
+          exact ⟨j, by omega, hj2, hj3⟩
+        · rintro ⟨j, hj1, hj2, hj3⟩
+          by_cases hji : j = i.val
+          · subst hji
+            rcases hj3 with ha | hd
+            · exact absurd ha h1
+            · exact absurd hd h2
+          · exact ⟨j, hj2, by omega, hj3⟩
+
+/- Informal: `is_async` returns `true` iff some entry in `entries` has kind
+`AsyncBoundary` or `Dispatcher` (`Attributes.scala:86-92`). -/
+theorem is_async_iff_boundary_or_dispatcher (entries : Slice AttributeEntry) :
+    attributes.attribute_lookup.AttributeLookup.is_async entries ⦃ b =>
+      b = true ↔ ∃ (j : Nat) (hj : j < entries.val.length),
+        ((entries.val[j]'hj).kind = .AsyncBoundary ∨ (entries.val[j]'hj).kind = .Dispatcher) ⦄ := by
+  unfold attributes.attribute_lookup.AttributeLookup.is_async
+  have h := is_async_loop_spec entries entries.val.length 0#usize (by simp)
+  eapply WP.spec_mono h
+  intro b hb
+  rw [hb]
+  constructor
+  · rintro ⟨j, hj2, _, hj3⟩; exact ⟨j, hj2, hj3⟩
+  · rintro ⟨j, hj2, hj3⟩; exact ⟨j, hj2, Nat.zero_le _, hj3⟩
+
+/- Informal: an empty attribute slice is never async (`Attributes.scala:86-92`). -/
+theorem empty_attributes_not_async (entries : Slice AttributeEntry) (hempty : entries.val = []) :
+    attributes.attribute_lookup.AttributeLookup.is_async entries = ok false := by
+  unfold attributes.attribute_lookup.AttributeLookup.is_async
+  unfold attributes.attribute_lookup.AttributeLookup.is_async_loop
+  have hnotlt : ¬ (0#usize < Slice.len entries) := by
+    have hlen : entries.val.length = 0 := by simp [hempty]
+    scalar_tac
+  simp [hnotlt]
+
+-- ============================================================================
+-- 9. Stage 3 Traversal stack deltas & island cursor (`traversal_builder.qnt`,
+--    `async_island_boundary.qnt`, #1888)
+-- ============================================================================
+
+/- Informal: all four `KeepKind` variants reduce a stack of depth `≥ 2` by 1
+(`TraversalBuilder.scala:739-748`). -/
+theorem keep_plans_reduce_two_values_to_one (depth : U32) (kind : KeepKind)
+    (hge : 2 ≤ depth.val) :
+    traversal.keep_plan.KeepPlan.linear_stack_effect depth kind ⦃ r =>
+      ∃ d, r = some d ∧ d.val + 1 = depth.val ⦄ := by
+  cases kind <;>
+    unfold traversal.keep_plan.KeepPlan.linear_stack_effect <;>
+    have hnotlt : ¬ (depth < 2#u32) := by scalar_tac
+  all_goals simp only [hnotlt, ↓reduceIte]
+  · -- Left
+    unfold traversal.mat_stack_delta.MatStackDelta.apply_delta
+    have hgt : depth > 0#u32 := by scalar_tac
+    simp only [hgt, ↓reduceIte]
+    step as ⟨ d, hd ⟩
+    exact ⟨d, rfl, by omega⟩
+  · -- Right
+    unfold traversal.mat_stack_delta.MatStackDelta.apply_delta
+    have hge2 : depth ≥ 2#u32 := by scalar_tac
+    simp only [hge2, ↓reduceIte]
+    step as ⟨ d, hd ⟩
+    exact ⟨d, rfl, by omega⟩
+  · -- Both
+    unfold traversal.mat_stack_delta.MatStackDelta.apply_delta
+    have hge2 : depth ≥ 2#u32 := by scalar_tac
+    simp only [hge2, ↓reduceIte]
+    step as ⟨ d, hd ⟩
+    exact ⟨d, rfl, by omega⟩
+  · -- None: Pop, Pop, PushNotUsed
+    unfold traversal.mat_stack_delta.MatStackDelta.apply_delta
+    have hgt : depth > 0#u32 := by scalar_tac
+    simp only [hgt, ↓reduceIte]
+    step as ⟨ d1, hd1 ⟩
+    have hgt1 : d1 > 0#u32 := by scalar_tac
+    simp only [hgt1, ↓reduceIte]
+    step as ⟨ d2, hd2 ⟩
+    have hspec := U32.checked_add_bv_spec d2 1#u32
+    cases hadd : U32.checked_add d2 1#u32 with
+    | none => rw [hadd] at hspec; scalar_tac
+    | some d3 =>
+      rw [hadd] at hspec
+      simp
+      scalar_tac
+
+/- Informal: `Transform` preserves stack depth whenever `depth > 0`
+(`PhasedFusingActorMaterializer.scala:556-560`). -/
+theorem transform_preserves_stack_depth (depth : U32) (hpos : 0 < depth.val) :
+    traversal.mat_stack_delta.MatStackDelta.apply_delta depth .Transform = ok (some depth) := by
+  unfold traversal.mat_stack_delta.MatStackDelta.apply_delta
+  have hgt : depth > 0#u32 := by scalar_tac
+  simp [hgt]
+
+/- Informal: `Pop` on an empty stack returns `none` (`PhasedFusingActorMaterializer.scala:544`). -/
+theorem pop_on_empty_stack_rejected :
+    traversal.mat_stack_delta.MatStackDelta.apply_delta 0#u32 .Pop = ok none := by
+  rfl
+
+/- Informal: advancing `global_offset` by 1 within the same island advances `local_in_slot` by 1
+(`PhasedFusingActorMaterializer.scala:278`). -/
+theorem local_in_slot_monotonic_after_step (c : IslandCursor) (g : U32)
+    (hge : c.global_base.val + c.skipped_slots.val ≤ g.val)
+    (hbound : g.val + 1 ≤ U32.max) :
+    (do
+      let s0 ← traversal.island_cursor.IslandCursor.local_in_slot c g
+      let g1 ← g + 1#u32
+      let s1 ← traversal.island_cursor.IslandCursor.local_in_slot c g1
+      ok (s0, s1)) ⦃ p =>
+      ∃ a b, p = (some a, some b) ∧ b.val = a.val + 1 ⦄ := by
+  unfold traversal.island_cursor.IslandCursor.local_in_slot
+  have hs1 := U32.checked_sub_bv_spec g c.global_base
+  cases hsub1 : U32.checked_sub g c.global_base with
+  | none => rw [hsub1] at hs1; omega
+  | some d0 =>
+    rw [hsub1] at hs1
+    have hs2 := U32.checked_sub_bv_spec d0 c.skipped_slots
+    cases hsub2 : U32.checked_sub d0 c.skipped_slots with
+    | none => rw [hsub2] at hs2; omega
+    | some a =>
+      rw [hsub2] at hs2
+      simp [hsub2, lift]
+      step as ⟨ g1, hg1 ⟩
+      have hs3 := U32.checked_sub_bv_spec g1 c.global_base
+      cases hsub3 : U32.checked_sub g1 c.global_base with
+      | none => rw [hsub3] at hs3; omega
+      | some d1 =>
+        rw [hsub3] at hs3
+        have hs4 := U32.checked_sub_bv_spec d1 c.skipped_slots
+        cases hsub4 : U32.checked_sub d1 c.skipped_slots with
+        | none => rw [hsub4] at hs4; omega
+        | some b =>
+          rw [hsub4] at hs4
+          simp [hsub4]
+          omega
+
+/- Informal: exiting a child island that consumed `child_consumed` slots preserves the parent's
+next local slot when `global_offset` has advanced by `child_consumed`
+(`PhasedFusingActorMaterializer.scala:260-278`). -/
+theorem exit_island_preserves_parent_next_local_slot
+    (parent : IslandCursor) (g child_consumed : U32)
+    (hge : parent.global_base.val + parent.skipped_slots.val ≤ g.val)
+    (hskip : parent.skipped_slots.val + child_consumed.val ≤ U32.max)
+    (hg : g.val + child_consumed.val ≤ U32.max) :
+    (do
+      let before ← traversal.island_cursor.IslandCursor.local_in_slot parent g
+      let next_parent ← traversal.island_cursor.IslandCursor.exit_to_parent parent child_consumed
+      let g_after ← g + child_consumed
+      match next_parent with
+      | some p =>
+        let after ← traversal.island_cursor.IslandCursor.local_in_slot p g_after
+        ok (before, after)
+      | none => ok (before, none)) ⦃ pair =>
+      ∃ slot, pair = (some slot, some slot) ⦄ := by
+  unfold traversal.island_cursor.IslandCursor.local_in_slot
+  unfold traversal.island_cursor.IslandCursor.exit_to_parent
+  have hs1 := U32.checked_sub_bv_spec g parent.global_base
+  cases hsub1 : U32.checked_sub g parent.global_base with
+  | none => rw [hsub1] at hs1; omega
+  | some d0 =>
+    rw [hsub1] at hs1
+    have hs2 := U32.checked_sub_bv_spec d0 parent.skipped_slots
+    cases hsub2 : U32.checked_sub d0 parent.skipped_slots with
+    | none => rw [hsub2] at hs2; omega
+    | some a =>
+      rw [hsub2] at hs2
+      have ha1 := U32.checked_add_bv_spec parent.skipped_slots child_consumed
+      cases hadd1 : U32.checked_add parent.skipped_slots child_consumed with
+      | none => rw [hadd1] at ha1; omega
+      | some sk =>
+        rw [hadd1] at ha1
+        simp [hsub2, lift]
+        step as ⟨ ga, hga ⟩
+        have hs3 := U32.checked_sub_bv_spec ga parent.global_base
+        cases hsub3 : U32.checked_sub ga parent.global_base with
+        | none => rw [hsub3] at hs3; omega
+        | some d1 =>
+          rw [hsub3] at hs3
+          have hs4 := U32.checked_sub_bv_spec d1 sk
+          cases hsub4 : U32.checked_sub d1 sk with
+          | none => rw [hsub4] at hs4; omega
+          | some b =>
+            rw [hsub4] at hs4
+            simp [hsub4]
+            scalar_tac
+
+/- Informal: `WireLocality.classify` returns `SameIslandFused` iff `src_island = dst_island`
+(`PhasedFusingActorMaterializer.scala:332-405`). -/
+theorem wire_locality_iff_same_island (src_island dst_island : U32) :
+    (traversal.wire_locality.WireLocality.classify src_island dst_island = ok .SameIslandFused ↔
+      src_island = dst_island) ∧
+    (traversal.wire_locality.WireLocality.classify src_island dst_island = ok .CrossIslandBoundary ↔
+      src_island ≠ dst_island) := by
+  unfold traversal.wire_locality.WireLocality.classify
+  by_cases h : src_island = dst_island <;> simp [h]
+
+-- ============================================================================
+-- 10. Stage 3 Buffer selection, modulo rebase, and ring bounds
+--     (`fanout_ring_buffer.qnt`, #1888)
+-- ============================================================================
+
+/- Informal: `BufferSelection.select` rejects `size = 0` (`Buffers.scala:67-70`). -/
+theorem buffer_selection_rejects_zero (max_fixed : U32) :
+    buffer.buffer_selection.BufferSelection.select 0#u32 max_fixed = ok none := by
+  rfl
+
+/- Informal: when `0 < size` and either `size < 128` or `size < max_fixed`,
+`BufferSelection.select` selects a fixed-size buffer (`PowerOfTwoFixed` or `ModuloFixed`)
+(`Buffers.scala:42-51`). -/
+theorem buffer_selection_small_uses_fixed (size max_fixed : U32)
+    (hpos : 0 < size.val)
+    (hsmall : size.val < 128 ∨ size.val < max_fixed.val) :
+    buffer.buffer_selection.BufferSelection.select size max_fixed ⦃ r =>
+      r = some .PowerOfTwoFixed ∨ r = some .ModuloFixed ⦄ := by
+  unfold buffer.buffer_selection.BufferSelection.select
+  have hne : size ≠ 0#u32 := by scalar_tac
+  simp only [hne, ↓reduceIte]
+  by_cases h1 : size < buffer.buffer_selection.BufferSelection.FIXED_QUEUE_SIZE
+  · simp only [h1, ↓reduceIte]
+    step as ⟨ sm1, hsm1 ⟩
+    step as ⟨ mask, hmask ⟩
+    split <;> simp
+  · have h2 : size < max_fixed := by
+      have hge128 : 128 ≤ size.val := by
+        have hfix : buffer.buffer_selection.BufferSelection.FIXED_QUEUE_SIZE.val = 128 := by
+          simp [buffer.buffer_selection.BufferSelection.FIXED_QUEUE_SIZE]
+        scalar_tac
+      rcases hsmall with hs | hm
+      · omega
+      · scalar_tac
+    simp only [h1, h2, ↓reduceIte]
+    step as ⟨ sm1, hsm1 ⟩
+    step as ⟨ mask, hmask ⟩
+    split <;> simp
+
+/- Informal: `ModuloRebase.compute_shift` + `rebase_indices` preserves both
+`write_idx - read_idx` and residues modulo `capacity` (`Buffers.scala:129-143`). -/
+theorem modulo_rebase_preserves_used_and_residue
+    (threshold capacity read_idx write_idx : U64)
+    (hcap : 0 < capacity.val)
+    (hshift_le : threshold.val - threshold.val % capacity.val ≤ read_idx.val)
+    (horder : read_idx.val ≤ write_idx.val) :
+    (do
+      let shift_opt ← buffer.modulo_rebase.ModuloRebase.compute_shift threshold capacity
+      match shift_opt with
+      | some shift => buffer.modulo_rebase.ModuloRebase.rebase_indices read_idx write_idx shift
+      | none => ok none) ⦃ r =>
+      ∃ rb, r = some rb ∧
+        rb.write_idx.val - rb.read_idx.val = write_idx.val - read_idx.val ∧
+        rb.read_idx.val % capacity.val = read_idx.val % capacity.val ∧
+        rb.write_idx.val % capacity.val = write_idx.val % capacity.val ⦄ := by
+  unfold buffer.modulo_rebase.ModuloRebase.compute_shift
+  have hcap_ne : capacity ≠ 0#u64 := by scalar_tac
+  simp only [hcap_ne, ↓reduceIte]
+  step as ⟨ rem, hrem ⟩
+  have hrem_le : rem.val ≤ threshold.val := by
+    rw [hrem]
+    exact Nat.mod_le _ _
+  step as ⟨ shift, hshift ⟩
+  unfold buffer.modulo_rebase.ModuloRebase.rebase_indices
+  have h1 : ¬ (read_idx < shift) := by scalar_tac
+  have h2 : ¬ (write_idx < read_idx) := by scalar_tac
+  simp only [h1, h2, ↓reduceIte]
+  step as ⟨ r', hr' ⟩
+  step as ⟨ w', hw' ⟩
+  refine ⟨{ read_idx := r', write_idx := w' }, rfl, ?_, ?_, ?_⟩
+  · simp only []; omega
+  · have hdiv : capacity.val ∣ shift.val := by
+      refine ⟨threshold.val / capacity.val, ?_⟩
+      have hdm := Nat.div_add_mod threshold.val capacity.val
+      omega
+    rcases hdiv with ⟨q, hq⟩
+    have hr_eq : read_idx.val = r'.val + capacity.val * q := by omega
+    rw [hr_eq, Nat.add_mul_mod_self_left]
+  · have hdiv : capacity.val ∣ shift.val := by
+      refine ⟨threshold.val / capacity.val, ?_⟩
+      have hdm := Nat.div_add_mod threshold.val capacity.val
+      omega
+    rcases hdiv with ⟨q, hq⟩
+    have hw_eq : write_idx.val = w'.val + capacity.val * q := by omega
+    rw [hw_eq, Nat.add_mul_mod_self_left]
+
+/- Informal: `RingBufferBounds.validate` guarantees `0 < initial_size ≤ max_size ≤ 1073741823`,
+both bounds are powers of two, and `can_grow max_size max_size = false`
+(`ResizableMultiReaderRingBuffer.scala:34-40,98-125`). -/
+theorem ring_bounds_valid_implies_power_of_two_and_ordered
+    (initial_size max_size : U32) :
+    buffer.ring_buffer_bounds.RingBufferBounds.validate initial_size max_size ⦃ r =>
+      match r with
+      | none => True
+      | some b =>
+        0 < b.initial_size.val ∧
+        b.initial_size.val ≤ b.max_size.val ∧
+        b.max_size.val ≤ 1073741823 ∧
+        buffer.ring_buffer_bounds.RingBufferBounds.is_power_of_two b.initial_size ⦃ p => p = true ⦄ ∧
+        buffer.ring_buffer_bounds.RingBufferBounds.is_power_of_two b.max_size ⦃ p => p = true ⦄ ∧
+        buffer.ring_buffer_bounds.RingBufferBounds.can_grow b.max_size b.max_size = ok false ⦄ := by
+  unfold buffer.ring_buffer_bounds.RingBufferBounds.validate
+  split
+  · simp only [WP.spec_ok]
+  · rename_i hne0
+    split
+    · simp only [WP.spec_ok]
+    · rename_i hle_max
+      split
+      · simp only [WP.spec_ok]
+      · rename_i hle_allowed
+        have hpos_init : 0 < initial_size.val := by scalar_tac
+        have hpos_max : 0 < max_size.val := by scalar_tac
+        have hgt_init : initial_size > 0#u32 := by scalar_tac
+        have hgt_max : max_size > 0#u32 := by scalar_tac
+        unfold buffer.ring_buffer_bounds.RingBufferBounds.is_power_of_two
+        simp only [hgt_init, ↓reduceIte]
+        step as ⟨ s1, hs1 ⟩
+        step as ⟨ m1, hm1 ⟩
+        by_cases hp1 : m1 = 0#u32
+        · simp only [hp1, decide_true, ↓reduceIte, hgt_max]
+          step as ⟨ s2, hs2 ⟩
+          step as ⟨ m2, hm2 ⟩
+          by_cases hp2 : m2 = 0#u32
+          · simp only [hp2, decide_true, ↓reduceIte, WP.spec_ok]
+            refine ⟨hpos_init, by scalar_tac, ?_, ?_, ?_, ?_⟩
+            · have hmax : buffer.ring_buffer_bounds.RingBufferBounds.MAX_ALLOWED_SIZE.val = 1073741823 := by
+                simp [buffer.ring_buffer_bounds.RingBufferBounds.MAX_ALLOWED_SIZE]
+              scalar_tac
+            · simp only [hgt_init, ↓reduceIte]
+              step as ⟨ s1', hs1' ⟩
+              step as ⟨ m1', hm1' ⟩
+              have hs_eq : s1' = s1 := by scalar_tac
+              subst hs_eq
+              have hm_eq : m1' = 0#u32 := by scalar_tac
+              simp [hm_eq]
+            · simp only [hgt_max, ↓reduceIte]
+              step as ⟨ s2', hs2' ⟩
+              step as ⟨ m2', hm2' ⟩
+              have hs_eq : s2' = s2 := by scalar_tac
+              subst hs_eq
+              have hm_eq : m2' = 0#u32 := by scalar_tac
+              simp [hm_eq]
+            · unfold buffer.ring_buffer_bounds.RingBufferBounds.can_grow
+              simp
+          · simp only [hp2, decide_false, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
+        · simp only [hp1, decide_false, Bool.false_eq_true, ↓reduceIte, WP.spec_ok]
 
 end StreamDomain.Proofs

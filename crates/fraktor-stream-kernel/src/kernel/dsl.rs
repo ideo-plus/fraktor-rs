@@ -16,10 +16,12 @@
 
 //! Minimal Stage 1 stream DSL (`Source`, `Sink`, `RunnableGraph`, `scaladsl/`).
 
+mod flow;
 mod runnable_graph;
 mod sink;
 mod source;
 
+pub use flow::Flow;
 pub use runnable_graph::RunnableGraph;
 pub use sink::Sink;
 pub use source::Source;

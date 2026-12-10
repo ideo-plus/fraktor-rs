@@ -14,10 +14,18 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Stream materializer (`Materializer.scala`, `SystemMaterializer.scala`).
+//! Stream materializer and snapshot inspection (`Materializer.scala`, `MaterializerState.scala`).
 
+mod interpreter_snapshot;
+mod logic_snapshot;
+mod materializer_state;
 mod retained_registry;
 mod stream_materializer;
+mod stream_snapshot;
 
+pub use interpreter_snapshot::InterpreterSnapshot;
+pub use logic_snapshot::LogicSnapshot;
+pub use materializer_state::MaterializerState;
 pub(crate) use retained_registry::RetainedRegistry;
 pub use stream_materializer::StreamMaterializer;
+pub use stream_snapshot::StreamSnapshot;

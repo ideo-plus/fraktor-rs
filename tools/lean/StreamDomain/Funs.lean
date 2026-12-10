@@ -21,6 +21,140 @@ set_option maxRecDepth 2048
 
 namespace fraktor_stream_kernel_domain
 
+/-- [fraktor_stream_kernel_domain::attributes::attribute_entry::{fraktor_stream_kernel_domain::attributes::attribute_entry::AttributeEntry}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_entry.rs', lines 33:2-35:3
+    Visibility: public -/
+def attributes.attribute_entry.AttributeEntry.new
+  (kind : attributes.attribute_kind.AttributeKind) (value_id : Std.U32) :
+  Result attributes.attribute_entry.AttributeEntry
+  := do
+  ok { kind, value_id }
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_kind::{impl core::cmp::PartialEq<fraktor_stream_kernel_domain::attributes::attribute_kind::AttributeKind> for fraktor_stream_kernel_domain::attributes::attribute_kind::AttributeKind}::eq]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_kind.rs', lines 20:29-20:38
+    Visibility: public -/
+def
+  attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+  (self : attributes.attribute_kind.AttributeKind)
+  (other : attributes.attribute_kind.AttributeKind) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_lookup::{fraktor_stream_kernel_domain::attributes::attribute_lookup::AttributeLookup}::resolve_most_specific]: loop 0:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_lookup.rs', lines 32:4-39:3
+    Visibility: public -/
+@[rust_loop]
+def attributes.attribute_lookup.AttributeLookup.resolve_most_specific_loop
+  (entries : Slice attributes.attribute_entry.AttributeEntry)
+  (kind : attributes.attribute_kind.AttributeKind) (i : Std.Usize) :
+  Result (Option Std.U32)
+  := do
+  let i1 := Slice.len entries
+  if i < i1
+  then
+    let ae ← Slice.index_usize entries i
+    let b ←
+      attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+        ae.kind kind
+    if b
+    then ok (some ae.value_id)
+    else
+      let i2 ← i + 1#usize
+      attributes.attribute_lookup.AttributeLookup.resolve_most_specific_loop
+        entries kind i2
+  else ok none
+partial_fixpoint
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_lookup::{fraktor_stream_kernel_domain::attributes::attribute_lookup::AttributeLookup}::resolve_most_specific]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_lookup.rs', lines 30:2-39:3
+    Visibility: public -/
+@[reducible]
+def attributes.attribute_lookup.AttributeLookup.resolve_most_specific
+  (entries : Slice attributes.attribute_entry.AttributeEntry)
+  (kind : attributes.attribute_kind.AttributeKind) :
+  Result (Option Std.U32)
+  := do
+  attributes.attribute_lookup.AttributeLookup.resolve_most_specific_loop
+    entries kind 0#usize
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_lookup::{fraktor_stream_kernel_domain::attributes::attribute_lookup::AttributeLookup}::resolve_least_specific]: loop 0:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_lookup.rs', lines 46:4-53:3
+    Visibility: public -/
+@[rust_loop]
+def attributes.attribute_lookup.AttributeLookup.resolve_least_specific_loop
+  (entries : Slice attributes.attribute_entry.AttributeEntry)
+  (kind : attributes.attribute_kind.AttributeKind) (i : Std.Usize) :
+  Result (Option Std.U32)
+  := do
+  if i > 0#usize
+  then
+    let i1 ← i - 1#usize
+    let ae ← Slice.index_usize entries i1
+    let b ←
+      attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+        ae.kind kind
+    if b
+    then ok (some ae.value_id)
+    else
+      attributes.attribute_lookup.AttributeLookup.resolve_least_specific_loop
+        entries kind i1
+  else ok none
+partial_fixpoint
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_lookup::{fraktor_stream_kernel_domain::attributes::attribute_lookup::AttributeLookup}::resolve_least_specific]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_lookup.rs', lines 44:2-53:3
+    Visibility: public -/
+def attributes.attribute_lookup.AttributeLookup.resolve_least_specific
+  (entries : Slice attributes.attribute_entry.AttributeEntry)
+  (kind : attributes.attribute_kind.AttributeKind) :
+  Result (Option Std.U32)
+  := do
+  let i := Slice.len entries
+  attributes.attribute_lookup.AttributeLookup.resolve_least_specific_loop
+    entries kind i
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_lookup::{fraktor_stream_kernel_domain::attributes::attribute_lookup::AttributeLookup}::is_async]: loop 0:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_lookup.rs', lines 60:4-68:3
+    Visibility: public -/
+@[rust_loop]
+def attributes.attribute_lookup.AttributeLookup.is_async_loop
+  (entries : Slice attributes.attribute_entry.AttributeEntry) (i : Std.Usize) :
+  Result Bool
+  := do
+  let i1 := Slice.len entries
+  if i < i1
+  then
+    let ae ← Slice.index_usize entries i
+    let b ←
+      attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+        ae.kind attributes.attribute_kind.AttributeKind.AsyncBoundary
+    if b
+    then ok true
+    else
+      let b1 ←
+        attributes.attribute_kind.AttributeKind.Insts.CoreCmpPartialEqAttributeKind.eq
+          ae.kind attributes.attribute_kind.AttributeKind.Dispatcher
+      if b1
+      then ok true
+      else
+        let i2 ← i + 1#usize
+        attributes.attribute_lookup.AttributeLookup.is_async_loop entries i2
+  else ok false
+partial_fixpoint
+
+/-- [fraktor_stream_kernel_domain::attributes::attribute_lookup::{fraktor_stream_kernel_domain::attributes::attribute_lookup::AttributeLookup}::is_async]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/attributes/attribute_lookup.rs', lines 58:2-68:3
+    Visibility: public -/
+@[reducible]
+def attributes.attribute_lookup.AttributeLookup.is_async
+  (entries : Slice attributes.attribute_entry.AttributeEntry) :
+  Result Bool
+  := do
+  attributes.attribute_lookup.AttributeLookup.is_async_loop entries 0#usize
+
 /-- [fraktor_stream_kernel_domain::boundary::boundary_demand::{fraktor_stream_kernel_domain::boundary::boundary_demand::BoundaryDemand}::zero]:
     Source: 'crates/fraktor-stream-kernel-domain/src/boundary/boundary_demand.rs', lines 34:2-36:3
     Visibility: public -/
@@ -214,6 +348,129 @@ def boundary.input_buffer_config.InputBufferConfig.validate
             boundary.input_buffer_error.InputBufferError.InitialExceedsMax)
         else ok (core.result.Result.Ok { initial, max })
 
+/-- [fraktor_stream_kernel_domain::buffer::buffer_selection::{fraktor_stream_kernel_domain::buffer::buffer_selection::BufferSelection}::FIXED_QUEUE_SIZE]
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/buffer_selection.rs', lines 27:2-27:40
+    Visibility: public -/
+@[global_simps, irreducible]
+def buffer.buffer_selection.BufferSelection.FIXED_QUEUE_SIZE : Std.U32 :=
+  128#u32
+
+/-- [fraktor_stream_kernel_domain::buffer::buffer_selection::{fraktor_stream_kernel_domain::buffer::buffer_selection::BufferSelection}::select]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/buffer_selection.rs', lines 33:2-46:3
+    Visibility: public -/
+def buffer.buffer_selection.BufferSelection.select
+  (size : Std.U32) (max_fixed_buffer_size : Std.U32) :
+  Result (Option buffer.buffer_allocation_kind.BufferAllocationKind)
+  := do
+  if size = 0#u32
+  then ok none
+  else
+    if size < buffer.buffer_selection.BufferSelection.FIXED_QUEUE_SIZE
+    then
+      let i ← size - 1#u32
+      let i1 ← lift (size &&& i)
+      if i1 = 0#u32
+      then
+        ok (some
+          buffer.buffer_allocation_kind.BufferAllocationKind.PowerOfTwoFixed)
+      else
+        ok (some
+          buffer.buffer_allocation_kind.BufferAllocationKind.ModuloFixed)
+    else
+      if size < max_fixed_buffer_size
+      then
+        let i ← size - 1#u32
+        let i1 ← lift (size &&& i)
+        if i1 = 0#u32
+        then
+          ok (some
+            buffer.buffer_allocation_kind.BufferAllocationKind.PowerOfTwoFixed)
+        else
+          ok (some
+            buffer.buffer_allocation_kind.BufferAllocationKind.ModuloFixed)
+      else ok (some buffer.buffer_allocation_kind.BufferAllocationKind.Bounded)
+
+/-- [fraktor_stream_kernel_domain::buffer::modulo_rebase::{fraktor_stream_kernel_domain::buffer::modulo_rebase::ModuloRebase}::compute_shift]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/modulo_rebase.rs', lines 32:2-37:3
+    Visibility: public -/
+def buffer.modulo_rebase.ModuloRebase.compute_shift
+  (threshold : Std.U64) (capacity : Std.U64) : Result (Option Std.U64) := do
+  if capacity = 0#u64
+  then ok none
+  else let i ← threshold % capacity
+       let i1 ← threshold - i
+       ok (some i1)
+
+/-- [fraktor_stream_kernel_domain::buffer::modulo_rebase::{fraktor_stream_kernel_domain::buffer::modulo_rebase::ModuloRebase}::rebase_indices]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/modulo_rebase.rs', lines 42:2-47:3
+    Visibility: public -/
+def buffer.modulo_rebase.ModuloRebase.rebase_indices
+  (read_idx : Std.U64) (write_idx : Std.U64) (shift : Std.U64) :
+  Result (Option buffer.modulo_rebase.ModuloRebase)
+  := do
+  if read_idx < shift
+  then ok none
+  else
+    if write_idx < read_idx
+    then ok none
+    else
+      let i ← read_idx - shift
+      let i1 ← write_idx - shift
+      ok (some { read_idx := i, write_idx := i1 })
+
+/-- [fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::{fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::RingBufferBounds}::MAX_ALLOWED_SIZE]
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/ring_buffer_bounds.rs', lines 31:2-31:50
+    Visibility: public -/
+@[global_simps, irreducible]
+def buffer.ring_buffer_bounds.RingBufferBounds.MAX_ALLOWED_SIZE : Std.U32 :=
+  1073741823#u32
+
+/-- [fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::{fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::RingBufferBounds}::is_power_of_two]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/ring_buffer_bounds.rs', lines 35:2-37:3
+    Visibility: public -/
+def buffer.ring_buffer_bounds.RingBufferBounds.is_power_of_two
+  (n : Std.U32) : Result Bool := do
+  if n > 0#u32
+  then let i ← n - 1#u32
+       let i1 ← lift (n &&& i)
+       ok (i1 = 0#u32)
+  else ok false
+
+/-- [fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::{fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::RingBufferBounds}::validate]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/ring_buffer_bounds.rs', lines 41:2-51:3
+    Visibility: public -/
+def buffer.ring_buffer_bounds.RingBufferBounds.validate
+  (initial_size : Std.U32) (max_size : Std.U32) :
+  Result (Option buffer.ring_buffer_bounds.RingBufferBounds)
+  := do
+  if initial_size = 0#u32
+  then ok none
+  else
+    if initial_size > max_size
+    then ok none
+    else
+      if max_size > buffer.ring_buffer_bounds.RingBufferBounds.MAX_ALLOWED_SIZE
+      then ok none
+      else
+        let b ←
+          buffer.ring_buffer_bounds.RingBufferBounds.is_power_of_two
+            initial_size
+        if b
+        then
+          let b1 ←
+            buffer.ring_buffer_bounds.RingBufferBounds.is_power_of_two max_size
+          if b1
+          then ok (some { initial_size, max_size })
+          else ok none
+        else ok none
+
+/-- [fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::{fraktor_stream_kernel_domain::buffer::ring_buffer_bounds::RingBufferBounds}::can_grow]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/buffer/ring_buffer_bounds.rs', lines 55:2-57:3
+    Visibility: public -/
+def buffer.ring_buffer_bounds.RingBufferBounds.can_grow
+  (current_cap : Std.U32) (max_size : Std.U32) : Result Bool := do
+  ok (current_cap < max_size)
+
 /-- [fraktor_stream_kernel_domain::interpreter::chase_budget::{fraktor_stream_kernel_domain::interpreter::chase_budget::ChaseBudget}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/interpreter/chase_budget.rs', lines 32:2-35:3
     Visibility: public -/
@@ -325,7 +582,7 @@ def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.start_emitting
     else ok (some { self with pending_emit := true })
 
 /-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::on_complete_stage]:
-    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 51:2-67:3
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 51:2-57:3
     Visibility: public -/
 def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_complete_stage
   (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
@@ -336,7 +593,7 @@ def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_complete_stage
   else ok { self with deferred_complete := false, out_closed := true }
 
 /-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::on_flush_emit]:
-    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 71:2-83:3
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 61:2-68:3
     Visibility: public -/
 def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_flush_emit
   (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
@@ -358,7 +615,7 @@ def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_flush_emit
   else ok self
 
 /-- [fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::{fraktor_stream_kernel_domain::lifecycle::emitting_lifecycle_state::EmittingLifecycleState}::on_fail_stage]:
-    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 88:2-91:3
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/emitting_lifecycle_state.rs', lines 73:2-76:3
     Visibility: public -/
 def lifecycle.emitting_lifecycle_state.EmittingLifecycleState.on_fail_stage
   (self : lifecycle.emitting_lifecycle_state.EmittingLifecycleState) :
@@ -1219,5 +1476,112 @@ def supervision.supervision_outcome.SupervisionOutcome.resolve
     ok supervision.supervision_outcome.SupervisionOutcome.DropAndPull
   | supervision.supervision_directive.SupervisionDirective.Restart =>
     ok supervision.supervision_outcome.SupervisionOutcome.ResetAndPull
+
+/-- [fraktor_stream_kernel_domain::traversal::island_cursor::{fraktor_stream_kernel_domain::traversal::island_cursor::IslandCursor}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/island_cursor.rs', lines 33:2-35:3
+    Visibility: public -/
+def traversal.island_cursor.IslandCursor.new
+  (island_id : Std.U32) (global_base : Std.U32) :
+  Result traversal.island_cursor.IslandCursor
+  := do
+  ok { island_id, global_base, skipped_slots := 0#u32 }
+
+/-- [fraktor_stream_kernel_domain::traversal::island_cursor::{fraktor_stream_kernel_domain::traversal::island_cursor::IslandCursor}::local_in_slot]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/island_cursor.rs', lines 40:2-45:3
+    Visibility: public -/
+def traversal.island_cursor.IslandCursor.local_in_slot
+  (self : traversal.island_cursor.IslandCursor) (global_offset : Std.U32) :
+  Result (Option Std.U32)
+  := do
+  let o ← lift (U32.checked_sub global_offset self.global_base)
+  match o with
+  | none => ok none
+  | some rel => ok (U32.checked_sub rel self.skipped_slots)
+
+/-- [fraktor_stream_kernel_domain::traversal::island_cursor::{fraktor_stream_kernel_domain::traversal::island_cursor::IslandCursor}::exit_to_parent]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/island_cursor.rs', lines 50:2-55:3
+    Visibility: public -/
+def traversal.island_cursor.IslandCursor.exit_to_parent
+  (self : traversal.island_cursor.IslandCursor) (child_consumed : Std.U32) :
+  Result (Option traversal.island_cursor.IslandCursor)
+  := do
+  let o ← lift (U32.checked_add self.skipped_slots child_consumed)
+  match o with
+  | none => ok none
+  | some skipped_slots => ok (some { self with skipped_slots })
+
+/-- [fraktor_stream_kernel_domain::traversal::mat_stack_delta::{fraktor_stream_kernel_domain::traversal::mat_stack_delta::MatStackDelta}::apply_delta]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/mat_stack_delta.rs', lines 29:2-54:3
+    Visibility: public -/
+def traversal.mat_stack_delta.MatStackDelta.apply_delta
+  (depth : Std.U32) (op : traversal.mat_op_kind.MatOpKind) :
+  Result (Option Std.U32)
+  := do
+  match op with
+  | traversal.mat_op_kind.MatOpKind.MaterializeAtomic =>
+    ok (U32.checked_add depth 1#u32)
+  | traversal.mat_op_kind.MatOpKind.Pop =>
+    if depth > 0#u32
+    then let i ← depth - 1#u32
+         ok (some i)
+    else ok none
+  | traversal.mat_op_kind.MatOpKind.PushNotUsed =>
+    ok (U32.checked_add depth 1#u32)
+  | traversal.mat_op_kind.MatOpKind.Transform =>
+    if depth > 0#u32
+    then ok (some depth)
+    else ok none
+  | traversal.mat_op_kind.MatOpKind.Compose =>
+    if depth >= 2#u32
+    then let i ← depth - 1#u32
+         ok (some i)
+    else ok none
+
+/-- [fraktor_stream_kernel_domain::traversal::keep_plan::{fraktor_stream_kernel_domain::traversal::keep_plan::KeepPlan}::linear_stack_effect]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/keep_plan.rs', lines 31:2-46:3
+    Visibility: public -/
+def traversal.keep_plan.KeepPlan.linear_stack_effect
+  (depth : Std.U32) (kind : traversal.keep_kind.KeepKind) :
+  Result (Option Std.U32)
+  := do
+  if depth < 2#u32
+  then ok none
+  else
+    match kind with
+    | traversal.keep_kind.KeepKind.Left =>
+      traversal.mat_stack_delta.MatStackDelta.apply_delta depth
+        traversal.mat_op_kind.MatOpKind.Pop
+    | traversal.keep_kind.KeepKind.Right =>
+      traversal.mat_stack_delta.MatStackDelta.apply_delta depth
+        traversal.mat_op_kind.MatOpKind.Compose
+    | traversal.keep_kind.KeepKind.Both =>
+      traversal.mat_stack_delta.MatStackDelta.apply_delta depth
+        traversal.mat_op_kind.MatOpKind.Compose
+    | traversal.keep_kind.KeepKind.None =>
+      let o ←
+        traversal.mat_stack_delta.MatStackDelta.apply_delta depth
+          traversal.mat_op_kind.MatOpKind.Pop
+      match o with
+      | none => ok none
+      | some after_first =>
+        let o1 ←
+          traversal.mat_stack_delta.MatStackDelta.apply_delta after_first
+            traversal.mat_op_kind.MatOpKind.Pop
+        match o1 with
+        | none => ok none
+        | some after_second =>
+          traversal.mat_stack_delta.MatStackDelta.apply_delta after_second
+            traversal.mat_op_kind.MatOpKind.PushNotUsed
+
+/-- [fraktor_stream_kernel_domain::traversal::wire_locality::{fraktor_stream_kernel_domain::traversal::wire_locality::WireLocality}::classify]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/traversal/wire_locality.rs', lines 32:2-38:3
+    Visibility: public -/
+def traversal.wire_locality.WireLocality.classify
+  (src_island : Std.U32) (dst_island : Std.U32) :
+  Result traversal.wire_locality.WireLocality
+  := do
+  if src_island = dst_island
+  then ok traversal.wire_locality.WireLocality.SameIslandFused
+  else ok traversal.wire_locality.WireLocality.CrossIslandBoundary
 
 end fraktor_stream_kernel_domain
