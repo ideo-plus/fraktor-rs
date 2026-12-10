@@ -47,7 +47,7 @@ module test_actor_auto_receive {
   type Mutation =
     | Correct | QueueIdentify | QueueKill | FailSender | TerminatedFirst | SilentKill
     | KeepQueue | KeepQueueButCount | LoseInHand | LoseInHandButCount
-    | SkipLiveIdentity | ContinueAutoPilot | IgnoreStrategy
+    | SkipLiveIdentity | SkipStoppedThreadIdentity | ContinueAutoPilot | IgnoreStrategy
 
   pure val mutation: Mutation = Correct
 
@@ -131,7 +131,9 @@ module test_actor_auto_receive {
 
   action applyEvent(event: Event, fault: Mutation): bool = {
     val senderFails = failsFromAnotherThread(event, fault)
-    val identify = (event == SendIdentify or event == SendIdentifyFromAnotherThread) and not(senderFails)
+    val identifyEvent = event == SendIdentify or event == SendIdentifyFromAnotherThread
+    val dropsIdentify = fault == SkipStoppedThreadIdentity and event == SendIdentifyFromAnotherThread and not(running)
+    val identify = identifyEvent and not(senderFails or dropsIdentify)
     val kill = (event == SendKill or event == SendKillFromAnotherThread) and not(senderFails)
     val queuesKill = event == SendKill and fault == QueueKill
     val queuesIdentify = identify and running and fault == QueueIdentify
@@ -166,7 +168,7 @@ module test_actor_auto_receive {
       terminated' = terminated + countIf(stops and watched),
       identified' = identified + countIf(identify and running and not(queuesIdentify) and fault != SkipLiveIdentity),
       unidentified' = unidentified + countIf(identify and not(running)),
-      sent' = sent + countIf(plain or identify or endAutoPilot or spawns or inHand or senderFails),
+      sent' = sent + countIf(plain or identifyEvent or endAutoPilot or spawns or inHand or senderFails),
       senderFailed' = (senderFailed or senderFails),
       lettersBeforeTerminated' =
         if (not(stops)) lettersBeforeTerminated
@@ -179,8 +181,8 @@ module test_actor_auto_receive {
       supervisedChildren' = supervisedChildren + countIf(spawnsWithStrategy and fault != IgnoreStrategy),
       expected' = {
         queued: expected.queued + countIf((running and event == SendMessage) or endAutoPilot or inHand),
-        liveIdentifies: expected.liveIdentifies + countIf(identify and running),
-        stoppedIdentifies: expected.stoppedIdentifies + countIf(identify and not(running)),
+        liveIdentifies: expected.liveIdentifies + countIf(identifyEvent and running),
+        stoppedIdentifies: expected.stoppedIdentifies + countIf(identifyEvent and not(running)),
         killReceived: expected.killReceived or kill,
         autoPilotHandled: expected.autoPilotHandled + countIf((running and event == SendMessage and autoPilotActive) or endAutoPilot),
         supervisedChildren: expected.supervisedChildren + countIf(spawnsWithStrategy),
@@ -285,6 +287,12 @@ module test_actor_auto_receive {
       .then(sendMessage)
       .expect(running and identified == 1 and deadLetters == 0 and not(senderFailed))
 
+  run identifyFromAnotherThreadAfterStopIsAnsweredTest =
+    init
+      .then(stopTarget)
+      .then(sendIdentifyFromAnotherThread)
+      .expect(not(running) and identified == 0 and unidentified == 1 and not(senderFailed) and invariant)
+
   run killFromAnotherThreadStopsTheWatchedTargetTest =
     init
       .then(watchTarget)
@@ -359,6 +367,12 @@ module test_actor_auto_receive {
     init
       .then(sendIdentifyBugNoReply)
       .expect(running and expected.liveIdentifies == 1 and identified == 0 and not(identifyAnswered) and not(invariant))
+
+  run bugStoppedThreadIdentifyNoReplyTest =
+    init
+      .then(stopTarget)
+      .then(take(SendIdentifyFromAnotherThread, SkipStoppedThreadIdentity))
+      .expect(not(running) and unidentified == 0 and not(senderFailed) and not(identifyAnswered) and not(invariant))
 
   run bugIdentifyIsQueuedTest =
     init

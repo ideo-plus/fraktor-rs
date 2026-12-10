@@ -23,6 +23,7 @@ FIXTURE = Fixture(
         "killStopsTheWatchedTargetTest",
         "stopLeavesTheQueueToDeadLettersTest",
         "identifyFromAnotherThreadIsAnsweredTest",
+        "identifyFromAnotherThreadAfterStopIsAnsweredTest",
         "killFromAnotherThreadStopsTheWatchedTargetTest",
         "messageInHandGoesToDeadLettersTest",
         "autoPilotChainsUntilNoAutoPilotTest",
@@ -59,6 +60,11 @@ FIXTURE = Fixture(
             "sender_enters_the_system",
             "FailSender",
             ("identifyFromAnotherThreadIsAnsweredTest", "killFromAnotherThreadStopsTheWatchedTargetTest"),
+        ),
+        with_mutation(
+            "stopped_thread_identify_no_reply",
+            "SkipStoppedThreadIdentity",
+            ("identifyFromAnotherThreadAfterStopIsAnsweredTest",),
         ),
         with_mutation("in_hand_is_kept", "LoseInHandButCount", ("messageInHandGoesToDeadLettersTest",)),
         with_mutation(
