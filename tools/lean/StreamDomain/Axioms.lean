@@ -48,3 +48,8 @@ import StreamDomain
 #print axioms StreamDomain.Proofs.cancel_cause_normal_iff_not_failure
 #print axioms StreamDomain.Proofs.delayed_cancel_suppressed_after_terminal
 #print axioms StreamDomain.Proofs.first_element_gate_fires_once
+#print axioms StreamDomain.Proofs.buffer_fail_strategy_fails_when_full
+#print axioms StreamDomain.Proofs.buffer_backpressure_stops_pull_when_reaching_cap
+#print axioms StreamDomain.Proofs.buffer_drop_strategies_never_fail
+#print axioms StreamDomain.Proofs.batch_budget_defers_when_cost_exceeds_left
+#print axioms StreamDomain.Proofs.batch_flush_restores_budget_after_emit
