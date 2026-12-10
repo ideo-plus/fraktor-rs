@@ -88,7 +88,8 @@ impl<T: Send + 'static> InHandler for ThrottleInHandler<T> {
         let mut pending = Some(element);
         let previous = self.shared.with(|shared| pending.take().and_then(|element| shared.delayed.replace(element)));
         drop(previous);
-        self.timers.schedule_once(TimerKey::STAGE, Duration::from_nanos(nanos.unsigned_abs()));
+        // A delay that wrapped negative is due at once, as Pekko's scheduler runs a negative delay.
+        self.timers.schedule_once(TimerKey::STAGE, Duration::from_nanos(u64::try_from(nanos).unwrap_or(0)));
         Ok(())
       },
     }

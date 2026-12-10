@@ -14,12 +14,16 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! What a context pipeline produced for one upstream signal.
+//! The upstream a context pipeline pulls from.
 
-use alloc::vec::Vec;
+use super::ContextPoll;
 
-/// The `(element, context)` pairs to emit and whether a truncating operator ended the stream.
-pub(crate) struct ContextOutcome<O, C> {
-  pub(crate) pairs: Vec<(O, C)>,
-  pub(crate) done: bool,
+/// The input of a context pipeline: the stage's inlet, or the pipeline in front of a `via`.
+pub(crate) trait ContextSource<T> {
+  /// Takes the next input value, or tells why there is none.
+  fn poll(&mut self) -> ContextPoll<T>;
+
+  /// Returns whether upstream failed: operators that buffer drop what they hold, as Pekko's
+  /// operators do when they fail the stage.
+  fn is_failing(&self) -> bool;
 }

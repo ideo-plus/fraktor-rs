@@ -224,3 +224,37 @@ fn stream_timers_timeout_rejects_stale_generation_mutant() {
   drop(h);
   assert!(weak.upgrade().is_none(), "dropping the stream frees the timed stage's state");
 }
+
+struct ResubmitAtOnce {
+  timers: StageTimers,
+  fired: Arc<AtomicUsize>,
+}
+
+impl TimerHandler for ResubmitAtOnce {
+  fn on_timer(&mut self, _cx: &mut StageContext<'_>, key: TimerKey) -> Result<(), StreamError> {
+    self.fired.fetch_add(1, Ordering::SeqCst);
+    self.timers.schedule_once(key, Duration::ZERO);
+    Ok(())
+  }
+}
+
+#[test]
+fn fire_due_returns_after_one_batch_when_a_callback_resubmits_a_due_timer() {
+  // Review of #2345: a callback that schedules a timer already due must not keep `fire_due`
+  // from returning; the resubmitted timer fires on the next call.
+  let clock = Arc::new(ManualClock(AtomicU64::new(1_000_000_000)));
+  let registry = StageTimerRegistry::new(SharedClock::new(clock));
+  let fired = Arc::new(AtomicUsize::new(0));
+  let mut upstream = StageLogic::new(vec![], vec![0]);
+  upstream.set_out_handler(0, Box::new(Silent));
+  let mut timed = StageLogic::new(vec![0], vec![]);
+  timed.set_in_handler(0, Box::new(Counting(Arc::new(AtomicUsize::new(0)))));
+  let timers = registry.stage_timers(TIMED_STAGE);
+  registry.install(&mut timed, TIMED_STAGE, Box::new(ResubmitAtOnce { timers: timers.clone(), fired: fired.clone() }));
+  let mut interpreter = GraphInterpreter::new(vec![upstream, timed], vec![Connection::new(Some((0, 0)), Some((1, 0)))]);
+  interpreter.init();
+  timers.schedule_once(KEY, Duration::ZERO);
+  assert_eq!(registry.fire_due(&mut interpreter, 1_000), 1);
+  assert_eq!(registry.fire_due(&mut interpreter, 1_000), 1);
+  assert_eq!(fired.load(Ordering::SeqCst), 2);
+}

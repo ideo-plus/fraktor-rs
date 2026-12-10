@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Demand-driven behavior of the `FlowWithContext` operators (#1893, review of #2345):
+//! each pair is produced for one downstream demand, as Pekko's chain of stages does.
+
+extern crate fraktor_actor;
+
+use fraktor_stream_kernel::{
+  async_time::{FlowWithContext, StageTimerRegistry},
+  kernel::error::StreamError,
+};
+use fraktor_stream_testkit::testkit::{AsyncTimeChain, AsyncTimeProbe, AsyncTimeSignal};
+
+fn stage<I: Send + 'static, O: Send + 'static, C: Send + 'static>(
+  flow: FlowWithContext<I, O, C>,
+) -> impl FnOnce(AsyncTimeChain) -> AsyncTimeChain {
+  move |chain| {
+    chain.via(move |_id, in_conn, out_conn, _registry: &StageTimerRegistry| flow.build_stage_logic(in_conn, out_conn))
+  }
+}
+
+#[test]
+fn limit_after_map_concat_emits_the_pair_within_the_budget_before_failing() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples().map_concat(|x| [x, x + 1]).limit(1);
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::from_elements(vec![Ok((1, "one"))], stage(flow));
+  probe.request(1).expect_next((1, "one"));
+  probe.request(1);
+  assert_eq!(probe.expect_error().to_string(), "limit of 1 reached");
+}
+
+#[test]
+fn map_concat_expands_lazily_so_take_ends_an_endless_expansion() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples().map_concat(|_| 0_i32..).take(1);
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::from_elements(vec![Ok((1, "one"))], stage(flow));
+  probe.request(1).expect_next((0, "one")).expect_complete();
+}
+
+#[test]
+fn take_zero_completes_on_demand_without_pulling_upstream() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples().take(0);
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::manual(stage(flow));
+  probe.request(1).expect_complete();
+  assert_eq!(probe.upstream_requests(), 0, "take(0) does not pull upstream");
+}
+
+#[test]
+fn upstream_failure_reaches_downstream_without_demand_through_map_error() {
+  let flow = FlowWithContext::<(i32, &str), i32, &str>::from_tuples()
+    .map_concat(|x| [x, x])
+    .map_error(|_| StreamError::from_message("mapped"));
+  let mut probe = AsyncTimeProbe::<(i32, &str), (i32, &str)>::manual(stage(flow));
+  probe.send_error(StreamError::from_message("boom"));
+  match probe.next_signal() {
+    | Some(AsyncTimeSignal::Error(error)) => assert_eq!(error.to_string(), "mapped"),
+    | other => panic!("expected the mapped failure, got {other:?}"),
+  }
+}

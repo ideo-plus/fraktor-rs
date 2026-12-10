@@ -81,21 +81,14 @@ impl StageTimerRegistry {
     drop(handler);
   }
 
-  /// Fires every timer due now on `interpreter`, running up to `event_limit` events after
+  /// Fires the timers due now on `interpreter`, running up to `event_limit` events after
   /// each firing, and returns the number of `onTimer` calls.
+  ///
+  /// One call delivers one batch: a timer that a callback schedules already due, or a
+  /// repeating timer whose interval elapsed during the delivery, waits for the next call, so
+  /// the caller always gets control back.
   pub fn fire_due(&self, interpreter: &mut GraphInterpreter, event_limit: usize) -> usize {
-    let mut fired = 0;
-    loop {
-      let due = self.take_due();
-      if due.is_empty() {
-        return fired;
-      }
-      for firing in due {
-        if self.deliver(firing, interpreter, event_limit) {
-          fired += 1;
-        }
-      }
-    }
+    self.take_due().into_iter().filter(|firing| self.deliver(*firing, interpreter, event_limit)).count()
   }
 
   /// Takes the timers due now out of the queue, in firing order, like the messages the
