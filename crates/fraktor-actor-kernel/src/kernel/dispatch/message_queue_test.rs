@@ -294,7 +294,9 @@ fn unbounded_queue_never_looks_empty_while_it_holds_an_envelope() {
     })
   };
   let mut empty_reads = 0_u32;
-  while !done.load(Ordering::Acquire) {
+  // A pump that panics never sets `done`; its end stops the loop too, and
+  // the join below reports the panic.
+  while !done.load(Ordering::Acquire) && !pump.is_finished() {
     if !queue.has_messages() {
       empty_reads += 1;
     }
