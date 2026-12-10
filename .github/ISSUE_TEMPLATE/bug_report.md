@@ -27,5 +27,6 @@ labels: ["bug"]
 # 制約
 
 # 未然に防げなかった理由（シフトレフト）
-（いちばん早く捕まえられた段：設計／Spec／Quint／静的検査／試験の強さ／レビュー／CI・運用 のどれか）
-（その段に何があれば捕まったか、と、その段に足す検査。直す PR の本文にも同じ見出しで `段 #N:` と `足す検査 #N:` を書く。docs/design/bug-shift-left.md）
+- 網を逃れた原因の 4 分類（①仕様の中間状態・異常遷移漏れ／②純粋判定の未分離／③MBT 配線漏れ／④Quint・Lean の外）：
+- いちばん早く捕まえられた段（設計／Spec／Quint／静的検査／試験の強さ／レビュー／CI・運用）：
+- その段に何があれば捕まったか・足す検査（①〜③は同一 PR で `.qnt`・`*-domain`＋Lean 4・実経路 MBT へ還流。直す PR の本文にも同じ見出しで `段 #N:` と `足す検査 #N:` を書く。`docs/design/bug-shift-left.md`・`docs/guides/testing-and-verification.md`）：
