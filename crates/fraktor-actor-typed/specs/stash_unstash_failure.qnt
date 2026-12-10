@@ -161,12 +161,13 @@ module stash_unstash_failure {
     not(failed),
     frames.length() == 0 or top(frames).handling,
     val installed = if (kept != 0) kept else behavior
+    val outermost = outermostHandling(frames)
     all {
       behavior' = if (restart) 1 else installed,
       postStop' = if (restart) 0 else installed,
       preRestart' = if (restart) installed else 0,
+      expected' = if (outermost != 0) outermost else behavior,
     },
-    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
     failed' = true,
     frames' = [],
     kept' = 0,
@@ -184,12 +185,13 @@ module stash_unstash_failure {
     not(failed),
     frames.length() == 0 or top(frames).handling,
     val installedErr = if (kept != 0) kept else behavior
+    val outermost = outermostHandling(frames)
     all {
       behavior' = if (restart) 1 else installedErr,
       postStop' = if (restart) 0 else installedErr,
       preRestart' = if (restart) installedErr else 0,
+      expected' = if (outermost != 0) outermost else behavior,
     },
-    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
     failed' = true,
     frames' = [],
     kept' = 0,
