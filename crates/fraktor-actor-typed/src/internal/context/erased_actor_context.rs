@@ -154,6 +154,11 @@ pub trait ErasedActorContext {
     false
   }
 
+  /// Returns the interceptor nesting depth of this context (0 at root).
+  fn nesting_depth(&self) -> usize {
+    0
+  }
+
   /// Returns the current behavior erased as `Box<dyn Any>` when available.
   fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
     None
@@ -164,12 +169,12 @@ pub trait ErasedActorContext {
     false
   }
 
-  /// Keeps nested `Behavior<I>` layers (innermost to outermost intermediate)
+  /// Keeps nested `Behavior<I>` layers (tagged with their nesting depth)
   /// together with the re-wrapped outer `Behavior<O>` when interceptors are
   /// active.
   fn keep_nested_behavior_on_failure_erased(
     &mut self,
-    _nested_layers: Vec<Box<dyn Any + Send>>,
+    _nested_layers: Vec<(usize, Box<dyn Any + Send>)>,
     outer: Box<dyn Any + Send>,
   ) -> bool {
     self.keep_behavior_on_failure_erased(outer)
@@ -185,9 +190,13 @@ pub trait ErasedActorContext {
   }
 
   /// Takes and clears a nested `Behavior<I>` kept for failure recovery when its
-  /// runtime type matches `expected_type`, clearing the outer failure behavior
-  /// slot at the same time.
-  fn take_nested_behavior_on_failure_erased(&mut self, _expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
+  /// nesting depth and runtime type match `(expected_depth, expected_type)`,
+  /// clearing the outer failure behavior slot at the same time.
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    _expected_type: TypeId,
+    _expected_depth: usize,
+  ) -> Option<Box<dyn Any + Send>> {
     None
   }
 

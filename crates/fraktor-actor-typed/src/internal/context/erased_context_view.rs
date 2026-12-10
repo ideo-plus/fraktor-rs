@@ -46,6 +46,7 @@ pub(crate) struct ErasedContextView<'a, U: 'static> {
   fallback_current: Option<&'a Behavior<U>>,
   rewrap_on_failure: Option<RewrapBehaviorFn<'a, U>>,
   heterogeneous_boundary: bool,
+  depth: usize,
   _message: PhantomData<fn(U)>,
 }
 
@@ -53,7 +54,15 @@ impl<'a, U: 'static> ErasedContextView<'a, U> {
   /// Shows `erased` as the context of a behavior of `U`.
   pub(crate) fn new(erased: &'a mut dyn ErasedActorContext) -> Self {
     let heterogeneous_boundary = erased.has_heterogeneous_boundary();
-    Self { erased, fallback_current: None, rewrap_on_failure: None, heterogeneous_boundary, _message: PhantomData }
+    let depth = erased.nesting_depth();
+    Self {
+      erased,
+      fallback_current: None,
+      rewrap_on_failure: None,
+      heterogeneous_boundary,
+      depth,
+      _message: PhantomData,
+    }
   }
 
   /// Shows `erased` as the context of a nested behavior `current` of `U`
@@ -70,7 +79,15 @@ impl<'a, U: 'static> ErasedContextView<'a, U> {
     crossed_heterogeneous: bool,
   ) -> Self {
     let heterogeneous_boundary = erased.has_heterogeneous_boundary() || crossed_heterogeneous;
-    Self { erased, fallback_current: Some(current), rewrap_on_failure, heterogeneous_boundary, _message: PhantomData }
+    let depth = erased.nesting_depth() + 1;
+    Self {
+      erased,
+      fallback_current: Some(current),
+      rewrap_on_failure,
+      heterogeneous_boundary,
+      depth,
+      _message: PhantomData,
+    }
   }
 
   /// Erases `message` into `Box<dyn Any + Send>` without double-boxing when
@@ -223,7 +240,7 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   fn keep_behavior_on_failure(&mut self, behavior: &Behavior<U>) -> bool {
     if let Some(rewrap) = self.rewrap_on_failure {
       let outer = rewrap(behavior);
-      let layers: Vec<Box<dyn Any + Send>> = alloc::vec![Box::new(behavior.clone())];
+      let layers: Vec<(usize, Box<dyn Any + Send>)> = alloc::vec![(self.depth, Box::new(behavior.clone()))];
       return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
     }
     self.erased.keep_behavior_on_failure_erased(Box::new(behavior.clone()))
@@ -234,16 +251,19 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   }
 
   fn take_behavior_on_failure(&mut self) -> Option<Behavior<U>> {
-    if let Some(boxed) = self.erased.take_nested_behavior_on_failure_erased(TypeId::of::<Behavior<U>>()) {
+    if let Some(boxed) = self.erased.take_nested_behavior_on_failure_erased(TypeId::of::<Behavior<U>>(), self.depth) {
       if let Ok(nested) = boxed.downcast::<Behavior<U>>() {
         return Some(*nested);
       }
     }
-    self
-      .erased
-      .take_behavior_on_failure_erased(TypeId::of::<Behavior<U>>())
-      .and_then(|boxed| boxed.downcast::<Behavior<U>>().ok())
-      .map(|b| *b)
+    if self.depth == 0 {
+      return self
+        .erased
+        .take_behavior_on_failure_erased(TypeId::of::<Behavior<U>>())
+        .and_then(|boxed| boxed.downcast::<Behavior<U>>().ok())
+        .map(|b| *b);
+    }
+    None
   }
 
   fn publish_dropped(&mut self, reason: &str) {
@@ -374,6 +394,10 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.heterogeneous_boundary
   }
 
+  fn nesting_depth(&self) -> usize {
+    self.depth
+  }
+
   fn current_behavior_erased(&self) -> Option<Box<dyn Any>> {
     if !self.heterogeneous_boundary {
       if let Some(current) = self.erased.current_behavior_erased() {
@@ -390,7 +414,7 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     if let Some(rewrap) = self.rewrap_on_failure {
       if let Ok(typed) = behavior.downcast::<Behavior<U>>() {
         let outer = rewrap(&typed);
-        let layers: Vec<Box<dyn Any + Send>> = alloc::vec![typed];
+        let layers: Vec<(usize, Box<dyn Any + Send>)> = alloc::vec![(self.depth, typed)];
         return self.erased.keep_nested_behavior_on_failure_erased(layers, outer);
       }
       return false;
@@ -400,13 +424,13 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
 
   fn keep_nested_behavior_on_failure_erased(
     &mut self,
-    mut nested_layers: Vec<Box<dyn Any + Send>>,
+    mut nested_layers: Vec<(usize, Box<dyn Any + Send>)>,
     outer: Box<dyn Any + Send>,
   ) -> bool {
     let rewrapped = match (self.rewrap_on_failure, outer.downcast::<Behavior<U>>()) {
       | (Some(rewrap), Ok(typed)) => {
         let next_outer = rewrap(&typed);
-        nested_layers.push(typed);
+        nested_layers.push((self.depth, typed));
         next_outer
       },
       | (_, Ok(typed)) => typed,
@@ -423,8 +447,12 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.take_behavior_on_failure_erased(expected_type)
   }
 
-  fn take_nested_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
-    self.erased.take_nested_behavior_on_failure_erased(expected_type)
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    expected_type: TypeId,
+    expected_depth: usize,
+  ) -> Option<Box<dyn Any + Send>> {
+    self.erased.take_nested_behavior_on_failure_erased(expected_type, expected_depth)
   }
 
   fn publish_dropped(&mut self, reason: &str) {

@@ -590,7 +590,7 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
 
   fn keep_nested_behavior_on_failure_erased(
     &mut self,
-    nested_layers: Vec<Box<dyn Any + Send>>,
+    nested_layers: Vec<(usize, Box<dyn Any + Send>)>,
     outer: Box<dyn Any + Send>,
   ) -> bool {
     let kept_outer = match outer.downcast::<Behavior<T>>() {
@@ -616,9 +616,17 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
     ActorContext::take_behavior_on_failure(self).map(|b| Box::new(b) as Box<dyn Any>)
   }
 
-  fn take_nested_behavior_on_failure_erased(&mut self, expected_type: TypeId) -> Option<Box<dyn Any + Send>> {
-    let index = self.state.nested_on_failure.iter().rposition(|b| (**b).type_id() == expected_type)?;
-    let matched = self.state.nested_on_failure.swap_remove(index);
+  fn take_nested_behavior_on_failure_erased(
+    &mut self,
+    expected_type: TypeId,
+    expected_depth: usize,
+  ) -> Option<Box<dyn Any + Send>> {
+    let index = self
+      .state
+      .nested_on_failure
+      .iter()
+      .position(|(depth, b)| *depth == expected_depth && (**b).type_id() == expected_type)?;
+    let (_, matched) = self.state.nested_on_failure.swap_remove(index);
     self.state.nested_on_failure.clear();
     *self.on_failure = None;
     Some(matched)
