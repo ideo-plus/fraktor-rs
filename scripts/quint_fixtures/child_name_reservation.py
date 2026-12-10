@@ -19,7 +19,7 @@ def project(field, value):
 
 FIXTURE = actor_fixture(
     "child_name_reservation",
-    runs=("reservedNameTest", "childrenByNameTest", "reuseBothNamesTest"),
+    runs=("reservedNameTest", "childrenByNameTest", "stoppingSoleChildTest", "reuseBothNamesTest"),
     fields=("reply", "holder", "children"),
     project=project,
     mutants=(

@@ -20,7 +20,10 @@
 //! Each step runs in the parent's own receive, through `receive_directly`, so
 //! a stop it asks for stays in flight until the `settle` step runs the
 //! system. The view is what the parent's context answers for `child(name)`
-//! and `children()`, and what the system resolves at each child's path.
+//! and `children()`, what the system resolves at each child's path, and which
+//! incarnation an `ActorSelection` from the root delivers to: the selection
+//! walks the children by name and puts a mark in the mailbox of the child it
+//! finds, which the step reads without running the system.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::mem;
@@ -30,6 +33,7 @@ use itf::from_str;
 use serde::Deserialize;
 use spin::Mutex;
 
+use super::Executor;
 use crate::kernel::{
   actor::{
     actor_path::ActorPath, actor_ref::ActorRef, actor_system::ActorSystem, supervision::ActorError, Actor,
@@ -80,7 +84,11 @@ struct View {
   child: Vec<i64>,
   children: Vec<i64>,
   resolved: Vec<i64>,
+  selected: Vec<i64>,
 }
+
+/// The message a selection carries to the child it finds.
+struct SelectionMark;
 
 #[derive(Clone, Copy)]
 enum Request {
@@ -173,6 +181,29 @@ impl World {
       .map_or(NONE, |index| i64::try_from(index).expect("a small incarnation number"))
   }
 
+  /// Returns which incarnation a selection of `path` from the root delivers
+  /// to, by the one mailbox its mark lands in.
+  fn selected(&self, path: &ActorPath) -> i64 {
+    let queued = || -> Vec<usize> {
+      Executor::lend(self.system.executor_for_test(), |executor| {
+        self
+          .incarnations
+          .iter()
+          .map(|child| executor.mailbox_of(child).map_or(0, |mailbox| mailbox.number_of_messages()))
+          .collect()
+      })
+    };
+    let before = queued();
+    self.system.actor_selection(path).tell(SelectionMark, self.system.dead_letters());
+    let after = queued();
+    let grown: Vec<usize> = (0..self.incarnations.len()).filter(|index| after[*index] > before[*index]).collect();
+    match grown.as_slice() {
+      | [] => NONE,
+      | [index] => self.number(self.incarnations.get(*index)),
+      | several => panic!("one selection reached several incarnations {several:?}"),
+    }
+  }
+
   fn view(&self) -> View {
     let answer = self.ask(Request::Observe);
     let child = answer.child.iter().map(|child| self.number(child.as_ref())).collect();
@@ -186,14 +217,10 @@ impl World {
       })
       .collect();
     let parent_path = self.parent.path();
-    let resolved = NAMES
-      .iter()
-      .map(|name| {
-        let path: ActorPath = parent_path.with_child(name);
-        self.number(Some(&self.system.resolve_actor_ref(&path)))
-      })
-      .collect();
-    View { child, children, resolved }
+    let paths: Vec<ActorPath> = NAMES.iter().map(|name| parent_path.with_child(name)).collect();
+    let resolved = paths.iter().map(|path| self.number(Some(&self.system.resolve_actor_ref(path)))).collect();
+    let selected = paths.iter().map(|path| self.selected(path)).collect();
+    View { child, children, resolved, selected }
   }
 }
 
@@ -208,7 +235,12 @@ struct Row {
 
 impl Row {
   fn view(&self) -> View {
-    View { child: self.holder.clone(), children: self.children.clone(), resolved: self.holder.clone() }
+    View {
+      child: self.holder.clone(),
+      children: self.children.clone(),
+      resolved: self.holder.clone(),
+      selected: self.holder.clone(),
+    }
   }
 }
 
@@ -245,6 +277,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Divergence>> {
 struct Runs {
   reserved_name_test: Option<Vec<Row>>,
   children_by_name_test: Option<Vec<Row>>,
+  stopping_sole_child_test: Option<Vec<Row>>,
   reuse_both_names_test: Option<Vec<Row>>,
 }
 
@@ -253,6 +286,7 @@ fn runs(fixture: &str, count: usize) -> Vec<(&'static str, Vec<Row>)> {
   let runs: Vec<_> = [
     ("reservedNameTest", set.reserved_name_test),
     ("childrenByNameTest", set.children_by_name_test),
+    ("stoppingSoleChildTest", set.stopping_sole_child_test),
     ("reuseBothNamesTest", set.reuse_both_names_test),
   ]
   .into_iter()
@@ -263,13 +297,13 @@ fn runs(fixture: &str, count: usize) -> Vec<(&'static str, Vec<Row>)> {
 }
 
 fn view(child: [i64; 2], children: &[i64]) -> View {
-  View { child: child.to_vec(), children: children.to_vec(), resolved: child.to_vec() }
+  View { child: child.to_vec(), children: children.to_vec(), resolved: child.to_vec(), selected: child.to_vec() }
 }
 
 #[test]
 fn child_name_reservation_replays_the_quint_runs() {
   let fixture = include_str!("../../../../fraktor-actor/tests/child_name_reservation_traces.json");
-  for (name, rows) in runs(fixture, 3) {
+  for (name, rows) in runs(fixture, 4) {
     assert_eq!(replay(rows), Ok(()), "{name}");
   }
 }

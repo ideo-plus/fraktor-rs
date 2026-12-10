@@ -26,6 +26,7 @@ use core::fmt;
 use core::hash::Hash;
 use core::hash::Hasher;
 use core::iter;
+use core::mem;
 
 use crate::kernel::actor::actor_path::root_actor_path::RootActorPath;
 use crate::kernel::actor::address::Address;
@@ -96,28 +97,33 @@ impl ActorPath {
     })
   }
 
-  /// Returns the element names from the root to this path.
-  fn element_names(&self) -> Vec<String> {
-    let mut names: Vec<String> = self.names_from_leaf().map(ToString::to_string).collect();
+  /// Returns the element names from the root to this path, borrowed.
+  fn names_from_root(&self) -> Vec<&str> {
+    let mut names: Vec<&str> = self.names_from_leaf().collect();
     names.reverse();
     names
   }
 
-  fn write_elements(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if let Some((parent, name)) = self.parent_and_name() {
-      if parent.parent_and_name().is_some() {
-        parent.write_elements(formatter)?;
-        formatter.write_str("/")?;
-      }
-      formatter.write_str(name)?;
-    }
-    Ok(())
+  /// Returns the element names from the root to this path.
+  fn element_names(&self) -> Vec<String> {
+    self.names_from_root().into_iter().map(ToString::to_string).collect()
   }
 
-  fn hash_elements<H: Hasher>(&self, state: &mut H) {
-    if let Some((parent, name)) = self.parent_and_name() {
-      parent.hash_elements(state);
-      name.hash(state);
+  /// Returns the root path this path descends from.
+  fn root_path(&self) -> &ActorPath {
+    let mut current = self;
+    while let Some((parent, _)) = current.parent_and_name() {
+      current = parent;
+    }
+    current
+  }
+
+  /// Takes the parent out of this path's node when this handle is the only
+  /// one left and the parent is not a root, leaving `root` in its place.
+  fn detach_parent(&mut self, root: &ActorPath) -> Option<ActorPath> {
+    match Arc::get_mut(&mut self.node) {
+      | Some(PathNode::Child { parent, .. }) if !parent.is_root() => Some(mem::replace(parent, root.clone())),
+      | _ => None,
     }
   }
 
@@ -192,9 +198,12 @@ impl ActorPath {
 
   /// Returns the root of this path.
   pub fn root(&self) -> &RootActorPath {
-    match &*self.node {
-      | PathNode::Root(root) => root,
-      | PathNode::Child { parent, .. } => parent.root(),
+    let mut node = &*self.node;
+    loop {
+      match node {
+        | PathNode::Root(root) => return root,
+        | PathNode::Child { parent, .. } => node = &*parent.node,
+      }
     }
   }
 
@@ -285,7 +294,13 @@ impl fmt::Display for ActorPath {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     let root = self.root();
     write!(formatter, "{}{}", root.address(), root.name())?;
-    self.write_elements(formatter)
+    for (index, name) in self.names_from_root().into_iter().enumerate() {
+      if index > 0 {
+        formatter.write_str("/")?;
+      }
+      formatter.write_str(name)?;
+    }
+    Ok(())
   }
 }
 
@@ -310,7 +325,26 @@ impl Hash for ActorPath {
   fn hash<H: Hasher>(&self, state: &mut H) {
     self.root().hash(state);
     self.depth().hash(state);
-    self.hash_elements(state);
+    for name in self.names_from_root() {
+      name.hash(state);
+    }
+  }
+}
+
+/// Frees the ancestors that only this path still holds one after another,
+/// instead of letting each node's drop free its parent's, so that dropping a
+/// deep path uses a fixed amount of stack. An ancestor that another path
+/// still holds stays as it is.
+impl Drop for ActorPath {
+  fn drop(&mut self) {
+    if !matches!(Arc::get_mut(&mut self.node), Some(PathNode::Child { parent, .. }) if !parent.is_root()) {
+      return;
+    }
+    let root = self.root_path().clone();
+    let mut next = self.detach_parent(&root);
+    while let Some(mut ancestor) = next {
+      next = ancestor.detach_parent(&root);
+    }
   }
 }
 

@@ -10,7 +10,7 @@
   "step": "kernel unit tests with the blocking waits (#950)",
   "role": "positive",
   "negative_controls": ["child-name-reservation-mutants"],
-  "test": "kernel_crate::kernel::executor::live_actors::tests::child_name_reservation_mbt_test::child_name_reservation_replays_the_quint_runs",
+  "test": "kernel_crate::kernel::executor::executor_value::tests::child_name_reservation_mbt_test::child_name_reservation_replays_the_quint_runs",
   "fixture": "crates/fraktor-actor/tests/child_name_reservation_traces.json",
   "generator": "scripts/quint_run_fixtures.py",
   "target_files": [

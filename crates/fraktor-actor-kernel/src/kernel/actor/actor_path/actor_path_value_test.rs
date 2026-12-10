@@ -21,6 +21,7 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::cmp::Ordering;
 use std::hash::{BuildHasher, RandomState};
+use std::thread;
 
 use super::ActorPath;
 use crate::kernel::actor::{actor_path::RootActorPath, address::Address};
@@ -102,4 +103,45 @@ fn paths_order_from_the_last_name_as_before() {
   let rendered: Vec<String> = sorted.iter().map(ActorPath::to_string_without_address).collect();
   assert_eq!(rendered, ["/user/a", "/user/b", "/user/c"]);
   assert_eq!(built(&["a"]).compare_to(&built(&["user", "a"])), Ordering::Greater);
+}
+
+const DEEP: usize = 100_000;
+const SMALL_STACK: usize = 256 * 1024;
+
+fn on_a_small_stack(check: impl FnOnce() + Send + 'static) {
+  thread::Builder::new()
+    .stack_size(SMALL_STACK)
+    .spawn(check)
+    .expect("spawn a thread with a small stack")
+    .join()
+    .expect("the check ran within the small stack");
+}
+
+#[test]
+fn a_deep_path_is_built_rendered_hashed_and_dropped_within_a_small_stack() {
+  on_a_small_stack(|| {
+    let state = RandomState::new();
+    let deep = (0..DEEP).fold(root(), |path, _| path.with_child("a"));
+    let rendered = format!("{deep}");
+    assert_eq!(rendered.len(), "pekko://mysys/".len() + DEEP * 2 - 1);
+    assert_eq!(deep.root(), root().root());
+    let parsed = ActorPath::from_string(&rendered).expect("a valid deep path");
+    assert_eq!(deep, parsed);
+    assert_eq!(state.hash_one(&deep), state.hash_one(&parsed));
+    drop(parsed);
+    drop(deep);
+  });
+}
+
+#[test]
+fn dropping_a_deep_path_keeps_the_ancestors_another_path_holds() {
+  on_a_small_stack(|| {
+    let middle = (0..DEEP).fold(root(), |path, _| path.with_child("a"));
+    let deep = (0..DEEP).fold(middle.clone(), |path, _| path.with_child("b"));
+    drop(deep);
+    assert_eq!(middle.elements().len(), DEEP);
+    assert_eq!(middle.name(), "a");
+    assert_eq!(middle.parent().elements().len(), DEEP - 1);
+    drop(middle);
+  });
 }

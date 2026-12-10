@@ -12,12 +12,14 @@
 // - Children.scala:46,52 answer `children` and `child(name)` from the same
 //   container, a TreeMap by name (ChildrenContainer.scala:120), so children
 //   come by name, and a child that is stopping is still found by name.
-// - A path lookup walks from the root through the children by name
-//   (ActorRefProvider.scala:636-663, ActorRef.scala:400-420), so it finds what `child(name)` finds.
+// - A path lookup and an ActorSelection walk from the root through the
+//   children by name (ActorRefProvider.scala:636-663, ActorRef.scala:400-420,
+//   ActorSelection.scala:208-302), so they find what `child(name)` finds.
 //
 // Names 0 and 1 stand for "a" and "b". An incarnation is the number of the
-// accepted creation that made it. `holder` is what `child(name)` and the path
-// lookup answer for each name, and `children` the names `children` lists.
+// accepted creation that made it. `holder` is what `child(name)`, the path
+// lookup and a selection from the root answer for each name, and `children`
+// the names `children` lists.
 // `stop` asks a child to stop and leaves its termination in flight; `settle`
 // lets every child in flight terminate and the parent handle each
 // termination.
@@ -89,8 +91,10 @@ module child_name_reservation {
   val incarnationsAreUnique = holder.get(0) == NONE or holder.get(0) != holder.get(1)
   // An accepted creation holds the incarnation it just made.
   val acceptedIsHeld = reply < 0 or (reply == made - 1 and (holder.get(0) == reply or holder.get(1) == reply))
-  // `children` lists the held names by name.
-  val childrenByName = children.length() < 2 or children[0] < children[1]
+  // `children` lists exactly the held names, by name: a stopping child stays
+  // listed until its termination is handled.
+  pure def heldByName(h: int -> int): List[int] = [0, 1].foldl([], (names, n) => if (h.get(n) == NONE) names else names.append(n))
+  val childrenByName = children == heldByName(holder) and (children.length() < 2 or children[0] < children[1])
 
   val invariant = heldWhileOwed and incarnationsAreUnique and acceptedIsHeld and childrenByName
 
@@ -121,6 +125,18 @@ module child_name_reservation {
       .expect(children == [0, 1])
       .then(settle)
       .expect(children == [0] and holder == Map(0 -> 1, 1 -> NONE))
+
+  run stoppingSoleChildTest =
+    init
+      .then(spawn(0))
+      .then(stop(0))
+      .expect(children == [0] and holder.get(0) == 0)
+      .then(spawn(0))
+      .expect(reply == REJECTED and children == [0])
+      .then(settle)
+      .expect(children == [] and holder.get(0) == NONE)
+      .then(spawn(0))
+      .expect(reply == 1 and children == [0])
 
   run reuseBothNamesTest =
     init

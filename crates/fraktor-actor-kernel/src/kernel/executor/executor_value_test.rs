@@ -31,6 +31,8 @@ use crate::kernel::tests::UnwindCatcher;
 #[cfg(feature = "test-support")]
 mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
+#[cfg(feature = "test-support")]
+mod child_name_reservation_mbt_test;
 mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod debug_subscriber_failure_mbt_test;
