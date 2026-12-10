@@ -313,7 +313,9 @@ impl<'a> ActorContext<'a> {
   /// the same stack through this context, and the stack it leaves behind is the
   /// one Pekko holds after the same calls.
   pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) -> Result<(), ActorError> {
-    self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
+    if initial.retains_message_during_receive() {
+      self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
+    }
     if let Err(error) = initial.enter_delivery(self, &message, DeliveryToken::new()) {
       self.current_message = None;
       self.delivery_mdc = None;

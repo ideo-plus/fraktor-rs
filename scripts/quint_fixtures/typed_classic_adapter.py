@@ -83,5 +83,19 @@ FIXTURE = Fixture(
             ),
             runs=("restartedParentStopsItsTypedChildTest",),
         ),
+        # A normally spawned typed actor that refuses raw messages of its own
+        # type sent through `toClassic`/`toTyped`, as before #2287.
+        Mutant(
+            "rejects_typed_raw",
+            (
+                (
+                    "    handled' = handled.append(if (raw) \"typed:raw\" else \"typed:carried\"),\n"
+                    "    typedRawCrashed' = typedRawCrashed,",
+                    "    handled' = (if (raw) handled else handled.append(\"typed:carried\")),\n"
+                    "    typedRawCrashed' = (typedRawCrashed or raw),",
+                ),
+            ),
+            runs=("deliversRawAndCarriedTest",),
+        ),
     ),
 )
