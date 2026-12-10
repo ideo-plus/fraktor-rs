@@ -67,7 +67,10 @@ impl JsonObjectParser {
     self.start = 0;
   }
 
-  /// Returns `true` when nothing was offered yet or everything was consumed.
+  /// Returns `true` when the buffer holds no bytes (`isEmpty`, `JsonObjectParser.scala:86`).
+  ///
+  /// The bytes of an object returned by [`Self::poll`] stay in the buffer until the next
+  /// [`Self::offer`], so this is `true` only before the first non-empty offer.
   #[must_use]
   pub fn is_empty(&self) -> bool {
     self.buffer.is_empty()

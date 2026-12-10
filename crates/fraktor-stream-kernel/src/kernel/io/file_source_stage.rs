@@ -25,7 +25,7 @@ use fraktor_stream_port::{FileChannelOpenerPort, FileChannelPort, IoErrorKind, P
 use crate::kernel::{
   attributes::{Attributes, InputBufferAttribute},
   error::StreamError,
-  io::{IllegalArgumentError, IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{port_call, IllegalArgumentError, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SourceStage},
   shape::OutletId,
   stage::{OutHandler, StageContext, StageLogic},
@@ -104,10 +104,10 @@ impl FileSourceState {
     let chunk_size = i32::try_from(self.chunk_size).unwrap_or(i32::MAX);
     while chunks.len() < self.max_read_ahead && !self.eof_encountered {
       let Some(channel) = self.channel.as_mut() else { break };
-      let read = match channel.read_at(&mut buffer, self.position) {
+      let position = self.position;
+      let read = match port_call(|| channel.read_at(&mut buffer, position)) {
         | Ok(read) => read,
         | Err(error) => {
-          let error = StreamError::from_error(error);
           cx.fail_stage(error.clone());
           self.io_result.try_complete(Ok(IoResult::failed(self.position, error.clone())));
           return Err(error);
@@ -155,7 +155,7 @@ impl FileSourceState {
 
   fn close_channel(&mut self) {
     if let Some(mut channel) = self.channel.take() {
-      if channel.close().is_err() {
+      if port_call(|| channel.close()).is_err() {
         self.channel = None;
       }
     }
@@ -164,15 +164,15 @@ impl FileSourceState {
 
 // `preStart` (`IOSources.scala:78-80`): a missing file is `NoSuchFileException`, a directory or an
 // unreadable file fails the `require` checks with `IllegalArgumentException`.
-fn open_failure(path: &str, error: PortIoError) -> StreamError {
-  match error.kind() {
-    | IoErrorKind::IsDirectory => {
+fn open_failure(path: &str, error: StreamError) -> StreamError {
+  match error.downcast_ref::<PortIoError>().map(PortIoError::kind) {
+    | Some(IoErrorKind::IsDirectory) => {
       StreamError::from_error(IllegalArgumentError::requirement_failed(&format!("Path '{path}' is a directory")))
     },
-    | IoErrorKind::PermissionDenied => StreamError::from_error(IllegalArgumentError::requirement_failed(&format!(
-      "Missing read permission for '{path}'"
-    ))),
-    | _ => StreamError::from_error(error),
+    | Some(IoErrorKind::PermissionDenied) => StreamError::from_error(IllegalArgumentError::requirement_failed(
+      &format!("Missing read permission for '{path}'"),
+    )),
+    | _ => error,
   }
 }
 
@@ -228,7 +228,7 @@ impl SourceStage for FileSourceStage {
     let path = self.path;
     let start = state.clone();
     logic.set_pre_start(move |_cx| {
-      start.run(|state| match opener.open_read(&path) {
+      start.run(|state| match port_call(|| opener.open_read(&path)) {
         | Ok(channel) => {
           state.channel = Some(channel);
           Ok(())

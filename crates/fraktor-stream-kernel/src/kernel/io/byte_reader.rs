@@ -68,7 +68,7 @@ impl ByteReader {
   /// # Errors
   /// Returns [`NeedMoreData`] when fewer than `n` bytes remain.
   pub fn take(&mut self, n: usize) -> Result<ByteString, NeedMoreData> {
-    if self.off + n <= self.input.len() {
+    if n <= self.remaining_size() {
       let start = self.off;
       self.off = start + n;
       Ok(self.input.slice(start, self.off))
@@ -95,7 +95,7 @@ impl ByteReader {
   }
 
   fn read_fixed<const N: usize>(&mut self) -> Result<[u8; N], NeedMoreData> {
-    if self.off + N > self.input.len() {
+    if N > self.remaining_size() {
       return Err(NeedMoreData);
     }
     let mut bytes = [0_u8; N];
@@ -157,7 +157,7 @@ impl ByteReader {
   /// # Errors
   /// Returns [`NeedMoreData`] when fewer than `n` bytes remain.
   pub fn skip(&mut self, n: usize) -> Result<(), NeedMoreData> {
-    if self.off + n <= self.input.len() {
+    if n <= self.remaining_size() {
       self.off += n;
       Ok(())
     } else {
@@ -170,7 +170,15 @@ impl ByteReader {
   /// # Errors
   /// Returns [`NeedMoreData`] when no zero byte remains.
   pub fn skip_zero_terminated_string(&mut self) -> Result<(), NeedMoreData> {
-    while self.read_byte()? != 0 {}
-    Ok(())
+    match self.remaining_data().index_of(0) {
+      | Some(terminator) => {
+        self.off += terminator + 1;
+        Ok(())
+      },
+      | None => {
+        self.off = self.input.len();
+        Err(NeedMoreData)
+      },
+    }
   }
 }

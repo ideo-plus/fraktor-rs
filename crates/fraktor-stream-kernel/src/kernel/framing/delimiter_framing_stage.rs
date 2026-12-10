@@ -87,7 +87,8 @@ impl DelimiterFramingState {
 
   fn search_indices(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     loop {
-      let possible = self.buffer.index_of_from(self.first_delimiter_byte, self.next_possible_match);
+      let from = self.next_possible_match;
+      let possible = self.buffer.drop(from).index_of(self.first_delimiter_byte).map(|index| index + from);
       let previous = self.previous_end();
       match possible {
         | Some(position) if self.limit.is_exceeded_by(to_i32(position - previous)) => {
@@ -114,7 +115,9 @@ impl DelimiterFramingState {
             return self.do_parse(cx);
           }
         },
-        | Some(_) => self.next_possible_match += 1,
+        // The original steps one byte past `nextPossibleMatch` (`Framing.scala:302-305`); no
+        // delimiter byte lies before `position`, so stepping past `position` finds the same frames.
+        | Some(position) => self.next_possible_match = position + 1,
       }
     }
   }

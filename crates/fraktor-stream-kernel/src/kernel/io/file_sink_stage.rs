@@ -24,7 +24,7 @@ use fraktor_stream_port::{FileChannelOpenerPort, FileChannelPort, FileWriteOptio
 use crate::kernel::{
   attributes::Attributes,
   error::{AbruptTerminationError, StreamError},
-  io::{IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SinkStage},
   shape::InletId,
   stage::{InHandler, StageContext, StageLogic},
@@ -84,7 +84,7 @@ struct FileSinkState {
 impl FileSinkState {
   // `closeFile` (`FileOutputStage.scala:113-125`).
   fn close_file(&mut self, failed: Option<StreamError>) {
-    let closed = self.channel.take().map_or(Ok(()), |mut channel| channel.close());
+    let closed = self.channel.take().map_or(Ok(()), |mut channel| port_call(|| channel.close()));
     match (closed, failed) {
       | (Ok(()), Some(error)) | (Err(_), Some(error)) => {
         self.io_result.try_complete(Err(error));
@@ -93,7 +93,7 @@ impl FileSinkState {
         self.io_result.try_complete(Ok(IoResult::successful(self.bytes_written)));
       },
       | (Err(close_error), None) => {
-        self.io_result.try_complete(Err(StreamError::from_error(close_error)));
+        self.io_result.try_complete(Err(close_error));
       },
     }
   }
@@ -118,7 +118,7 @@ impl InHandler for FileSinkInHandler {
     let next = cx.grab::<ByteString>(InletId::new(0))?;
     self.state.run(|state| {
       let written = match state.channel.as_mut() {
-        | Some(channel) => channel.write_all(&next.to_vec()),
+        | Some(channel) => port_call(|| channel.write_all(&next.to_vec())),
         | None => Ok(()),
       };
       match written {
@@ -127,7 +127,7 @@ impl InHandler for FileSinkInHandler {
           cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)
         },
         | Err(error) => {
-          state.fail(cx, StreamError::from_error(error));
+          state.fail(cx, error);
           Ok(())
         },
       }
@@ -164,13 +164,13 @@ impl SinkStage for FileSinkStage {
     let start_position = self.start_position;
     let start = state.clone();
     logic.set_pre_start(move |cx| {
-      start.run(|state| match opener.open_write(&path, options, start_position) {
+      start.run(|state| match port_call(|| opener.open_write(&path, options, start_position)) {
         | Ok(channel) => {
           state.channel = Some(channel);
           cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)
         },
         | Err(error) => {
-          state.fail(cx, StreamError::from_error(error));
+          state.fail(cx, error);
           Ok(())
         },
       })

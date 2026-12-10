@@ -119,51 +119,58 @@ negative_control_runs:
     - EARS-SFI-005
     breaks:
     - ioResultCompletedOnce
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
   bugReportStaleBytesTest:
     ears_ids:
     - EARS-SFI-001
     - EARS-SFI-002
     breaks:
     - sinkReportsWrittenBytes
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
   bugSucceedWithUnwrittenElementTest:
     ears_ids:
     - EARS-SFI-003
     breaks:
     - sinkSuccessOnlyWithoutPendingWrite
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
   bugAbruptStopLeaksChannelTest:
     ears_ids:
     - EARS-SFI-003
     breaks:
     - stoppedSinkClosedOnce
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
   bugSourceCancelLeaksChannelTest:
     ears_ids:
     - EARS-SFI-006
     breaks:
     - stoppedSourceClosedOnce
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
   bugCompleteBeforeChunksDeliveredTest:
     ears_ids:
     - EARS-SFI-005
     breaks:
     - sourceCompletesAfterAllChunks
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
   bugReadAheadOnReentrantPullTest:
     ears_ids:
     - EARS-SFI-004
     breaks:
     - readAheadBounded
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs::io_file_rejects_negative_controls
-      が実物の段と偽の file port で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_file_mbt_test.rs
+      が Quint の run のトレース（io_file_traces.json、scripts/quint_fixtures/stream_io_file.py）を実物の段へ再生し、io_file_rejects_negative_controls
+      が変異仕様のトレース（io_file_sink_finish_fails_traces.json・io_file_source_never_completes_traces.json）を退ける（#1900 段 10B-1）
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSinkSpec.scala
   case: write lines to a file

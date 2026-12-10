@@ -26,9 +26,10 @@ use std::{
   env,
   error::Error,
   fmt, fs,
+  io::ErrorKind,
   path::{Path, PathBuf},
   process,
-  sync::atomic::{AtomicUsize, Ordering},
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
@@ -42,20 +43,41 @@ use fraktor_stream_kernel::kernel::{
 use fraktor_stream_port::{FileWriteOptions, IoErrorKind, PortIoError};
 use fraktor_stream_testkit::testkit::LinearStreamProbe;
 
-static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+/// A directory created exclusively for one test, removed with everything in it when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    let mut attempt = 0_u32;
+    loop {
+      let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+      let path = env::temp_dir().join(format!("{prefix}-{}-{nanos}-{attempt}", process::id()));
+      match fs::create_dir(&path) {
+        | Ok(()) => return Self(path),
+        | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+        | Err(error) => panic!("cannot create a temporary directory: {error}"),
+      }
+    }
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    fs::remove_dir_all(&self.0).ok();
+  }
+}
 
 fn test_lines() -> Vec<String> {
   ["a", "b", "c", "d", "e", "f"].iter().map(|c| c.repeat(1000) + "\n").collect()
 }
 
 fn target_file(create: bool, block: impl FnOnce(&PathBuf)) {
-  let n = NEXT_FILE.fetch_add(1, Ordering::SeqCst);
-  let path = env::temp_dir().join(format!("synchronous-file-sink-{}-{n}.tmp", process::id()));
+  let dir = TempDir::new("synchronous-file-sink");
+  let path = dir.0.join("target.tmp");
   if create {
     fs::write(&path, b"").unwrap();
   }
   block(&path);
-  fs::remove_file(&path).ok();
 }
 
 fn write(lines: &[String], sink: FileSinkStage) -> Result<IoResult, StreamError> {
@@ -78,7 +100,7 @@ fn check_file_contents(path: &PathBuf, contents: &str) {
 #[test]
 fn write_lines_to_a_file() {
   target_file(true, |f| {
-    let result = write(&test_lines(), FileIO::to_path(f)).unwrap();
+    let result = write(&test_lines(), FileIO::to_path(f).expect("UTF-8 path")).unwrap();
     assert_eq!(result.count(), 6006);
     check_file_contents(f, &test_lines().concat());
   });
@@ -87,7 +109,7 @@ fn write_lines_to_a_file() {
 #[test]
 fn create_new_file_if_not_exists() {
   target_file(false, |f| {
-    let result = write(&test_lines(), FileIO::to_path(f)).unwrap();
+    let result = write(&test_lines(), FileIO::to_path(f).expect("UTF-8 path")).unwrap();
     assert_eq!(result.count(), 6006);
     check_file_contents(f, &test_lines().concat());
   });
@@ -96,9 +118,10 @@ fn create_new_file_if_not_exists() {
 #[test]
 fn write_into_existing_file_without_wiping_existing_data() {
   target_file(true, |f| {
-    write(&test_lines(), FileIO::to_path_with(f, FileWriteOptions::write_in_place(), 0)).unwrap();
+    write(&test_lines(), FileIO::to_path_with(f, FileWriteOptions::write_in_place(), 0).expect("UTF-8 path")).unwrap();
     let last_write = vec!["x".repeat(100)];
-    let result = write(&last_write, FileIO::to_path_with(f, FileWriteOptions::write_in_place(), 0)).unwrap();
+    let result =
+      write(&last_write, FileIO::to_path_with(f, FileWriteOptions::write_in_place(), 0).expect("UTF-8 path")).unwrap();
     assert_eq!(result.count(), 100);
     check_file_contents(f, &(last_write.concat() + &test_lines().concat()[100..]));
   });
@@ -107,9 +130,9 @@ fn write_into_existing_file_without_wiping_existing_data() {
 #[test]
 fn by_default_replace_the_existing_file() {
   target_file(true, |f| {
-    write(&test_lines(), FileIO::to_path(f)).unwrap();
+    write(&test_lines(), FileIO::to_path(f).expect("UTF-8 path")).unwrap();
     let last_write = vec!["x".repeat(100)];
-    let result = write(&last_write, FileIO::to_path(f)).unwrap();
+    let result = write(&last_write, FileIO::to_path(f).expect("UTF-8 path")).unwrap();
     assert_eq!(result.count(), 100);
     check_file_contents(f, &last_write.concat());
   });
@@ -119,9 +142,9 @@ fn by_default_replace_the_existing_file() {
 fn allow_appending_to_file() {
   target_file(true, |f| {
     let append_only = FileWriteOptions { create: false, create_new: false, truncate: false, append: true };
-    let result1 = write(&test_lines(), FileIO::to_path_with(f, append_only, 0)).unwrap();
+    let result1 = write(&test_lines(), FileIO::to_path_with(f, append_only, 0).expect("UTF-8 path")).unwrap();
     let last_write = vec!["x".repeat(100)];
-    let result2 = write(&last_write, FileIO::to_path_with(f, append_only, 0)).unwrap();
+    let result2 = write(&last_write, FileIO::to_path_with(f, append_only, 0).expect("UTF-8 path")).unwrap();
     assert_eq!(fs::metadata(f).unwrap().len(), result1.count() + result2.count());
     check_file_contents(f, &(test_lines().concat() + &last_write.concat()));
   });
@@ -133,8 +156,10 @@ fn allow_writing_from_specific_position_to_the_file() {
     let common: Vec<String> = ["a", "b", "c", "d"].iter().map(|c| c.repeat(1000) + "\n").collect();
     let start_position = common.concat().len() as u64;
     let part2: Vec<String> = (0..2).map(|_| "x".repeat(1000) + "\n").collect();
-    write(&test_lines(), FileIO::to_path_with(f, FileWriteOptions::write_in_place(), 0)).unwrap();
-    let result2 = write(&part2, FileIO::to_path_with(f, FileWriteOptions::write_in_place(), start_position)).unwrap();
+    write(&test_lines(), FileIO::to_path_with(f, FileWriteOptions::write_in_place(), 0).expect("UTF-8 path")).unwrap();
+    let result2 =
+      write(&part2, FileIO::to_path_with(f, FileWriteOptions::write_in_place(), start_position).expect("UTF-8 path"))
+        .unwrap();
     assert_eq!(fs::metadata(f).unwrap().len(), start_position + result2.count());
     check_file_contents(f, &(common.concat() + &part2.concat()));
   });
@@ -154,7 +179,7 @@ impl Error for TestException {}
 #[test]
 fn complete_materialized_future_with_an_exception_when_upstream_fails() {
   target_file(true, |f| {
-    let sink = FileIO::to_path(f);
+    let sink = FileIO::to_path(f).expect("UTF-8 path");
     let result = sink.io_result();
     let failing: Box<dyn FlowStage> =
       Box::new(MapStage::try_new(
@@ -183,7 +208,7 @@ fn complete_materialized_future_with_an_exception_when_upstream_fails() {
 
 #[test]
 fn complete_with_failure_when_file_cannot_be_open() {
-  let sink = FileIO::to_path(Path::new("/I/hope/this/file/doesnt/exist.txt"));
+  let sink = FileIO::to_path(Path::new("/I/hope/this/file/doesnt/exist.txt")).expect("UTF-8 path");
   let result = sink.io_result();
   let mut probe = LinearStreamProbe::<ByteString, ByteString>::scripted_to_sink(
     vec![Ok(ByteString::from_string("42"))],

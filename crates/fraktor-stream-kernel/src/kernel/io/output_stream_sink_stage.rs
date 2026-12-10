@@ -24,7 +24,7 @@ use fraktor_stream_port::BlockingByteSinkPort;
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
-  io::{IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SinkStage},
   shape::InletId,
   stage::{InHandler, StageContext, StageLogic},
@@ -76,9 +76,9 @@ impl OutputStreamSinkState {
 
   fn write(&mut self, bytes: &ByteString) -> Result<(), StreamError> {
     let Some(stream) = self.stream.as_mut() else { return Ok(()) };
-    stream.write_all(&bytes.to_vec()).map_err(StreamError::from_error)?;
+    port_call(|| stream.write_all(&bytes.to_vec()))?;
     if self.auto_flush {
-      stream.flush().map_err(StreamError::from_error)?;
+      port_call(|| stream.flush())?;
     }
     Ok(())
   }
@@ -115,8 +115,8 @@ impl InHandler for OutputStreamSinkInHandler {
 
   fn on_upstream_finish(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     self.state.run(|state| {
-      if let Some(Err(error)) = state.stream.as_mut().map(|stream| stream.flush()) {
-        let failure = state.incomplete(StreamError::from_error(error));
+      if let Some(Err(error)) = state.stream.as_mut().map(|stream| port_call(|| stream.flush())) {
+        let failure = state.incomplete(error);
         state.io_result.try_complete(Err(failure));
       }
       Ok(())
@@ -159,7 +159,7 @@ impl SinkStage for OutputStreamSinkStage {
     logic.set_post_stop_fallible(move || {
       stop.run(|state| {
         let closed = match state.stream.take() {
-          | Some(mut stream) => stream.flush().and_then(|()| stream.close()),
+          | Some(mut stream) => port_call(|| stream.flush().and_then(|()| stream.close())),
           | None => Ok(()),
         };
         match closed {
@@ -167,7 +167,7 @@ impl SinkStage for OutputStreamSinkStage {
             state.io_result.try_complete(Ok(IoResult::successful(state.bytes_written)));
           },
           | Err(error) => {
-            let failure = state.incomplete(StreamError::from_error(error));
+            let failure = state.incomplete(error);
             state.io_result.try_complete(Err(failure));
           },
         }

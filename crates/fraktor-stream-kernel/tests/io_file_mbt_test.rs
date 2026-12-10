@@ -14,8 +14,9 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/io_file.qnt` on `FileSourceStage` and
-//! `FileSinkStage` over in-memory file ports (#1900).
+//! 1:1 MBT replay of the Quint run traces of `crates/fraktor-stream-kernel/specs/io_file.qnt`
+//! (`io_file_traces.json`, written by `scripts/quint_run_fixtures.py stream_io_file`) on
+//! `FileSourceStage` and `FileSinkStage` over in-memory file ports (#1900).
 //!
 //! | Quint | Rust |
 //! |---|---|
@@ -31,7 +32,11 @@
 
 extern crate fraktor_actor;
 
-use std::sync::{Arc, Mutex};
+use std::{
+  collections::BTreeMap,
+  panic::{catch_unwind, AssertUnwindSafe},
+  sync::{Arc, Mutex},
+};
 
 use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
 use fraktor_stream_kernel::kernel::{
@@ -45,6 +50,7 @@ use fraktor_stream_kernel::kernel::{
 };
 use fraktor_stream_kernel_domain::file_io::{ChunkRead, DispatcherSelection};
 use fraktor_stream_port::{FileChannelOpenerPort, FileChannelPort, FileWriteOptions, IoErrorKind, PortIoError};
+use serde::Deserialize;
 
 const LIMIT: usize = 10_000;
 const CHUNK: usize = 4;
@@ -240,11 +246,11 @@ impl SinkRun {
   }
 }
 
-fn sink(opener: Arc<dyn FileChannelOpenerPort>) -> FileSinkStage {
+fn sink_stage(opener: Arc<dyn FileChannelOpenerPort>) -> FileSinkStage {
   FileSinkStage::new(opener, "f", FileWriteOptions::overwrite(), 0)
 }
 
-fn source(opener: Arc<dyn FileChannelOpenerPort>) -> FileSourceStage {
+fn source_stage(opener: Arc<dyn FileChannelOpenerPort>) -> FileSourceStage {
   FileSourceStage::new(opener, "f", CHUNK, 0)
 }
 
@@ -257,147 +263,159 @@ fn file_of(len: usize) -> FakeFile {
   FakeFile { data: (0..len as u8).collect(), ..FakeFile::default() }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileState {
+  sink_written: usize,
+  sink_mat: u8,
+  sink_reported_bytes: u64,
+  sink_abrupt: bool,
+  sink_closes: usize,
+  src_buffered: usize,
+  src_delivered: usize,
+  src_mat: u8,
+  src_completed: bool,
+  src_closes: usize,
+}
+
+#[derive(Deserialize)]
+struct TraceRow {
+  action: String,
+  st: FileState,
+}
+
+type Traces = BTreeMap<String, Vec<TraceRow>>;
+
+fn traces(json: &str) -> Traces {
+  serde_json::from_str(json).expect("decode the io_file traces")
+}
+
+// 0 = pending, 1 = success, 2 = failure, as `sinkMat` and `srcMat` in `io_file.qnt`.
+fn mat_code(result: &IoResultFuture) -> u8 {
+  match result.value() {
+    | None => 0,
+    | Some(Ok(io)) if io.was_successful() => 1,
+    | Some(_) => 2,
+  }
+}
+
+/// Applies each Quint action of one run to the real stages and checks the projection of the state
+/// after it: written bytes, closes and the IOResult of the sink; delivered chunks, completion,
+/// closes and the IOResult of the source.
+fn replay(run: &str, rows: &[TraceRow]) {
+  let read_ahead = rows.iter().map(|row| row.st.src_buffered).max().unwrap_or(1).max(1);
+  let mut sink: Option<(Shared, SinkRun)> = None;
+  let mut source: Option<(Shared, SourceRun)> = None;
+  for (index, row) in rows.iter().enumerate() {
+    let at = format!("{run} step {index} ({})", row.action);
+    match row.action.as_str() {
+      | "init" | "idle" | "sinkPush" | "srcReadEof" | "srcBeginEmit" | "srcReentrantPull" => {},
+      | "sinkOpen" | "sinkOpenFails" => {
+        let (file, opener) = fake(FakeFile { fail_open: row.action == "sinkOpenFails", ..FakeFile::default() });
+        sink = Some((file, SinkRun::new(sink_stage(opener))));
+      },
+      | "sinkWrite" | "sinkWriteFails" => {
+        let (file, run) = sink.as_mut().expect("sink opened");
+        if row.action == "sinkWriteFails" {
+          let next = file.lock().unwrap().writes + 1;
+          file.lock().unwrap().fail_write_at = Some(next);
+        }
+        run.push(1);
+      },
+      | "sinkUpstreamFinish" => {
+        sink.as_mut().expect("sink opened").1.finish();
+      },
+      | "sinkUpstreamFails" => {
+        sink.as_mut().expect("sink opened").1.fail();
+      },
+      | "sinkAbruptStop" => sink.as_mut().expect("sink opened").1.interpreter.finish(),
+      | "srcOpen" | "srcOpenFails" => {
+        let (file, opener) = fake(FakeFile { fail_open: row.action == "srcOpenFails", ..FakeFile::default() });
+        source = Some((file, SourceRun::new(source_stage(opener), read_ahead as u32)));
+      },
+      | "srcReadAhead" => {
+        let (file, _) = source.as_ref().expect("source opened");
+        let mut file = file.lock().unwrap();
+        let next = file.data.len() as u8;
+        file.data.extend((0..CHUNK as u8).map(|byte| next.wrapping_add(byte)));
+      },
+      | "srcFinishEmit" | "srcPullAtEof" => {
+        let (_, run) = source.as_mut().expect("source opened");
+        run.pull();
+        for _ in 0..FILE_CHUNKS {
+          if run.delivered() >= row.st.src_delivered {
+            break;
+          }
+          run.pull();
+        }
+      },
+      | "srcCancel" => {
+        source.as_mut().expect("source opened").1.cancel(None);
+      },
+      | "srcCancelWithFailure" => {
+        source.as_mut().expect("source opened").1.cancel(Some(StreamError::from_message("downstream failed")));
+      },
+      | "srcReadFails" => {
+        let (file, run) = source.as_mut().expect("source opened");
+        let next = file.lock().unwrap().reads + 1;
+        file.lock().unwrap().fail_read_at = Some(next);
+        run.pull();
+      },
+      | other => panic!("{at}: unexpected Quint action {other}"),
+    }
+    if let Some((file, run)) = &sink {
+      let file = file.lock().unwrap();
+      assert_eq!(file.written.len(), row.st.sink_written, "{at}: sinkWritten");
+      assert_eq!(file.closes, row.st.sink_closes, "{at}: sinkCloses");
+      assert_eq!(mat_code(&run.result), row.st.sink_mat, "{at}: sinkMat");
+      if row.st.sink_mat == 1 {
+        assert_eq!(run.result.value().unwrap().unwrap().count(), row.st.sink_reported_bytes, "{at}: reported bytes");
+      }
+      if row.st.sink_mat == 2 && row.st.sink_abrupt {
+        let error = run.result.value().unwrap().unwrap_err();
+        assert!(error.downcast_ref::<AbruptTerminationError>().is_some(), "{at}: abrupt termination");
+      }
+      if row.st.sink_mat == 2 && !row.st.sink_abrupt {
+        assert_eq!(incomplete_count(&run.result), Some(row.st.sink_reported_bytes), "{at}: reported bytes");
+      }
+    }
+    if let Some((file, run)) = &source {
+      assert_eq!(file.lock().unwrap().closes, row.st.src_closes, "{at}: srcCloses");
+      assert_eq!(mat_code(&run.result), row.st.src_mat, "{at}: srcMat");
+      assert_eq!(run.completed(), row.st.src_completed, "{at}: srcCompleted");
+      assert_eq!(run.delivered(), row.st.src_delivered, "{at}: srcDelivered");
+    }
+  }
+}
+
 #[test]
 fn io_file_runs_replay_on_interpreter() {
-  // sinkWritesAndSucceedsTest: two elements written, success with 2 bytes; the dispatcher choice.
-  let (file, opener) = fake(FakeFile::default());
-  let mut run = SinkRun::new(sink(opener));
-  run.push(1).push(2).finish();
-  assert_eq!(run.result.value().unwrap().unwrap().count(), 2);
-  assert_eq!(file.lock().unwrap().closes, 1);
-  assert_eq!(DispatcherSelection::select(false), DispatcherSelection::BlockingIo);
-  assert_eq!(DispatcherSelection::select(true), DispatcherSelection::Attribute);
-
-  // sinkUpstreamFailureReportsBytesTest: failure after one write reports 1 byte, channel closed.
-  let (file, opener) = fake(FakeFile::default());
-  let mut run = SinkRun::new(sink(opener));
-  run.push(1).fail();
-  assert_eq!(incomplete_count(&run.result), Some(1));
-  assert_eq!(file.lock().unwrap().closes, 1);
-
-  // sinkOpenFailureTest: the open fails, nothing to close.
-  let (file, opener) = fake(FakeFile { fail_open: true, ..FakeFile::default() });
-  let run = SinkRun::new(sink(opener));
-  assert!(run.result.value().unwrap().is_err());
-  assert_eq!(file.lock().unwrap().closes, 0);
-
-  // sinkAbruptStopWithPendingWriteTest: the island stops with the sink running: failed, closed once.
-  let (file, opener) = fake(FakeFile::default());
-  let mut run = SinkRun::new(sink(opener));
-  run.push(1);
-  run.interpreter.finish();
-  let error = run.result.value().unwrap().unwrap_err();
-  assert!(error.downcast_ref::<AbruptTerminationError>().is_some());
-  assert_eq!(file.lock().unwrap().closes, 1);
-
-  // sourceReadsWholeFileTest: FILE_CHUNKS full chunks with a read-ahead of 2, the emitted chunks are
-  // served without another read, then end of file; completed once with every chunk delivered.
-  let (file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), MAX_READ_AHEAD);
-  run.pull();
-  assert_eq!(file.lock().unwrap().reads, 2);
-  run.pull();
-  assert_eq!(file.lock().unwrap().reads, 2, "srcReentrantPull reads nothing");
-  run.pull().pull();
-  assert!(run.completed());
-  assert_eq!(run.delivered(), FILE_CHUNKS);
-  assert_eq!(run.result.value().unwrap().unwrap().count(), (FILE_CHUNKS * CHUNK) as u64);
-  assert_eq!(file.lock().unwrap().closes, 1);
+  let runs = traces(include_str!("io_file_traces.json"));
+  assert_eq!(runs.len(), 10);
+  for (run, rows) in &runs {
+    replay(run, rows);
+  }
   assert!(ChunkRead::new(2, 4).is_end_of_file());
   assert!(ChunkRead::new(-1, 4).is_end_of_file());
   assert!(!ChunkRead::new(4, 4).is_end_of_file());
-
-  // sourceCancelSucceedsAtPositionTest: cancel after one chunk: success, closed, not completed.
-  let (file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), 1);
-  run.pull().cancel(None);
-  assert!(run.result.value().unwrap().unwrap().was_successful());
-  assert_eq!(file.lock().unwrap().closes, 1);
-  assert!(!run.completed());
-
-  // sourceFailuresTest: the open fails: a failed IOResult, nothing to close.
-  let (file, opener) = fake(FakeFile { fail_open: true, ..FakeFile::default() });
-  let run = SourceRun::new(source(opener), 1);
-  assert!(!run.result.value().unwrap().unwrap().was_successful());
-  assert_eq!(file.lock().unwrap().closes, 0);
-
-  // sourceReadAndCancelFailuresTest: a read fails after a successful one: failed, closed.
-  let (file, opener) = fake(FakeFile { fail_read_at: Some(2), ..file_of(FILE_CHUNKS * CHUNK) });
-  let mut run = SourceRun::new(source(opener), MAX_READ_AHEAD);
-  run.pull();
-  assert!(!run.result.value().unwrap().unwrap().was_successful());
-  assert_eq!(file.lock().unwrap().closes, 1);
-
-  // sourceCancelWithFailureTest: a failing downstream fails the IOResult.
-  let (_file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), 1);
-  run.cancel(Some(StreamError::from_message("downstream failed")));
-  assert_eq!(incomplete_count(&run.result), Some(0));
-
-  // sourcePullAtEofTest: one chunk, then the empty read and the pull at end of file complete.
-  let (_file, opener) = fake(file_of(CHUNK));
-  let mut run = SourceRun::new(source(opener), 1);
-  run.pull();
-  assert!(!run.completed());
-  run.pull();
-  assert!(run.completed());
-  assert_eq!(run.delivered(), 1);
+  assert_eq!(DispatcherSelection::select(false), DispatcherSelection::BlockingIo);
+  assert_eq!(DispatcherSelection::select(true), DispatcherSelection::Attribute);
 }
 
 #[test]
 fn io_file_rejects_negative_controls() {
-  // bugCompleteIoResultTwiceTest: the failure of a failing cancel stays the only completion, the
-  // `postStop` success does not overwrite it.
-  let (_file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), 1);
-  run.cancel(Some(StreamError::from_message("downstream failed")));
-  run.interpreter.finish();
-  assert!(run.result.value().unwrap().is_err());
-
-  // bugReportStaleBytesTest: a failed second write reports exactly the bytes written.
-  let (file, opener) = fake(FakeFile { fail_write_at: Some(2), ..FakeFile::default() });
-  let mut run = SinkRun::new(sink(opener));
-  run.push(1).push(2);
-  assert_eq!(incomplete_count(&run.result), Some(1));
-  assert_eq!(file.lock().unwrap().written, vec![1]);
-
-  // bugSucceedWithUnwrittenElementTest: a failed write never yields a success.
-  let (_file, opener) = fake(FakeFile { fail_write_at: Some(1), ..FakeFile::default() });
-  let mut run = SinkRun::new(sink(opener));
-  run.push(1);
-  assert!(run.result.value().unwrap().is_err());
-
-  // bugAbruptStopLeaksChannelTest: the abrupt stop closes the channel.
-  let (file, opener) = fake(FakeFile::default());
-  let mut run = SinkRun::new(sink(opener));
-  run.push(1);
-  run.interpreter.finish();
-  assert_eq!(file.lock().unwrap().closes, 1);
-
-  // bugSourceCancelLeaksChannelTest: the cancel closes the channel.
-  let (file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), 1);
-  run.cancel(None);
-  assert_eq!(file.lock().unwrap().closes, 1);
-
-  // bugCompleteBeforeChunksDeliveredTest: end of file found during the read-ahead does not complete
-  // before the last queued chunk is out.
-  let (_file, opener) = fake(file_of(CHUNK + 1));
-  let mut run = SourceRun::new(source(opener), MAX_READ_AHEAD);
-  run.pull();
-  assert_eq!(run.delivered(), 1);
-  assert!(!run.completed());
-  run.pull();
-  assert_eq!(run.delivered(), 2);
-  assert!(run.completed());
-
-  // bugReadAheadOnReentrantPullTest: pulls served from the queue never read ahead.
-  let (file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), MAX_READ_AHEAD);
-  run.pull();
-  let reads = file.lock().unwrap().reads;
-  run.pull();
-  assert_eq!(file.lock().unwrap().reads, reads);
+  // Mutant traces of `io_file.qnt` (scripts/quint_fixtures/stream_io_file.py): a sink that reports
+  // failure after a clean finish, and a source whose model never completes.
+  for json in
+    [include_str!("io_file_sink_finish_fails_traces.json"), include_str!("io_file_source_never_completes_traces.json")]
+  {
+    for (run, rows) in &traces(json) {
+      assert!(
+        catch_unwind(AssertUnwindSafe(|| replay(run, rows))).is_err(),
+        "{run}: the replay must reject the mutant trace"
+      );
+    }
+  }
 }
 
 #[test]
@@ -405,26 +423,26 @@ fn io_file_stages_release_their_ports() {
   // The opener and the channels are moved into `preStart`, `postStop` and the handlers; dropping a
   // stopped island releases every clone, after a normal stop and after an abrupt one.
   let (file, opener) = fake(FakeFile::default());
-  let mut run = SinkRun::new(sink(opener));
+  let mut run = SinkRun::new(sink_stage(opener));
   run.push(1).finish();
   drop(run);
   assert_eq!(Arc::strong_count(&file), 1, "sink after completion");
 
   let (file, opener) = fake(FakeFile::default());
-  let mut run = SinkRun::new(sink(opener));
+  let mut run = SinkRun::new(sink_stage(opener));
   run.push(1);
   run.interpreter.finish();
   drop(run);
   assert_eq!(Arc::strong_count(&file), 1, "sink after abrupt stop");
 
   let (file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), MAX_READ_AHEAD);
+  let mut run = SourceRun::new(source_stage(opener), MAX_READ_AHEAD);
   run.pull().cancel(None);
   drop(run);
   assert_eq!(Arc::strong_count(&file), 1, "source after cancel");
 
   let (file, opener) = fake(file_of(FILE_CHUNKS * CHUNK));
-  let mut run = SourceRun::new(source(opener), MAX_READ_AHEAD);
+  let mut run = SourceRun::new(source_stage(opener), MAX_READ_AHEAD);
   run.pull();
   run.interpreter.finish();
   drop(run);

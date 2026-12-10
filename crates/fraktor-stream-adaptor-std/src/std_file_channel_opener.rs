@@ -45,6 +45,9 @@ impl FileChannelOpenerPort for StdFileChannelOpener {
     options: FileWriteOptions,
     start_position: u64,
   ) -> Result<Box<dyn FileChannelPort>, PortIoError> {
+    if options.append && options.truncate {
+      return Err(PortIoError::new(IoErrorKind::InvalidArgument, "APPEND + TRUNCATE_EXISTING not allowed"));
+    }
     let mut open = OpenOptions::new();
     open.write(true);
     if options.append {
@@ -55,7 +58,7 @@ impl FileChannelOpenerPort for StdFileChannelOpener {
     } else if options.create {
       open.create(true);
     }
-    if options.truncate && !options.append {
+    if options.truncate {
       open.truncate(true);
     }
     let mut file = open.open(path).map_err(|e| to_port_error(&e))?;

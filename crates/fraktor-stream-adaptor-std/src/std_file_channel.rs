@@ -40,12 +40,9 @@ impl StdFileChannel {
   fn file(&mut self) -> Result<&mut File, PortIoError> {
     self.file.as_mut().ok_or_else(|| PortIoError::new(IoErrorKind::Closed, "channel is closed"))
   }
-}
 
-impl FileChannelPort for StdFileChannel {
-  fn read_at(&mut self, buffer: &mut [u8], position: u64) -> Result<usize, PortIoError> {
-    let file = self.file()?;
-    file.seek(SeekFrom::Start(position)).map_err(|e| to_port_error(&e))?;
+  // Reads until `buffer` is full or the file ends, as the port's contract requires.
+  fn fill(file: &mut File, buffer: &mut [u8]) -> Result<usize, PortIoError> {
     let mut filled = 0;
     while filled < buffer.len() {
       match file.read(&mut buffer[filled..]) {
@@ -56,6 +53,19 @@ impl FileChannelPort for StdFileChannel {
       }
     }
     Ok(filled)
+  }
+}
+
+impl FileChannelPort for StdFileChannel {
+  // `FileChannel.read(dst, position)` does not move the channel's position, so the sequential
+  // write position is restored after the read.
+  fn read_at(&mut self, buffer: &mut [u8], position: u64) -> Result<usize, PortIoError> {
+    let file = self.file()?;
+    let current = file.stream_position().map_err(|e| to_port_error(&e))?;
+    file.seek(SeekFrom::Start(position)).map_err(|e| to_port_error(&e))?;
+    let filled = Self::fill(file, buffer);
+    file.seek(SeekFrom::Start(current)).map_err(|e| to_port_error(&e))?;
+    filled
   }
 
   fn write_all(&mut self, bytes: &[u8]) -> Result<(), PortIoError> {

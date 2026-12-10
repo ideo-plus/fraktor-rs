@@ -24,9 +24,10 @@ extern crate fraktor_actor;
 
 use std::{
   env, fs,
+  io::ErrorKind,
   path::PathBuf,
   process,
-  sync::atomic::{AtomicUsize, Ordering},
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
@@ -40,41 +41,57 @@ use fraktor_stream_kernel::kernel::{
 use fraktor_stream_port::{IoErrorKind, PortIoError};
 use fraktor_stream_testkit::testkit::LinearStreamProbe;
 
-static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+/// A directory created exclusively for one test, removed with everything in it when dropped.
+struct TempDir(PathBuf);
 
-fn temp_path(prefix: &str) -> PathBuf {
-  let n = NEXT_FILE.fetch_add(1, Ordering::SeqCst);
-  env::temp_dir().join(format!("{prefix}-{}-{n}.tmp", process::id()))
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    let mut attempt = 0_u32;
+    loop {
+      let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+      let path = env::temp_dir().join(format!("{prefix}-{}-{nanos}-{attempt}", process::id()));
+      match fs::create_dir(&path) {
+        | Ok(()) => return Self(path),
+        | Err(error) if error.kind() == ErrorKind::AlreadyExists => attempt += 1,
+        | Err(error) => panic!("cannot create a temporary directory: {error}"),
+      }
+    }
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    fs::remove_dir_all(&self.0).ok();
+  }
+}
+
+/// A path inside its own temporary directory; the file is not created.
+struct TempFile {
+  path: PathBuf,
+  _dir: TempDir,
+}
+
+fn temp_path(prefix: &str) -> TempFile {
+  let dir = TempDir::new(prefix);
+  TempFile { path: dir.0.join("target"), _dir: dir }
 }
 
 fn test_text() -> String {
   ["a", "b", "c", "d", "e", "f"].iter().map(|c| c.repeat(1000)).collect()
 }
 
-struct TempFile(PathBuf);
-
-impl Drop for TempFile {
-  fn drop(&mut self) {
-    if self.0.is_dir() {
-      fs::remove_dir(&self.0).ok();
-    } else {
-      fs::remove_file(&self.0).ok();
-    }
-  }
-}
-
 fn test_file() -> TempFile {
-  let path = temp_path("file-source-spec");
-  fs::write(&path, test_text()).unwrap();
-  TempFile(path)
+  let file = temp_path("file-source-spec");
+  fs::write(&file.path, test_text()).unwrap();
+  file
 }
 
 fn many_lines() -> (TempFile, usize) {
   let lines_count = 2000 + (process::id() as usize % 300);
-  let path = temp_path("file-source-spec-lines");
+  let file = temp_path("file-source-spec-lines");
   let text: String = (1..=lines_count).map(|l| "a".repeat(l) + "\n").collect();
-  fs::write(&path, text).unwrap();
-  (TempFile(path), lines_count)
+  fs::write(&file.path, text).unwrap();
+  (file, lines_count)
 }
 
 fn input_buffer(initial: u32, max: u32) -> Attributes {
@@ -100,7 +117,8 @@ fn chunks(text: &str, chunk_size: usize) -> Vec<String> {
 #[test]
 fn read_contents_from_a_file() {
   let file = test_file();
-  let mut p = probe_of(FileIO::from_path_with(&file.0, 512, 0).with_attributes(input_buffer(1, 2)));
+  let mut p =
+    probe_of(FileIO::from_path_with(&file.path, 512, 0).expect("UTF-8 path").with_attributes(input_buffer(1, 2)));
   let mut expected = chunks(&test_text(), 512).into_iter();
   p.request_next(expected.next().unwrap());
   p.request_next(expected.next().unwrap());
@@ -115,7 +133,7 @@ fn read_contents_from_a_file() {
 #[test]
 fn complete_future_even_when_abrupt_termination_happened() {
   let file = test_file();
-  let source = FileIO::from_path_with(&file.0, 512, 0).with_attributes(input_buffer(1, 2));
+  let source = FileIO::from_path_with(&file.path, 512, 0).expect("UTF-8 path").with_attributes(input_buffer(1, 2));
   let future = source.io_result();
   let mut p = probe_of(source);
   p.request_next(test_text()[..512].to_string());
@@ -127,7 +145,7 @@ fn complete_future_even_when_abrupt_termination_happened() {
 fn read_partial_contents_from_a_file() {
   let file = test_file();
   let mut p = LinearStreamProbe::<ByteString, String>::from_source_stage(
-    Box::new(FileIO::from_path_with(&file.0, 512, 1000)),
+    Box::new(FileIO::from_path_with(&file.path, 512, 1000).expect("UTF-8 path")),
     vec![Box::new(MapStage::new(utf8))],
     &input_buffer(1, 2),
   );
@@ -143,7 +161,7 @@ fn read_partial_contents_from_a_file() {
 #[test]
 fn be_able_to_read_not_whole_file() {
   let file = test_file();
-  let source = FileIO::from_path_with(&file.0, 512, 0).with_attributes(input_buffer(1, 2));
+  let source = FileIO::from_path_with(&file.path, 512, 0).expect("UTF-8 path").with_attributes(input_buffer(1, 2));
   let future = source.io_result();
   let mut p = probe_of(source);
   p.request_next(test_text()[..512].to_string());
@@ -156,7 +174,9 @@ fn complete_only_when_all_contents_of_a_file_have_been_signalled() {
   let file = test_file();
   let chunk_size = 256;
   let demand_all_but_one = test_text().len() / chunk_size - 1;
-  let mut p = probe_of(FileIO::from_path_with(&file.0, chunk_size, 0).with_attributes(input_buffer(4, 8)));
+  let mut p = probe_of(
+    FileIO::from_path_with(&file.path, chunk_size, 0).expect("UTF-8 path").with_attributes(input_buffer(4, 8)),
+  );
   let mut expected = chunks(&test_text(), chunk_size).into_iter();
   p.request(demand_all_but_one as u64);
   for _ in 0..demand_all_but_one {
@@ -180,17 +200,17 @@ fn assert_failed_io_result(source: FileSourceStage) -> StreamError {
 #[test]
 fn on_error_with_failure_and_return_a_failed_io_result_when_trying_to_read_from_file_which_does_not_exist() {
   let missing = temp_path("not-existing-file");
-  let error = assert_failed_io_result(FileIO::from_path(&missing));
+  let error = assert_failed_io_result(FileIO::from_path(&missing.path).expect("UTF-8 path"));
   assert_eq!(error.downcast_ref::<PortIoError>().map(PortIoError::kind), Some(IoErrorKind::NotFound));
 }
 
 #[test]
 fn on_error_with_failure_and_return_a_failed_io_result_when_trying_to_read_from_a_directory_instead_of_a_file() {
-  let directory = TempFile(temp_path("directory-instead-of-file"));
-  fs::create_dir(&directory.0).unwrap();
-  let error = assert_failed_io_result(FileIO::from_path(&directory.0));
+  let directory = temp_path("directory-instead-of-file");
+  fs::create_dir(&directory.path).unwrap();
+  let error = assert_failed_io_result(FileIO::from_path(&directory.path).expect("UTF-8 path"));
   assert!(error.downcast_ref::<IllegalArgumentError>().is_some(), "expected IllegalArgumentException, got {error}");
-  assert_eq!(error.to_string(), format!("requirement failed: Path '{}' is a directory", directory.0.display()));
+  assert_eq!(error.to_string(), format!("requirement failed: Path '{}' is a directory", directory.path.display()));
 }
 
 #[test]
@@ -198,7 +218,11 @@ fn count_lines_in_real_file() {
   let (file, lines_count) = many_lines();
   for (chunk_size, read_ahead) in [(512, 2), (512, 4), (2048, 2), (2048, 4)] {
     let counts = LinearStreamProbe::<ByteString, usize>::from_source_stage(
-      Box::new(FileIO::from_path_with(&file.0, chunk_size, 0).with_attributes(input_buffer(read_ahead, read_ahead))),
+      Box::new(
+        FileIO::from_path_with(&file.path, chunk_size, 0)
+          .expect("UTF-8 path")
+          .with_attributes(input_buffer(read_ahead, read_ahead)),
+      ),
       vec![Box::new(MapStage::new(|l: ByteString| l.decode_string().matches('\n').count()))],
       &Attributes::none(),
     )
@@ -211,7 +235,7 @@ fn count_lines_in_real_file() {
 #[test]
 fn complete_materialized_future_with_a_failure_if_upstream_fails() {
   let (file, _) = many_lines();
-  let source = FileIO::from_path_with(&file.0, 4, 0);
+  let source = FileIO::from_path_with(&file.path, 4, 0).expect("UTF-8 path");
   let future = source.io_result();
   let mut p = LinearStreamProbe::<ByteString, ByteString>::from_source_stage_to_sink(
     Box::new(source),
@@ -230,6 +254,6 @@ fn complete_materialized_future_with_a_failure_if_upstream_fails() {
 fn not_signal_on_complete_more_than_once() {
   let file = test_file();
   let text = test_text();
-  let mut p = probe_of(FileIO::from_path_with(&file.0, 2 * text.len(), 0));
+  let mut p = probe_of(FileIO::from_path_with(&file.path, 2 * text.len(), 0).expect("UTF-8 path"));
   p.request_next(text).expect_complete().expect_no_message();
 }

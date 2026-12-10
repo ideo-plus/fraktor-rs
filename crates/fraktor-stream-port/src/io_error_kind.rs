@@ -27,6 +27,9 @@ pub enum IoErrorKind {
   PermissionDenied,
   /// The file already exists and the options forbid it (`FileAlreadyExistsException`).
   AlreadyExists,
+  /// The arguments are not allowed together, or a path cannot be represented
+  /// (`IllegalArgumentException` from `FileChannel.open`).
+  InvalidArgument,
   /// The channel or stream was closed (`ClosedChannelException`, `IOException("Stream closed")`).
   Closed,
   /// Any other IO failure (`IOException`).

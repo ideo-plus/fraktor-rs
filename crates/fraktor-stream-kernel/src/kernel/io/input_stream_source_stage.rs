@@ -24,7 +24,7 @@ use fraktor_stream_port::BlockingByteSourcePort;
 use crate::kernel::{
   attributes::Attributes,
   error::{AbruptTerminationError, StreamError},
-  io::{IoOperationIncompleteError, IoResult, IoResultFuture},
+  io::{port_call, IoOperationIncompleteError, IoResult, IoResultFuture},
   operators::{SharedCore, SourceStage},
   shape::OutletId,
   stage::{OutHandler, StageContext, StageLogic},
@@ -76,8 +76,7 @@ struct InputStreamSourceState {
 impl InputStreamSourceState {
   fn close_input_stream(&mut self, cx: &mut StageContext<'_>) {
     if let Some(stream) = self.stream.as_mut() {
-      if let Err(error) = stream.close() {
-        let error = StreamError::from_error(error);
+      if let Err(error) = port_call(|| stream.close()) {
         self.io_result.try_complete(Err(StreamError::from_error(IoOperationIncompleteError::new(
           self.read_bytes_total,
           error.clone(),
@@ -89,7 +88,7 @@ impl InputStreamSourceState {
 
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let read = match self.stream.as_mut() {
-      | Some(stream) => stream.read(&mut self.buffer),
+      | Some(stream) => port_call(|| stream.read(&mut self.buffer)),
       | None => Ok(0),
     };
     match read {
@@ -104,7 +103,6 @@ impl InputStreamSourceState {
         cx.push(OutletId::new(0), ByteString::from_array(&self.buffer, 0, read)).map_err(StreamError::from_protocol)
       },
       | Err(error) => {
-        let error = StreamError::from_error(error);
         self.close_input_stream(cx);
         self.io_result.try_complete(Err(StreamError::from_error(IoOperationIncompleteError::new(
           self.read_bytes_total,
@@ -182,7 +180,7 @@ impl SourceStage for InputStreamSourceStage {
       stop.run(|state| {
         if !state.io_result.is_completed() {
           if let Some(mut stream) = state.stream.take() {
-            drop(stream.close());
+            drop(port_call(|| stream.close()));
           }
           state.io_result.try_complete(Err(StreamError::from_error(AbruptTerminationError::new(
             "Processor actor terminated abruptly (InputStreamSource)",

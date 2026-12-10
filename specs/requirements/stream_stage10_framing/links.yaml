@@ -137,58 +137,66 @@ negative_control_runs:
     - EARS-SFR-003
     breaks:
     - frameWithinMaximum
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugCompleteWithTruncatedFrameTest:
     ears_ids:
     - EARS-SFR-002
     - EARS-SFR-010
     breaks:
     - completionLeavesNoTruncatedFrame
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugCompleteBeforeEmitCallbackTest:
     ears_ids:
     - EARS-SFR-004
     breaks:
     - noCompletionWhileEmitting
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugEmitQueuedAfterCancelTest:
     ears_ids:
     - EARS-SFR-005
     breaks:
     - cancelDropsQueuedFrames
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugUnboundedParseLoopTest:
     ears_ids:
     - EARS-SFR-006
     breaks:
     - parseLoopBounded
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugNestedParseOnPullTest:
     ears_ids:
     - EARS-SFR-007
     breaks:
     - noNestedParse
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugCompleteInsideJsonObjectTest:
     ears_ids:
     - EARS-SFR-008
     breaks:
     - completionLeavesNoTruncatedFrame
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
   bugCloseWithoutOpenTest:
     ears_ids:
     - EARS-SFR-009
     breaks:
     - jsonDepthNonNegative
-    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示し、Rust の負の対照は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
-      が実物の段で同じ壊れ方を退ける（#1900 段 10B-1）
+    mbt_excluded_reason: 壊れたモード。quint test の負の run が不変条件の破綻を示す。Rust 側は crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs
+      が Quint の run のトレース（io_framing_traces.json、scripts/quint_fixtures/stream_io_framing.py）を実物の段へ再生し、io_framing_rejects_negative_controls
+      が変異仕様のトレース（io_framing_double_count_emit_traces.json・io_framing_fail_allowed_truncation_traces.json）を退ける（#1900 段 10B-1）
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
   case: work with various delimiters and test sequences

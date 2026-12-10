@@ -21,8 +21,10 @@ use crate::PortIoError;
 
 /// Positional reads, sequential writes, and close of one open file.
 pub trait FileChannelPort: Send {
-  /// Reads up to `buffer.len()` bytes at `position`; returns the bytes read, `0` at the end of the
-  /// file (`FileChannel.read(buffer, position)`).
+  /// Reads `buffer.len()` bytes at `position` without moving the position of later writes
+  /// (`FileChannel.read(buffer, position)`). Returns fewer bytes only when the file ends, and `0` at
+  /// the end of the file: the file source treats a short read as the end of the file
+  /// (`IOSources.scala:117-128`), so an implementation reads again until the buffer is full.
   ///
   /// # Errors
   /// Returns the read failure.

@@ -34,6 +34,7 @@ mod output_stream_sink_stage;
 mod parse_error;
 mod parse_result;
 mod parse_step;
+mod port_call;
 
 pub use byte_reader::ByteReader;
 pub use byte_string_parser_stage::ByteStringParserStage;
@@ -51,3 +52,4 @@ pub use output_stream_sink_stage::OutputStreamSinkStage;
 pub use parse_error::ParseError;
 pub use parse_result::ParseResult;
 pub use parse_step::ParseStep;
+use port_call::port_call;
