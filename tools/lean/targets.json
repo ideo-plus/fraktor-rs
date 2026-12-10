@@ -127,7 +127,9 @@
       "name": "RestartHistory",
       "lake_target": "RestartHistory",
       "rust_paths": [
-        "crates/fraktor-actor-kernel-domain/*"
+        "crates/fraktor-actor-kernel-domain/*",
+        "crates/fraktor-actor-kernel-domain/src/supervision/restart_history.rs",
+        "crates/fraktor-actor-kernel-domain/src/supervision/retry_limit.rs"
       ],
       "lean_paths": [
         "tools/lean/RestartHistory.lean",
@@ -170,7 +172,10 @@
       "lake_target": "ReceiveTimeout",
       "rust_paths": [
         "crates/fraktor-actor-kernel-domain/src/receive_timeout.rs",
-        "crates/fraktor-actor-kernel-domain/src/receive_timeout/*"
+        "crates/fraktor-actor-kernel-domain/src/receive_timeout/*",
+        "crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs",
+        "crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs",
+        "crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_task.rs"
       ],
       "lean_paths": [
         "tools/lean/ReceiveTimeout.lean",
@@ -336,7 +341,9 @@
       "name": "PermitAcquire",
       "lake_target": "PermitAcquire",
       "depends_on": ["RestartHistory"],
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs"
+      ],
       "lean_paths": [
         "tools/lean/PermitAcquire.lean",
         "tools/lean/PermitAcquire/*"
@@ -399,7 +406,9 @@
       "name": "ResizerBounds",
       "lake_target": "ResizerBounds",
       "depends_on": ["RestartHistory"],
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs"
+      ],
       "lean_paths": [
         "tools/lean/ResizerBounds.lean",
         "tools/lean/ResizerBounds/*"
@@ -411,7 +420,11 @@
       "name": "RouterDelivery",
       "lake_target": "RouterDelivery",
       "depends_on": ["RestartHistory"],
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/routing/consistent_hash_ring.rs",
+        "crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs",
+        "crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_step.rs"
+      ],
       "lean_paths": [
         "tools/lean/RouterDelivery.lean",
         "tools/lean/RouterDelivery/*"
@@ -423,7 +436,11 @@
       "name": "OptimalSizeExploringResizer",
       "lake_target": "OptimalSizeExploringResizer",
       "depends_on": ["RestartHistory", "ResizerBounds"],
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs",
+        "crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs",
+        "crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs"
+      ],
       "lean_paths": [
         "tools/lean/OptimalSizeExploringResizer.lean",
         "tools/lean/OptimalSizeExploringResizer/*"
@@ -435,7 +452,10 @@
       "name": "LoggerInit",
       "lake_target": "LoggerInit",
       "depends_on": ["RestartHistory"],
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs",
+        "crates/fraktor-actor-kernel-domain/src/event/logger_init_verdict.rs"
+      ],
       "lean_paths": [
         "tools/lean/LoggerInit.lean",
         "tools/lean/LoggerInit/*"

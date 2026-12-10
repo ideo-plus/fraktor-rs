@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests and negative controls for scripts/check_domain_lean_coverage.py (#2164)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_domain_lean_coverage  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = "crates/fraktor-actor-kernel-domain/src"
+DECISION = f"{SRC}/executor/pool_drain_decision.rs"
+PROOFS = "tools/lean/PoolDrain/Proofs.lean"
+GOOD_PROOFS = "/- not a sorry -/\ntheorem drains_idle : True := trivial -- admit nothing\n"
+
+
+class DomainLeanCoverageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.write(f"{SRC}/lib.rs", "#![no_std]\n//! Domain.\npub mod executor;\n")
+        self.write(
+            f"{SRC}/executor.rs",
+            "mod pool_drain_decision;\n#[cfg(test)]\nmod pool_drain_decision_test;\n"
+            "pub use pool_drain_decision::{PoolDrainDecision};\n",
+        )
+        self.write(DECISION, "pub enum PoolDrainDecision { Drain }\n")
+        self.write(f"{SRC}/executor/pool_drain_decision_test.rs", "fn untested() {}\n")
+        self.write(PROOFS, GOOD_PROOFS)
+        self.targets = [{"name": "PoolDrain", "lake_target": "PoolDrain", "rust_paths": [DECISION]}]
+        self.save_targets()
+
+    def write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def save_targets(self) -> None:
+        self.write("tools/lean/targets.json", json.dumps({"schema_version": 1, "targets": self.targets}))
+
+    def run_main(self, root: Path) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code = check_domain_lean_coverage.main(["--root", str(root)])
+        return code, stderr.getvalue()
+
+    def test_real_repository_has_no_violations(self) -> None:
+        self.assertEqual(check_domain_lean_coverage.check_all(ROOT), [])
+
+    def test_registered_file_with_complete_proofs_passes(self) -> None:
+        self.assertEqual(self.run_main(self.root), (0, ""))
+
+    def test_missing_domain_source_directory_fails(self) -> None:
+        shutil.rmtree(self.root / SRC)
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{SRC}: directory not found", err)
+
+    def test_unregistered_domain_file_fails_and_names_it(self) -> None:
+        self.targets[0]["rust_paths"] = []
+        self.save_targets()
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{DECISION}: no target in tools/lean/targets.json", err)
+        self.assertIn("fix:", err)
+
+    def test_glob_entry_does_not_count_as_registration(self) -> None:
+        self.targets[0]["rust_paths"] = ["crates/fraktor-actor-kernel-domain/*"]
+        self.save_targets()
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{DECISION}: no target", err)
+
+    def test_missing_proofs_file_fails_and_names_expected_path(self) -> None:
+        (self.root / PROOFS).unlink()
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{DECISION}: target 'PoolDrain'", err)
+        self.assertIn(f"has no Lean proof file {PROOFS}", err)
+
+    def test_sorry_in_proofs_fails(self) -> None:
+        self.write(PROOFS, "theorem drains_idle : True := by\n  sorry\n")
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `sorry`", err)
+
+    def test_admit_and_axiom_in_proofs_fail(self) -> None:
+        self.write(PROOFS, "axiom cheat : False\ntheorem drains_idle : True := by admit\n")
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `admit`", err)
+        self.assertIn("contains `axiom`", err)
+
+    def test_proofs_without_theorem_fail(self) -> None:
+        self.write(PROOFS, "def drains_idle : Bool := true\n-- theorem in a comment\n")
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("states no theorem", err)
+
+    def test_file_with_struct_and_fn_named_like_wiring_is_checked(self) -> None:
+        self.write(
+            f"{SRC}/executor/foo.rs",
+            "mod inner;\npub use inner::Inner;\npub struct Foo;\nfn helper() -> u8 { 0 }\n",
+        )
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{SRC}/executor/foo.rs: no target", err)
+
+    def test_inline_module_and_const_are_domain_content(self) -> None:
+        for text in ("mod inner { pub struct X; }\n", "pub const LIMIT: u32 = 3;\n", "use a::b;\nimpl X {}\n"):
+            with self.subTest(text=text):
+                self.assertFalse(check_domain_lean_coverage.is_module_wiring(text))
+
+    def test_mod_and_use_only_files_are_wiring(self) -> None:
+        text = "// SPDX\n/* note */\n#![no_std]\n#[cfg(test)]\nmod a_test;\npub(crate) use a::{B, C};\nextern crate alloc;\n"
+        self.assertTrue(check_domain_lean_coverage.is_module_wiring(text))
+
+    def test_new_file_in_real_tree_without_registration_fails(self) -> None:
+        tree = self.root / "real"
+        shutil.copytree(ROOT / SRC, tree / SRC)
+        for source in (ROOT / "tools/lean/targets.json", *(ROOT / "tools/lean").glob("*/Proofs.lean")):
+            dest = tree / source.relative_to(ROOT)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source, dest)
+        self.assertEqual(self.run_main(tree), (0, ""))
+        (tree / SRC / "supervision/new_policy.rs").write_text("pub struct NewPolicy;\n", encoding="utf-8")
+        code, err = self.run_main(tree)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{SRC}/supervision/new_policy.rs: no target", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Require a Lean 4 proof for every domain file of fraktor-actor-kernel-domain (#2164).
+
+Each implementation file under `crates/fraktor-actor-kernel-domain/src` must be listed by
+its exact path in `rust_paths` of a target in `tools/lean/targets.json`. Globs there select
+Lean CI runs but do not count as registration here. The target's
+`tools/lean/<lake_target>/Proofs.lean` must exist, state at least one theorem, and contain
+no `sorry`, `admit` or `axiom`. A file whose only items are `mod x;` and `use ...;` is
+module wiring and is not checked. Test files (`*_test.rs`, `tests/`) are not checked.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DOMAIN_SRC = Path("crates/fraktor-actor-kernel-domain/src")
+TARGETS_JSON = Path("tools/lean/targets.json")
+
+RUST_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+RUST_WIRING_ITEM_RE = re.compile(
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+[A-Za-z_][A-Za-z0-9_]*|use\s+[^;]+|extern\s+crate\s+[^;]+)\s*;"
+)
+LEAN_THEOREM_RE = re.compile(
+    r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*(?:theorem|lemma)\s",
+    re.MULTILINE,
+)
+LEAN_FORBIDDEN_RE = re.compile(r"(?<![A-Za-z0-9_.'])(sorry|admit|axiom)(?![A-Za-z0-9_'])")
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    lake_target: str
+    rust_paths: frozenset[str]
+
+    @property
+    def proofs_path(self) -> Path:
+        return Path("tools/lean") / self.lake_target / "Proofs.lean"
+
+
+def strip_rust_attributes(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i] == "#" and re.match(r"#!?\s*\[", text[i:]):
+            j = text.index("[", i)
+            depth = 0
+            while j < len(text):
+                if text[j] == "[":
+                    depth += 1
+                elif text[j] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            i = j + 1
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def is_module_wiring(text: str) -> bool:
+    """True when the file holds only `mod x;`, `use ...;` and attributes; anything else is a domain file."""
+    code = RUST_BLOCK_COMMENT_RE.sub(" ", text)
+    code = RUST_LINE_COMMENT_RE.sub(" ", code)
+    code = strip_rust_attributes(code)
+    code = RUST_WIRING_ITEM_RE.sub(" ", code)
+    return not code.strip()
+
+
+def is_test_file(rel: Path) -> bool:
+    return rel.name.endswith("_test.rs") or "tests" in rel.parts
+
+
+def domain_files(root: Path) -> list[str]:
+    src = root / DOMAIN_SRC
+    files: list[str] = []
+    for path in sorted(src.rglob("*.rs")):
+        rel = path.relative_to(root)
+        if is_test_file(rel.relative_to(DOMAIN_SRC)):
+            continue
+        if is_module_wiring(path.read_text(encoding="utf-8")):
+            continue
+        files.append(rel.as_posix())
+    return files
+
+
+def strip_lean_comments(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    depth = 0
+    while i < len(text):
+        if text.startswith("/-", i):
+            depth += 1
+            i += 2
+        elif depth and text.startswith("-/", i):
+            depth -= 1
+            i += 2
+        elif depth:
+            i += 1
+        elif text.startswith("--", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def load_targets(root: Path) -> list[Target]:
+    data = json.loads((root / TARGETS_JSON).read_text(encoding="utf-8"))
+    return [
+        Target(t["name"], t["lake_target"], frozenset(t["rust_paths"]))
+        for t in data["targets"]
+    ]
+
+
+def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
+    proofs = target.proofs_path.as_posix()
+    where = f"{rust_path}: target {target.name!r} in {TARGETS_JSON}"
+    path = root / target.proofs_path
+    if not path.is_file():
+        return [
+            f"{where} has no Lean proof file {proofs}\n"
+            f"  fix: write {proofs} with theorems about {rust_path} and import it from "
+            f"tools/lean/{target.lake_target}.lean"
+        ]
+    code = strip_lean_comments(path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    if not LEAN_THEOREM_RE.search(code):
+        errors.append(f"{where}: {proofs} states no theorem\n  fix: prove at least one theorem about {rust_path}")
+    for word in sorted({m.group(1) for m in LEAN_FORBIDDEN_RE.finditer(code)}):
+        errors.append(
+            f"{where}: {proofs} contains `{word}`\n"
+            f"  fix: finish the proof; `sorry`, `admit` and `axiom` are not accepted without owner approval"
+        )
+    return errors
+
+
+def check_all(root: Path) -> list[str]:
+    try:
+        targets = load_targets(root)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [f"{TARGETS_JSON}: cannot read targets: {exc}"]
+    if not (root / DOMAIN_SRC).is_dir():
+        return [f"{DOMAIN_SRC}: directory not found; update DOMAIN_SRC in scripts/check_domain_lean_coverage.py"]
+    errors: list[str] = []
+    for rust_path in domain_files(root):
+        owners = [t for t in targets if rust_path in t.rust_paths]
+        if not owners:
+            errors.append(
+                f"{rust_path}: no target in {TARGETS_JSON} lists this domain file in rust_paths\n"
+                f"  expected: \"{rust_path}\" in rust_paths of a target, with proofs in "
+                f"tools/lean/<lake_target>/Proofs.lean\n"
+                f"  fix: add the exact path (globs do not count) to the target that proves it, "
+                f"or add a new target with its lean_lib in tools/lean/lakefile.lean"
+            )
+            continue
+        for target in owners:
+            errors.extend(proof_errors(root, rust_path, target))
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python3 scripts/check_domain_lean_coverage.py", allow_abbrev=False)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args(argv)
+    errors = check_all(args.root.resolve())
+    for error in errors:
+        print(error, file=sys.stderr)
+    print(f"domain lean coverage check: {len(errors)} violations")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
