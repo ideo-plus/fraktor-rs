@@ -175,3 +175,43 @@ fn the_settings_name_the_listed_types() {
   let descriptions = FailureDescriptions::empty().with::<Boom>();
   assert_eq!(std::format!("{descriptions:?}"), std::format!("[{:?}]", core::any::type_name::<Boom>()));
 }
+
+#[derive(Debug)]
+struct UndisplayableBoom;
+
+impl fmt::Display for UndisplayableBoom {
+  fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    panic!("the description itself fails")
+  }
+}
+
+#[test]
+fn the_system_describes_the_panic_payload_of_a_caught_failure() {
+  let system = ActorSystem::with_setup("describe-listed", Arc::new(ChannelBoundary::new()), listing_boom());
+  let caught = ActorError::from_panic_payload(Box::new(Boom("boom")));
+  assert_eq!(std::format!("{caught}"), "<panic>", "a caught payload has no text until the system describes it");
+  let described = system.downgrade().describe_failure(&caught).expect("a listed payload is described");
+  assert_eq!(std::format!("{described}"), "boom");
+  assert_eq!(described.cause_type(), core::any::type_name::<Boom>());
+  assert!(described.is::<Boom>(), "the described failure still answers its own type");
+  assert!(system.downgrade().describe_failure(&described).is_none(), "a described failure is described once");
+}
+
+#[test]
+fn the_system_leaves_an_unlisted_payload_and_a_plain_error_undescribed() {
+  let system = ActorSystem::with_setup("describe-unlisted", Arc::new(ChannelBoundary::new()), listing_boom());
+  let weak = system.downgrade();
+  assert!(weak.describe_failure(&ActorError::from_panic_payload(Box::new(Unlisted))).is_none());
+  assert!(weak.describe_failure(&ActorError::message("plain")).is_none(), "an error that has its text keeps it");
+}
+
+#[test]
+fn a_description_that_panics_leaves_the_caught_failure_undescribed() {
+  let setup = ActorSystemSetup::empty().with_setup(FailureDescriptions::empty().with::<UndisplayableBoom>());
+  let system = ActorSystem::with_setup("describe-undisplayable", Arc::new(ChannelBoundary::new()), setup);
+  let caught = ActorError::from_panic_payload(Box::new(UndisplayableBoom));
+  assert!(
+    system.downgrade().describe_failure(&caught).is_none(),
+    "the panic of the description stays under the system's catcher"
+  );
+}

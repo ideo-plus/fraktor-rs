@@ -18,9 +18,19 @@
 // behavior Pekko would send PostStop or PreRestart to, found from the
 // unstashes in progress; `postStop` and `preRestart` record which behavior the
 // kept behavior leads to under stop or restart supervision.
+//
+// Under `supervise(resume)` (#1295), Pekko's `ResumeSupervisor` returns the
+// behavior of the `UnstashException` (`Supervision.scala:173-182`): the actor
+// goes on with the kept behavior, sends no signal, and the messages the
+// failed unstash did not hand out stay in the stash (`StashSpec` "handle
+// resume correctly on failure unstashing"). Under restart the initial behavior
+// runs again and its `withStash` builds a new, empty buffer (`StashSpec`
+// `testPreRestart`'s "stash-size-0"). `stashed` counts the messages in the
+// stash the actor reads; `resumedTo` is the behavior the last resume installed.
 module stash_unstash_failure {
   pure val MaxId = 6
   pure val MaxDepth = 2
+  pure val Messages = 4
 
   // An unstash in progress: the behavior it runs now, whether that behavior
   // is handling a message, and whether this unstash keeps the behavior.
@@ -36,9 +46,14 @@ module stash_unstash_failure {
   var expected: int
   var handlers: List[int]
   var nextId: int
+  var stashed: int
+  var resumedTo: int
 
   pure def top(list: List[Frame]): Frame = list[list.length() - 1]
   pure def withTop(list: List[Frame], frame: Frame): List[Frame] = list.slice(0, list.length() - 1).append(frame)
+  // The messages left in the stash the actor reads after a failure: a
+  // restart reads the new, empty stash of the initial behavior.
+  pure def stashAfter(restart: bool, left: int): int = if (restart) 0 else left
   // The behavior of the outermost unstash that is handling a message.
   pure def outermostHandling(list: List[Frame]): int =
     list.foldl(0, (found, frame) => if (found == 0 and frame.handling) frame.behavior else found)
@@ -48,6 +63,7 @@ module stash_unstash_failure {
     postStop' = postStop,
     preRestart' = preRestart,
     expected' = expected,
+    resumedTo' = resumedTo,
   }
 
   action init = all {
@@ -61,6 +77,8 @@ module stash_unstash_failure {
     expected' = 0,
     handlers' = [],
     nextId' = 2,
+    stashed' = Messages,
+    resumedTo' = 0,
   }
 
   // The actor's behavior, or the behavior handling a message of the
@@ -76,6 +94,7 @@ module stash_unstash_failure {
     behavior' = behavior,
     kept' = kept,
     handlers' = handlers,
+    stashed' = stashed,
     keepOutcome,
   }
 
@@ -84,6 +103,7 @@ module stash_unstash_failure {
     not(failed),
     frames.length() > 0,
     not(top(frames).handling),
+    stashed > 0,
     val keeps = kept == 0
     all {
       frames' = withTop(frames, { ...top(frames), handling: true, keeps: keeps }),
@@ -93,6 +113,7 @@ module stash_unstash_failure {
     behavior' = behavior,
     started' = started,
     nextId' = nextId,
+    stashed' = stashed - 1,
     keepOutcome,
   }
 
@@ -110,6 +131,7 @@ module stash_unstash_failure {
     behavior' = behavior,
     started' = started,
     handlers' = handlers,
+    stashed' = stashed,
     keepOutcome,
   }
 
@@ -125,6 +147,7 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = stashed,
     keepOutcome,
   }
 
@@ -150,6 +173,8 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = stashAfter(restart, stashed),
+    resumedTo' = resumedTo,
   }
 
   // A behavior fails by returning `Err(ActorError)` from `try_receive*` /
@@ -171,12 +196,42 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = stashAfter(restart, stashed),
+    resumedTo' = resumedTo,
   }
 
   action crash = failWith(false)
   action crashRestart = failWith(true)
   action failError = failByError(false)
   action failErrorRestart = failByError(true)
+
+  // A behavior fails under `supervise(resume)`: the actor goes on with the
+  // kept behavior, or its behavior when no unstash keeps one, sends no
+  // signal, and leaves the messages the unstash did not hand out in the
+  // stash. It may unstash them again.
+  action resumeFailure = all {
+    not(failed),
+    frames.length() == 0 or top(frames).handling,
+    val installedResume = if (kept != 0) kept else behavior
+    all {
+      behavior' = installedResume,
+      resumedTo' = installedResume,
+    },
+    expected' = if (outermostHandling(frames) != 0) outermostHandling(frames) else behavior,
+    stashed' = stashed,
+    postStop' = postStop,
+    preRestart' = preRestart,
+    failed' = false,
+    frames' = [],
+    kept' = 0,
+    started' = false,
+    nextId' = nextId,
+    handlers' = handlers,
+  }
+
+  // The same failure, by a panic or by `Err(ActorError)`.
+  action crashResume = resumeFailure
+  action failErrorResume = resumeFailure
 
   action step = any {
     unstash,
@@ -188,6 +243,8 @@ module stash_unstash_failure {
     crashRestart,
     failError,
     failErrorRestart,
+    crashResume,
+    failErrorResume,
   }
 
   // Broken transitions the invariant must reject (#1906). They are not steps.
@@ -206,6 +263,8 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = stashed,
+    resumedTo' = resumedTo,
   }
 
   // Under `supervise(restart)`, ignores the kept behavior and sends PreRestart
@@ -223,6 +282,8 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = 0,
+    resumedTo' = resumedTo,
   }
 
   // Each nested unstash overwrites `kept` with its own behavior instead of
@@ -237,6 +298,7 @@ module stash_unstash_failure {
     behavior' = behavior,
     started' = started,
     nextId' = nextId,
+    stashed' = stashed - 1,
     keepOutcome,
   }
 
@@ -257,6 +319,8 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = 0,
+    resumedTo' = resumedTo,
   }
 
   // #2195: `try_unstash` mistakenly calls `forget_behavior_on_failure()` on
@@ -274,6 +338,8 @@ module stash_unstash_failure {
     started' = started,
     nextId' = nextId,
     handlers' = handlers,
+    stashed' = stashed,
+    resumedTo' = resumedTo,
   }
 
   // The behavior kept is that of the outermost unstash handling a message.
@@ -284,7 +350,14 @@ module stash_unstash_failure {
   val preRestartAsPekko = preRestart == 0 or (failed and postStop == 0 and preRestart == expected)
   // A failure delivers exactly one lifecycle signal: PostStop on stop, PreRestart on restart.
   val failureSignalsOnce = not(failed) or (postStop != 0) != (preRestart != 0)
-  val invariant = keptOutermost and postStopAsPekko and preRestartAsPekko and failureSignalsOnce
+  // A resume goes on with the behavior Pekko's ResumeSupervisor returns and sends no signal.
+  val resumeAsPekko = failed or resumedTo == 0 or (resumedTo == expected and postStop == 0 and preRestart == 0)
+  // The stash keeps every message no behavior has handled, a resume included.
+  val stashKeepsTheRest = (failed and preRestart != 0) or stashed == Messages - handlers.length()
+  // A restart starts over with the new, empty stash of the initial behavior.
+  val restartEmptiesStash = not(failed and preRestart != 0) or stashed == 0
+  val invariant = keptOutermost and postStopAsPekko and preRestartAsPekko and failureSignalsOnce and resumeAsPekko
+    and stashKeepsTheRest and restartEmptiesStash
 
   // `StashSpec` "signal PostStop to the latest unstashed behavior on
   // failure": two messages move on to new behaviors, and the third fails.
@@ -466,4 +539,60 @@ module stash_unstash_failure {
       .then(handle)
       .then(failByErrorBugForgetsKept)
       .expect(handlers == [2, 3, 4] and postStop == 1 and expected == 4 and not(postStopAsPekko) and not(invariant))
+
+  // `StashSpec` "handle resume correctly on failure unstashing" (#1295): the
+  // third message fails under `supervise(resume)`, the actor goes on with the
+  // behavior that failed, and a later unstash hands out the rest.
+  run resumeWhileUnstashingTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(crashResume)
+      .expect(behavior == 4 and resumedTo == 4 and stashed == 1 and postStop == 0 and preRestart == 0 and invariant)
+      .then(unstash)
+      .then(handle)
+      .then(handled(false))
+      .then(finishUnstash)
+      .expect(handlers == [2, 3, 4, 5] and behavior == 5 and stashed == 0 and not(failed) and invariant)
+
+  // Under `supervise(resume)`, a failure in a nested unstash resumes with the
+  // outer unstash's behavior.
+  run resumeInNestedUnstashTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(unstash)
+      .then(handle)
+      .then(crashResume)
+      .expect(handlers == [2, 3] and behavior == 2 and resumedTo == 2 and stashed == 2 and invariant)
+
+  // Once the unstash returns, a failure under `supervise(resume)` keeps the
+  // actor's behavior and the messages no unstash took.
+  run resumeAfterUnstashTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(finishUnstash)
+      .then(crashResume)
+      .expect(handlers == [2] and behavior == 3 and resumedTo == 3 and stashed == 3 and invariant)
+
+  // The resume by `Err(ActorError)` goes the same way as by a panic.
+  run resumeByErrorWhileUnstashingTest =
+    init
+      .then(unstash)
+      .then(handle)
+      .then(handled(true))
+      .then(handle)
+      .then(failErrorResume)
+      .expect(handlers == [2, 3] and behavior == 3 and resumedTo == 3 and stashed == 2 and invariant)
+      .then(unstash)
+      .then(handle)
+      .then(handled(false))
+      .then(finishUnstash)
+      .expect(handlers == [2, 3, 4] and behavior == 4 and stashed == 1 and invariant)
 }
