@@ -44,6 +44,7 @@ GATE_INPUTS = {
         "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/ignored_tests_scan.py",
         "scripts/check_typed_actor_context_tests*.py",
         "scripts/check_direct_spin_mutex*.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/check_domain_lean_coverage*.py",
         "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
         "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
@@ -73,6 +74,7 @@ GATE_INPUTS = {
         "scripts/ignored_tests_scan.py", "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py",
         "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/check_domain_lean_coverage.py", "tools/lean/*",
         "scripts/src-hygiene-allow-baseline.json",
         "scripts/direct-spin-mutex-baseline.json",
         "scripts/direct-spin-mutex-exclusions.json",
@@ -151,6 +153,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_ignored_tests_test.py", yaml=False),
     PythonTest("scripts/check_typed_actor_context_tests_test.py", yaml=False),
     PythonTest("scripts/check_direct_spin_mutex_test.py", yaml=False),
+    PythonTest("scripts/check_domain_lean_coverage_test.py", yaml=False),
     PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
     PythonTest("scripts/pub_api_diff_test.py", yaml=False),
     PythonTest("scripts/check_public_api_verif_coverage_test.py", yaml=False, inputs=(

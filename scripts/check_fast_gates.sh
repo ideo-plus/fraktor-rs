@@ -100,6 +100,7 @@ if selected hygiene; then
   uv run python3 scripts/check_ignored_tests.py
   uv run python3 scripts/check_typed_actor_context_tests.py
   uv run python3 scripts/check_direct_spin_mutex.py
+  uv run python3 scripts/check_domain_lean_coverage.py
 fi
 
 if selected aislop; then
