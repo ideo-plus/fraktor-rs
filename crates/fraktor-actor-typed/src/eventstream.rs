@@ -17,7 +17,9 @@
 //! System event views carrying typed actor messages.
 
 mod dead_letter;
+mod dropped;
 mod unhandled_message;
 
 pub use dead_letter::DeadLetter;
+pub use dropped::Dropped;
 pub use unhandled_message::UnhandledMessage;

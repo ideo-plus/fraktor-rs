@@ -58,8 +58,8 @@ use crate::kernel::{
   },
   dispatch::{
     BlockingBoundedQueue, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind, DispatcherPool,
-    Dispatchers, ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits,
-    SystemMessage, Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
+    Dispatchers, ExecutionContextExecutor, LazyDispatcherExecutor, LoggerQueue, Mailbox, MessageDispatcher,
+    MessageQueue, RunLimits, SystemMessage, Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
   },
   sync::{Arc, LockCell},
 };
@@ -293,6 +293,8 @@ impl SharedTables {
     waits: bool,
   ) {
     let pool = self.make_pool(&dispatchers, bootstrap_context, prior_default_factory, waits);
+    let default_id = self.default_dispatcher_under(&dispatchers);
+    self.dispatcher_execution_context.set_shutdown_timeout(dispatchers.shutdown_timeout_of(&default_id));
     let previous = self.inner.with(|s| mem::replace(&mut s.dispatchers, dispatchers));
     drop(previous);
     if let Some((pool, slots, pinned, default_fallback)) = pool {
@@ -304,17 +306,16 @@ impl SharedTables {
         )
       });
       drop(previous);
-      if pool.default_executor().is_some() {
+      if pool.has_default_executor() {
         self.dispatcher_execution_context.mark_pool_backed();
       }
       self.manual.install_pool(pool);
     }
   }
 
-  /// Makes the executor of each dispatcher of `dispatchers` that registers
-  /// one, its threads named `<system name>-<dispatcher id>` as Pekko's
-  /// `MonitorableThreadFactory` names them, and the pool that hands them
-  /// the system's tasks (#256).
+  /// Makes the pool that hands registered dispatchers the system's tasks
+  /// (#256). Each dispatcher names its threads `<system name>-<dispatcher id>`
+  /// as Pekko's `MonitorableThreadFactory` does.
   ///
   /// # Panics
   ///
@@ -337,7 +338,15 @@ impl SharedTables {
     let gate = self.self_handle.clone();
     assert!(waits, "a system whose dispatchers have executors needs DispatcherPrerequisites in its setup");
     let system = self.root.root().address().system().to_string();
-    let mut executors: Vec<Arc<dyn DispatcherExecutor>> = Vec::new();
+    let lazy = |id: &str, factory: &Arc<dyn DispatcherExecutorFactory>| {
+      LazyDispatcherExecutor::new(
+        format!("{system}-{id}"),
+        Arc::clone(factory),
+        dispatchers.shutdown_timeout_of(id),
+        self.scheduler_weak(),
+      )
+    };
+    let mut executors: Vec<Arc<LazyDispatcherExecutor>> = Vec::new();
     let mut slots = BTreeMap::new();
     let pinned: BTreeMap<String, Arc<dyn DispatcherExecutorFactory>> = registrations
       .iter()
@@ -346,7 +355,7 @@ impl SharedTables {
       .collect();
     for registration in registrations.iter().filter(|registration| !registration.pinned) {
       slots.insert(registration.id.clone(), (executors.len(), registration.throughput));
-      executors.push(Arc::from(registration.factory.create(&format!("{system}-{}", registration.id))));
+      executors.push(lazy(&registration.id, &registration.factory));
     }
     // The work of no mailbox, such as the user guardian's turns, runs where
     // an actor that names no dispatcher runs (#1630). When that resolved
@@ -367,18 +376,13 @@ impl SharedTables {
         let throughput =
           Self::builtin_default_throughput(default_id.as_str()).unwrap_or(Throughput::new(MANUAL_THROUGHPUT));
         slots.insert(default_id.clone(), (executors.len(), throughput));
-        executors.push(Arc::from(factory.create(&format!("{system}-{default_id}"))));
+        executors.push(lazy(&default_id, &factory));
       }
     }
-    let default_slot = if let Some((slot, _)) = slots.get(default_id.as_str()) {
-      Some(*slot)
-    } else if let Some(factory) = pinned.get(default_id.as_str()) {
-      let slot = executors.len();
-      executors.push(Arc::from(factory.create_pinned(&format!("{system}-{default_id}"))));
-      Some(slot)
-    } else {
-      None
-    };
+    let default_slot = slots.get(default_id.as_str()).map(|(slot, _)| *slot);
+    let pinned_default = pinned
+      .get(default_id.as_str())
+      .map(|factory| Arc::from(factory.create_pinned(&format!("{system}-{default_id}"))));
     let default_fallback = registrations
       .iter()
       .find(|registration| !registration.pinned && registration.id == default_id)
@@ -405,7 +409,8 @@ impl SharedTables {
         });
       }
     });
-    Some((DispatcherPool::new(executors, default_slot, ticket, rejected), slots, pinned, default_fallback))
+    let pool = DispatcherPool::with_dispatchers(executors, default_slot, pinned_default, ticket, rejected);
+    Some((pool, slots, pinned, default_fallback))
   }
 
   /// Runs the first runnable task of the executor `slot` of the pools, on a
@@ -783,8 +788,10 @@ impl SharedTables {
     throughput: Throughput,
   ) -> PoolPlace {
     let system = self.root.root().address().system().to_string();
-    let executor: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&format!("{system}-{id}")));
-    let slot = pool.add(executor);
+    let shutdown_timeout = self.inner.with(|s| s.dispatchers.shutdown_timeout_of(&id));
+    let dispatcher =
+      LazyDispatcherExecutor::new(format!("{system}-{id}"), factory, shutdown_timeout, self.scheduler_weak());
+    let slot = pool.add_dispatcher(dispatcher);
     let (chosen, duplicate) = self.inner.with(|s| {
       if let Some(&existing) = s.pool_slots.get(&id) {
         (existing, true)

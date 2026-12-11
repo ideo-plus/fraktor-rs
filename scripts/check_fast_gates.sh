@@ -19,8 +19,8 @@ unset CDPATH
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
 
-gates="$(python3 scripts/select_fast_gates.py "$@")"
 python3 scripts/local_rust_pause_guard.py
+gates="$(python3 scripts/select_fast_gates.py "$@")"
 
 selected() {
   [[ " $gates " == *" $1 "* ]]

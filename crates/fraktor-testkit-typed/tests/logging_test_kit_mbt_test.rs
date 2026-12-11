@@ -17,8 +17,12 @@
 // Replays the runs of crates/fraktor-testkit-typed/specs/logging_test_kit.qnt
 // on the real LoggingTestKit (#1395). An `arm` step runs `expect` and replays
 // the next steps inside its block, up to the `finish` that ends it; a
-// `publish` step publishes an info event whose source names the logger. The
-// fixtures come from scripts/quint_fixtures/logging_test_kit.py.
+// `publish` step publishes an info event whose source names the logger. An
+// `armType` step runs the `expect` of `LoggingTestKit::error_cause`, and a
+// `publishFailure` step has an actor fail with that cause: in handling a
+// message, or in its setup, which the kernel logs wrapped in
+// `ActorInitializationException`. The fixtures come from
+// scripts/quint_fixtures/logging_test_kit.py.
 
 use std::{
   collections::BTreeMap,
@@ -26,8 +30,11 @@ use std::{
   sync::{Arc, Mutex, PoisonError},
 };
 
-use fraktor_actor_kernel::kernel::actor::logging::Info;
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestKitSettings};
+use fraktor_actor_kernel::kernel::actor::{logging::Info, supervision::ActorError};
+use fraktor_actor_typed::behavior::Behaviors;
+use fraktor_testkit_typed::{
+  actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, TestException, TestKitSettings,
+};
 use serde::Deserialize;
 
 const HIT: &str = "hit";
@@ -99,11 +106,16 @@ impl<'a> Replay<'a> {
           next = self.arm(rows, row, next)?;
           continue;
         },
+        | arm if arm.starts_with("armType(") => {
+          next = self.arm(rows, row, next)?;
+          continue;
+        },
         | publish if publish.starts_with("publish(") => {
           let arguments = arguments(publish);
           let text = if arguments[1] == "true" { HIT } else { "miss" };
           self.kit.system().classic().event_stream().publish(Info::new(arguments[0].clone(), 0, text));
         },
+        | failure if failure.starts_with("publishFailure(") => self.fail_an_actor(arguments(failure)[0] == "true"),
         | other => panic!("unmapped Quint action {other}"),
       }
       self.check(row)?;
@@ -111,24 +123,55 @@ impl<'a> Replay<'a> {
     Ok(next)
   }
 
+  // Has an actor fail with a `TestException` and waits until it has stopped,
+  // after the kernel has logged its failure.
+  fn fail_an_actor(&self, in_setup: bool) {
+    let probe = self.kit.create_test_probe::<()>();
+    let actor = if in_setup {
+      self.kit.spawn(Behaviors::try_setup::<(), _>(|_ctx| Err(ActorError::from(TestException::new("in setup")))))
+    } else {
+      let actor =
+        self.kit.spawn(Behaviors::try_receive(|_ctx, _: ()| Err(ActorError::from(TestException::new("in receive")))));
+      actor.tell(());
+      actor
+    };
+    probe.expect_terminated(&actor);
+  }
+
   // Runs an `expect` for the `arm` row and replays the following rows inside
   // its block. It checks the `arm` row inside the block, and the `finish` row
   // that ends it once `expect` has judged the count.
   fn arm(&mut self, rows: &[Row], row: &Row, next: usize) -> Result<usize, Box<Diverged>> {
-    let arguments = arguments(&row.action);
+    let by_type = row.action.starts_with("armType(");
+    let mut arguments = arguments(&row.action);
+    if by_type {
+      // `armType` listens to the root logger.
+      arguments.insert(0, String::new());
+    }
     let id = self.next_id;
     self.next_id += 1;
     self.counted.lock().unwrap_or_else(PoisonError::into_inner).insert(id, 0);
     let counted = Arc::clone(&self.counted);
-    let mut expectation = LoggingTestKit::custom(move |event| {
-      let hit = event.message() == HIT;
-      if hit {
-        *counted.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_default() += 1;
-      }
-      hit
-    })
-    .with_occurrences(arguments[1].parse().expect("the occurrences"))
-    .with_check_excess(arguments[2] == "true");
+    let count = move || *counted.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_default() += 1;
+    let expectation = if by_type {
+      // The custom test runs after the cause filter, so it counts only the
+      // events the filter accepts.
+      LoggingTestKit::error_cause::<TestException>().with_custom(move |_| {
+        count();
+        true
+      })
+    } else {
+      LoggingTestKit::custom(move |event| {
+        let hit = event.message() == HIT;
+        if hit {
+          count();
+        }
+        hit
+      })
+    };
+    let mut expectation = expectation
+      .with_occurrences(arguments[1].parse().expect("the occurrences"))
+      .with_check_excess(arguments[2] == "true");
     if !arguments[0].is_empty() {
       expectation = expectation.with_logger_name(arguments[0].clone());
     }
@@ -176,7 +219,7 @@ fn replay(rows: &[Row]) -> Result<(), Box<Diverged>> {
 #[test]
 fn logging_test_kit_replays_the_selected_runs() {
   let runs = runs(include_str!("logging_test_kit_traces.json"));
-  assert_eq!(runs.len(), 9, "every run of the fixture is replayed");
+  assert_eq!(runs.len(), 12, "every run of the fixture is replayed");
   for (run, rows) in runs {
     if let Err(diverged) = replay(&rows) {
       panic!("{run}: {diverged:?}");
@@ -226,6 +269,19 @@ fn logging_test_kit_rejects_keeping_a_finished_filter() {
     include_str!("logging_test_kit_keeps_finished_filters_traces.json"),
     "removedFilterTest",
     "publish(\"a\", true)",
+    |model, kit| model.counted == [(0, 1)] && kit.counted == [(0, 0)],
+  );
+}
+
+// The broken type filter accepts a failure wrapped in
+// ActorInitializationException by the type of the failure it wraps. The real
+// one does not, as `isInstance` in Pekko.
+#[test]
+fn logging_test_kit_rejects_a_type_filter_matching_a_wrapped_failure() {
+  rejects(
+    include_str!("logging_test_kit_type_filter_matches_wrapped_traces.json"),
+    "typeFilterSkipsWrappedFailureTest",
+    "publishFailure(true)",
     |model, kit| model.counted == [(0, 1)] && kit.counted == [(0, 0)],
   );
 }

@@ -36,7 +36,8 @@ use fraktor_actor_kernel_domain::executor::{TerminationSettleDecision, Terminati
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use crate::kernel::executor::system_lifecycle::SystemLifecycle;
+use crate::kernel::executor::{settle_attention::SettleAttention, system_lifecycle::SystemLifecycle};
+use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
 
 use std::io;
@@ -95,7 +96,7 @@ struct TerminationDriveHandoffDriver {
 impl Default for TerminationDriveHandoffDriver {
   fn default() -> Self {
     Self {
-      lifecycle: SystemLifecycle::new(),
+      lifecycle: SystemLifecycle::new(Arc::new(SettleAttention::new())),
       driving: 0,
       shutdown_task: true,
       pool_ticket: false,

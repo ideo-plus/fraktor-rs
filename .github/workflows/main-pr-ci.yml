@@ -67,6 +67,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           FULL_CHECK: ${{ needs.ci.outputs.full-check }}
           QUINT_SPECS: ${{ needs.ci.outputs.quint-specs }}
+          QUINT_RAN: ${{ needs.ci.outputs.quint-ran }}
           DOCS_ONLY: ${{ needs.ci.outputs.docs-only }}
           DOCS_CHECK_RESULT: ${{ needs.ci.outputs.docs-check-result }}
         # Both pull_request and merge_group runs must complete the full check
@@ -76,7 +77,10 @@ jobs:
         # quint-parts to report true or false. CI_RESULT requires every job
         # that ran to pass. A pull_request that pr-ci-jobs found to change only
         # Markdown runs docs-check in place of check and quint; any other value
-        # of DOCS_ONLY falls through to the full requirements below.
+        # of DOCS_ONLY falls through to the full requirements below. Those
+        # require QUINT_RAN=true, the last step of the quint job: CI_RESULT
+        # counts a skipped quint as a pass, as in #2477, when a skipped
+        # ancestor skipped it in every merge group.
         run: |
           if [[ "$EVENT" == pull_request && "$DOCS_ONLY" == true ]]; then
             if [[ "$CI_RESULT" != success || "$DOCS_CHECK_RESULT" != success ]]; then
@@ -92,8 +96,13 @@ jobs:
               "${CI_RESULT:-<missing>}" "${CHECK_RESULT:-<missing>}" >&2
             exit 1
           fi
-          printf 'event=%s full-check=%s quint-specs=%s\n' \
-            "$EVENT" "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}"
+          printf 'event=%s full-check=%s quint-specs=%s quint-ran=%s\n' \
+            "$EVENT" "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}" "${QUINT_RAN:-<missing>}"
+          if [[ "$QUINT_RAN" != true ]]; then
+            printf 'The quint job must run through its last step: event=%s quint-ran=%s\n' \
+              "$EVENT" "${QUINT_RAN:-<missing>}" >&2
+            exit 1
+          fi
           if [[ "$FULL_CHECK" != true ]]; then
             printf 'Both pull_request and merge_group runs must run the full check: event=%s full-check=%s\n' \
               "$EVENT" "${FULL_CHECK:-<missing>}" >&2

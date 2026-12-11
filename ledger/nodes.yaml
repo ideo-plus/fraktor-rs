@@ -2405,7 +2405,7 @@ nodes:
     module: actor-tests
     class: CircuitBreakerMTSpec
     test_cases_approx: 0
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -2416,14 +2416,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/circuit_breaker_mt_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/CircuitBreakerSpec.scala
   name: actor-tests:CircuitBreakerSpec
   kind: test
@@ -2431,10 +2432,10 @@ nodes:
     module: actor-tests
     class: CircuitBreakerSpec
     test_cases_approx: 0
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '"An identified asynchronous circuit breaker" の 5 件は CircuitBreakersRegistry・pekko.circuit-breaker 設定・exception-allowlist が前提で未移植。#2279 で移植する（中将の承認 2026-12-10、#1775）'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'test-latch', 'within', 'await-assert', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -2442,13 +2443,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 63
+    ported: 58
+    passing: 58
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/circuit_breaker_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/CircuitBreakerStressSpec.scala
   name: actor-tests:CircuitBreakerStressSpec
@@ -2460,7 +2461,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: 'アクターと pipeTo で 3 秒回すストレス試験。#2279 で移植する（中将の承認 2026-12-10、#1775）'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: ['thread-sleep']
@@ -2483,7 +2484,7 @@ nodes:
     module: actor-tests
     class: CircuitBreakerTest
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -2495,14 +2496,15 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/circuit_breaker_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/dispatch/CompletionStagesTests.java
   name: actor-tests:CompletionStagesTests
   kind: test
@@ -3127,7 +3129,7 @@ nodes:
     module: actor-tests
     class: DispatcherShutdownSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -3138,14 +3140,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/dispatcher_shutdown_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/DispatchersSpec.scala
   name: actor-tests:DispatchersSpec
   kind: test
@@ -6133,10 +6136,10 @@ nodes:
     module: actor-tests
     class: SerializationSetupSpec
     test_cases_approx: 6
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'W1 (#1759) で 113・118・123 行の 3 件を移植。設計の元帥裁定 msg_16314c89d028 と元帥項目 3047 e57571 を参照。残りは Java の直列化の扱いを確かめる W2 を待つ。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit']
     premise_flags: ['java-serialization']
@@ -6144,13 +6147,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/serialization_setup_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
   name: actor-tests:SerializeSpec
@@ -6159,10 +6162,10 @@ nodes:
     module: actor-tests
     class: SerializeSpec
     test_cases_approx: 45
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'W1 (#1759) で 193・254・260・273・298・401・416・448・462・507・598 行の 11 件を移植。元帥裁定 msg_16314c89d028 と元帥項目 3047 e57571 を参照。残りは W2・W3・W5 と JVM 固有差の記録を待つ。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'event-filter']
     premise_flags: ['java-serialization']
@@ -6170,13 +6173,19 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 46
+    ported: 11
+    passing: 11
     excluded: []
+    not_built:
+      - name: 'Serialization: look for various constructors'
+        reason: 'Scala の反射による構築子の選択を、名前で登録したファクトリに置き換える（J1 E1、元帥項目 3047 e57571）。'
+        alternative: 'crates/fraktor-actor/tests/serialization_contract_test.rs::string_manifest_and_nested_bytes_follow_the_wire_request で系を参照するファクトリと参照しないファクトリを起動時に呼ぶ。'
+        approved_by: 'オーナー（元帥項目 3047 e57571）'
+        approved_at: '2026-12-11'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/serialize_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/SimpleDnsCacheSpec.scala
   name: actor-tests:SimpleDnsCacheSpec
@@ -10101,10 +10110,10 @@ nodes:
     module: actor-typed-tests
     class: SupervisionSpec
     test_cases_approx: 79
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典90件（StubbedSupervisionSpec 12件、SupervisionSpec 64件、allStrategies の5戦略×3件から resume の1件を除いた14件）のうち87件を supervision_spec.rs（原典の部分ごとの4つの mod）に移した（#1397）。apply supervision to adapter function は typed に pipeToSelf が無いので、同じ withSafelyAdapted と MessageAdaptionFailure の経路を通る message adapter の関数の失敗で写した。残る3件は除外の候補で承認待ち：not catch fatal error（JVM の致命的な Throwable）、not allow AbstractBehavior without setup と detect AbstractBehavior with wrong ActorContext（AbstractBehavior が持つ ActorContext の検査）。監督は失敗の具体的な型で照合するため、原典が親の例外型で子の例外を受けるケースは投げる型を監督の型に合わせ、onFailure[Exception] は on_failure_any で写した。latch で子を PostStop に留めるケースは、テストキットが系をテストのスレッドで回すため一定時間止まる子で写した。同期の再起動の連鎖で再起動の後の起動が失敗したときだけ、原典の StackOverflowError の代わりに、上限なしならすぐに伝播し、有限の上限なら時間窓を戻さず上限で止める（環境の違い、docs/pekko-differences/1397-restart-start-failure-chain.yaml）。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -10112,13 +10121,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 90
+    ported: 87
+    passing: 87
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/supervision_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala
   name: actor-typed-tests:TerminatedSpec

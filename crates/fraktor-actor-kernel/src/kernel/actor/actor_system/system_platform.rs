@@ -60,4 +60,9 @@ impl SystemPlatform {
   pub(crate) fn thread_factory(&self) -> Option<Arc<dyn ThreadFactory>> {
     self.thread_factory.clone()
   }
+
+  /// Returns whether the platform supplies a monotonic clock.
+  pub(crate) fn has_clock(&self) -> bool {
+    self.started_at.is_some()
+  }
 }

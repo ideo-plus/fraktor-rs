@@ -38,3 +38,29 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:265-276
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:83-98
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:186-190
+  - id: EARS-STASH-005
+    parent: SRS-STASH-001
+    pattern: unwanted
+    text: もし有界 Stash が満杯の状態でアクターが新しい受信メッセージを退避しようとした場合、システムは退避を拒み、容量超過エラーを通知しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:174-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:138-150
+  - id: EARS-STASH-006
+    parent: SRS-STASH-005
+    pattern: unwanted
+    text: もしアクターが同じ受信メッセージに対して二度目の stash を呼んだ場合、システムは退避を拒み、二重退避エラーを通知しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:174-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:48-60
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:141-147
+  - id: EARS-STASH-007
+    parent: SRS-STASH-006
+    pattern: event_driven
+    text: 退避済みメッセージがメールボックスに収まる状態でアクターの preRestart が呼ばれたとき、システムは unstashAll で退避済みメッセージを先頭へ戻し、再起動後に処理できるようにしなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:83-91
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-226
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:149-184

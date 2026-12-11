@@ -25,8 +25,8 @@ use crate::kernel::{
   actor::actor_ref::{ActorRef, CreatorKey},
   dispatch::{
     AcquireCell, CellSlot, ClassifiedEnvelope, CloseDrain, MailboxCell, MailboxGate, MailboxRun, MailboxStatus,
-    ManualExecutor, ManualTask, MessageQueue, Next, Offer, ReservationTracker, RunLimits, SenderAdmissions,
-    SystemBatch, SystemMessage, Throughput, UnstartedQueue,
+    ManualExecutor, ManualTask, MessageQueue, Next, Offer, PoolAttachment, ReservationTracker, RunLimits,
+    SenderAdmissions, SystemBatch, SystemMessage, Throughput, UnstartedQueue,
   },
   executor::{ActorCell, TerminatedNotice, WatchKey},
   message::{Envelope, Message},
@@ -96,10 +96,8 @@ pub(crate) struct Mailbox<C> {
   /// system whose dispatchers run on pools, or `None` when the caller
   /// drives the mailbox by hand (#256).
   pool_slot: Option<usize>,
-  /// Whether the executor of `pool_slot` is this mailbox's own, as a
-  /// pinned dispatcher gives each actor; it is shut down when the mailbox
-  /// closes.
-  pinned: bool,
+  /// How the mailbox holds the executor of `pool_slot` until it closes.
+  attachment: Option<PoolAttachment>,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
   reservations: Option<Arc<ReservationTracker>>,
@@ -171,7 +169,7 @@ impl<C: MailboxCell> Mailbox<C> {
       is_logger_queue: false,
       has_bounded_deque: false,
       pool_slot: None,
-      pinned: false,
+      attachment: None,
       limits,
       executor,
       reservations: None,
@@ -639,16 +637,17 @@ impl<C: MailboxCell> Mailbox<C> {
     self
   }
 
-  /// The mailbox, run on the executor `slot` of its system's pools.
+  /// The mailbox, run on and attached to the executor `slot` of its system's pools.
   pub(crate) fn with_pool_slot(mut self, slot: Option<usize>) -> Self {
     self.pool_slot = slot;
+    self.attachment = slot.and_then(|slot| self.executor.upgrade().and_then(|executor| executor.pool()?.attach(slot)));
     self
   }
 
   /// The mailbox, on its own executor `slot` of the pools, shut down when it closes (`PinnedDispatcher`).
   pub(crate) fn with_pinned_slot(mut self, slot: usize) -> Self {
     self.pool_slot = Some(slot);
-    self.pinned = true;
+    self.attachment = Some(PoolAttachment::Pinned { slot });
     self
   }
 
@@ -702,20 +701,16 @@ impl<C: MailboxCell> Mailbox<C> {
         if !shares_queue {
           queue.wake_waiting_senders();
         }
-        self.release_pinned_executor();
+        self.detach_from_pool();
         CloseDrain { messages, system: Vec::from(system), cell }
       },
     }
   }
 
-  /// Shuts down the executor of a pinned mailbox that closed, as Pekko's
-  /// `PinnedDispatcher` lets its thread go once its actor unregisters.
-  fn release_pinned_executor(&self) {
-    let Some(slot) = self.pool_slot.filter(|_| self.pinned) else {
-      return;
-    };
-    if let Some(pool) = self.executor().as_ref().and_then(|executor| executor.pool()) {
-      pool.remove(slot);
+  /// Detaches the closed mailbox from its dispatcher (`MessageDispatcher.detach`).
+  fn detach_from_pool(&self) {
+    if let Some(attachment) = &self.attachment {
+      attachment.release(self.executor().as_ref().and_then(|executor| executor.pool()));
     }
   }
 

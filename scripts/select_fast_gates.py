@@ -11,11 +11,13 @@ import posixpath
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
+LEDGER_NODES = Path("ledger/nodes.yaml")
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
@@ -23,7 +25,7 @@ GATE_INPUTS = {
         "crates/*", "tools/syn-check/*", "tools/lean/*", "tools/*.rs", "tools/*.qnt",
         "tools/*.json", "tools/*/Cargo.toml", "mbt-replays/*", "quint-verify/*",
         "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
-        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py", "scripts/lean_verify_ci.py",
         "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
         "scripts/*_traces.py", "scripts/*_fixtures.py", "scripts/quint_fixtures/*",
@@ -61,7 +63,7 @@ GATE_INPUTS = {
         "scripts/ci_quint_parts.py", "scripts/merge_group_sweep.py", "scripts/quint_net_report.py",
         "scripts/review_bot_wait*.py", "scripts/review_ci_sync*.py",
         "scripts/check_test_files_run*.py", "scripts/check_examples_output*.py",
-        "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md", "*.qnt",
+        "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md", "docs/goals/*", "*.qnt",
         "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
@@ -75,8 +77,8 @@ GATE_INPUTS = {
         "scripts/ignored_tests_scan.py", "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py",
         "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
-        "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json",
-        "scripts/check_domain_lean_coverage.py", "tools/lean/*",
+        "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json", "tools/syn-check/*",
+        "scripts/check_domain_lean_coverage.py", "scripts/lean_verify_ci.py", "tools/lean/*",
         "scripts/src-hygiene-allow-baseline.json",
         "scripts/direct-spin-mutex-baseline.json",
         "scripts/direct-spin-mutex-exclusions.json",
@@ -161,12 +163,12 @@ PYTHON_TESTS = (
     PythonTest("scripts/pub_api_diff_test.py", yaml=False),
     PythonTest("scripts/check_public_api_verif_coverage_test.py", yaml=False, inputs=(
         "scripts/check_public_api_verif_coverage.py", "scripts/public_api_verif_evidence.py", "tools/syn-check/*",
-        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py", "scripts/lean_verify_ci.py",
         "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
     )),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
-    PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
+    PythonTest("scripts/check_fast_gates_test.py", yaml=True, inputs=(
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
     )),
     PythonTest("scripts/select_fast_gates_audit_test.py", yaml=True, inputs=(
@@ -246,6 +248,71 @@ def license_inputs_changed(paths: set[str], base: str) -> bool:
     return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:"))
 
 
+def _dicts(value: object) -> list[dict]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _ledger_inputs_from_doc(doc: object) -> tuple[set[str], tuple[str, ...]]:
+    """Collect the Rust files check-ledger reads from a loaded ledger/nodes.yaml."""
+    nodes = _dicts(doc.get("nodes") if isinstance(doc, dict) else None)
+    rusts = [node["rust"] for node in nodes if isinstance(node.get("rust"), dict)]
+    outside = [entry.get("file") for rust in rusts for entry in _dicts(rust.get("cases_outside_test_file"))]
+    carried = [entry.get("rust_test") for node in nodes if isinstance(node.get("cases"), dict)
+               for entry in _dicts(node["cases"].get("carried"))]
+    exact = {posixpath.normpath(path) for path in [rust.get("test_file") for rust in rusts] + outside + carried
+             if isinstance(path, str) and path}
+    globs = {f"{posixpath.normpath(path).split('/src/', 1)[0]}/src/*.rs"
+             for path in outside if isinstance(path, str) and "/src/" in path}
+    return exact, tuple(sorted(globs))
+
+
+_PYYAML_CHILD = (
+    "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+    "import select_fast_gates as s; "
+    "exact, globs = s.ledger_registered_inputs(Path(sys.argv[2])); "
+    "print(json.dumps([sorted(exact), list(globs)]))"
+)
+
+
+def parse_registered_inputs(output: str) -> tuple[set[str], tuple[str, ...]] | None:
+    """Parse the `[exact_paths, crate_src_globs]` JSON printed by _PYYAML_CHILD, or None if it is not that."""
+    try:
+        exact, globs = json.loads(output)
+    except (ValueError, TypeError):
+        return None
+    pair = all(isinstance(paths, list) and all(isinstance(path, str) for path in paths) for paths in (exact, globs))
+    return (set(exact), tuple(globs)) if pair else None
+
+
+def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str], tuple[str, ...]]:
+    """Return (exact_paths, crate_src_globs) of ledger/nodes.yaml, read through `uv run --with pyyaml` without PyYAML."""
+    if not ledger_path.is_file():
+        return set(), ()
+    try:
+        import yaml
+    except ImportError:
+        result = subprocess.run(
+            ["uv", "run", "--quiet", "--with", "pyyaml", "python3", "-c", _PYYAML_CHILD,
+             str(Path(__file__).resolve().parent), str(ledger_path)],
+            capture_output=True, text=True, check=False,
+        )
+        if (inputs := parse_registered_inputs(result.stdout) if result.returncode == 0 else None) is not None:
+            return inputs
+        print(f"info: could not read {ledger_path} with PyYAML; any crate Rust change selects ledger\n{result.stderr}", file=sys.stderr)
+        return set(), ("crates/*.rs",)
+    try:
+        doc = yaml.safe_load(ledger_path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, ValueError):
+        return set(), ("crates/*.rs",)  # an unreadable ledger: every crate Rust change selects ledger
+    return _ledger_inputs_from_doc(doc)
+
+
+def ledger_path_matcher(ledger_path: Path = LEDGER_NODES) -> Callable[[str], bool]:
+    """Return a predicate matching paths read by pekko_baseline.py check-ledger."""
+    exact_paths, src_globs = ledger_registered_inputs(ledger_path)
+    return lambda path: path in exact_paths or any(fnmatchcase(path, pattern) for pattern in src_globs)
+
+
 def changed_paths(base: str) -> set[str]:
     untracked = git_output("ls-files", "-z", "--others", "--exclude-standard")
     return tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
@@ -275,6 +342,9 @@ def gates_for_changes() -> set[str]:
     }
     if "python" not in gates and paths & registered_mbt_sources():
         gates.add("python")
+    crate_paths = {path for path in paths if fnmatchcase(path, "crates/*")}
+    if crate_paths and "ledger" not in gates and any(map(ledger_path_matcher(), crate_paths)):
+        gates.add("ledger")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
     return gates

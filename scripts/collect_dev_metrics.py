@@ -61,15 +61,6 @@ def count_json_files(directory: Path) -> int:
     return sum(1 for entry in directory.iterdir() if entry.is_file() and entry.suffix == ".json")
 
 
-def count_lean_targets(targets_path: Path) -> int:
-    """Read `tools/lean/targets.json` and return the number of configured targets."""
-    if not targets_path.is_file():
-        return 0
-    data = json.loads(targets_path.read_text(encoding="utf-8"))
-    targets = data.get("targets", [])
-    return len(targets) if isinstance(targets, list) else 0
-
-
 def count_formal_verification_catches(catches_dir: Path) -> tuple[int, int]:
     """Return `(prevented_n, total_m)` from `ledger/formal-verification-catches/*.json`."""
     if not catches_dir.is_dir():
@@ -155,7 +146,7 @@ def collect_repo_metrics(repo_root: Path) -> RepoMetrics:
         quint_specs_total=count_qnt_specs(repo_root),
         quint_verify_targets_total=count_json_files(repo_root / "quint-verify"),
         mbt_replays_total=count_json_files(repo_root / "mbt-replays"),
-        lean_targets_total=count_lean_targets(repo_root / "tools" / "lean" / "targets.json"),
+        lean_targets_total=count_json_files(repo_root / "tools" / "lean" / "targets"),
         formal_catches_prevented=prevented,
         formal_catches_total=total,
         ledger_nodes_by_status=nodes_by_status,

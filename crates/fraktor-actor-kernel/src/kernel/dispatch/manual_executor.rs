@@ -302,24 +302,15 @@ impl<C: MailboxCell> ManualExecutor<C> {
     let Some(pool) = self.pool.get() else {
       return false;
     };
-    if pool.dispatch(slot) {
-      return true;
-    }
-    let taken = match reservation {
-      | Some((mailbox, number)) if !self.driven_by_hand.load(Ordering::Acquire) => {
-        self.take_reservation(mailbox, *number)
-      },
-      | _ => None,
+    let accepted = {
+      let mut handing = RecoverHandOver { manual: self, pool, slot, reservation, accepted: false };
+      handing.accepted = pool.dispatch(slot);
+      handing.accepted
     };
-    match (taken, reservation) {
-      | (Some(run), Some((mailbox, _))) => {
-        mailbox.set_as_idle();
-        drop(run);
-      },
-      | _ => pool.park(slot),
+    if !accepted {
+      pool.report_rejection();
     }
-    pool.report_rejection();
-    false
+    accepted
   }
 
   /// Lets every run an executor refuses stay in the list from now on, for
@@ -624,6 +615,33 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// terminates. The caller drops them outside the lock.
   pub(crate) fn close(&self) -> VecDeque<ManualTask<C>> {
     self.tasks.with(Option::take).map(|queue| queue.tasks).unwrap_or_default()
+  }
+}
+
+/// Recovers a ticket when creation or submission unwinds or the executor
+/// refuses it. Taking back the original reservation allows the next send
+/// to schedule that mailbox again.
+struct RecoverHandOver<'a, C: MailboxCell> {
+  manual: &'a ManualExecutor<C>,
+  pool: &'a DispatcherPool,
+  slot: usize,
+  reservation: Option<&'a (Arc<Mailbox<C>>, u64)>,
+  accepted: bool,
+}
+
+impl<C: MailboxCell> Drop for RecoverHandOver<'_, C> {
+  fn drop(&mut self) {
+    if self.accepted {
+      return;
+    }
+    if let Some((mailbox, number)) = self.reservation.filter(|_| !self.manual.driven_by_hand.load(Ordering::Acquire)) {
+      if let Some(run) = self.manual.take_reservation(mailbox, *number) {
+        mailbox.set_as_idle();
+        drop(run);
+        return;
+      }
+    }
+    self.pool.park(self.slot);
   }
 }
 

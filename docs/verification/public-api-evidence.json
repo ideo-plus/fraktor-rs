@@ -43,6 +43,42 @@
     ],
     "scope": "呼び手がロックを既に保持するか、仕事が残るかを入力に取得・待機・終了を選ぶ。"
   },
+  "circuit-breaker": {
+    "mbt": [
+      "circuit-breaker"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker.qnt#invariant",
+      "crates/fraktor-actor/specs/circuit_breaker.qnt#step"
+    ],
+    "scope": "呼び出しの受付・本体とタイマーの決着の競り合い・未決着の呼び出しの破棄・リセットとバックオフ・リスナーの通知と再入を、Quint の不変条件と実 Rust の再生で照合する。負の対照 circuit-breaker-mutants を退ける。"
+  },
+  "circuit-breaker-backoff": {
+    "lean": [
+      "tools/lean/CircuitBreaker/Proofs.lean#advance_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#advance_bounded",
+      "tools/lean/CircuitBreaker/Proofs.lean#remaining_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#reset_returns_to_configured"
+    ],
+    "scope": "指数バックオフの上限での打ち止め、Open の残り時間、Closed に戻ったときの設定値への復帰を示す。"
+  },
+  "circuit-breaker-machine": {
+    "lean": [
+      "tools/lean/CircuitBreaker/Proofs.lean#transition_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#trips_at_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#call_succeeded_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#call_failed_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#reset_timeout_elapsed_refines"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker.qnt#invariant"
+    ],
+    "scope": "Closed・Open・HalfOpen の遷移、maxFailures の一致での遮断、HalfOpen の単一プローブ、受け付けた状態での成功・失敗の適用を、.qnt の翻訳への精緻化と不変条件で示す。"
+  },
+  "circuit-breaker-weak-handle": {
+    "exclude": "pending-issue:#2460",
+    "reason": "判定を持たない弱い取っ手で、解放・upgrade・再入は circuit_breaker_value_test の単体試験だけが確かめる。検証軸の根拠は #2460 で決める。"
+  },
   "classic-cached-adapter": {
     "mbt": [
       "classic-actor-system-to-typed"
@@ -74,6 +110,42 @@
       "crates/fraktor-actor/tests/deployer_property_test.rs#deployer_lookup_by_path_agrees_with_lookup_by_split_elements"
     ],
     "scope": "生成した登録先に対して、ワイルドカード参照実装と文字列・要素列の検索結果を比較する。"
+  },
+  "dispatcher-creation-join": {
+    "lean": [
+      "tools/lean/DispatcherLifecycle/Proofs.lean#creation_join_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#creation_join_refuses_reentry",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#creation_join_races_an_unnamed_caller",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#refutes_mutant_refuse_without_waiting"
+    ],
+    "mbt": [
+      "dispatcher-creation",
+      "dispatcher-creation-racing-host"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/dispatcher_creation.qnt#invariant"
+    ],
+    "scope": "executor の生成中に来た呼び手を、待つ・拒否する（factory の中からの再入）・競争する（待てない host）のどれにするかの判定。Quint の joinCreation への詳細化を Lean で証明し、待てる host と待てない host の両方で本物の LazyDispatcherExecutor を再生する。"
+  },
+  "dispatcher-lifecycle": {
+    "lean": [
+      "tools/lean/DispatcherLifecycle/Proofs.lean#attach_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#detach_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#shutdown_timer_fired_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#schedule_refused_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#ensure_executor_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#terminate_refines",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#invariant_step",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#rust_shutdown_only_when_idle",
+      "tools/lean/DispatcherLifecycle/Proofs.lean#rust_creates_only_for_an_inhabitant"
+    ],
+    "mbt": [
+      "dispatcher-lifecycle"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/dispatcher_lifecycle.qnt#invariant"
+    ],
+    "scope": "スレッドプール dispatcher の住人の出入り、停止の予約（UNSCHEDULED・SCHEDULED・RESCHEDULED）、停止の予約の拒否、実行器の作り直し、系の終了。Rust の DispatcherLifecycle の各操作が Quint の遷移を詳細化することを Lean で証明し、本物の LazyDispatcherExecutor と scheduler で再生する。"
   },
   "event-sink-replacement": {
     "mbt": [
@@ -394,6 +466,69 @@
       "tools/lean/RestartHistory/Proofs.lean#request_permission_refines"
     ],
     "scope": "再起動回数と再起動窓の関係を Rust 抽出結果で証明する。"
+  },
+  "serialization-buffer": {
+    "pbt": [
+      "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#cursor_and_wire_bytes_agree_for_each_byte_order",
+      "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor"
+    ],
+    "scope": "符号つきの数値と両方のバイト順について、中身とカーソルを照合する。境界外の読み書きではバッファのエラーの種類とカーソルを確かめる。"
+  },
+  "serialization-byte-arrays": {
+    "pbt": [
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#byte_array_capability_preserves_every_payload"
+    ],
+    "scope": "既定の割り当てで、空から 32 バイトまでのペイロードをバッファの口も通して読み書きする。"
+  },
+  "serialization-config": {
+    "pbt": [
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#a_direct_binding_requires_its_name_and_type_in_the_system_registry",
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#a_shadowed_alias_keeps_the_id_of_its_bound_serializer",
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#replacing_the_configured_alias_selects_the_programmatic_instance",
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#string_manifest_and_nested_bytes_follow_the_wire_request"
+    ],
+    "scope": "名前つきファクトリと型の直接割り当てを系に渡す。登録表に合わない記述子を拒み、割り当てで選ばれた直列化器と ID から引いた直列化器の一致を確かめる。"
+  },
+  "serialization-errors-and-null": {
+    "pbt": [
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#absent_and_incompatible_serializers_report_the_exact_failure",
+      "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor"
+    ],
+    "scope": "未設定 ID、無効にした割り当て、バッファの容量のエラーを照合する。受信バイト列の長さを変え、ID 0 の読み取りが値の欠如を返すことを確かめる。"
+  },
+  "serialization-extension-creation": {
+    "mbt": [
+      "serialization-extension-creation"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/serialization_extension_creation.qnt#invariant"
+    ],
+    "scope": "公開の ActorSystem 起動、設定したファクトリ名と直列化器の ID、再入時の失敗、公開後の ID と取得結果を照合する。"
+  },
+  "serialization-id-claim": {
+    "lean": [
+      "tools/lean/SerializationVerdicts/Proofs.lean#id_verdict_refines",
+      "tools/lean/SerializationVerdicts/Proofs.lean#free_id_inserts",
+      "tools/lean/SerializationVerdicts/Proofs.lean#conflicting_id_keeps_first_owner"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/serialization_extension_creation.qnt#idVerdict",
+      "crates/fraktor-actor/specs/serialization_extension_creation.qnt#firstOwnerKept"
+    ],
+    "scope": "既存の割り当てが空、同じ直列化器、別の直列化器の三つで識別子の判定を照合する。"
+  },
+  "serialization-message-roundtrip": {
+    "pbt": [
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#string_manifest_and_nested_bytes_follow_the_wire_request",
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#type_aliases_choose_the_first_registered_manifest_name"
+    ],
+    "scope": "全 u8 の文字列 manifest を両方の読み取りの口から渡し、入れ子の逆直列化の結果を照合する。"
+  },
+  "serialization-type-names": {
+    "pbt": [
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#type_aliases_choose_the_first_registered_manifest_name"
+    ],
+    "scope": "具象型の登録と別名の検索を行い、最初に登録した名前をクラスの manifest として使う。"
   },
   "sketch-fastgeneral": {
     "pbt": [
@@ -823,6 +958,10 @@
     ],
     "scope": "入力の BehaviorTag から選ぶ正規化の手順が定義と一致することを証明する。"
   },
+  "typed-dropped-probe-test-harness": {
+    "exclude": "test-harness",
+    "reason": "Dropped を TestProbe<Dropped> へ購読転送する試験キットの入口。Dropped の発行条件は typed-supervision、値そのものは stored-value・data-value で照合し、この入口は supervision_spec で確かめる。"
+  },
   "typed-log-from-classic-code": {
     "lean": [
       "tools/lean/TypedLogLevel/Proofs.lean#classic_code_round_trip",
@@ -952,6 +1091,29 @@
       "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#invariant"
     ],
     "scope": "スタブ系のローカルアドレスを作り、終了要求と close 後もアドレスを保つ。"
+  },
+  "typed-supervision": {
+    "lean": [
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_start_limit_reached_propagates",
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_start_below_limit_restarts",
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_start_backoff_restarts",
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_failure_restart_limit_reached_propagates"
+    ],
+    "mbt": [
+      "typed-supervision"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#failOnStart",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#failOnMessage",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#failOnBypassedMessage",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#receiveWhileRestarting",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#unownedSupervisorSignal",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#droppedOverflowPublishesInput",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#bypassedFailuresSupervised",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#unownedSupervisorSignalsReachBehavior",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#invariant"
+    ],
+    "scope": "Typed の監督（Behaviors.supervise と onFailure の連ね書き）が、起動と稼働中の失敗、型の違うメッセージの失敗、再起動中の stash のあふれで捨てた入力の Dropped、持ち主のいない監督の signal をどう扱うかを、監督の再生と起動の上限の定理で照合する。"
   },
   "typed-system-test-harness": {
     "exclude": "test-harness",

@@ -54,6 +54,38 @@ scenarios:
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:265-276
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:186-190
+  SCN-STASH-004:
+    quint_runs: [stashOverflowRejectsAtCapacityTest]
+    quint_invariants: [stashWithinCapacity, overflowReportsError]
+    quint_actions: [tell, stashNext, stashOverflow]
+    mbt_replays: [mbt-replays/bounded-stash.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs::bounded_stash_overflows_at_the_twenty_first_stash_via_dispatcher
+      - crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs::bounded_stash_overflows_at_the_twenty_first_stash_via_mailbox
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:174-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:138-150
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:164-172
+  SCN-STASH-005:
+    quint_runs: [doubleStashRejectedTest]
+    quint_invariants: [doubleStashReportsError, noLossNoDuplication]
+    quint_actions: [tell, stashTwice]
+    mbt_replays: [mbt-replays/bounded-stash.json]
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:174-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:48-60
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:141-147
+  SCN-STASH-006:
+    quint_runs: [preRestartUnstashesAllTest]
+    quint_invariants: [noLossNoDuplication]
+    quint_actions: [tell, stashNext, preRestart, handleOne]
+    mbt_replays: [mbt-replays/bounded-stash.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/context_stash_test.rs::a_restart_returns_the_stash_to_the_new_instance_before_later_messages
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:83-91
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-226
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:149-184
 
 # 壊した版で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -73,6 +105,18 @@ negative_control_runs:
     ears_ids: [EARS-STASH-004]
     breaks: [overflowedTerminatedCanBeReceived]
     mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+  bugStashOverflowNoErrorTest:
+    ears_ids: [EARS-STASH-005]
+    breaks: [overflowReportsError]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+  bugDoubleStashAllowedTest:
+    ears_ids: [EARS-STASH-006]
+    breaks: [doubleStashReportsError, noLossNoDuplication]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+  bugPreRestartSkipsUnstashTest:
+    ears_ids: [EARS-STASH-007]
+    breaks: [noLossNoDuplication]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
 
 # 原典のケース。台帳のノードの id とケースの名前で名指しする（ledger/nodes.yaml 自体は変更しない）。
 source_cases:
@@ -84,10 +128,10 @@ source_cases:
     scenarios: [SCN-STASH-001, SCN-STASH-002]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
     case: throw a StashOverflowException in case of a stash capacity violation when configured via dispatcher
-    gaps: [GAP-STASH-001]
+    scenarios: [SCN-STASH-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
     case: throw a StashOverflowException in case of a stash capacity violation when configured via mailbox
-    gaps: [GAP-STASH-001]
+    scenarios: [SCN-STASH-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
     case: get stash capacity from aliased dispatchers
     scenarios: [SCN-STASH-001, SCN-STASH-002]
@@ -99,10 +143,10 @@ source_cases:
     gaps: [GAP-STASH-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
     case: throw an IllegalStateException if the same messages is stashed twice
-    gaps: [GAP-STASH-002]
+    scenarios: [SCN-STASH-005]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
     case: process stashed messages after restart
-    gaps: [GAP-STASH-003]
+    scenarios: [SCN-STASH-006]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
     case: re-receive unstashed Terminated messages
     scenarios: [SCN-STASH-003]
@@ -127,18 +171,6 @@ source_cases:
 
 # 結べない理由。issue で追う。
 gaps:
-  - id: GAP-STASH-001
-    kind: missing-in-quint
-    issue: "#1864"
-    note: bounded_stash.qnt は満杯時の stashNext をガードで抑止するだけで StashOverflowException の送出遷移と不変条件を持たない（ActorWithBoundedStashSpec.scala:164,169）
-  - id: GAP-STASH-002
-    kind: missing-in-quint
-    issue: "#1864"
-    note: 同一メッセージを二度 stash した際の IllegalStateException 拒否が bounded_stash.qnt に無い（ActorWithStashSpec.scala:141）
-  - id: GAP-STASH-003
-    kind: missing-in-quint
-    issue: "#1864"
-    note: preRestart 時の unstashAll と再起動後の退避メッセージ処理が bounded_stash.qnt に無い（ActorWithStashSpec.scala:149）
   - id: GAP-STASH-004
     kind: missing-in-quint
     issue: "#1864"

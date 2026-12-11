@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: スレッドプール dispatcher の停止予約と実行登録の再試行
-pekko_source: '`dispatch/AbstractDispatcher.scala:204-260・287-299`、`dispatch/Dispatcher.scala:146-171`'
-current_behavior: 'fraktor の `ManualExecutor` は呼び出し側のスレッドで mailbox を処理する。原典のスレッドプール dispatcher はアクターも登録済みのタスクもなくなると停止を予約し、mailbox の実行登録が拒否されると一度再試行する。実行登録の再試行と、2 回断られたときの `Error` の報告（I15）は #256 段5a-2b で戻した（`DispatcherPool`）。停止の予約（`shutdown-timeout`）は未対応で、実行器は系の終了で止まる。'
-issue: '#1513'
-resolution_plan: '#1513（#256 段5a-2b で実行登録の再試行と I15 を戻した残り）'
-status: open

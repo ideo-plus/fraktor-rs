@@ -30,6 +30,9 @@ FIXTURE = Fixture(
         "nestedLoggersTest",
         "otherLoggerTest",
         "removedFilterTest",
+        "typeFilterCountsDirectFailureTest",
+        "typeFilterSkipsWrappedFailureTest",
+        "typeAndMessageFiltersTest",
     ),
     fields=("counted", "verdicts"),
     project=project,
@@ -40,9 +43,9 @@ FIXTURE = Fixture(
             "counts_every_filter",
             (
                 (
-                    "counted' = offer(filters, counted, source, hit),",
+                    "counted' = offer(filters, counted, source, hit, \"none\"),",
                     "counted' = filters.foldl(counted, (counts, armedFilter) =>\n"
-                    '      if (hit and (armedFilter.logger == "" or armedFilter.logger == source))\n'
+                    '      if (hit and not(armedFilter.byType) and (armedFilter.logger == "" or armedFilter.logger == source))\n'
                     "        countOne(counts, armedFilter.id) else counts),",
                 ),
             ),
@@ -59,6 +62,19 @@ FIXTURE = Fixture(
             "keeps_finished_filters",
             (("filters' = filters.slice(1, filters.length()),", "filters' = filters,"),),
             runs=("removedFilterTest",),
+        ),
+        # A type filter accepts a failure wrapped in ActorInitializationException
+        # by the type of the failure it wraps (#1397).
+        Mutant(
+            "type_filter_matches_wrapped",
+            (
+                (
+                    'pure def typeFilterAccepts(cause: str): bool = cause == "direct"',
+                    'pure def typeFilterAccepts(cause: str): bool = cause != "none"',
+                ),
+            ),
+            runs=("typeFilterSkipsWrappedFailureTest",),
+            violates=("typeFilterSkipsWrapped", "publishFailure"),
         ),
     ),
 )

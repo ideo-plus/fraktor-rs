@@ -16,7 +16,8 @@
 
 use fraktor_actor_kernel_domain::executor::FatalDeliveryState;
 
-use super::end_stage::EndStage;
+use super::{end_stage::EndStage, settle_attention::SettleAttention};
+use crate::kernel::sync::Arc;
 
 /// One of the three built-in guardians.
 use core::mem;
@@ -104,11 +105,14 @@ pub(super) struct SystemLifecycle {
   // Set before the system first asks its boundary to close, so the
   // boundary's `close` is tried once and an unwind out of it is not fatal.
   boundary_close_attempted: bool,
+  // Announces outside the executor's lock what a settle can act on.
+  attention: Arc<SettleAttention>,
 }
 
 impl SystemLifecycle {
-  /// A running system: no guardian is going down and no end has begun.
-  pub(super) const fn new() -> Self {
+  /// A running system: no guardian is going down and no end has begun. Each
+  /// change a settle acts on is announced on `attention`.
+  pub(super) fn new(attention: Arc<SettleAttention>) -> Self {
     Self {
       user_guardian_stopping: false,
       system_guardian_stopping: false,
@@ -132,6 +136,7 @@ impl SystemLifecycle {
       end: None,
       finish_ready: false,
       boundary_close_attempted: false,
+      attention,
     }
   }
 
@@ -229,13 +234,15 @@ impl SystemLifecycle {
   }
 
   /// Reserves the end of the system for the end of the outermost run.
-  pub(super) const fn reserve(&mut self) {
+  pub(super) fn reserve(&mut self) {
+    self.attention.raise_end();
     self.termination_reserved = true;
   }
 
   /// Records an explicit request to end the system, which the next drive
   /// starts without waiting for the work queued before it.
-  pub(super) const fn request_end(&mut self) {
+  pub(super) fn request_end(&mut self) {
+    self.attention.raise_end();
     self.end_requested = true;
   }
 
@@ -256,7 +263,8 @@ impl SystemLifecycle {
   }
 
   /// Records that `context` drives the ordinary end.
-  pub(super) const fn begin_terminating(&mut self, context: Option<usize>) {
+  pub(super) fn begin_terminating(&mut self, context: Option<usize>) {
+    self.attention.raise_end();
     self.terminating_system = true;
     self.drive_context = context;
     self.drive_owed = false;
@@ -292,7 +300,8 @@ impl SystemLifecycle {
   }
 
   /// Records that `context` drives the termination callbacks.
-  pub(super) const fn begin_callbacks(&mut self, context: Option<usize>) {
+  pub(super) fn begin_callbacks(&mut self, context: Option<usize>) {
+    self.attention.set_callbacks(true);
     self.callbacks_context = context;
     self.callbacks_owed = false;
   }
@@ -313,7 +322,8 @@ impl SystemLifecycle {
   /// given up meanwhile (#2336). While the end is driven the debt goes to
   /// that drive, also when the callbacks ran nested in it, since a settle of
   /// the driving context itself is left to the drive and would be lost.
-  pub(super) const fn finish_callbacks(&mut self) -> bool {
+  pub(super) fn finish_callbacks(&mut self) -> bool {
+    self.attention.set_callbacks(false);
     let owed = self.callbacks_owed;
     self.callbacks_owed = false;
     if owed && self.terminating_system {
@@ -342,6 +352,7 @@ impl SystemLifecycle {
   /// Asks for the fatal shutdown once the delivery being handled has applied
   /// the system's policy.
   pub(super) fn request_fatal_shutdown(&mut self) {
+    self.attention.raise_end();
     let (next, _) = self.fatal_delivery.request_shutdown();
     self.fatal_delivery = next;
   }
@@ -393,7 +404,8 @@ impl SystemLifecycle {
   }
 
   /// Starts the ordinary end at `stage`.
-  pub(super) const fn start_end(&mut self, stage: EndStage, order: TerminationOrder) {
+  pub(super) fn start_end(&mut self, stage: EndStage, order: TerminationOrder) {
+    self.attention.raise_end();
     self.end = Some(EndProgress { stage, entered: false, order });
   }
 
@@ -413,7 +425,8 @@ impl SystemLifecycle {
   }
 
   /// Records that every stage is done and the system may close.
-  pub(super) const fn ready_to_finish(&mut self) {
+  pub(super) fn ready_to_finish(&mut self) {
+    self.attention.raise_end();
     self.finish_ready = true;
   }
 

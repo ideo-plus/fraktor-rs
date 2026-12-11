@@ -66,8 +66,21 @@ command="$1"
 shift
 case "$command" in
   lake)
+    # The target-file checksum is read and written inside the ticket, so a run the queue refuses
+    # leaves it as it was.
+    in_ticket || queued "$self" lake "$@"
     cd "$lean_dir"
-    queued lake "$@"
+    # lakefile.lean declares its lean_libs from targets/*.json (#2426), but Lake reuses the
+    # elaborated lakefile until lakefile.lean itself changes. When the target files change,
+    # `lake -R env true` reloads the configuration of tools/lean itself, and the checksum is saved
+    # only after it succeeds; the requested command then runs unchanged on the fresh configuration.
+    targets_sum="$({ ls targets; cat targets/*.json; } 2>/dev/null | cksum)"
+    if [ "$(cat .lake/targets.cksum 2>/dev/null)" != "$targets_sum" ]; then
+      lake -R env true
+      mkdir -p .lake
+      printf '%s\n' "$targets_sum" > .lake/targets.cksum
+    fi
+    exec lake "$@"
     ;;
   charon | aeneas)
     queued "${AENEAS_DIR:-$lean_dir/.aeneas}/$command" "$@"

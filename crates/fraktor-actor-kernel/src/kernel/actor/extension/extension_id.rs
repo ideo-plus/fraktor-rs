@@ -47,12 +47,19 @@ pub trait ExtensionId: Any + Send + Sync {
   /// [`ActorSystem::actor_of_named`]) and register other extensions.
   ///
   /// Requesting this same id again from inside the creation fails with
-  /// an in-progress error instead of recursing. If the creation panics,
-  /// the panic propagates to the caller and the id stays marked as being
-  /// created: later requests for it return the in-progress error, not
-  /// the panic's content. Pekko keeps the thrown exception and rethrows
-  /// it, so the content a later caller sees differs there.
+  /// an in-progress error by default. The id can provide a kept failure
+  /// through [`fail_on_creation_access`](Self::fail_on_creation_access).
+  /// A panic propagates to the caller and leaves the id marked as being
+  /// created. Pekko keeps the thrown exception and rethrows it.
   fn create_extension(&self, system: &mut ActorSystem) -> Result<Self::Ext, ExtensionError>;
+
+  /// Supplies the failure to keep if a lookup re-enters this creation.
+  ///
+  /// The default leaves the creation in progress. An extension that needs to
+  /// abort startup on re-entry can return the failure both requests will see.
+  fn fail_on_creation_access(&self) -> Option<ExtensionError> {
+    None
+  }
 
   /// Returns the extension of this id in the classic system behind
   /// `system`, creating it on the first request.

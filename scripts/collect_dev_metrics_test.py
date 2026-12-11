@@ -34,10 +34,8 @@ class CollectDevMetricsTest(unittest.TestCase):
         _write(root / "quint-verify" / "t1.json", "{}\n")
         _write(root / "quint-verify" / "t2.json", "{}\n")
         _write(root / "mbt-replays" / "r1.json", "{}\n")
-        _write(
-            root / "tools" / "lean" / "targets.json",
-            json.dumps({"targets": [{"name": "A"}, {"name": "B"}, {"name": "C"}]}),
-        )
+        for name in ("A", "B", "C"):
+            _write(root / "tools" / "lean" / "targets" / f"{name}.json", "{}\n")
         _write(
             root / "ledger" / "formal-verification-catches" / "c1.json",
             json.dumps({

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests and negative controls for scripts/lean_verify_ci.py (#2142)."""
+"""Unit tests and negative controls for scripts/lean_verify_ci.py (#2142, #2426)."""
 
 from __future__ import annotations
 
@@ -39,12 +39,12 @@ def write(root: Path, rel: str, text: str) -> Path:
 
 class TargetSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.manifest = lean_verify_ci.load_manifest(ROOT)
-        self.all_names = [t["name"] for t in self.manifest["targets"]]
+        self.targets = lean_verify_ci.load_targets(ROOT)
+        self.all_names = [t["name"] for t in self.targets]
 
     def test_unrelated_files_skip_all_targets(self) -> None:
         selected = lean_verify_ci.select_targets(
-            self.manifest,
+            self.targets,
             {"README.md", "crates/fraktor-actor/src/lib.rs", "docs/notes.md"},
             run_all=False,
         )
@@ -52,7 +52,7 @@ class TargetSelectionTests(unittest.TestCase):
 
     def test_single_rust_file_selects_matching_target_only(self) -> None:
         selected = lean_verify_ci.select_targets(
-            self.manifest,
+            self.targets,
             {"crates/fraktor-actor-kernel/src/kernel/collections/frequency_sketch/bits.rs"},
             run_all=False,
         )
@@ -60,7 +60,7 @@ class TargetSelectionTests(unittest.TestCase):
 
     def test_receive_timeout_rust_change_selects_restart_history_dependents_and_receive_timeout(self) -> None:
         selected = lean_verify_ci.select_targets(
-            self.manifest,
+            self.targets,
             {"crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_state.rs"},
             run_all=False,
         )
@@ -72,7 +72,7 @@ class TargetSelectionTests(unittest.TestCase):
 
     def test_dependency_rust_change_selects_dependent_proofs(self) -> None:
         selected = lean_verify_ci.select_targets(
-            self.manifest,
+            self.targets,
             {"crates/fraktor-actor-kernel-domain/src/executor/permit_acquire_decision.rs"},
             run_all=False,
         )
@@ -84,28 +84,46 @@ class TargetSelectionTests(unittest.TestCase):
 
     def test_dependent_proof_change_selects_self_and_extracts_dependency(self) -> None:
         selected = lean_verify_ci.select_targets(
-            self.manifest,
+            self.targets,
             {"tools/lean/PermitAcquire/Proofs.lean"},
             run_all=False,
         )
         self.assertEqual([t["name"] for t in selected], ["PermitAcquire"])
-        extract_targets = lean_verify_ci.resolve_extract_targets(self.manifest, ["PermitAcquire"])
-        self.assertEqual([t["name"] for t in extract_targets], ["RestartHistory", "PermitAcquire"])
+        extract_targets = lean_verify_ci.resolve_extract_targets(self.targets, ["PermitAcquire"])
+        self.assertEqual([t["name"] for t in extract_targets], ["PermitAcquire", "RestartHistory"])
+
+    def test_target_file_selects_that_target_only(self) -> None:
+        selected = lean_verify_ci.select_targets(self.targets, {"tools/lean/targets/TokenBucket.json"}, run_all=False)
+        self.assertEqual([t["name"] for t in selected], ["TokenBucket"])
+
+    def test_targets_are_sorted_by_file_name(self) -> None:
+        self.assertEqual(self.all_names, sorted(self.all_names))
+        self.assertIn("SynCheck", self.all_names)
 
     def test_shared_lean_path_selects_all_targets(self) -> None:
-        for path in ("tools/lean/lakefile.lean", "tools/lean/targets.json", ".github/workflows/lean-verify.yml"):
+        for path in ("tools/lean/lakefile.lean", "scripts/lean_verify_ci.py", ".github/workflows/lean-verify.yml"):
             with self.subTest(path=path):
-                selected = lean_verify_ci.select_targets(self.manifest, {path}, run_all=False)
+                selected = lean_verify_ci.select_targets(self.targets, {path}, run_all=False)
                 self.assertEqual([t["name"] for t in selected], self.all_names)
 
     def test_run_all_selects_all_targets(self) -> None:
-        selected = lean_verify_ci.select_targets(self.manifest, set(), run_all=True)
+        selected = lean_verify_ci.select_targets(self.targets, set(), run_all=True)
         self.assertEqual([t["name"] for t in selected], self.all_names)
+
+    def test_target_file_naming_itself_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            body = {"rust_paths": [], "lean_paths": ["tools/lean/T/*"], "axioms_file": None, "extract": None}
+            write(root, "tools/lean/targets/T.json", json.dumps({**body, "name": "T", "lake_target": "T"}))
+            with self.assertRaisesRegex(ValueError, "unknown keys \\['lake_target', 'name'\\]"):
+                lean_verify_ci.load_targets(root)
+            write(root, "tools/lean/targets/T.json", json.dumps(body))
+            self.assertEqual([t["name"] for t in lean_verify_ci.load_targets(root)], ["T"])
 
     def test_invalid_json_returns_non_zero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, "tools/lean/targets.json", "{not-json")
+            write(root, "tools/lean/targets/T.json", "{not-json")
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/lean_verify_ci.py"), "--root", str(root), "changes", "--event", "schedule"],
                 capture_output=True,
@@ -118,8 +136,7 @@ class TargetSelectionTests(unittest.TestCase):
 
 class CommandGenerationTests(unittest.TestCase):
     def setUp(self) -> None:
-        manifest = lean_verify_ci.load_manifest(ROOT)
-        self.by_name = {t["name"]: t for t in manifest["targets"]}
+        self.by_name = {t["name"]: t for t in lean_verify_ci.load_targets(ROOT)}
 
     def test_charon_and_aeneas_commands_for_receive_timeout(self) -> None:
         target = self.by_name["ReceiveTimeout"]
@@ -157,29 +174,19 @@ class GitEventsTests(unittest.TestCase):
         git(self.root, "init", "-q", "-b", "main")
         git(self.root, "config", "user.email", "test@example.invalid")
         git(self.root, "config", "user.name", "test")
-        manifest = {
-            "schema_version": 1,
-            "shared_lean_paths": ["tools/lean/lakefile.lean"],
-            "targets": [
-                {
-                    "name": "FraktorBits",
-                    "lake_target": "FraktorBits",
-                    "rust_paths": ["crates/k/bits.rs"],
-                    "lean_paths": ["tools/lean/FraktorBits/*"],
-                    "axioms_file": None,
-                    "extract": None,
-                },
-                {
-                    "name": "RoundUp",
-                    "lake_target": "RoundUp",
-                    "rust_paths": ["crates/k/round_up.rs"],
-                    "lean_paths": ["tools/lean/RoundUp/*"],
-                    "axioms_file": None,
-                    "extract": None,
-                },
-            ],
-        }
-        write(self.root, "tools/lean/targets.json", json.dumps(manifest))
+        for name, rust in (("FraktorBits", "bits"), ("RoundUp", "round_up")):
+            write(
+                self.root,
+                f"tools/lean/targets/{name}.json",
+                json.dumps(
+                    {
+                        "rust_paths": [f"crates/k/{rust}.rs"],
+                        "lean_paths": [f"tools/lean/{name}/*"],
+                        "axioms_file": None,
+                        "extract": None,
+                    }
+                ),
+            )
         write(self.root, "crates/k/bits.rs", "fn a() {}\n")
         write(self.root, "README.md", "init\n")
         git(self.root, "add", "-A")
@@ -228,6 +235,18 @@ class GitEventsTests(unittest.TestCase):
         out_batch = self.run_changes("--event", "merge_group", "--merge-group-base", self.stale_base)
         self.assertEqual(out_batch["should_run"], "true")
         self.assertEqual(json.loads(out_batch["targets"]), ["FraktorBits"])
+
+    def test_pr_adding_a_target_file_selects_only_the_new_target(self) -> None:
+        write(
+            self.root,
+            "tools/lean/targets/TokenBucket.json",
+            json.dumps({"rust_paths": [], "lean_paths": ["tools/lean/TokenBucket/*"], "axioms_file": None, "extract": None}),
+        )
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "pr adds a target")
+        self.merge_into_moved_main()
+        out = self.run_changes("--event", "pull_request")
+        self.assertEqual(json.loads(out["targets"]), ["TokenBucket"])
 
     def test_merge_group_missing_base_fails(self) -> None:
         res = subprocess.run(

@@ -16,7 +16,11 @@
 
 //! `BehaviorInterceptor` implementing `SupervisorStrategy::stop`.
 
-use core::{any::TypeId, marker::PhantomData};
+use alloc::boxed::Box;
+use core::{
+  any::{Any, TypeId},
+  marker::PhantomData,
+};
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 
@@ -87,6 +91,19 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for StopSupervisor<T> {
     target: &SignalTarget<'_, T>,
   ) -> Result<Behavior<T>, ActorError> {
     match FailureMatcher::run_intercepted(|| target.apply(ctx, signal)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_error(ctx, error),
+    }
+  }
+
+  fn around_bypassed_message(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    message: Box<dyn Any + Send>,
+    target: &Behavior<T>,
+    rewrap: Option<RewrapBehaviorFn<'_, T>>,
+  ) -> Result<Behavior<T>, ActorError> {
+    match FailureMatcher::run_intercepted(|| ErasedContextView::<T>::deliver_bypassed(ctx, target, rewrap, message)) {
       | Ok(behavior) => Ok(behavior),
       | Err(error) => self.handle_error(ctx, error),
     }

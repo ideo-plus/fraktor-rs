@@ -59,6 +59,18 @@ class CheckPrFormalGateTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
 
+    def commit_axioms(self, *names: str) -> None:
+        for name in names:
+            path = self.repo / "tools" / "lean" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#print axioms t\n", encoding="utf-8")
+        for args in (
+            ("init", "-q", "-b", "main"),
+            ("add", "."),
+            ("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base"),
+        ):
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+
     def run_check_pr(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
@@ -114,7 +126,6 @@ class CheckPrFormalGateTest(unittest.TestCase):
         lean = [
             {
                 "name": "RestartHistory",
-                "lake_target": "RestartHistory",
                 "axioms_file": "RestartHistory/Axioms.lean",
                 "rust_changed": False,
             }
@@ -136,7 +147,7 @@ class CheckPrFormalGateTest(unittest.TestCase):
     def test_rust_changed_lean_target_runs_regeneration_and_fails_on_drift(self) -> None:
         self.write(self.bin / "lake", "#!/bin/sh\n")
         self.write(self.repo / "tools" / "lean" / "scripts" / "build.sh", "#!/bin/sh\nexit 0\n")
-        lean = [{"name": "FraktorBits", "lake_target": "FraktorBits", "axioms_file": None, "rust_changed": True}]
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": True}]
         result_ok = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean), STUB_REGEN_RC="0")
         self.assertEqual(result_ok.returncode, 0, result_ok.stdout + result_ok.stderr)
         self.assertIn(f"lean_regenerate_check --root {self.repo.resolve()} FraktorBits", self.log.read_text(encoding="utf-8"))
@@ -146,7 +157,7 @@ class CheckPrFormalGateTest(unittest.TestCase):
 
     def test_negative_control_sorry_and_empty_axioms_fail(self) -> None:
         self.write(self.bin / "lake", "#!/bin/sh\n")
-        lean = [{"name": "FraktorBits", "lake_target": "FraktorBits", "axioms_file": None, "rust_changed": False}]
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": False}]
         self.write(
             self.repo / "tools" / "lean" / "scripts" / "build.sh",
             "#!/bin/sh\necho \"warning: declaration uses 'sorry'\"\nexit 0\n",
@@ -158,7 +169,6 @@ class CheckPrFormalGateTest(unittest.TestCase):
         lean_ax = [
             {
                 "name": "RestartHistory",
-                "lake_target": "RestartHistory",
                 "axioms_file": "RestartHistory/Axioms.lean",
                 "rust_changed": False,
             }
@@ -176,13 +186,86 @@ class CheckPrFormalGateTest(unittest.TestCase):
         self.assertEqual(result_empty.returncode, 1, result_empty.stdout + result_empty.stderr)
         self.assertIn("empty axioms output", result_empty.stderr)
 
+    def test_phase3_lean_runs_once_through_heavy_queue_lean_verify_without_mac_lean(self) -> None:
+        self.write(self.bin / "heavy-queue-lean-verify", RECORD_SH)
+        self.write(self.repo / "tools" / "lean" / "scripts" / "build.sh", RECORD_SH)
+        shutil.rmtree(self.repo / "tools" / "lean" / ".aeneas")
+        self.commit_axioms("RestartHistory/Axioms.lean", "RoundUp/Axioms.lean")
+        lean = [
+            {"name": "RestartHistory", "axioms_file": "RestartHistory/Axioms.lean", "rust_changed": False},
+            {"name": "FraktorBits", "axioms_file": None, "rust_changed": False},
+            {"name": "RoundUp", "axioms_file": "RoundUp/Axioms.lean", "rust_changed": False},
+        ]
+        result = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            calls[1:],
+            [
+                f"heavy-queue-lean-verify --repo {self.repo.resolve()} --dir tools/lean"
+                " --axioms RestartHistory/Axioms.lean --axioms RoundUp/Axioms.lean"
+                " -- -R RestartHistory FraktorBits RoundUp"
+            ],
+        )
+
+    def test_phase3_lean_verify_failure_exit_code_fails_check_pr(self) -> None:
+        self.commit_axioms("FraktorBits/Axioms.lean")
+        lean = [{"name": "FraktorBits", "axioms_file": "FraktorBits/Axioms.lean", "rust_changed": False}]
+        for code in (1, 70, 75):
+            self.write(self.bin / "heavy-queue-lean-verify", f"#!/bin/sh\nexit {code}\n")
+            result = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def test_phase3_axioms_file_not_in_head_runs_on_the_mac_through_build_sh(self) -> None:
+        self.write(self.bin / "heavy-queue-lean-verify", RECORD_SH)
+        self.write(self.bin / "lake", "#!/bin/sh\n")
+        self.write(
+            self.repo / "tools" / "lean" / "scripts" / "build.sh",
+            '#!/bin/sh\nprintf "build.sh %s\\n" "$*" >> "$CHECK_PR_FORMAL_LOG"\n'
+            'if [ "$2" = "env" ]; then echo "\'t\' depends on axioms: [propext]"; fi\n',
+        )
+        self.commit_axioms("RestartHistory/Axioms.lean")
+        (self.repo / "tools" / "lean" / "NewTarget").mkdir()
+        (self.repo / "tools" / "lean" / "NewTarget" / "Axioms.lean").write_text("#print axioms t\n", encoding="utf-8")
+        lean = [
+            {"name": "RestartHistory", "axioms_file": "RestartHistory/Axioms.lean", "rust_changed": False},
+            {"name": "NewTarget", "axioms_file": "NewTarget/Axioms.lean", "rust_changed": False},
+        ]
+        result = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("tools/lean/NewTarget/Axioms.lean is not in HEAD", result.stdout)
+        self.assertEqual(
+            self.log.read_text(encoding="utf-8").splitlines()[1:],
+            [
+                "build.sh lake build RestartHistory NewTarget",
+                "build.sh lake env lean RestartHistory/Axioms.lean",
+                "build.sh lake env lean NewTarget/Axioms.lean",
+            ],
+        )
+
+    def test_phase3_regeneration_stays_on_the_mac_before_remote_lean(self) -> None:
+        self.write(self.bin / "heavy-queue-lean-verify", RECORD_SH)
+        self.write(self.bin / "lake", "#!/bin/sh\n")
+        self.write(self.repo / "tools" / "lean" / "scripts" / "build.sh", RECORD_SH)
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": True}]
+        result = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls[1], f"lean_regenerate_check --root {self.repo.resolve()} FraktorBits")
+        self.assertEqual(calls[2], f"heavy-queue-lean-verify --repo {self.repo.resolve()} --dir tools/lean -- -R FraktorBits")
+
+        shutil.rmtree(self.repo / "tools" / "lean" / ".aeneas")
+        result_no_aeneas = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
+        self.assertEqual(result_no_aeneas.returncode, 2, result_no_aeneas.stdout + result_no_aeneas.stderr)
+        self.assertIn(".aeneas", result_no_aeneas.stderr)
+
     def test_negative_control_missing_tools_exit_2(self) -> None:
         quint = [{"spec": "crates/a/specs/s.qnt", "main": "s", "invariant": "inv", "max_steps": 5}]
         result_q = self.run_check_pr(STUB_QUINT_TARGETS=json.dumps(quint))
         self.assertEqual(result_q.returncode, 2, result_q.stdout + result_q.stderr)
         self.assertIn("heavy-queue-quint-verify", result_q.stderr)
 
-        lean = [{"name": "FraktorBits", "lake_target": "FraktorBits", "axioms_file": None, "rust_changed": False}]
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": False}]
         result_l = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
         self.assertEqual(result_l.returncode, 2, result_l.stdout + result_l.stderr)
         self.assertIn("lake", result_l.stderr)
@@ -204,6 +287,7 @@ class DiffPathNegativeControlTest(unittest.TestCase):
         for name in (
             "check_pr.sh",
             "select_formal_targets.py",
+            "lean_verify_ci.py",
             "mbt_registry.py",
             "mbt_registry_fixture.py",
             "quint_full_frame.py",
@@ -229,23 +313,9 @@ class DiffPathNegativeControlTest(unittest.TestCase):
             encoding="utf-8",
         )
         (self.repo / "tools" / "lean" / "Demo.lean").write_text("theorem ok : True := trivial\n", encoding="utf-8")
-        (self.repo / "tools" / "lean" / "targets.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "shared_lean_paths": [],
-                    "targets": [
-                        {
-                            "name": "Demo",
-                            "lake_target": "Demo",
-                            "rust_paths": [],
-                            "lean_paths": ["tools/lean/Demo.lean"],
-                            "axioms_file": None,
-                            "extract": None,
-                        }
-                    ],
-                }
-            ),
+        (self.repo / "tools" / "lean" / "targets").mkdir()
+        (self.repo / "tools" / "lean" / "targets" / "Demo.json").write_text(
+            json.dumps({"rust_paths": [], "lean_paths": ["tools/lean/Demo.lean"], "axioms_file": None, "extract": None}),
             encoding="utf-8",
         )
         self.bin = self.root / "bin"
@@ -344,11 +414,11 @@ class SelectFormalTargetsTest(unittest.TestCase):
         self.assertEqual(
             [(item["name"], item["rust_changed"]) for item in l_core_time],
             [
+                ("BoundedPushWait", False),
+                ("ReceiveTimeout", False),
+                ("RestartHistory", False),
                 ("RoundUp", False),
                 ("TokenBucket", False),
-                ("RestartHistory", False),
-                ("ReceiveTimeout", False),
-                ("BoundedPushWait", False),
             ],
         )
 

@@ -30,6 +30,7 @@ use fraktor_actor_kernel::kernel::{
     actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
     ActorCreationError, Props as ClassicProps,
   },
+  message::Message,
   routing::TimeoutException,
 };
 
@@ -255,8 +256,11 @@ pub trait ActorContext<T: 'static> {
   }
 
   /// Publishes a [`Dropped`](fraktor_actor_kernel::kernel::actor::Dropped) event
-  /// for a message discarded by a full supervision stash buffer.
-  fn publish_dropped(&mut self, _reason: &str) {}
+  /// carrying `message`, which `reason` says why the actor discarded.
+  ///
+  /// A supervisor publishes it for a message or signal a full restart stash
+  /// discards, as Pekko's `AbstractSupervisor.dropped` does.
+  fn publish_dropped(&mut self, _message: Message, _reason: &str) {}
 
   /// Schedules an internal [`SupervisorSignal`] to be delivered to this actor
   /// after `delay`.

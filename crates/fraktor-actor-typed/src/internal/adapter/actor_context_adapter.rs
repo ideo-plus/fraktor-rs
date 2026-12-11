@@ -31,6 +31,7 @@ use fraktor_actor_kernel::kernel::{
     scheduler::{Cancellable, FnSchedulerTask},
     ActorContext as ClassicActorContext, ActorCreationError, DeadLetter, Dropped, Props as ClassicProps,
   },
+  message::Message,
   routing::TimeoutException,
 };
 use spin::Mutex;
@@ -373,9 +374,9 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
     self.classic.monotonic_time().unwrap_or(Duration::ZERO)
   }
 
-  fn publish_dropped(&mut self, reason: &str) {
+  fn publish_dropped(&mut self, message: Message, reason: &str) {
     let recipient = self.classic.self_ref();
-    self.classic.publish_event(Dropped::new((), reason, None, recipient));
+    self.classic.publish_event(Dropped::new(message, reason, None, recipient));
   }
 
   fn schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable> {
@@ -778,8 +779,8 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
     Some(matched)
   }
 
-  fn publish_dropped(&mut self, reason: &str) {
-    ActorContext::publish_dropped(self, reason);
+  fn publish_dropped(&mut self, message: Message, reason: &str) {
+    ActorContext::publish_dropped(self, message, reason);
   }
 
   fn restart_stash_capacity(&self) -> usize {
