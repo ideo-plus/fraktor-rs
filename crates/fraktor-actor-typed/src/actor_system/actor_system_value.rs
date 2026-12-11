@@ -239,6 +239,12 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// use for the actors they own, such as a test probe. The default typed
   /// supervision logs a failure and stops the actor.
   ///
+  /// Use [`Behaviors::supervise`](crate::behavior::Behaviors::supervise) with
+  /// [`SupervisorStrategy::restart`](crate::behavior::SupervisorStrategy::restart) to
+  /// opt into restart. Typed restart stops children by default. To keep the
+  /// child references that survived a classic guardian restart, set
+  /// [`with_stop_children(false)`](crate::behavior::RestartSupervisorStrategy::with_stop_children).
+  ///
   /// # Errors
   ///
   /// Returns [`ActorCreationError`] when the kernel refuses the actor, as

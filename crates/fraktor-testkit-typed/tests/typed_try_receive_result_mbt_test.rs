@@ -27,14 +27,17 @@ use fraktor_actor_kernel::kernel::{
   actor::{
     actor_ref::ActorRef as ClassicActorRef,
     logging::{Error as ErrorEvent, LogEvent},
-    supervision::ActorError,
+    supervision::{ActorError, Directive, RestartWindow, SupervisorStrategy},
+    Actor, ActorContext as ClassicActorContext, Kill, Props as ClassicProps,
   },
   event::EventClass,
   message::Message,
 };
 use fraktor_actor_typed::{
-  behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget, SupervisorStrategy},
+  adapter::ClassicActorContextOps,
+  behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget},
   context::ActorContext,
+  props::Props,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
 use serde::Deserialize;
@@ -83,6 +86,45 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for ForwardingInterceptor {
   ) -> Result<Behavior<T>, ActorError> {
     target.apply(ctx, signal)
   }
+}
+
+struct ClassicRestarter {
+  behavior: Behavior<&'static str>,
+  sibling: Option<ClassicActorRef>,
+}
+
+impl Actor for ClassicRestarter {
+  fn pre_start(&mut self, context: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
+    let child = self.behavior.clone();
+    let parent = Behaviors::receive(move |context, (): ()| {
+      let _child = context.spawn_anonymous(child.clone());
+      Behaviors::ignore()
+    });
+    context.spawn_anonymous(parent, &Props::empty()).tell(());
+    self.sibling = Some(context.actor_of_anonymous(ClassicProps::empty()));
+    Ok(())
+  }
+
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    let sibling = self.sibling.as_ref().expect("the sibling has started");
+    sibling.tell(Kill, sibling.no_sender());
+    Ok(())
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded).with_decider(|_, _| Directive::Restart)
+  }
+}
+
+fn restart_from_classic(kit: &ActorTestKit, behavior: Behavior<&'static str>) {
+  let system = kit.system().classic().downgrade();
+  let props = ClassicProps::new(move || ClassicRestarter { behavior: behavior.clone(), sibling: None });
+  let parent = system.system_actor_of(props, "classic-restarter").expect("the classic parent starts");
+  system.run_until_idle();
+  // The sibling's failure restarts the typed parent. The classic restart
+  // recreates its surviving typed child, whose PreRestart error reaches the kernel.
+  parent.tell((), parent.no_sender());
+  system.run_until_idle();
 }
 
 fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
@@ -173,13 +215,17 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
         let post_flag = Arc::clone(&post_stop_count);
         let err_flag = Arc::clone(&error_event_seen);
         let err_on_stop = row.action == "postStopErr";
-        let err_on_restart = row.action == "preRestartErr";
         let mut kit = ActorTestKit::new("TypedTryReceiveMbtAdapter");
         let weak = kit.system().classic().downgrade();
         let err_sub = weak.function_ref("mbt-err-sub", move |_: Option<&ClassicActorRef>, msg: Message| {
           if let Some(ev) = msg.downcast_ref::<ErrorEvent>() {
-            let text = format!("{} {}", ev.message(), ev.cause_message().unwrap_or_default());
-            if text.contains("adapter_post_stop_err") || text.contains("adapter_pre_restart_err") {
+            let expected = if is_restart {
+              ev.cause_name() == Some("PreRestartException") && ev.message() == "adapter_pre_restart_err"
+            } else {
+              ev.message().contains("adapter_post_stop_err")
+                || ev.cause_message().is_some_and(|text| text.contains("adapter_post_stop_err"))
+            };
+            if expected {
               err_flag.store(true, Ordering::SeqCst);
             }
           }
@@ -201,7 +247,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
               },
               | Signal::PreRestart => {
                 pre_flag.fetch_add(1, Ordering::SeqCst);
-                if err_on_restart {
+                if is_restart {
                   Err(ActorError::custom("adapter_pre_restart_err"))
                 } else {
                   Ok(Behaviors::same())
@@ -211,20 +257,25 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
             },
           ),
         );
-        let behavior = if is_restart {
-          Behaviors::supervise(behavior).on_failure_any(SupervisorStrategy::restart())
+        let adapter_stopped_cleanly = if is_restart {
+          let starts = Arc::new(AtomicUsize::new(0));
+          let count = Arc::clone(&starts);
+          restart_from_classic(
+            &kit,
+            Behaviors::setup(move |_| {
+              count.fetch_add(1, Ordering::SeqCst);
+              behavior.clone()
+            }),
+          );
+          pre_restart_count.load(Ordering::SeqCst) == 1
+            && post_stop_count.load(Ordering::SeqCst) == 0
+            && starts.load(Ordering::SeqCst) == 2
         } else {
-          behavior
-        };
-        let actor = kit.spawn(behavior);
-        let probe = kit.create_test_probe::<()>();
-        actor.tell("trigger");
-        let adapter_stopped_cleanly = if !is_restart {
+          let actor = kit.spawn(behavior);
+          let probe = kit.create_test_probe::<()>();
+          actor.tell("trigger");
           probe.expect_terminated(&actor);
           post_stop_count.load(Ordering::SeqCst) == 1
-        } else {
-          kit.system().classic().downgrade().run_until_idle();
-          pre_restart_count.load(Ordering::SeqCst) == 1 && post_stop_count.load(Ordering::SeqCst) == 0
         };
         kit.shutdown_test_kit();
 
