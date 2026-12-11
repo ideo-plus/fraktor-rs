@@ -172,6 +172,26 @@ class FastGateInputsAuditTest(unittest.TestCase):
         self.assertEqual((set(exact), tuple(globs)), ledger_registered_inputs(REPO / LEDGER_NODES))
         self.assertTrue(exact, "the real ledger registers Rust files")
 
+    def test_without_pyyaml_and_a_failing_uv_falls_back_to_every_crate_rust_file(self) -> None:
+        child = (
+            "import json, sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); "
+            "from pathlib import Path; import select_fast_gates as s; "
+            "exact, globs = s.ledger_registered_inputs(Path(sys.argv[2])); "
+            "print(json.dumps([sorted(exact), list(globs)]))"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            failing_uv = Path(tmp) / "uv"
+            failing_uv.write_text("#!/bin/sh\necho offline >&2\nexit 1\n", encoding="utf-8")
+            failing_uv.chmod(0o755)
+            result = subprocess.run(
+                [sys.executable, "-c", child, str(SCRIPTS), str(REPO / LEDGER_NODES)],
+                cwd=REPO, capture_output=True, text=True, timeout=60, check=False,
+                env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [[], ["crates/*.rs"]])
+        self.assertIn("offline", result.stderr)
+
     def test_negative_control_rejects_missing_dynamic_ledger_matcher(self) -> None:
         exact, _ = ledger_registered_inputs(REPO / LEDGER_NODES)
         sample = min(exact)

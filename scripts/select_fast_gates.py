@@ -290,10 +290,12 @@ def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str]
              str(Path(__file__).resolve().parent), str(ledger_path)],
             capture_output=True, text=True, check=False,
         )
-        if result.returncode != 0:
-            sys.exit(f"select_fast_gates: reading {ledger_path} with PyYAML failed:\n{result.stderr}")
-        exact, globs = json.loads(result.stdout)
-        return set(exact), tuple(globs)
+        if result.returncode == 0:
+            exact, globs = json.loads(result.stdout)
+            return set(exact), tuple(globs)
+        print(f"info: could not read {ledger_path} with PyYAML; any crate Rust change selects ledger\n"
+              f"{result.stderr}", file=sys.stderr)
+        return set(), ("crates/*.rs",)
     try:
         doc = yaml.safe_load(ledger_path.read_text(encoding="utf-8"))
     except (yaml.YAMLError, ValueError):
@@ -336,7 +338,8 @@ def gates_for_changes() -> set[str]:
     }
     if "python" not in gates and paths & registered_mbt_sources():
         gates.add("python")
-    if paths and "ledger" not in gates and any(map(ledger_path_matcher(), paths)):
+    crate_paths = {path for path in paths if fnmatchcase(path, "crates/*")}
+    if crate_paths and "ledger" not in gates and any(map(ledger_path_matcher(), crate_paths)):
         gates.add("ledger")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
