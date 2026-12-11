@@ -22,6 +22,9 @@ on:
       quint-specs:
         description: Whether quint-parts chose the spec and fixture parts (true, false, or unchanged for a merge group whose change has no Quint input)
         value: ${{ jobs.quint-parts.outputs.specs }}
+      quint-ran:
+        description: Whether a part of the quint job ran through its last step (true, or empty when the job was skipped)
+        value: ${{ jobs.quint.outputs.ran }}
       docs-only:
         description: Whether pr-ci-jobs found a pull_request that changes only Markdown (true, false, or empty when it did not run)
         value: ${{ jobs.pr-ci-jobs.outputs.docs-only }}
@@ -395,9 +398,12 @@ jobs:
   # A PR to main that changes no Quint input runs only the MBT part (#1457):
   # scripts/ci_quint_parts.py picks the parts, and Fraktor CI Gate fails a
   # merge group run in which it did not choose the spec and fixture parts.
-  # `quint` has the same `if` as quint-parts and needs it, so the chosen parts
-  # run and their result is part of the workflow's result. The MBT part keeps
-  # the job id `quint`, which the MBT replay registrations name.
+  # `quint` needs quint-parts and runs when it succeeded, so the chosen parts
+  # run and their result is part of the workflow's result. Its `if` holds
+  # `!cancelled()`: pr-ci-jobs runs only on pull_request, and without it the
+  # skipped pr-ci-jobs skipped every part in merge groups and pushes to main
+  # (#2477). Its last step reports quint-ran, which Fraktor CI Gate requires.
+  # The MBT part keeps the job id `quint`, which the MBT replay registrations name.
   quint-parts:
     needs: pr-ci-jobs
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
@@ -431,7 +437,7 @@ jobs:
   quint:
     name: quint (${{ matrix.part }})
     needs: quint-parts
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    if: ${{ !cancelled() && needs.quint-parts.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') }}
     # Merge groups run on `fraktor`, same-repo PRs on `fraktor-pr` (#2043),
     # and fork PRs / push / workflow_dispatch stay on `ubuntu-latest`.
     runs-on: >-
@@ -446,6 +452,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.quint-parts.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
+    outputs:
+      ran: ${{ steps.ran.outputs.ran }}
     steps:
       - uses: actions/checkout@v6
       # Only the MBT part builds Rust; the others would save an empty cache.
@@ -518,6 +526,11 @@ jobs:
           python3 scripts/actor_system_close_traces.py --check
           python3 scripts/fsm_timing_traces.py --check
           python3 scripts/test_fsm_ref_traces.py --check
+      # Keep this step last and without an `if`: it runs only when every
+      # step before it passed, and Fraktor CI Gate fails a run without it.
+      - name: Report that the part ran
+        id: ran
+        run: echo "ran=true" | tee -a "$GITHUB_OUTPUT"
 
   # Which of the six jobs below a PR to main runs (#2281). The test merge is
   # compared with its first parent, as quint-parts does. Every other event,

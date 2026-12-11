@@ -15,6 +15,14 @@
   (on the step, the job's defaults or the workflow's defaults). pwsh, the
   default there, does not stop at a failing line, so only the last line
   decides the step (#1034).
+- skipped-needs: a job whose direct need survives a skipped ancestor (its
+  `if` holds `always()` or `cancelled()`) holds one of them too. GitHub skips a
+  job without them when any ancestor was skipped, however its direct needs
+  ended, so the survivor runs and the job after it is skipped. #2434 made
+  quint-parts need pr-ci-jobs, which runs only on pull_request, and the quint
+  job was skipped in every merge group and push to main (#2477). A job whose
+  direct needs all lack these functions is skipped with them in plain sight,
+  and is left alone.
 - check-pr: every step of ci.yml's check job is one scripts/check_pr.sh runs
   too or one listed as CI-only with the reason, and every cargo command of the
   job is among the calls of `check_pr.sh --all`, so a combination merge_group
@@ -142,13 +150,47 @@ def windows_shell_violations(path: str, workflow: dict) -> list[Violation]:
     return found
 
 
+SURVIVES_SKIP = re.compile(r"\b(?:always|cancelled)\s*\(")
+
+
+def needs_of(job: dict) -> list[str]:
+    needs = job.get("needs") or []
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def skipped_needs_violations(path: str, workflow: dict) -> list[Violation]:
+    jobs = {name: job or {} for name, job in (workflow.get("jobs") or {}).items()}
+
+    def survives_skip(name: str) -> bool:
+        return bool(SURVIVES_SKIP.search(str(jobs[name].get("if", ""))))
+
+    def conditional_ancestors(name: str) -> list[str]:
+        seen, stack = set(), needs_of(jobs[name])
+        while stack:
+            need = stack.pop()
+            if need in jobs and need not in seen:
+                seen.add(need)
+                stack.extend(needs_of(jobs[need]))
+        return sorted(ancestor for ancestor in seen if "if" in jobs[ancestor])
+
+    found = []
+    for name, job in jobs.items():
+        if survives_skip(name):
+            continue
+        for need in needs_of(job):
+            if need in jobs and survives_skip(need) and (skippable := conditional_ancestors(need)):
+                found.append(Violation(path, "skipped-needs", f"job `{name}` の `if:` に `!cancelled()` か `always()` が無い。`{need}` は {', '.join(f'`{a}`' for a in skippable)} が skipped でも走るが、`{name}` は祖先の skipped を受けて丸ごと skipped になる（#2477）"))
+                break
+    return found
+
+
 def check_pr_violations(path: str, workflow: dict) -> list[Violation]:
     return check_workflows_check_pr.check_pr_violations(
         path, workflow, lambda rule, message: Violation(path, rule, message),
     )
 
 
-RULES = (edited_violations, bot_event_violations, windows_shell_violations, check_pr_violations)
+RULES = (edited_violations, bot_event_violations, windows_shell_violations, skipped_needs_violations, check_pr_violations)
 
 
 def lint(path: str, text: str) -> list[Violation]:
