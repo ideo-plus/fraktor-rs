@@ -32,10 +32,6 @@ mod stubbed {
   //! matches the concrete Rust type of the failure, so where the original
   //! catches `Exc2` with `onFailure[Exc1]` (`Exc2` extends `Exc1`) the port
   //! throws the type the supervisor names.
-  //!
-  //! `not catch fatal error` (`SupervisionSpec.scala:216`) is not ported: Rust
-  //! has no fatal throwables such as `StackOverflowError` that a supervisor
-  //! must let through.
 
   use std::{collections::BTreeSet, error::Error, fmt, time::Duration};
 
@@ -91,6 +87,7 @@ mod stubbed {
   enum Command {
     Ping(i32),
     Throw(ActorError),
+    Unwind,
     IncrementState,
     GetState,
   }
@@ -128,6 +125,7 @@ mod stubbed {
           Ok(Behaviors::same())
         },
         | Command::Throw(error) => Err(error),
+        | Command::Unwind => panic!("failure that unwinds"),
       },
       move |_ctx, signal| {
         on_signal.tell(Event::ReceivedSignal(signal_name(signal)));
@@ -240,6 +238,20 @@ mod stubbed {
         .on_failure::<Exc2>(SupervisorStrategy::resume())
         .on_failure::<Exc3>(SupervisorStrategy::restart())
     });
+  }
+
+  // The catchable panic path complements the fatal-error case (`:216`).
+  #[test]
+  fn std_stubbed_restart_handles_an_unwinding_panic() {
+    let inbox = TestInbox::<Event>::new();
+    let behavior =
+      Behaviors::supervise(target_behavior(inbox.actor_ref().clone(), 0)).on_failure_any(SupervisorStrategy::restart());
+    let mut kit = BehaviorTestKit::new(behavior);
+
+    kit.run(Command::Unwind);
+    assert_eq!(inbox.receive_all(), vec![Event::ReceivedSignal("PreRestart")]);
+    kit.run(Command::Ping(1));
+    inbox.expect_message(Event::Pong(1));
   }
 
   #[test]
@@ -1775,11 +1787,6 @@ mod nesting {
   //! which hands the failure to the behavior as `MessageAdaptionFailure`, and
   //! the default signal handler fails with it (`BehaviorImpl.scala:74`) under
   //! the supervisor.
-  //!
-  //! Two cases are not ported. `not allow AbstractBehavior without setup` and
-  //! `detect AbstractBehavior with wrong ActorContext` (`:1534`, `:1557`) check
-  //! that an `AbstractBehavior` holds the context it was set up with; fraktor's
-  //! `ExtensibleBehavior` is handed the context on each call and holds none.
 
   use std::{
     any::Any,
@@ -1797,7 +1804,8 @@ mod nesting {
   use fraktor_actor_typed::{
     actor_ref::ActorRef,
     behavior::{
-      Behavior, BehaviorInterceptor, Behaviors, DeathPactException, ReceiveTarget, Signal, SupervisorStrategy,
+      Behavior, BehaviorInterceptor, Behaviors, DeathPactException, ExtensibleBehavior, ReceiveTarget, Signal,
+      SupervisorStrategy,
     },
     context::ActorContext,
     internal::supervision::SupervisorSignal,
@@ -2258,6 +2266,81 @@ mod nesting {
     });
     actor.tell(Command::Ping(2));
     probe.expect_message(Event::Pong(2));
+  }
+
+  // For `:1534`, keep the counter in the instance that setup builds on each restart.
+  #[test]
+  fn a_supervised_extensible_behavior_gets_fresh_state_from_setup_on_restart() {
+    let kit = ActorTestKit::new("SupervisionSpec");
+    let probe = kit.create_test_probe::<usize>();
+    let reply_to = probe.actor_ref().clone();
+    let counter = Behaviors::setup(move |_| {
+      Behavior::from_extensible(Arc::new(ExtensibleCounter { count: AtomicUsize::new(0), reply_to: reply_to.clone() }))
+    });
+    let actor = kit.spawn(Behaviors::supervise(counter).on_failure::<TestException>(SupervisorStrategy::restart()));
+
+    actor.tell(CounterCommand::Increment);
+    actor.tell(CounterCommand::Read);
+    probe.expect_message(1);
+
+    actor.tell(CounterCommand::Fail);
+    actor.tell(CounterCommand::Read);
+    probe.expect_message(0);
+  }
+
+  enum CounterCommand {
+    Increment,
+    Read,
+    Fail,
+  }
+
+  struct ExtensibleCounter {
+    count: AtomicUsize,
+    reply_to: ActorRef<usize>,
+  }
+
+  impl ExtensibleBehavior<CounterCommand> for ExtensibleCounter {
+    fn receive(
+      &self,
+      _ctx: &mut dyn ActorContext<CounterCommand>,
+      message: CounterCommand,
+    ) -> Result<Behavior<CounterCommand>, ActorError> {
+      match message {
+        | CounterCommand::Increment => {
+          self.count.fetch_add(1, Ordering::Relaxed);
+        },
+        | CounterCommand::Read => self.reply_to.tell(self.count.load(Ordering::Relaxed)),
+        | CounterCommand::Fail => return Err(boom()),
+      }
+      Ok(Behaviors::same())
+    }
+
+    fn receive_signal(
+      &self,
+      _ctx: &mut dyn ActorContext<CounterCommand>,
+      _signal: &Signal,
+    ) -> Result<Behavior<CounterCommand>, ActorError> {
+      Ok(Behaviors::unhandled())
+    }
+  }
+
+  // The compile-fail examples on `Behaviors::setup` cover borrowing the context.
+  // For `:1557`, the same factory can send each actor's own reference.
+  #[test]
+  fn a_reused_setup_gets_the_context_of_each_actor() {
+    let kit = ActorTestKit::new("SupervisionSpec");
+    let probe = kit.create_test_probe::<ActorRef<()>>();
+    let recipient = probe.actor_ref().clone();
+    let factory = Behaviors::setup(move |context| {
+      recipient.tell(context.self_ref());
+      Behaviors::empty()
+    });
+
+    let first = kit.spawn(factory.clone());
+    let second = kit.spawn(factory);
+    assert_ne!(first, second);
+    probe.expect_message(first);
+    probe.expect_message(second);
   }
 
   #[test]

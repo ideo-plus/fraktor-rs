@@ -74,6 +74,9 @@ enum Input<'a, T: 'static> {
 impl<T: 'static> Behavior<T> {
   /// Wraps a behavior that handles messages and signals itself.
   ///
+  /// If the behavior holds mutable state, construct it inside
+  /// [`Behaviors::setup`] so each restart creates a fresh instance.
+  ///
   /// Mirrors extending `ExtensibleBehavior`.
   pub fn from_extensible(behavior: Arc<dyn ExtensibleBehavior<T>>) -> Self {
     Self { kind: Kind::Extensible(behavior) }

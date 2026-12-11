@@ -38,6 +38,33 @@ impl Behaviors {
   /// Returns a behavior that `factory` builds when the actor starts it.
   ///
   /// Mirrors `Behaviors.setup`.
+  ///
+  /// The factory borrows the context for this call. To send the actor's
+  /// address to another actor, send the owned `ActorRef` from `self_ref()`.
+  /// Sending the context itself would require a longer borrow.
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_typed::{
+  ///   actor_ref::ActorRef,
+  ///   behavior::{Behavior, Behaviors},
+  ///   context::ActorContext,
+  /// };
+  ///
+  /// fn send_context(recipient: ActorRef<&'static mut dyn ActorContext<()>>) -> Behavior<()> {
+  ///   Behaviors::setup(move |context| {
+  ///     recipient.tell(context);
+  ///     Behaviors::same()
+  ///   })
+  /// }
+  /// ```
+  ///
+  /// The factory takes a non-null context reference.
+  ///
+  /// ```compile_fail
+  /// use fraktor_actor_typed::context::ActorContext;
+  ///
+  /// let _context: &mut dyn ActorContext<()> = None;
+  /// ```
   pub fn setup<T, F>(factory: F) -> Behavior<T>
   where
     T: 'static,
@@ -342,6 +369,9 @@ impl Behaviors {
 
   /// Wraps `wrapped` in a [`Supervise`] builder to attach a
   /// [`SupervisorStrategy`](crate::behavior::SupervisorStrategy).
+  ///
+  /// For a behavior with mutable state, build it inside [`Self::setup`] so
+  /// that a restart creates fresh state.
   ///
   /// Mirrors `Behaviors.supervise`.
   #[must_use]
