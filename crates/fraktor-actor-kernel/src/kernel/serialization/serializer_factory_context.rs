@@ -18,18 +18,25 @@
 
 use crate::kernel::actor::actor_system::ActorSystem;
 
-use super::SerializableTypes;
+use super::{SerializableTypes, SerializationSettings, SerializerId};
 
 /// The resources a factory can use while constructing a serializer.
 pub struct SerializerFactoryContext<'a> {
   pub(super) system: &'a mut ActorSystem,
   pub(super) types: &'a mut SerializableTypes,
+  pub(super) settings: &'a SerializationSettings,
 }
 
 impl SerializerFactoryContext<'_> {
   /// Borrows the starting actor system.
   pub fn system(&mut self) -> &mut ActorSystem {
     self.system
+  }
+
+  /// Returns the wire identifier configured under `key` in
+  /// `serialization-identifiers`, as Pekko's `BaseSerializer` reads its own.
+  pub fn identifier_from_config(&self, key: &str) -> Option<SerializerId> {
+    self.settings.identifier(key)
   }
 
   /// Borrows the type registry so a factory can declare its message types.

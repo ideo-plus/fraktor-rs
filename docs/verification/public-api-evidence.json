@@ -492,9 +492,10 @@
   "serialization-errors-and-null": {
     "pbt": [
       "crates/fraktor-actor/tests/serialization_contract_test.rs#absent_and_incompatible_serializers_report_the_exact_failure",
-      "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor"
+      "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor",
+      "crates/fraktor-actor/tests/primitive_serializers_contract_test.rs#payloads_of_another_type_are_rejected_before_writing"
     ],
-    "scope": "未設定 ID、無効にした割り当て、バッファの容量のエラーを照合する。受信バイト列の長さを変え、ID 0 の読み取りが値の欠如を返すことを確かめる。"
+    "scope": "未設定 ID、無効にした割り当て、バッファの容量のエラーを照合する。受信バイト列の長さを変え、ID 0 の読み取りが値の欠如を返すことを確かめる。プリミティブの直列化器に別の型の値を渡し、型の変換の失敗（ClassCast）と引数の失敗（IllegalArgument）を種類で分けられることを確かめる。"
   },
   "serialization-extension-creation": {
     "mbt": [
@@ -516,6 +517,15 @@
       "crates/fraktor-actor/specs/serialization_extension_creation.qnt#firstOwnerKept"
     ],
     "scope": "既存の割り当てが空、同じ直列化器、別の直列化器の三つで識別子の判定を照合する。"
+  },
+  "serialization-identifiers": {
+    "pbt": [
+      "crates/fraktor-actor/tests/serialization_identifiers_test.rs#configured_identifiers_replace_the_reference_ids",
+      "crates/fraktor-actor/tests/serialization_identifiers_test.rs#a_configured_identifier_that_collides_fails_startup",
+      "crates/fraktor-actor/tests/serialization_identifiers_test.rs#factories_read_identifiers_from_the_configuration",
+      "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor"
+    ],
+    "scope": "serialization-identifiers の設定で組み込みの直列化器の識別子を差し替え、型と識別子のどちらから引いても同じ直列化器が返ること、重なる識別子で起動が止まること、ファクトリが設定の識別子を読めることを確かめる。"
   },
   "serialization-message-roundtrip": {
     "pbt": [

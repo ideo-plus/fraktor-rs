@@ -18,9 +18,13 @@
 //!
 //! Mirrors the serializers and extension in `org.apache.pekko.serialization`.
 
+mod boolean_serializer;
 mod byte_array_serializer;
 mod byte_buffer_serializer;
+mod byte_string_serializer;
 mod deserialize_context;
+mod int_serializer;
+mod long_serializer;
 mod null_serializer;
 mod serializable_type;
 mod serializable_types;
@@ -38,6 +42,7 @@ mod serializer_id;
 mod serializer_registry;
 mod serializer_with_string_manifest;
 mod serializers;
+mod string_serializer;
 
 pub use byte_array_serializer::ByteArraySerializer;
 pub use byte_buffer_serializer::ByteBufferSerializer;

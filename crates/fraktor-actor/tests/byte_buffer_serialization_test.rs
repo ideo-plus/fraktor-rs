@@ -17,7 +17,9 @@
 use fraktor_actor_kernel::kernel::{
   bytes::{byte_iterator::ByteOrder, ByteBuffer, ByteBufferError},
   message::Message,
-  serialization::{ByteArraySerializer, ByteBufferSerializer, SerializationError, SerializationErrorKind},
+  serialization::{
+    ByteArraySerializer, ByteBufferSerializer, SerializationError, SerializationErrorKind, SerializerId,
+  },
 };
 
 #[test]
@@ -63,7 +65,8 @@ fn out_of_bounds_operations_do_not_move_the_cursor() {
     buffer.put_slice(&vec![7; capacity]).unwrap();
     let overflow = buffer.put_u8(8).unwrap_err();
     assert_eq!(overflow, ByteBufferError::Overflow);
-    let serializer_error = ByteArraySerializer.to_binary_into(&Message::new(vec![8_u8]), &mut buffer).unwrap_err();
+    let serializer_error =
+      ByteArraySerializer::new(SerializerId::BYTES).to_binary_into(&Message::new(vec![8_u8]), &mut buffer).unwrap_err();
     assert_eq!(serializer_error.kind(), SerializationErrorKind::BufferOverflow);
     assert_eq!(serializer_error.message(), "byte buffer overflow");
     assert_eq!(buffer.position(), capacity);
