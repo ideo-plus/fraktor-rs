@@ -35005,13 +35005,13 @@ nodes:
       reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,219-225 は同一 failEvenValuesFlow を buffer の後ろに組み込むが、fraktor は専用の StageLogic を新規生成して迂回しているため移植済みに数えない。"
     - test: backing_off_should_have_min_backoff
       kind: deferred
-      reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,221 は同一 failEvenValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
+      reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,241 は同一 failEvenValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
     - test: backing_off_should_use_min_backoff_for_every_try
       kind: deferred
       reason: "#2500（#2504）：原典 RetryFlowSpec.scala:41,259 は同一 failAllValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
     - test: aborting_should_propagate_error_from_upstream
       kind: deferred
-      reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,241 は同一 failEvenValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
+      reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,316 は同一 failEvenValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/RetryFlowTest.java
   name: stream-tests:RetryFlowTest
