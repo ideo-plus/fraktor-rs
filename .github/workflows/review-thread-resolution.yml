@@ -130,6 +130,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.check_run.head_sha }}
           DECLINED_MARKS: &ignored_report_authors |
             coderabbitai	Review limit reached
+            coderabbitai	paused automatic reviews
             cursor	Bugbot couldn't run - usage limit reached
             chatgpt-codex-connector	Codex Review Summary
         run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 decide --pr "$PR_NUMBER" --sha "$HEAD_SHA"
