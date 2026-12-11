@@ -53,8 +53,9 @@
     ならば タイムアウトタスクは空になり以降の期限到達は起こらない
 
   @SCN-RT-008 @EARS-RT-009 @status:reverse-draft
-  シナリオ: アクターが再起動しても受信タイムアウト設定と待機中 ReceiveTimeout が保持され期限が再予約される
+  シナリオ: ライフサイクルフックが設定を変えなければ、再起動しても受信タイムアウト設定と待機中 ReceiveTimeout が保持され期限が再予約される
     前提 有限の受信タイムアウトが発火し ReceiveTimeout が 1 件メールボックスに残っている
+    かつ ライフサイクルフック（既定の postRestart が呼ぶ preStart を含む）は受信タイムアウト設定を変えない
     もし アクターセルが失敗後に再起動する
     ならば 受信タイムアウトは有限設定のまま新しい期限が予約され待機中の ReceiveTimeout も 1 件残る
 
@@ -85,7 +86,8 @@
     ならば アクターは停止し PoisonPill 処理前後の 2 件の 0 遅延 ReceiveTimeout は配送されず破棄される
 
   @SCN-RT-013 @EARS-RT-012 @status:reverse-draft
-  シナリオ: FSM の 0 遅延 StateTimeout と 0 遅延 ReceiveTimeout が重なると StateTimeout が先に届き続けて ReceiveTimeout も届く
-    前提 FSM アクターが 0 遅延の StateTimeout と 0 遅延の受信タイムアウトを同時に設定して起動する
+  シナリオ: 投入順に実行するディスパッチャでは、FSM の 0 遅延 StateTimeout と 0 遅延 ReceiveTimeout が重なると StateTimeout が先に届き続けて ReceiveTimeout も届く
+    前提 ディスパッチャは 0 遅延の送信を投入順に実行する
+    かつ FSM アクターが 0 遅延の StateTimeout と 0 遅延の受信タイムアウトを同時に設定して起動する
     もし 起動時の 0 遅延メッセージが配送される
     ならば StateTimeout が ReceiveTimeout より先に届き続けて 0 遅延の ReceiveTimeout も届く

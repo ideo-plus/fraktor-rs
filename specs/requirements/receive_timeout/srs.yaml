@@ -41,7 +41,7 @@ requirements:
   - id: SRS-RT-004
     parent: SRS-RT-000
     title: 停止・再起動と ReceiveTimeout の寿命管理
-    description: アクター停止時は受信タイムアウト設定と予約タスクを取り消して未処理分を破棄し、再起動時は設定とメールボックスを保持したまま期限を再予約すること。
+    description: アクター停止時は受信タイムアウト設定と予約タスクを取り消して未処理分を破棄し、再起動時はライフサイクルフック（既定の postRestart が呼ぶ preStart を含む）が受信タイムアウト設定を変えない場合に限り、設定とメールボックスを保持したまま期限を再予約すること。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:160-185
@@ -58,7 +58,7 @@ requirements:
   - id: SRS-RT-006
     parent: SRS-RT-000
     title: 0 遅延タイムアウト起動時の PoisonPill と FSM 状態タイムアウトの順序
-    description: preStart で 0 遅延の受信タイムアウトを設定した起動において、先着 PoisonPill 時の 2 回の 0 遅延送信の破棄と、FSM 初期化時の StateTimeout 先行配送を守ること。
+    description: preStart で 0 遅延の受信タイムアウトを設定した起動において、先着 PoisonPill 時の 2 回の 0 遅延送信の破棄と、ディスパッチャが 0 遅延の送信を投入順に実行する場合の FSM 初期化時の StateTimeout 先行配送を守ること。Pekko v2.0.0 は 0 遅延の送信をそれぞれ別のタスクとしてディスパッチャへ投入し、その実行順を保証しない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
