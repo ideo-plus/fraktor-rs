@@ -4,14 +4,15 @@
   "layer": "runtime",
   "target_crate": "fraktor-stream-kernel",
   "role": "positive",
-  "mode": "quint-connect",
+  "mode": "fixture",
   "package": "fraktor-stream-kernel",
   "target": "io_compression_mbt_test",
   "test": "io_compression_runs_replay_on_interpreter",
-  "job": "quint",
-  "step": "quint-connect MBT",
+  "job": "check",
+  "step": "cargo test",
   "negative_controls": [
     "stream-io-compression-negative"
   ],
-  "selection_tracking_issue": 1900
+  "generator": "scripts/quint_run_fixtures.py",
+  "fixture": "crates/fraktor-stream-kernel/tests/io_compression_traces.json"
 }

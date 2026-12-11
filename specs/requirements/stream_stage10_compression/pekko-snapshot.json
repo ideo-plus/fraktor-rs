@@ -275,6 +275,9 @@
     "stream/src/main/scala/org/apache/pekko/stream/ZstdCompressionSettings.scala": {
       "lines": 121
     },
+    "stream/src/main/scala/org/apache/pekko/stream/ZstdDecompressionSettings.scala": {
+      "lines": 112
+    },
     "stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala": {
       "lines": 266
     },
@@ -292,6 +295,9 @@
     },
     "stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdCompressor.scala": {
       "lines": 142
+    },
+    "stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDecompressor.scala": {
+      "lines": 145
     },
     "stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDictionaryImpl.scala": {
       "lines": 37

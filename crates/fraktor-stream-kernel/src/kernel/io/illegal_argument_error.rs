@@ -26,6 +26,12 @@ pub struct IllegalArgumentError {
 }
 
 impl IllegalArgumentError {
+  /// The error with `message` (`new IllegalArgumentException(message)`).
+  #[must_use]
+  pub fn new(message: impl Into<String>) -> Self {
+    Self { message: message.into() }
+  }
+
   /// The error of a failed `require(condition, message)`: `requirement failed: {message}`.
   #[must_use]
   pub fn requirement_failed(message: &str) -> Self {

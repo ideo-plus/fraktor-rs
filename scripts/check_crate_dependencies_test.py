@@ -49,13 +49,26 @@ def workspace(adaptor: dict, port: dict | None = None, *, bundle: dict | None = 
             ),
             package("fraktor-stream-adaptor-std", ("fraktor-stream-port", None)),
             package(
+                "fraktor-stream-adaptor-deflate",
+                ("fraktor-stream-port", None),
+                ("miniz_oxide", None),
+                ("fraktor-stream-kernel", "dev"),
+                ("fraktor-stream-testkit", "dev"),
+            ),
+            package("fraktor-stream-adaptor-zstd", ("fraktor-stream-port", None), ("zstd", None)),
+            package(
                 "fraktor-stream",
                 ("fraktor-actor-kernel", None),
                 ("fraktor-stream-kernel", None),
+                ("fraktor-stream-kernel-domain", None),
                 ("fraktor-stream-port", None),
                 ("fraktor-stream-adaptor-std", None),
+                ("fraktor-stream-adaptor-deflate", None),
+                ("fraktor-stream-adaptor-zstd", None),
                 ("fraktor-actor", "dev"),
                 ("fraktor-stream-testkit", "dev"),
+                ("miniz_oxide", "dev"),
+                ("zstd", "dev"),
             ),
             package("fraktor-stream-testkit", ("fraktor-stream-kernel", None), ("fraktor-actor", None)),
             package("fraktor-testkit-typed", ("fraktor-actor-kernel", None), ("fraktor-actor-typed", None)),
@@ -114,7 +127,9 @@ class CrateDependenciesTest(unittest.TestCase):
                 "fraktor-actor-typed is missing from Cargo metadata",
                 "fraktor-actor-typed-domain is missing from Cargo metadata",
                 "fraktor-stream is missing from Cargo metadata",
+                "fraktor-stream-adaptor-deflate is missing from Cargo metadata",
                 "fraktor-stream-adaptor-std is missing from Cargo metadata",
+                "fraktor-stream-adaptor-zstd is missing from Cargo metadata",
                 "fraktor-stream-kernel is missing from Cargo metadata",
                 "fraktor-stream-kernel-domain is missing from Cargo metadata",
                 "fraktor-stream-port is missing from Cargo metadata",
@@ -352,6 +367,46 @@ class CrateDependenciesTest(unittest.TestCase):
                 std = next(p for p in metadata["packages"] if p["name"] == "fraktor-stream-adaptor-std")
                 std["dependencies"].append({"name": target, "kind": None})
                 self.assertEqual(violations(metadata), [f"fraktor-stream-adaptor-std depends on {target} (normal)"])
+
+    def test_the_codec_adaptors_take_only_their_approved_codec_crate(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        self.assertEqual(violations(workspace(adaptor)), [])
+        for name, target in (
+            ("fraktor-stream-adaptor-deflate", "zstd"),
+            ("fraktor-stream-adaptor-zstd", "miniz_oxide"),
+            ("fraktor-stream-adaptor-std", "miniz_oxide"),
+            ("fraktor-stream-adaptor-std", "zstd"),
+            ("fraktor-stream-kernel", "zstd"),
+            ("fraktor-stream-kernel", "miniz_oxide"),
+            ("fraktor-stream", "miniz_oxide"),
+            ("fraktor-stream", "zstd"),
+            ("fraktor-stream-testkit", "zstd"),
+        ):
+            for kind in (None, "build", "dev") if name != "fraktor-stream" else (None, "build"):
+                with self.subTest(name=name, target=target, kind=kind):
+                    metadata = workspace(adaptor)
+                    crate = next(p for p in metadata["packages"] if p["name"] == name)
+                    crate["dependencies"].append({"name": target, "kind": kind})
+                    self.assertEqual(
+                        violations(metadata), [f"{name} depends on the external crate {target} ({kind or 'normal'})"]
+                    )
+
+    def test_no_stream_crate_takes_parking_lot_in_any_kind(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        for name in ("fraktor-stream-adaptor-std", "fraktor-stream-adaptor-zstd", "fraktor-stream", "fraktor-stream-kernel"):
+            for kind in (None, "dev"):
+                with self.subTest(name=name, kind=kind):
+                    metadata = workspace(adaptor)
+                    crate = next(p for p in metadata["packages"] if p["name"] == name)
+                    crate["dependencies"].append({"name": "parking_lot", "kind": kind})
+                    self.assertEqual(violations(metadata), [f"{name} depends on parking_lot ({kind or 'normal'})"])
+
+    def test_the_deflate_adaptor_reaches_the_kernel_only_in_tests(self) -> None:
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        metadata = workspace(adaptor)
+        deflate = next(p for p in metadata["packages"] if p["name"] == "fraktor-stream-adaptor-deflate")
+        deflate["dependencies"].append({"name": "fraktor-stream-kernel", "kind": None})
+        self.assertEqual(violations(metadata), ["fraktor-stream-adaptor-deflate depends on fraktor-stream-kernel (normal)"])
 
     def test_the_stream_bundle_takes_the_testkit_only_for_tests(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))

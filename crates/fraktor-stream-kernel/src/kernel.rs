@@ -20,6 +20,7 @@
 pub mod attributes;
 pub mod boundary;
 pub mod buffer;
+pub mod compression;
 pub mod dsl;
 pub mod error;
 pub mod framing;

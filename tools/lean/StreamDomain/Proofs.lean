@@ -69,6 +69,22 @@ Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint s
 | `sink_pull_gate_needs_two_free_slots` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `mayPull`, `atMostOnePullOutstanding` |
 | `sink_pull_gate_no_double_pull` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `mayPull`, `atMostOnePullOutstanding` |
 | `read_request_valid_iff` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `readArgsValid` |
+| `crc32_update_append` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `crc32Update` (`crc32KnownAnswerTest`), `corruptTrailerFails` |
+| `gzip_header_magic_checked_first` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipHeaderDecision`, `corruptHeaderFailsEarly` |
+| `gzip_header_accept_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipHeaderAccepted` / `decHeaderOk`, `corruptHeaderFailsEarly` |
+| `gzip_first_magic_matches_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipFirstMagicMatches` / `decHeaderCorrupt(1)` |
+| `gzip_second_magic_matches_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipSecondMagicMatches` / `decHeaderCorrupt(2)` |
+| `gzip_flag_set_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipFlagSet` |
+| `gzip_trailer_accept_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipTrailerDecision` / `decTrailerOk`, `corruptTrailerFails` |
+| `gzip_checksum_matches_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipChecksumMatches` / `decTrailerCorrupt` |
+| `dictionary_slice_within_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `dictionarySliceValid` |
+| `dictionary_shape_unpaired_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `dictionaryShape` / `configure`, `settingsWithinRange` |
+| `zstd_window_log_zero_valid` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdSettingsValid`, `settingsWithinRange` |
+| `zstd_decompression_needs_positive_chunk` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdDecompressionSettingsValid`, `settingsWithinRange` |
+| `zstd_finish_completes_iff` | `crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt` | `zstdFinishDecision` / `zUpstreamFinish`, `zstdCompletesOnFrameBoundary` |
+| `zstd_finish_truncated_iff` | `crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt` | `zstdFinishDecision` / `zUpstreamFinish`, `zstdTruncationOnlyInsideFrame` |
+| `zstd_output_pending_iff` | `crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt` | `zstdOutputPending` / `zDecompressStep`, `zstdCompletesOnFrameBoundary` |
+| `compressed_output_push_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `compressedOutputPushes` / `encPush`・`encPushEmpty`, `emptyOutputPullsUpstream` |
 -/
 import StreamDomain.Types
 import StreamDomain.Funs
@@ -1200,5 +1216,274 @@ theorem read_request_valid_iff (r : ReadRequest) :
     · rintro ⟨ha, _, _, _⟩
       exfalso
       scalar_tac
+
+-- ============================================================================
+-- Compression (`io_compression.qnt`, #1900 stage 10B-2)
+-- ============================================================================
+
+abbrev Crc32 := compression.crc32.Crc32
+
+/- Informal: a right shift of a `u32` by the literal 1 is in range, so it never fails. -/
+private theorem u32_shift_one_ok (r : U32) : ∃ z, r >>> 1#i32 = ok z := by
+  simp only [HShiftRight.hShiftRight, UScalar.shiftRight_IScalar, UScalar.shiftRight]
+  simp
+
+/- Informal: `bit_step` is a mask test, a shift and possibly an xor; none of them fails. -/
+private theorem crc32_bit_step_ok (r : U32) : ∃ v, compression.crc32.Crc32.bit_step r = ok v := by
+  unfold compression.crc32.Crc32.bit_step
+  obtain ⟨z, hz⟩ := u32_shift_one_ok r
+  simp only [lift, bind_ok]
+  split <;> simp [hz]
+
+/- Informal: the bit loop runs from `bit` up to 8; each round is one total `bit_step` and an
+increment that stays below `i32::MAX`. Induction on the rounds left. -/
+private theorem crc32_byte_step_loop_ok :
+    ∀ (k : Nat) (v : U32) (bit : I32), 0 ≤ bit.val → bit.val + k = 8 →
+      ∃ w, compression.crc32.Crc32.byte_step_loop v bit = ok w := by
+  intro k
+  induction k with
+  | zero =>
+    intro v bit _ hk
+    unfold compression.crc32.Crc32.byte_step_loop
+    have hge : ¬ (bit < 8#i32) := by scalar_tac
+    simp [hge]
+  | succ k ih =>
+    intro v bit h0 hk
+    unfold compression.crc32.Crc32.byte_step_loop
+    have hlt : bit < 8#i32 := by scalar_tac
+    obtain ⟨v1, hv1⟩ := crc32_bit_step_ok v
+    have hadd : ∃ b1, bit + 1#i32 = ok b1 ∧ b1.val = bit.val + 1 := by
+      have h := @IScalar.add_equiv .I32 bit (1#i32)
+      split at h
+      next z heq =>
+        obtain ⟨_, hval, _⟩ := h
+        simp at heq
+        exact ⟨z, heq, by scalar_tac⟩
+      next heq =>
+        exfalso
+        apply h
+        simp [IScalar.inBounds]
+        scalar_tac
+      next => exact h.elim
+    obtain ⟨b1, hb1, hb1v⟩ := hadd
+    simp only [hlt, ↓reduceIte, hv1, hb1, bind_ok]
+    exact ih v1 b1 (by scalar_tac) (by scalar_tac)
+
+/- Informal: a byte step is an xor with the byte and the eight-round bit loop. -/
+private theorem crc32_byte_step_ok (r : U32) (b : U8) :
+    ∃ w, compression.crc32.Crc32.byte_step r b = ok w := by
+  unfold compression.crc32.Crc32.byte_step
+  simp only [lift, bind_ok]
+  exact crc32_byte_step_loop_ok 8 _ 0#i32 (by simp) (by simp)
+
+/- Informal: from index `i` the update loop feeds exactly the bytes `drop i` through `byte_step`,
+in order; each round advances the index by one below the slice length. Induction on the bytes
+left. -/
+private theorem crc32_update_loop_fold (bytes : Slice U8) :
+    ∀ (k : Nat) (r : U32) (i : Usize), i.val + k = bytes.val.length →
+      compression.crc32.Crc32.update_loop bytes r i =
+        (bytes.val.drop i.val).foldlM compression.crc32.Crc32.byte_step r := by
+  intro k
+  induction k with
+  | zero =>
+    intro r i hi
+    unfold compression.crc32.Crc32.update_loop
+    have hnotlt : ¬ (i < Slice.len bytes) := by scalar_tac
+    have hdrop : bytes.val.drop i.val = [] := List.drop_eq_nil_of_le (by scalar_tac)
+    simp only [hnotlt, ↓reduceIte, hdrop, List.foldlM_nil]
+    rfl
+  | succ k ih =>
+    intro r i hi
+    unfold compression.crc32.Crc32.update_loop
+    have hlt : i < Slice.len bytes := by scalar_tac
+    have hlt_nat : i.val < bytes.val.length := by scalar_tac
+    have hidx : Slice.index_usize bytes i = ok (bytes.val[i.val]'hlt_nat) := by
+      simp [Slice.index_usize, hlt_nat]
+    obtain ⟨r1, hr1⟩ := crc32_byte_step_ok r (bytes.val[i.val]'hlt_nat)
+    have hadd : ∃ i1, i + 1#usize = ok i1 ∧ i1.val = i.val + 1 := by
+      have h := @UScalar.add_equiv .Usize i (1#usize)
+      split at h
+      next z heq =>
+        obtain ⟨_, hval, _⟩ := h
+        simp at heq
+        exact ⟨z, heq, by scalar_tac⟩
+      next heq =>
+        exfalso
+        apply h
+        simp [UScalar.inBounds]
+        scalar_tac
+      next => exact h.elim
+    obtain ⟨i1, hi1, hi1v⟩ := hadd
+    have hdrop : bytes.val.drop i.val = bytes.val[i.val]'hlt_nat :: bytes.val.drop (i.val + 1) :=
+      List.drop_eq_getElem_cons hlt_nat
+    have hrest := ih r1 i1 (by scalar_tac)
+    rw [hi1v] at hrest
+    simp only [hlt, ↓reduceIte, hidx, hr1, hi1, bind_tc_ok, bind_ok, hdrop, List.foldlM_cons, hrest]
+
+/- Informal: `update` runs the loop from index 0, so it folds `byte_step` over the whole slice. -/
+private theorem crc32_update_fold (c : Crc32) (bytes : Slice U8) :
+    compression.crc32.Crc32.update c bytes =
+      (do let r ← bytes.val.foldlM compression.crc32.Crc32.byte_step c.register; ok { register := r }) := by
+  unfold compression.crc32.Crc32.update
+  rw [crc32_update_loop_fold bytes bytes.val.length c.register 0#usize (by simp)]
+  simp
+
+/- Informal: every byte step returns a register, so folding them over any list does too. -/
+private theorem crc32_fold_ok :
+    ∀ (l : List U8) (r : U32), ∃ v, l.foldlM compression.crc32.Crc32.byte_step r = ok v
+  | [], r => ⟨r, rfl⟩
+  | x :: xs, r => by
+    obtain ⟨r1, h1⟩ := crc32_byte_step_ok r x
+    obtain ⟨v, hv⟩ := crc32_fold_ok xs r1
+    exact ⟨v, by simp [List.foldlM_cons, h1, hv]⟩
+
+/- Informal: both sides fold `byte_step` over `a ++ b` (`List.foldlM_append`): the gzip decoder
+updates the checksum chunk by chunk and gets the checksum of the whole member (`crc32Update`,
+`GzipDecompressor.scala:39-40`). -/
+theorem crc32_update_append (c : Crc32) (a b ab : Slice U8) (h : ab.val = a.val ++ b.val) :
+    (do let x ← compression.crc32.Crc32.update c a; compression.crc32.Crc32.update x b) =
+      compression.crc32.Crc32.update c ab := by
+  obtain ⟨va, hva⟩ := crc32_fold_ok a.val c.register
+  obtain ⟨vb, hvb⟩ := crc32_fold_ok b.val va
+  simp [crc32_update_fold, h, List.foldlM_append, hva, hvb]
+
+/- Informal: a wrong magic byte decides `NotGzip` before the method is looked at
+(`GzipDecompressor.scala:47`). -/
+theorem gzip_header_magic_checked_first (id1 id2 m : U8) (h : id1 ≠ 31#u8 ∨ id2 ≠ 139#u8) :
+    compression.gzip_header_decision.GzipHeaderDecision.decide id1 id2 m = ok .NotGzip := by
+  unfold compression.gzip_header_decision.GzipHeaderDecision.decide
+  rcases h with h | h
+  · simp [compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches,
+      compression.gzip_header_decision.ID1, h]
+  · by_cases h1 : id1 = 31#u8 <;>
+      simp [compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches,
+        compression.gzip_header_decision.GzipHeaderDecision.second_magic_matches,
+        compression.gzip_header_decision.ID1, compression.gzip_header_decision.ID2, h, h1]
+
+theorem gzip_first_magic_matches_iff (byte : U8) :
+    compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches byte = ok true ↔ byte = 31#u8 := by
+  simp [compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches, compression.gzip_header_decision.ID1]
+
+theorem gzip_second_magic_matches_iff (byte : U8) :
+    compression.gzip_header_decision.GzipHeaderDecision.second_magic_matches byte = ok true ↔ byte = 139#u8 := by
+  simp [compression.gzip_header_decision.GzipHeaderDecision.second_magic_matches, compression.gzip_header_decision.ID2]
+
+/- Informal: the header is accepted exactly for the magic `1f 8b` and method 8 (deflate). -/
+theorem gzip_header_accept_iff (id1 id2 m : U8) :
+    compression.gzip_header_decision.GzipHeaderDecision.decide id1 id2 m = ok .Accept ↔
+      (id1 = 31#u8 ∧ id2 = 139#u8 ∧ m = 8#u8) := by
+  unfold compression.gzip_header_decision.GzipHeaderDecision.decide
+  by_cases h1 : id1 = 31#u8 <;> by_cases h2 : id2 = 139#u8 <;> by_cases h3 : m = 8#u8 <;>
+    simp [compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches,
+      compression.gzip_header_decision.GzipHeaderDecision.second_magic_matches,
+      compression.gzip_header_decision.ID1, compression.gzip_header_decision.ID2,
+      compression.gzip_header_decision.DEFLATE_METHOD, h1, h2, h3]
+
+/- Informal: a FLG bit is set exactly when masking the byte with it leaves something. -/
+theorem gzip_flag_set_iff (f : compression.gzip_flags.GzipFlags) (bit : U8) :
+    compression.gzip_flags.GzipFlags.is_set f bit = ok (f.flags &&& bit != 0#u8) := by
+  unfold compression.gzip_flags.GzipFlags.is_set
+  simp [lift]
+
+theorem gzip_checksum_matches_iff (read_crc crc : U32) :
+    compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches read_crc crc = ok true ↔ read_crc = crc := by
+  simp [compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches]
+
+/- Informal: the trailer is accepted exactly when the CRC-32 matches and the size equals the
+inflated byte count modulo 2^32 (`GzipDecompressor.scala:68-70`, RFC 1952 ISIZE). -/
+theorem gzip_trailer_accept_iff (rc c rs : U32) (bw : U64) :
+    compression.gzip_trailer_decision.GzipTrailerDecision.decide rc c rs bw = ok .Accept ↔
+      (rc = c ∧ rs.val = bw.val % 2 ^ 32) := by
+  unfold compression.gzip_trailer_decision.GzipTrailerDecision.decide
+  by_cases hc : rc = c
+  · by_cases hs : rs = UScalar.cast .U32 bw
+    · simp [compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches, lift, hc, hs]
+    · simp [compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches, lift, hc]
+  · simp [compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches, hc]
+
+/- Informal: `requireSlice` accepts exactly non-negative offset and length with
+`offset + length ≤ size` (`ZstdDictionaryImpl.scala:32-36`). -/
+theorem dictionary_slice_within_iff (o l sz : I32) :
+    compression.dictionary_slice.DictionarySlice.is_within o l sz ⦃ v =>
+      v = true ↔ (0 ≤ o.val ∧ 0 ≤ l.val ∧ 0 ≤ sz.val ∧ o.val + l.val ≤ sz.val) ⦄ := by
+  unfold compression.dictionary_slice.DictionarySlice.is_within
+  split
+  · split
+    · split
+      · step*
+      · simp only [WP.spec_ok]
+        constructor
+        · intro hc; cases hc
+        · rintro ⟨_, _, _, _⟩
+          exfalso
+          scalar_tac
+    · simp only [WP.spec_ok]
+      constructor
+      · intro hc; cases hc
+      · rintro ⟨_, _, _, _⟩
+        exfalso
+        scalar_tac
+  · simp only [WP.spec_ok]
+    constructor
+    · intro hc; cases hc
+    · rintro ⟨_, _, _, _⟩
+      exfalso
+      scalar_tac
+
+/- Informal: a dictionary is rejected exactly when only one of offset and length is given
+(`ZstdCompressor.scala:89-90`). -/
+theorem dictionary_shape_unpaired_iff (hl ho hn : Bool) :
+    compression.dictionary_shape.DictionaryShape.classify hl ho hn = ok .Unpaired ↔ ho ≠ hn := by
+  unfold compression.dictionary_shape.DictionaryShape.classify
+  cases hl <;> cases ho <;> cases hn <;> simp
+
+/- Informal: `windowLog` 0 means the default of the level and is always valid. -/
+theorem zstd_window_log_zero_valid :
+    compression.zstd_parameter_bounds.ZstdParameterBounds.window_log_valid 0#i32 = ok true := by
+  unfold compression.zstd_parameter_bounds.ZstdParameterBounds.window_log_valid
+  simp
+
+/- Informal: decompression settings need a positive chunk limit whatever the window limit is
+(`ZstdDecompressionSettings.scala:36`). -/
+theorem zstd_decompression_needs_positive_chunk (m w : I32) (h : m.val ≤ 0) :
+    compression.zstd_parameter_bounds.ZstdParameterBounds.decompression_valid m w = ok false := by
+  unfold compression.zstd_parameter_bounds.ZstdParameterBounds.decompression_valid
+  have hle : ¬ (m > 0#i32) := by scalar_tac
+  simp [hle]
+
+/- Informal: on upstream finish the zstd decoder completes exactly when no input and no held output
+remain and the last frame is complete (`ZstdDecompressor.scala:112-137`). -/
+theorem zstd_finish_completes_iff (hi op fc oa : Bool) :
+    compression.zstd_finish_decision.ZstdFinishDecision.on_upstream_finish hi op fc oa = ok .Complete ↔
+      (hi = false ∧ op = false ∧ fc = true) := by
+  unfold compression.zstd_finish_decision.ZstdFinishDecision.on_upstream_finish
+  unfold compression.zstd_finish_decision.ZstdFinishDecision.finish
+  cases hi <;> cases op <;> cases fc <;> cases oa <;> simp
+
+/- Informal: it fails with `Truncated zstd stream` exactly when nothing is left but a frame is open. -/
+theorem zstd_finish_truncated_iff (hi op fc oa : Bool) :
+    compression.zstd_finish_decision.ZstdFinishDecision.on_upstream_finish hi op fc oa = ok .Truncated ↔
+      (hi = false ∧ op = false ∧ fc = false) := by
+  unfold compression.zstd_finish_decision.ZstdFinishDecision.on_upstream_finish
+  unfold compression.zstd_finish_decision.ZstdFinishDecision.finish
+  cases hi <;> cases op <;> cases fc <;> cases oa <;> simp
+
+/- Informal: zstd may hold output exactly when the frame is open and the buffer was filled
+(`ZstdDecompressor.scala:125-126`). -/
+theorem zstd_output_pending_iff (fc full : Bool) :
+    compression.zstd_finish_decision.ZstdFinishDecision.output_pending fc full = ok (!fc && full) := by
+  unfold compression.zstd_finish_decision.ZstdFinishDecision.output_pending
+  cases fc <;> cases full <;> simp
+
+/- Informal: a non-empty compressed element is pushed and an empty one pulls upstream
+(`CompressionUtils.scala:46-47`). -/
+theorem compressed_output_push_iff (n : Usize) :
+    compression.compressed_output.CompressedOutput.of n = ok .Push ↔ 0 < n.val := by
+  unfold compression.compressed_output.CompressedOutput.of
+  by_cases h : n > 0#usize
+  · have hv : 0 < n.val := by scalar_tac
+    simp [h, hv]
+  · have hv : ¬ 0 < n.val := by scalar_tac
+    simp [h, hv]
 
 end StreamDomain.Proofs
