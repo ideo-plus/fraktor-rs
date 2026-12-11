@@ -5,11 +5,10 @@
 
 ## 1. 位置づけと対象範囲
 
-- Lean 4 の証明はリポジトリの `tools/lean/` にまとめる。証明の対象ファイルまたは証明自体を変更した PR で、非必須ジョブとして検証を回す（Mathlib はキャッシュを利用する）。新しい Rust 対象を証明に追加する場合は、CI で確実に検査されるよう次の 3 点を同じ PR で登録する。
-  1. 新しい Rust 対象のファイル（および Charon/Aeneas の抽出に含まれる依存ファイル）を `.github/workflows/lean-verify.yml` の `paths` に追加する
-  2. 同 workflow の Charon・Aeneas 抽出対象と生成先に新しい対象を追加し、再生成した Lean ファイルを `lake build` 前に証明側へコピーする（または証明が直接参照する場所へ生成する）
-  3. `tools/lean/lakefile.lean` の `@[default_target]` が取り込むライブラリへ新しい証明モジュールを登録する
-  - 出どころ：オーナー決定（2026-12-07、項目2276）、`.github/workflows/lean-verify.yml`、`tools/lean/lakefile.lean`
+- Lean 4 の証明はリポジトリの `tools/lean/` にまとめる。証明の対象ファイルまたは証明自体を変更した PR で、非必須ジョブとして検証を回す（Mathlib はキャッシュを利用する）。新しい対象は `tools/lean/targets/<Name>.json` を 1 つ足して登録する。ファイル名がターゲットの名前と `lean_lib` の名前になり、`tools/lean/lakefile.lean` と `.github/workflows/lean-verify.yml` は編集しない（並行する PR が同じ行を触らないように、#2426）。
+  - 書く欄：`rust_paths`（変わったら再抽出と証明を流す Rust のパス）、`lean_paths`（証明のパス）、`axioms_file`（`tools/lean` からのパス、無ければ `null`）、`extract`（Charon・Aeneas の引数と生成物、手書きだけなら `null`）、`depends_on`（import するほかのターゲット）。`src_dir`（`lean_lib` の `srcDir`）と `"default_target": false`（引数なしの `lake build` から外す）は要るときだけ書く。
+  - Lake は `lakefile.lean` が変わるまで設定を使い回すので、`tools/lean/scripts/build.sh` はターゲットのファイルが変わったときだけ `lake -R` で流して設定を作り直す。`scripts/check_lean_targets.py` は、`lakefile.lean` にターゲットの `lean_lib` を書くことと、廃止した `tools/lean/targets.json` を置くことを落とす。
+  - 出どころ：オーナー決定（2026-12-07、項目2276）、#2426、`scripts/lean_verify_ci.py`、`tools/lean/lakefile.lean`
 - **対象にするもの**：判定のドメインモデル（値オブジェクト・規則を Rust の純粋な型と関数にしたもの。actor kernel の判定は `crates/fraktor-actor-kernel-domain` へ切り出す）。`tools/` や `scripts/` の判定ロジックもドメインモデルを導入して証明対象にしてよい（`tools/syn-check/judge`・`tools/ledger-domain` など）。
 - **Aeneas で扱える Rust**：Aeneas は `&mut` を後ろ向きの関数（backward function）として値の受け渡しに翻訳するため、可変状態（`&mut self`）と入れ子でないループを持つ safe Rust を扱える。
 - **対象外とするもの**：内部可変性（`Cell`・`RefCell`・ロック）、`unsafe`、シグネチャの入れ子借用、並行処理・actor の寿命。並行と actor の寿命は Quint と MBT が受け持つ。

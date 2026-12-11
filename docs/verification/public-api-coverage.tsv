@@ -110,6 +110,19 @@ pub const fn fraktor_actor_kernel::kernel::io::dns::ResourceRecord::ttl(&self) -
 pub const fn fraktor_actor_kernel::kernel::io::dns::WireReader::new(message: &'a [u8]) -> Self	gap-host-sync
 pub const fn fraktor_actor_kernel::kernel::io::dns::WireReader::position(&self) -> usize	gap-host-sync
 pub const fn fraktor_actor_kernel::kernel::io::dns::WireReader::starting_at(message: &'a [u8], position: usize) -> Self	gap-host-sync
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::as_failed(&self) -> Option<&E>	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::as_open(&self) -> Option<&CircuitBreakerOpenException>	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::is_timeout(&self) -> bool	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerOpenException::remaining_duration(&self) -> Duration	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::call_timeout(&self) -> Duration	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::exponential_backoff_factor(&self) -> f64	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::max_failures(&self) -> u32	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::max_reset_timeout(&self) -> Duration	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::new(max_failures: u32, call_timeout: Duration, reset_timeout: Duration) -> Self	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::random_factor(&self) -> f64	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::reset_timeout(&self) -> Duration	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::with_exponential_backoff(mut self, max_reset_timeout: Duration) -> Self	data-value
+pub const fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::with_max_reset_timeout(mut self, max_reset_timeout: Duration) -> Self	data-value
 pub const fn fraktor_actor_kernel::kernel::routing::AdjustPoolSize::change(&self) -> i32	gap-actor-routing
 pub const fn fraktor_actor_kernel::kernel::routing::AdjustPoolSize::new(change: i32) -> Self	gap-actor-routing
 pub const fn fraktor_actor_kernel::kernel::routing::BalancingRoutingLogic::new() -> Self	gap-actor-routing
@@ -186,6 +199,16 @@ pub const fn fraktor_actor_kernel_domain::executor::FatalDeliveryState::request_
 pub const fn fraktor_actor_kernel_domain::executor::PermitAcquireDecision::decide(same_context_holds: bool, permit_free: bool, system_waits: bool, caller_can_wait: bool, may_defer: bool) -> Self	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::executor::PoolDrainDecision::decide(queue_empty: bool, in_flight_workers: usize, deferred_completions: usize, worker_completed_since_drive: bool) -> Self	pool-drain
 pub const fn fraktor_actor_kernel_domain::executor::TerminationSettleDecision::decide(input: TerminationSettleInput) -> Self	termination-settle
+pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::failure_count(&self) -> u32	data-value
+pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::max_failures(&self) -> u32	data-value
+pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::new(max_failures: u32) -> Self	circuit-breaker-machine
+pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::phase(&self) -> CircuitBreakerPhase	data-value
+pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::probe_available(&self) -> bool	data-value
+pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::trips_at(count: u32, max_failures: u32) -> bool	circuit-breaker-machine
+pub const fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::current(&self) -> Duration	circuit-breaker-backoff
+pub const fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::max_reset_timeout(&self) -> Duration	circuit-breaker-backoff
+pub const fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::new(reset_timeout: Duration, max_reset_timeout: Duration) -> Self	circuit-breaker-backoff
+pub const fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::reset_timeout(&self) -> Duration	circuit-breaker-backoff
 pub const fn fraktor_actor_kernel_domain::routing::ConsistentHashRing::default_virtual_nodes_factor(&self) -> u32	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::routing::ConsistentHashRing::new(default_virtual_nodes_factor: u32) -> Self	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::routing::OptimalResizerPolicy::action_interval_nanos(&self) -> u64	data-value
@@ -651,6 +674,8 @@ pub const fraktor_actor_kernel::kernel::io::dns::RecordType::SRV: Self	gap-host-
 pub const fraktor_actor_kernel::kernel::io::dns::RecordType::TXT: Self	gap-host-sync
 pub const fraktor_actor_kernel::kernel::io::dns::RecordType::WILDCARD: Self	gap-host-sync
 pub const fraktor_actor_kernel::kernel::io::dns::RecordType::WKS: Self	gap-host-sync
+pub const fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerOpenException::DEFAULT_MESSAGE: &'static str	data-value
+pub const fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::DEFAULT_MAX_RESET_TIMEOUT: Duration	data-value
 pub const fraktor_actor_kernel_domain::dispatch::PushTimeout::DEFAULT: Self	push-timeout
 pub const fraktor_actor_kernel_domain::dispatch::PushTimeout::INFINITE: Self	push-timeout-conversions
 pub const fraktor_actor_kernel_domain::dispatch::PushTimeout::ZERO: Self	push-timeout-conversions
@@ -725,6 +750,7 @@ pub enum fraktor_actor_kernel::kernel::io::dns::WireFormatError	gap-host-sync
 pub enum fraktor_actor_kernel::kernel::pattern::AskError	gap-actor-time
 pub enum fraktor_actor_kernel::kernel::pattern::BackoffOptions	backoff-supervisor
 pub enum fraktor_actor_kernel::kernel::pattern::StatusAskError	gap-actor-time
+pub enum fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError<E>	data-value
 pub enum fraktor_actor_kernel::kernel::routing::ConsistentHashKey	gap-actor-routing
 pub enum fraktor_actor_kernel::kernel::routing::Routee	gap-actor-routing
 pub enum fraktor_actor_kernel::kernel::text::version::VersionParseError	gap-collections
@@ -744,6 +770,7 @@ pub enum fraktor_actor_kernel_domain::executor::PermitAcquireDecision	gap-actor-
 pub enum fraktor_actor_kernel_domain::executor::PoolDrainDecision	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::executor::TerminationSettleDecision	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::fsm::FsmStopKind	fsm-transition
+pub enum fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase	data-value
 pub enum fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutTask	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::routing::OptimalResizerAction	data-value
@@ -832,6 +859,7 @@ pub fn fraktor_actor::adaptor::SpawnedActorSystem::when_terminated(&self) -> Ter
 pub fn fraktor_actor::adaptor::TracingLogger::new() -> Self	gap-host-sync
 pub fn fraktor_actor::adaptor::attach_wait_driver(system: &ActorSystem)	gap-host-sync
 pub fn fraktor_actor::adaptor::spawn_system<T>(handle: &Handle, name: &str, setup: ActorSystemSetup, initialize: impl FnOnce(&mut ActorSystem) -> T) -> (SpawnedActorSystem, T)	gap-host-sync
+pub fn fraktor_actor::adaptor::std_dispatcher_prerequisites() -> DispatcherPrerequisites	data-value
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::exit_on_fatal_error(&self) -> !	gap-host-sync
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::monotonic_time(&self) -> Duration	gap-host-sync
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::new() -> Self	gap-host-sync
@@ -1872,6 +1900,7 @@ pub fn fraktor_actor_kernel::kernel::dispatch::ClassifiedEnvelope::priority(&sel
 pub fn fraktor_actor_kernel::kernel::dispatch::ControlAwareQueue::new(is_control: impl Fn(&Message) -> bool + Send + Sync + 'static, locks: &dyn LockFactory) -> Self	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::DispatchFailureReporting::report<E>(event_stream: &EventStream, event: E) where E: LogEvent + Any + Send + Sync	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites::new(signals: Arc<dyn WakeSignalFactory>) -> Self	gap-actor-mailbox
+pub fn fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites::with_lock_factory(self, locks: Arc<dyn LockFactory>) -> Self	data-value
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::default_id(&self) -> &str	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::has_dispatcher(&self, id: &str) -> bool	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::kind_of(&self, id: &str) -> Option<DispatcherKind>	gap-actor-mailbox
@@ -2038,6 +2067,35 @@ pub fn fraktor_actor_kernel::kernel::pattern::StatusReply::is_success(&self) -> 
 pub fn fraktor_actor_kernel::kernel::pattern::StatusReply::match_reply(reply: Option<&Self>) -> Option<Result<&Message, &(dyn Error + Send + Sync + 'static)>>	gap-actor-time
 pub fn fraktor_actor_kernel::kernel::pattern::StatusReply::success(value: impl Any + Send + Sync) -> Self	gap-actor-time
 pub fn fraktor_actor_kernel::kernel::pattern::calculate_delay(restart_count: u32, min_backoff: Duration, max_backoff: Duration, random_factor: f64) -> Duration	backoff-supervisor
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::call_with_circuit_breaker<T, E, F>(&self, body: impl FnOnce() -> F) -> CircuitBreakerCall<T, E> where T: Send + 'static, E: Send + 'static, F: Future<Output = Result<T, E>> + Send + 'static	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::call_with_circuit_breaker_defining_failure<T, E, F>(&self, body: impl FnOnce() -> F, define_failure: impl Fn(&Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static) -> CircuitBreakerCall<T, E> where T: Send + 'static, E: Send + 'static, F: Future<Output = Result<T, E>> + Send + 'static	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::call_with_sync_circuit_breaker<T, E>(&self, body: impl FnOnce() -> Result<T, E>) -> Result<T, CircuitBreakerError<E>> where T: 'static, E: 'static	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::call_with_sync_circuit_breaker_defining_failure<T, E>(&self, body: impl FnOnce() -> Result<T, E>, define_failure: impl Fn(&Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static) -> Result<T, CircuitBreakerError<E>> where T: 'static, E: 'static	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::current_failure_count(&self) -> u32	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::downgrade(&self) -> WeakCircuitBreaker	circuit-breaker-weak-handle
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::fail(&self)	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::is_closed(&self) -> bool	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::is_half_open(&self) -> bool	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::is_open(&self) -> bool	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::new(scheduler: Arc<dyn Scheduler>, executor: Arc<dyn TaskExecutor>, settings: CircuitBreakerSettings, clock: Arc<dyn Clock>) -> Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_call_breaker_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_call_failure(&self, callback: impl Fn(Duration) + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_call_success(&self, callback: impl Fn(Duration) + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_call_timeout(&self, callback: impl Fn(Duration) + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_close(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_half_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::on_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::settings(&self) -> CircuitBreakerSettings	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::succeed(&self)	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::with_exponential_backoff(&self, max_reset_timeout: Duration) -> Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker::with_random_factor(&self, random_factor: f64) -> Self	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerOpenException::message(&self) -> &str	data-value
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerOpenException::new(remaining_duration: Duration) -> Self	data-value
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerOpenException::with_message(remaining_duration: Duration, message: impl Into<String>) -> Self	data-value
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::backoff_candidate(&self, current: Duration, draw: f64) -> Option<Duration>	circuit-breaker
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::with_exponential_backoff_factor(mut self, factor: f64) -> Self	data-value
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings::with_random_factor(mut self, random_factor: f64) -> Self	data-value
+pub fn fraktor_actor_kernel::kernel::pattern::circuit_breaker::WeakCircuitBreaker::upgrade(&self) -> Option<CircuitBreaker>	circuit-breaker-weak-handle
 pub fn fraktor_actor_kernel::kernel::pattern::graceful_stop(target: &ActorRef, timeout: Duration) -> GracefulStopFuture	gap-actor-time
 pub fn fraktor_actor_kernel::kernel::pattern::graceful_stop_with(target: &ActorRef, timeout: Duration, stop_message: Message) -> GracefulStopFuture	gap-actor-time
 pub fn fraktor_actor_kernel::kernel::pattern::seed_calculate_delay(seed: u64)	backoff-supervisor-unreplayed
@@ -2162,6 +2220,13 @@ pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::new(initial_state: u32
 pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::terminate(&mut self, reason: FsmStopKind, target: Option<u32>, data: Option<u32>, keeps_running: bool) -> FsmTerminationDecision	fsm-transition
 pub fn fraktor_actor_kernel_domain::fsm::FsmTerminationDecision::decide(stop_reason_recorded: bool, has_current: bool, has_target: bool, has_data: bool) -> Self	fsm-transition
 pub fn fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::decide(has_current: bool, is_goto: bool, target_exists: bool, state_changed: bool) -> Self	fsm-transition
+pub fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::admit(&mut self) -> bool	circuit-breaker-machine
+pub fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::call_failed(&mut self, origin: CircuitBreakerPhase) -> Option<CircuitBreakerPhase>	circuit-breaker-machine
+pub fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::call_succeeded(&mut self, origin: CircuitBreakerPhase) -> Option<CircuitBreakerPhase>	circuit-breaker-machine
+pub fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::reset_timeout_elapsed(&mut self) -> Option<CircuitBreakerPhase>	circuit-breaker-machine
+pub fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::advance(&mut self, candidate: Duration)	circuit-breaker-backoff
+pub fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::remaining(&self, elapsed: Duration) -> Duration	circuit-breaker-backoff
+pub fn fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff::reset(&mut self)	circuit-breaker-backoff
 pub fn fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState::cancel_task(&mut self)	timeout-cancel-task
 pub fn fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState::check(&mut self, reschedule: bool, deadline: Option<Duration>)	timeout-check
 pub fn fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState::check_zero_timeout(&mut self, reschedule: bool) -> bool	timeout-check-zero-timeout
@@ -4042,6 +4107,10 @@ pub fraktor_actor_kernel::kernel::pattern::BackoffOptions::OnStop(BackoffOnStopO
 pub fraktor_actor_kernel::kernel::pattern::StatusAskError::Ask(AskError)	gap-actor-time
 pub fraktor_actor_kernel::kernel::pattern::StatusAskError::Reply(Arc<dyn Error + Send + Sync>)	gap-actor-time
 pub fraktor_actor_kernel::kernel::pattern::StatusAskError::UnexpectedReply	gap-actor-time
+pub fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::Failed(E)	data-value
+pub fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::Open(CircuitBreakerOpenException)	data-value
+pub fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::Timeout(TimeoutException)	data-value
+pub fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerError::Unscheduled(ScheduleError)	data-value
 pub fraktor_actor_kernel::kernel::routing::Broadcast::0: Message	gap-actor-routing
 pub fraktor_actor_kernel::kernel::routing::ConsistentHashKey::Bytes(Vec<u8>)	gap-actor-routing
 pub fraktor_actor_kernel::kernel::routing::ConsistentHashKey::String(String)	gap-actor-routing
@@ -4151,6 +4220,9 @@ pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::clears_next_state_d
 pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::clears_stop_reason: bool	fsm-transition
 pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::moved: bool	fsm-transition
 pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::reported: bool	fsm-transition
+pub fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase::Closed	data-value
+pub fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase::HalfOpen	data-value
+pub fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase::Open	data-value
 pub fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting::Finite(Duration)	gap-actor-domain
 pub fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting::Infinite	gap-actor-domain
 pub fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting::Undefined	gap-actor-domain
@@ -4589,6 +4661,7 @@ pub mod fraktor_actor_kernel::kernel::io	namespace
 pub mod fraktor_actor_kernel::kernel::io::dns	namespace
 pub mod fraktor_actor_kernel::kernel::message	namespace
 pub mod fraktor_actor_kernel::kernel::pattern	namespace
+pub mod fraktor_actor_kernel::kernel::pattern::circuit_breaker	namespace
 pub mod fraktor_actor_kernel::kernel::routing	namespace
 pub mod fraktor_actor_kernel::kernel::routing::broadcast	namespace
 pub mod fraktor_actor_kernel::kernel::sync	namespace
@@ -4605,6 +4678,7 @@ pub mod fraktor_actor_kernel_domain::dispatch	namespace
 pub mod fraktor_actor_kernel_domain::event	namespace
 pub mod fraktor_actor_kernel_domain::executor	namespace
 pub mod fraktor_actor_kernel_domain::fsm	namespace
+pub mod fraktor_actor_kernel_domain::pattern	namespace
 pub mod fraktor_actor_kernel_domain::receive_timeout	namespace
 pub mod fraktor_actor_kernel_domain::routing	namespace
 pub mod fraktor_actor_kernel_domain::supervision	namespace
@@ -4925,6 +4999,11 @@ pub struct fraktor_actor_kernel::kernel::pattern::RestartCount	backoff-superviso
 pub struct fraktor_actor_kernel::kernel::pattern::StatusAskFuture	gap-actor-time
 pub struct fraktor_actor_kernel::kernel::pattern::StatusReply	gap-actor-time
 pub struct fraktor_actor_kernel::kernel::pattern::StatusReplyAck	gap-actor-time
+pub struct fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreaker	circuit-breaker
+pub struct fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerCall<T, E>	circuit-breaker
+pub struct fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerOpenException	data-value
+pub struct fraktor_actor_kernel::kernel::pattern::circuit_breaker::CircuitBreakerSettings	data-value
+pub struct fraktor_actor_kernel::kernel::pattern::circuit_breaker::WeakCircuitBreaker	circuit-breaker-weak-handle
 pub struct fraktor_actor_kernel::kernel::routing::AddRoutee	gap-actor-routing
 pub struct fraktor_actor_kernel::kernel::routing::AdjustPoolSize	gap-actor-routing
 pub struct fraktor_actor_kernel::kernel::routing::AskTimeoutException	gap-actor-routing
@@ -4968,6 +5047,8 @@ pub struct fraktor_actor_kernel_domain::executor::TerminationSettleInput	gap-act
 pub struct fraktor_actor_kernel_domain::fsm::FsmMachineState	fsm-transition
 pub struct fraktor_actor_kernel_domain::fsm::FsmTerminationDecision	fsm-transition
 pub struct fraktor_actor_kernel_domain::fsm::FsmTransitionDecision	fsm-transition
+pub struct fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine	circuit-breaker-machine
+pub struct fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff	circuit-breaker-backoff
 pub struct fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::routing::ConsistentHashRing	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::routing::OptimalResizerPolicy	data-value

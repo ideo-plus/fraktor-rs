@@ -35,6 +35,10 @@ class BuildScriptTest(unittest.TestCase):
         self.log = self.root / "calls.log"
         for name in ("lake", "heavy-queue"):
             self.fake(name, RECORDER.format(name=name, log=self.log))
+        (self.lean / "targets").mkdir()
+        (self.lean / "targets" / "RoundUp.json").write_text("{}\n")
+        self.build("lake", "build", env={"GITHUB_ACTIONS": "true"})
+        self.log.unlink()
 
     def fake(self, name, body):
         path = self.bin / name
@@ -47,6 +51,9 @@ class BuildScriptTest(unittest.TestCase):
         environ.update(env or {})
         return subprocess.run(["bash", str(self.lean / "scripts" / "build.sh"), *args],
                               env=environ, capture_output=True, text=True)
+
+    def self_path(self):
+        return f"{self.lean.resolve()}/scripts/build.sh"
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -63,11 +70,11 @@ class BuildScriptTest(unittest.TestCase):
 
     def test_lake_outside_a_ticket_goes_through_heavy_queue_kind_lean(self):
         self.assertEqual(self.build("lake", "build", "RoundUp").returncode, 0)
-        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake build RoundUp")
+        self.assertEqual(self.calls()[0], f"heavy-queue run --kind lean -- {self.self_path()} lake build RoundUp")
 
     def test_one_file_goes_through_heavy_queue_kind_lean_too(self):
         self.build("lake", "env", "lean", "Proof.lean")
-        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake env lean Proof.lean")
+        self.assertEqual(self.calls()[0], f"heavy-queue run --kind lean -- {self.self_path()} lake env lean Proof.lean")
 
     def test_charon_and_run_go_through_heavy_queue_kind_lean(self):
         self.build("charon", "version")
@@ -86,11 +93,11 @@ class BuildScriptTest(unittest.TestCase):
 
     def test_a_shared_ticket_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(kind=None)})
-        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake build")
+        self.assertEqual(self.calls()[0], f"heavy-queue run --kind lean -- {self.self_path()} lake build")
 
     def test_an_apalache_ticket_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(kind="apalache")})
-        self.assertEqual(self.calls()[0], "heavy-queue run --kind lean -- lake build")
+        self.assertEqual(self.calls()[0], f"heavy-queue run --kind lean -- {self.self_path()} lake build")
 
     def test_a_ticket_not_started_does_not_count(self):
         self.build("lake", "build", env={"HEAVY_QUEUE_HELD": self.ticket(started=False)})
@@ -103,6 +110,46 @@ class BuildScriptTest(unittest.TestCase):
     def test_github_actions_runs_as_it_is(self):
         self.build("lake", "build", env={"GITHUB_ACTIONS": "true"})
         self.assertEqual(self.calls()[0], "lake build")
+
+    def test_lake_reconfigures_once_after_the_target_files_change(self):
+        github = {"GITHUB_ACTIONS": "true"}
+        (self.lean / "targets" / "TokenBucket.json").write_text("{}\n")
+        self.build("lake", "build", "TokenBucket", env=github)
+        self.build("lake", "build", "TokenBucket", env=github)
+        (self.lean / "targets" / "TokenBucket.json").write_text('{"default_target": false}\n')
+        self.build("lake", "build", env=github)
+        self.assertEqual(self.calls(), [
+            "lake -R env true", "lake build TokenBucket", "lake build TokenBucket", "lake -R env true", "lake build",
+        ])
+
+    def test_a_failed_reconfigure_keeps_reconfiguring(self):
+        github = {"GITHUB_ACTIONS": "true"}
+        (self.lean / "targets" / "TokenBucket.json").write_text("{}\n")
+        self.fake("lake", RECORDER.format(name="lake", log=self.log) + "exit 1\n")
+        self.assertEqual(self.build("lake", "build", env=github).returncode, 1)
+        self.fake("lake", RECORDER.format(name="lake", log=self.log))
+        self.build("lake", "build", env=github)
+        self.build("lake", "build", env=github)
+        self.assertEqual(self.calls(), ["lake -R env true", "lake -R env true", "lake build", "lake build"])
+
+    def test_the_reconfigure_is_of_tools_lean_whatever_the_command(self):
+        github = {"GITHUB_ACTIONS": "true"}
+        self.fake("lake", f'#!/bin/sh\necho "lake $* @$(pwd -P)" >> "{self.log}"\n')
+        here = self.lean.resolve()
+        cases = (("--help",), ("build", "--help=true"), ("build", "--dir", str(self.root)), ("--version",))
+        for args in cases:
+            (self.lean / "targets" / "TokenBucket.json").write_text(f'{{"case": "{args}"}}\n')
+            self.build("lake", *args, env=github)
+        self.assertEqual(self.calls(), [
+            line for args in cases for line in (f"lake -R env true @{here}", f"lake {' '.join(args)} @{here}")
+        ])
+
+    def test_a_run_the_queue_refuses_leaves_the_checksum(self):
+        (self.lean / "targets" / "TokenBucket.json").write_text("{}\n")
+        self.fake("heavy-queue", RECORDER.format(name="heavy-queue", log=self.log) + "exit 2\n")
+        self.assertEqual(self.build("lake", "build").returncode, 2)
+        self.build("lake", "build", env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(self.calls()[1:], ["lake -R env true", "lake build"])
 
     def test_there_is_no_single_file_exception(self):
         result = self.build("single-file", str(self.lean / "Proof.lean"))

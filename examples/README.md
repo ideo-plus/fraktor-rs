@@ -71,6 +71,7 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 32 | `typed_behavior_interceptor` | `Behaviors::intercept`・`BehaviorInterceptor` による部分ハンドラ合成 | 応用 | typed | Pekko 原典なし（fraktor の拡張） |
 | 33 | `typed_mini_chatroom` | ミニアプリ：チャットルーム（`ChatRoom`・`Session`・`Gabbler`・`Main`） | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/IntroSpec.scala`（`#chatroom-protocol`, `#chatroom-behavior`, `#chatroom-gabbler`, `#chatroom-main`） |
 | 34 | `typed_mini_bank_account` | ミニアプリ：銀行口座（永続化なし・開設・入金・出金・残高不足拒否・照会・閉鎖） | 中級 | typed | Pekko 原典なし（fraktor の拡張） |
+| 35 | `typed_iot_tutorial` | IoT チュートリアル（階層・`IotSupervisor`・`Device`・`DeviceGroup`・`DeviceManager`・`DeviceGroupQuery`） | 応用 | typed | `docs/src/test/scala/typed/tutorial_1/`〜`tutorial_5/` |
 
 ### テスト例（`examples/tests/`）
 

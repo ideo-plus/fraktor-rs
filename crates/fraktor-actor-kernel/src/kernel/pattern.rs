@@ -41,6 +41,7 @@ mod backoff_reset_restart_count;
 mod backoff_restart_bridge;
 mod backoff_start_child;
 mod backoff_supervisor;
+pub mod circuit_breaker;
 mod current_child;
 mod error_message;
 #[cfg(feature = "blocking-api")]

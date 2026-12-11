@@ -3,9 +3,9 @@
 """Require a Lean 4 proof for every domain file of fraktor-actor-kernel-domain (#2164).
 
 Each implementation file under `crates/fraktor-actor-kernel-domain/src` must be listed by
-its exact path in `rust_paths` of a target in `tools/lean/targets.json`. Globs there select
-Lean CI runs but do not count as registration here. The target's
-`tools/lean/<lake_target>/Proofs.lean` must exist, state at least one theorem, and contain
+its exact path in `rust_paths` of a target file `tools/lean/targets/<Name>.json`. Globs there
+select Lean CI runs but do not count as registration here. The target's
+`tools/lean/<Name>/Proofs.lean` must exist, state at least one theorem, and contain
 no `sorry`, `sorryAx`, `admit` or `axiom`. A file whose only items are `mod x;` and `use ...;` is
 module wiring and is not checked. Test files (`tests.rs`, `*_test.rs`, `*_tests.rs`, `tests/`) are not checked.
 """
@@ -13,15 +13,17 @@ module wiring and is not checked. Test files (`tests.rs`, `*_test.rs`, `*_tests.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import lean_verify_ci  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_SRC = Path("crates/fraktor-actor-kernel-domain/src")
-TARGETS_JSON = Path("tools/lean/targets.json")
 
 IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_']")
 RAW_STRING_RE = re.compile(r'r(#*)"')
@@ -40,12 +42,11 @@ LEAN_FORBIDDEN_RE = re.compile(
 @dataclass(frozen=True)
 class Target:
     name: str
-    lake_target: str
     rust_paths: frozenset[str]
 
     @property
     def proofs_path(self) -> Path:
-        return Path("tools/lean") / self.lake_target / "Proofs.lean"
+        return lean_verify_ci.LEAN_DIR / self.name / "Proofs.lean"
 
 
 def _skip_quoted(text: str, i: int) -> int:
@@ -206,22 +207,18 @@ def domain_files(root: Path) -> list[str]:
 
 
 def load_targets(root: Path) -> list[Target]:
-    data = json.loads((root / TARGETS_JSON).read_text(encoding="utf-8"))
-    return [
-        Target(t["name"], t["lake_target"], frozenset(t["rust_paths"]))
-        for t in data["targets"]
-    ]
+    return [Target(t["name"], frozenset(t["rust_paths"])) for t in lean_verify_ci.load_targets(root)]
 
 
 def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
     proofs = target.proofs_path.as_posix()
-    where = f"{rust_path}: target {target.name!r} in {TARGETS_JSON}"
+    where = f"{rust_path}: target {target.name!r} in {lean_verify_ci.target_file(target.name)}"
     path = root / target.proofs_path
     if not path.is_file():
         return [
             f"{where} has no Lean proof file {proofs}\n"
             f"  fix: write {proofs} with theorems about {rust_path} and import it from "
-            f"tools/lean/{target.lake_target}.lean"
+            f"tools/lean/{target.name}.lean"
         ]
     code = strip_comments_and_literals(path.read_text(encoding="utf-8"), LEAN_SYNTAX)
     errors: list[str] = []
@@ -239,7 +236,7 @@ def check_all(root: Path) -> list[str]:
     try:
         targets = load_targets(root)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        return [f"{TARGETS_JSON}: cannot read targets: {exc}"]
+        return [f"{lean_verify_ci.TARGETS_DIR}: cannot read targets: {exc}"]
     if not (root / DOMAIN_SRC).is_dir():
         return [f"{DOMAIN_SRC}: directory not found; update DOMAIN_SRC in scripts/check_domain_lean_coverage.py"]
     errors: list[str] = []
@@ -247,11 +244,11 @@ def check_all(root: Path) -> list[str]:
         owners = [t for t in targets if rust_path in t.rust_paths]
         if not owners:
             errors.append(
-                f"{rust_path}: no target in {TARGETS_JSON} lists this domain file in rust_paths\n"
-                f"  expected: \"{rust_path}\" in rust_paths of a target, with proofs in "
-                f"tools/lean/<lake_target>/Proofs.lean\n"
-                f"  fix: add the exact path (globs do not count) to the target that proves it, "
-                f"or add a new target with its lean_lib in tools/lean/lakefile.lean"
+                f"{rust_path}: no target in {lean_verify_ci.TARGETS_DIR} lists this domain file in rust_paths\n"
+                f"  expected: \"{rust_path}\" in rust_paths of {lean_verify_ci.target_file('<Name>')}, "
+                f"with proofs in tools/lean/<Name>/Proofs.lean\n"
+                f"  fix: add the exact path (globs do not count) to the target file that proves it, "
+                f"or add a new target file {lean_verify_ci.target_file('<Name>')}"
             )
             continue
         for target in owners:

@@ -84,7 +84,6 @@ import json, sys
 for t in json.load(sys.stdin).get("targets", []):
     print("|".join([
         str(t.get("name", "")),
-        str(t.get("lake_target", "")),
         str(t.get("axioms_file") or ""),
         "1" if t.get("rust_changed") else "0",
     ]))
@@ -103,9 +102,9 @@ for t in json.load(sys.stdin).get("targets", []):
     local lake_targets=()
     local axiom_files=()
     local regen_targets=()
-    local name target ax rust_changed
-    while IFS='|' read -r name target ax rust_changed; do
-      [ -n "$target" ] && lake_targets+=("$target")
+    local name ax rust_changed
+    while IFS='|' read -r name ax rust_changed; do
+      [ -n "$name" ] && lake_targets+=("$name")
       [ -n "$ax" ] && axiom_files+=("$ax")
       [ "$rust_changed" = "1" ] && [ -n "$name" ] && regen_targets+=("$name")
     done <<< "$lean_lines"

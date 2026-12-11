@@ -237,6 +237,32 @@ structure fsm.fsm_transition_decision.FsmTransitionDecision where
   clears_stop_reason : Bool
   clears_next_state_data : Bool
 
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 24:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive pattern.circuit_breaker_phase.CircuitBreakerPhase where
+| Closed : pattern.circuit_breaker_phase.CircuitBreakerPhase
+| Open : pattern.circuit_breaker_phase.CircuitBreakerPhase
+| HalfOpen : pattern.circuit_breaker_phase.CircuitBreakerPhase
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 34:0-39:1
+    Visibility: public -/
+structure pattern.circuit_breaker_machine.CircuitBreakerMachine where
+  max_failures : Std.U32
+  phase : pattern.circuit_breaker_phase.CircuitBreakerPhase
+  failure_count : Std.U32
+  probe_available : Bool
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 31:0-35:1
+    Visibility: public -/
+structure pattern.reset_timeout_backoff.ResetTimeoutBackoff where
+  reset_timeout : core.time.Duration
+  max_reset_timeout : core.time.Duration
+  current : core.time.Duration
+
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting]
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 31:0-38:1
     Visibility: public -/

@@ -2490,6 +2490,559 @@ def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq :
     fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:9-33:14
+    Visibility: public -/
+def
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCloneClone.clone
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result pattern.circuit_breaker_machine.CircuitBreakerMachine
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:9-33:14 -/
+@[reducible]
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCloneClone
+  : core.clone.Clone pattern.circuit_breaker_machine.CircuitBreakerMachine := {
+  clone :=
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:16-33:20 -/
+@[reducible]
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreMarkerCopy
+  : core.marker.Copy pattern.circuit_breaker_machine.CircuitBreakerMachine := {
+  cloneInst :=
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase> for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:22-23:31
+    Visibility: public -/
+def
+  pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase.eq
+  (self : pattern.circuit_breaker_phase.CircuitBreakerPhase)
+  (other : pattern.circuit_breaker_phase.CircuitBreakerPhase) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine> for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:22-33:31
+    Visibility: public -/
+def
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpPartialEqCircuitBreakerMachine.eq
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  (other : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result Bool
+  := do
+  if self.max_failures = other.max_failures
+  then
+    if self.failure_count = other.failure_count
+    then
+      if self.probe_available = other.probe_available
+      then
+        pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase.eq
+          self.phase other.phase
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine> for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:22-33:31 -/
+@[reducible]
+impl_def
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpPartialEqCircuitBreakerMachine
+  : core.cmp.PartialEq pattern.circuit_breaker_machine.CircuitBreakerMachine
+  pattern.circuit_breaker_machine.CircuitBreakerMachine := {
+  eq :=
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpPartialEqCircuitBreakerMachine.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpPartialEqCircuitBreakerMachine
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:22-33:31 -/
+@[reducible]
+def
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  pattern.circuit_breaker_machine.CircuitBreakerMachine := {
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::cmp::Eq for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:33-33:35
+    Visibility: public -/
+def
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::cmp::Eq for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:33-33:35 -/
+@[reducible]
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpEq :
+  core.cmp.Eq pattern.circuit_breaker_machine.CircuitBreakerMachine := {
+  partialEqInst :=
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpPartialEqCircuitBreakerMachine
+  assert_fields_are_eq :=
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::fmt::Debug for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:37-23:42
+    Visibility: public -/
+def pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreFmtDebug.fmt
+  (self : pattern.circuit_breaker_phase.CircuitBreakerPhase)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed =>
+    core.fmt.Formatter.write_str f (toStr "Closed")
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Open =>
+    core.fmt.Formatter.write_str f (toStr "Open")
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen =>
+    core.fmt.Formatter.write_str f (toStr "HalfOpen")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::fmt::Debug for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:37-23:42 -/
+@[reducible]
+def pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreFmtDebug :
+  core.fmt.Debug pattern.circuit_breaker_phase.CircuitBreakerPhase := {
+  fmt :=
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::fmt::Debug for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:37-33:42
+    Visibility: public -/
+def
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreFmtDebug.fmt
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU32 self.max_failures
+  let dyn1 :=
+    Dyn.mk _
+      pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreFmtDebug
+      self.phase
+  let dyn2 := Dyn.mk _ core.fmt.DebugU32 self.failure_count
+  let dyn3 :=
+    Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) self.probe_available
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr
+    "CircuitBreakerMachine max_failures phase failure_count probe_available")
+    dyn dyn1 dyn2 dyn3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::fmt::Debug for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:37-33:42 -/
+@[reducible]
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreFmtDebug :
+  core.fmt.Debug pattern.circuit_breaker_machine.CircuitBreakerMachine := {
+  fmt :=
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 44:2-46:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.new
+  (max_failures : Std.U32) :
+  Result pattern.circuit_breaker_machine.CircuitBreakerMachine
+  := do
+  ok
+    {
+      max_failures,
+      phase := pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed,
+      failure_count := 0#u32,
+      probe_available := true
+    }
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::max_failures]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 50:2-52:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.impl.max_failures
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result Std.U32
+  := do
+  ok self.max_failures
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::phase]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 56:2-58:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.impl.phase
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result pattern.circuit_breaker_phase.CircuitBreakerPhase
+  := do
+  ok self.phase
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::failure_count]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 64:2-66:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.impl.failure_count
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result Std.U32
+  := do
+  ok self.failure_count
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::probe_available]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 70:2-72:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.impl.probe_available
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result Bool
+  := do
+  ok self.probe_available
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::trips_at]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 78:2-80:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.trips_at
+  (count : Std.U32) (max_failures : Std.U32) : Result Bool := do
+  ok (count = max_failures)
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::admit]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 87:2-100:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.admit
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result (Bool × pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  := do
+  match self.phase with
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed => ok (true, self)
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Open => ok (false, self)
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen =>
+    if self.probe_available
+    then ok (true, { self with probe_available := false })
+    else ok (false, self)
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::enter]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 147:2-154:3 -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.enter
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  (target : pattern.circuit_breaker_phase.CircuitBreakerPhase) :
+  Result pattern.circuit_breaker_machine.CircuitBreakerMachine
+  := do
+  match target with
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed =>
+    ok { self with phase := target, failure_count := 0#u32 }
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Open =>
+    ok { self with phase := target }
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen =>
+    ok { self with phase := target, probe_available := true }
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::transition]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 138:2-145:3 -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.transition
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  («from» : pattern.circuit_breaker_phase.CircuitBreakerPhase)
+  (target : pattern.circuit_breaker_phase.CircuitBreakerPhase) :
+  Result ((Option pattern.circuit_breaker_phase.CircuitBreakerPhase) ×
+    pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  := do
+  let b ←
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase.eq
+      self.phase «from»
+  if b
+  then
+    let self1 ←
+      pattern.circuit_breaker_machine.CircuitBreakerMachine.enter self target
+    ok (some target, self1)
+  else ok (none, self)
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::call_succeeded]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 104:2-113:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.call_succeeded
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  (origin : pattern.circuit_breaker_phase.CircuitBreakerPhase) :
+  Result ((Option pattern.circuit_breaker_phase.CircuitBreakerPhase) ×
+    pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  := do
+  match origin with
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed =>
+    ok (none, { self with failure_count := 0#u32 })
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Open => ok (none, self)
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen =>
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.transition self
+      pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen
+      pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::call_failed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 117:2-130:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.call_failed
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  (origin : pattern.circuit_breaker_phase.CircuitBreakerPhase) :
+  Result ((Option pattern.circuit_breaker_phase.CircuitBreakerPhase) ×
+    pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  := do
+  match origin with
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed =>
+    let i ← lift (core.num.U32.saturating_add self.failure_count 1#u32)
+    let b ←
+      pattern.circuit_breaker_machine.CircuitBreakerMachine.trips_at i
+        self.max_failures
+    if b
+    then
+      pattern.circuit_breaker_machine.CircuitBreakerMachine.transition
+        { self with failure_count := i }
+        pattern.circuit_breaker_phase.CircuitBreakerPhase.Closed
+        pattern.circuit_breaker_phase.CircuitBreakerPhase.Open
+    else ok (none, { self with failure_count := i })
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.Open => ok (none, self)
+  | pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen =>
+    pattern.circuit_breaker_machine.CircuitBreakerMachine.transition self
+      pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen
+      pattern.circuit_breaker_phase.CircuitBreakerPhase.Open
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::reset_timeout_elapsed]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 134:2-136:3
+    Visibility: public -/
+def pattern.circuit_breaker_machine.CircuitBreakerMachine.reset_timeout_elapsed
+  (self : pattern.circuit_breaker_machine.CircuitBreakerMachine) :
+  Result ((Option pattern.circuit_breaker_phase.CircuitBreakerPhase) ×
+    pattern.circuit_breaker_machine.CircuitBreakerMachine)
+  := do
+  pattern.circuit_breaker_machine.CircuitBreakerMachine.transition self
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Open
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.HalfOpen
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCloneClone.clone
+  (self : pattern.circuit_breaker_phase.CircuitBreakerPhase) :
+  Result pattern.circuit_breaker_phase.CircuitBreakerPhase
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:9-23:14 -/
+@[reducible]
+def pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCloneClone :
+  core.clone.Clone pattern.circuit_breaker_phase.CircuitBreakerPhase := {
+  clone :=
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:16-23:20 -/
+@[reducible]
+def pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreMarkerCopy :
+  core.marker.Copy pattern.circuit_breaker_phase.CircuitBreakerPhase := {
+  cloneInst :=
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCloneClone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase> for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:22-23:31 -/
+@[reducible]
+impl_def
+  pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase
+  : core.cmp.PartialEq pattern.circuit_breaker_phase.CircuitBreakerPhase
+  pattern.circuit_breaker_phase.CircuitBreakerPhase := {
+  eq :=
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:22-23:31 -/
+@[reducible]
+def
+  pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  pattern.circuit_breaker_phase.CircuitBreakerPhase := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::{impl core::cmp::Eq for fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 23:33-23:35 -/
+@[reducible]
+impl_def pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpEq :
+  core.cmp.Eq pattern.circuit_breaker_phase.CircuitBreakerPhase := {
+  partialEqInst :=
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpPartialEqCircuitBreakerPhase
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    pattern.circuit_breaker_phase.CircuitBreakerPhase.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:9-30:14
+    Visibility: public -/
+def
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCloneClone.clone
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result pattern.reset_timeout_backoff.ResetTimeoutBackoff
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:9-30:14 -/
+@[reducible]
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCloneClone :
+  core.clone.Clone pattern.reset_timeout_backoff.ResetTimeoutBackoff := {
+  clone :=
+    pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:16-30:20 -/
+@[reducible]
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreMarkerCopy :
+  core.marker.Copy pattern.reset_timeout_backoff.ResetTimeoutBackoff := {
+  cloneInst :=
+    pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff> for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:22-30:31
+    Visibility: public -/
+def
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpPartialEqResetTimeoutBackoff.eq
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff)
+  (other : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result Bool
+  := do
+  let b ←
+    core.time.Duration.Insts.CoreCmpPartialEqDuration.eq self.reset_timeout
+      other.reset_timeout
+  if b
+  then
+    let b1 ←
+      core.time.Duration.Insts.CoreCmpPartialEqDuration.eq
+        self.max_reset_timeout other.max_reset_timeout
+    if b1
+    then
+      core.time.Duration.Insts.CoreCmpPartialEqDuration.eq self.current
+        other.current
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff> for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:22-30:31 -/
+@[reducible]
+impl_def
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpPartialEqResetTimeoutBackoff
+  : core.cmp.PartialEq pattern.reset_timeout_backoff.ResetTimeoutBackoff
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff := {
+  eq :=
+    pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpPartialEqResetTimeoutBackoff.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpPartialEqResetTimeoutBackoff
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:22-30:31 -/
+@[reducible]
+def
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff := {
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::cmp::Eq for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:33-30:35
+    Visibility: public -/
+def
+  pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{impl core::cmp::Eq for fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 30:33-30:35 -/
+@[reducible]
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpEq :
+  core.cmp.Eq pattern.reset_timeout_backoff.ResetTimeoutBackoff := {
+  partialEqInst :=
+    pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpPartialEqResetTimeoutBackoff
+  assert_fields_are_eq :=
+    pattern.reset_timeout_backoff.ResetTimeoutBackoff.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 41:2-43:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.new
+  (reset_timeout : core.time.Duration) (max_reset_timeout : core.time.Duration)
+  :
+  Result pattern.reset_timeout_backoff.ResetTimeoutBackoff
+  := do
+  ok { reset_timeout, max_reset_timeout, current := reset_timeout }
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::reset_timeout]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 47:2-49:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.impl.reset_timeout
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result core.time.Duration
+  := do
+  ok self.reset_timeout
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::max_reset_timeout]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 53:2-55:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.impl.max_reset_timeout
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result core.time.Duration
+  := do
+  ok self.max_reset_timeout
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::current]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 59:2-61:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.impl.current
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result core.time.Duration
+  := do
+  ok self.current
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::reset]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 64:2-66:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.reset
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff) :
+  Result pattern.reset_timeout_backoff.ResetTimeoutBackoff
+  := do
+  ok { self with current := self.reset_timeout }
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::advance]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 70:2-75:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.advance
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff)
+  (candidate : core.time.Duration) :
+  Result pattern.reset_timeout_backoff.ResetTimeoutBackoff
+  := do
+  let b ←
+    core.cmp.PartialOrd.le.trait_default
+      core.time.Duration.Insts.CoreCmpPartialOrdDuration self.max_reset_timeout
+      candidate
+  if b
+  then ok self
+  else ok { self with current := candidate }
+
+/-- [fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::{fraktor_actor_kernel_domain::pattern::reset_timeout_backoff::ResetTimeoutBackoff}::remaining]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/reset_timeout_backoff.rs', lines 81:2-83:3
+    Visibility: public -/
+def pattern.reset_timeout_backoff.ResetTimeoutBackoff.remaining
+  (self : pattern.reset_timeout_backoff.ResetTimeoutBackoff)
+  (elapsed : core.time.Duration) :
+  Result core.time.Duration
+  := do
+  core.time.Duration.saturating_sub self.current elapsed
+
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14
     Visibility: public -/
