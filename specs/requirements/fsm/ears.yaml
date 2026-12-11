@@ -163,7 +163,7 @@ requirements:
   - id: EARS-FSM-019
     parent: SRS-FSM-004
     pattern: event_driven
-    text: initialize を呼んだとき、FSM は初期状態の既定値か有限の上書き値で状態タイムアウトを設定し、無限大の指定や未定義の初期状態では設定しないようにしなければならない。
+    text: initialize を呼んだとき、FSM は初期状態の既定値か有限の上書き値があるときだけそれで状態タイムアウトを設定し、どちらも無いときや無限大の指定や未定義の初期状態では設定しないようにしなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:691-702
