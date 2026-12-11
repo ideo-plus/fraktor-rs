@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # Lean's isLetterLike and isSubScriptAlnum in Init/Meta/Defs.lean.
@@ -24,6 +24,14 @@ NAME_RE = re.compile(rf"`?{NAME}")
 SECTION_TOKEN_RE = re.compile(rf"tactic\||{NAME_RE.pattern}|:=|[^\s]")
 TERM_DECLARATIONS = {"abbrev", "def", "example", "instance", "lemma", "theorem"}
 PARENTHESIZED_TERMS = {":", ":=", "from", "apply", "exact", "refine", "refine'"}
+SCOPE_COMMANDS = {"section", "namespace", "end", "open"}
+SYNTAX_DECLARATIONS = {"elab", "macro", "syntax"}
+COMMAND_MODIFIER = r"@\[[^\]]*\]|public|noncomputable|meta|private|protected|local|scoped"
+COMMAND_MODIFIERS_RE = re.compile(rf"\s*(?:(?:{COMMAND_MODIFIER})\s+)*#?")
+COMMAND_MODIFIER_RE = re.compile(rf"(?:{COMMAND_MODIFIER})(?![{CONTINUATION}])")
+SCOPE_ARGUMENT_END = TERM_DECLARATIONS | SCOPE_COMMANDS | SYNTAX_DECLARATIONS | {
+    "axiom", "attribute", "local", "mutual", "scoped", "set_option", "variable",
+}
 PRECEDENCE_RE = re.compile(r":\w+")
 DECLARATION_OPTION_RE = re.compile(r"\(\s*(?:name|priority)\s*:=\s*[^)]+\)")
 STRING_PREFIX_RE = re.compile(rf'"\s*({QUALIFIED_IDENTIFIER})\s*"')
@@ -32,7 +40,7 @@ INTERPOLATED_STR_RE = re.compile(r"interpolatedStr(?=\()")
 TOKEN_RE = re.compile(
     rf"""(?P<line>--)|(?P<block>/-)|r(?P<hashes>\#*)"|(?P<string>")
     |(?P<char>'(?:\\(?:x[0-9a-fA-F]{{2}}|.)|[^\\'\n])')
-    |(?P<name>{NAME_RE.pattern})|(?P<brace>[{{}}])""",
+    |(?P<name>{NAME_RE.pattern})|(?P<delimiter>[()\[\]{{}}])""",
     re.VERBOSE,
 )
 THEOREM_RE = re.compile(
@@ -50,10 +58,57 @@ class LeanProofs:
     forbidden: tuple[str, ...]
 
 
+_Namespace = tuple[str, ...]
+
+
+@dataclass
+class _SyntaxScope:
+    label: str = ""
+    namespace: _Namespace = ()
+    local: set[str] = field(default_factory=set)
+    opened: set[_Namespace] = field(default_factory=set)
+
+
+@dataclass
+class _OpenIn:
+    body_line: int
+    column: int
+    namespaces: set[_Namespace]
+
+
 @dataclass
 class _InterpolationSyntax:
-    names: set[str]
-    exported: set[str] | None = None
+    global_names: set[str] = field(default_factory=lambda: set(INTERPOLATED_PREFIXES))
+    scoped_names: dict[_Namespace, set[str]] = field(default_factory=dict)
+    scopes: list[_SyntaxScope] = field(default_factory=lambda: [_SyntaxScope()])
+    open_in: list[_OpenIn] = field(default_factory=list)
+
+    def accepts(self, prefix: str) -> bool:
+        if prefix in self.global_names:
+            return True
+        for scope in self.scopes:
+            if prefix in scope.local or any(prefix in self.scoped_names.get(ns, ()) for ns in scope.opened):
+                return True
+        return any(prefix in self.scoped_names.get(ns, ()) for scoped in self.open_in for ns in scoped.namespaces)
+
+    def declare(self, prefix: str, modifier: str) -> None:
+        scope = self.scopes[-1]
+        if modifier == "local":
+            scope.local.add(prefix)
+        elif modifier == "scoped":
+            self.scoped_names.setdefault(scope.namespace, set()).add(prefix)
+        else:
+            self.global_names.add(prefix)
+
+    def resolve_namespace(self, name: _Namespace) -> _Namespace:
+        if name[0] == "_root_":
+            return name[1:]
+        namespace = self.scopes[-1].namespace
+        for size in range(len(namespace), 0, -1):
+            qualified = namespace[:size] + name
+            if qualified in self.scoped_names:
+                return qualified
+        return name
 
 
 def _blank(code: list[str], start: int, end: int) -> None:
@@ -91,6 +146,66 @@ def _skip_trivia(text: str, index: int) -> int:
         else:
             break
     return index
+
+
+def _column(text: str, index: int) -> int:
+    return index - text.rfind("\n", 0, index) - 1
+
+
+def _command_body(text: str, index: int) -> int:
+    index = _skip_trivia(text, index)
+    while modifier := COMMAND_MODIFIER_RE.match(text, index):
+        index = _skip_trivia(text, modifier.end())
+    return index
+
+
+def _open_namespaces(text: str, index: int, column: int, syntax: _InterpolationSyntax) -> None:
+    namespaces: set[_Namespace] = set()
+    modifier = NAME_RE.match(text, index)
+    if modifier and modifier[0] == "scoped":
+        index = _skip_trivia(text, modifier.end())
+    while name := NAME_RE.match(text, index):
+        if _column(text, index) <= column or name[0] in SCOPE_ARGUMENT_END or name[0] in {"in", "hiding", "renaming"}:
+            break
+        namespaces.add(syntax.resolve_namespace(tuple(NAME_PART_RE.findall(name[0]))))
+        index = _skip_trivia(text, name.end())
+    if name and name[0] == "in" and _column(text, index) > column:
+        body = _command_body(text, name.end())
+        syntax.open_in.append(_OpenIn(body - _column(text, body), column, namespaces))
+    elif not text.startswith("(", index) and (name is None or name[0] != "renaming"):
+        syntax.scopes[-1].opened.update(namespaces)
+
+
+def _syntax_command(text: str, code: list[str], syntax: _InterpolationSyntax, token: re.Match[str]) -> None:
+    start, end = token.span()
+    line = start - _column(text, start)
+    leading = "".join(code[line:start])
+    if not COMMAND_MODIFIERS_RE.fullmatch(leading):
+        return
+    column = len(leading) - len(leading.lstrip())
+    syntax.open_in = [scoped for scoped in syntax.open_in if line <= scoped.body_line or column > scoped.column]
+    command = token[0]
+    if command not in SCOPE_COMMANDS:
+        return
+    index = _skip_trivia(text, end)
+    if command == "open":
+        _open_namespaces(text, index, column, syntax)
+        return
+
+    name = NAME_RE.match(text, index)
+    parts = [""]
+    if name and _column(text, index) > column and name[0] not in SCOPE_ARGUMENT_END:
+        parts = NAME_PART_RE.findall(name[0])
+    for part in parts if command != "end" else reversed(parts):
+        scope = syntax.scopes[-1]
+        if command == "end":
+            if len(syntax.scopes) > 1 and scope.label == part:
+                syntax.scopes.pop()
+        elif command == "namespace":
+            namespace = scope.namespace + (part,)
+            syntax.scopes.append(_SyntaxScope(part, namespace, opened={namespace}))
+        else:
+            syntax.scopes.append(_SyntaxScope(part, scope.namespace))
 
 
 def _interpolation_prefix(text: str, index: int) -> str | None:
@@ -147,23 +262,24 @@ def _mask_code(text: str, code: list[str], syntax: _InterpolationSyntax, index: 
             case "string":
                 interpolated = text[start - 1:start] == "!" or (
                     previous is not None
-                    and previous[0] in syntax.names
+                    and syntax.accepts(previous[0])
                     and not "".join(code[previous.end():start]).strip()
                 )
                 index = _mask_string(text, code, index, syntax if interpolated else None)
-            case "name" if token[0] in {"macro", "syntax", "elab"}:
-                if prefix := _interpolation_prefix(text, index):
-                    syntax.names.add(prefix)
-                    if syntax.exported is not None and (previous is None or previous[0] not in {"local", "scoped"}):
-                        syntax.exported.add(prefix)
+            case "name":
+                if not in_hole and depth == 0:
+                    if token[0] in SCOPE_COMMANDS or syntax.open_in:
+                        _syntax_command(text, code, syntax, token)
+                    if token[0] in SYNTAX_DECLARATIONS and (prefix := _interpolation_prefix(text, index)):
+                        syntax.declare(prefix, previous[0] if previous is not None else "")
+                if "«" in token[0]:
+                    code[start:index] = token[0].replace("\n", " ")
             case "char":
                 _blank(code, start + 1, index - 1)
-            case "name" if "«" in token[0]:
-                code[start:index] = token[0].replace("\n", " ")
-            case "brace" if in_hole:
-                if token[0] == "}" and depth == 0:
+            case "delimiter":
+                if in_hole and token[0] == "}" and depth == 0:
                     return index
-                depth += 1 if token[0] == "{" else -1
+                depth = max(0, depth + (1 if token[0] in "([{" else -1))
         previous = token
     return len(text)
 
@@ -233,25 +349,22 @@ def _local_imports(text: str, lean_root: Path) -> list[Path]:
     return paths
 
 
-def _imported_prefixes(path: Path, text: str, lean_root: Path) -> set[str]:
-    prefixes = set(INTERPOLATED_PREFIXES)
-    seen = {path.resolve()}
-    pending = _local_imports(text, lean_root)
-    while pending:
-        imported = pending.pop().resolve()
+def _load_imported_syntax(text: str, lean_root: Path, seen: set[Path], syntax: _InterpolationSyntax) -> None:
+    for path in _local_imports(text, lean_root):
+        imported = path.resolve()
         if imported in seen or not imported.is_relative_to(lean_root) or not imported.is_file():
             continue
         seen.add(imported)
         source = imported.read_text(encoding="utf-8")
-        _mask_code(source, list(source), _InterpolationSyntax(set(prefixes), exported=prefixes))
-        pending.extend(_local_imports(source, lean_root))
-    return prefixes
+        _load_imported_syntax(source, lean_root, seen, syntax)
+        _mask_code(source, list(source), _InterpolationSyntax(syntax.global_names, syntax.scoped_names))
 
 
 def read_lean_proofs(path: Path, lean_root: Path) -> LeanProofs:
     text = path.read_text(encoding="utf-8")
     masked = list(text)
-    syntax = _InterpolationSyntax(_imported_prefixes(path, text, lean_root.resolve()))
+    syntax = _InterpolationSyntax()
+    _load_imported_syntax(text, lean_root.resolve(), {path.resolve()}, syntax)
     _mask_code(text, masked, syntax)
     code = "".join(masked)
     return LeanProofs(tuple(dict.fromkeys(THEOREM_RE.findall(code))), _forbidden_markers(code))

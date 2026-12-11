@@ -232,6 +232,51 @@ class DomainLeanCoverageTest(unittest.TestCase):
         )
         self.assertEqual(self.run_main(self.root), (0, ""))
 
+    def test_scoped_interpolation_is_enabled_by_open_scoped(self) -> None:
+        self.write(
+            "tools/lean/Proof/Notation.lean",
+            'import Lean\n'
+            'namespace Proof.Notation\n'
+            'scoped macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+            'end Proof.Notation\n',
+        )
+        body = (
+            'theorem drains_idle : True := by\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  trivial\n'
+        )
+        for opened in ("open scoped Proof.Notation\n", "open Proof.Notation\n", "open scoped Proof.Notation in\nprivate "):
+            with self.subTest(opened=opened):
+                self.write(PROOFS, f"import Proof.Notation\n{opened}{body}")
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorry`", err)
+        for opened in (
+            "section UseNotation\nopen scoped Proof.Notation\nend UseNotation\n",
+            "open scoped Proof.Notation in\ntheorem earlier : True := trivial\n",
+            "namespace Proof.Notation\nend Proof.Notation\n",
+        ):
+            with self.subTest(opened=opened):
+                self.write(PROOFS, f"import Proof.Notation\n{opened}def describe! (s : String) : String := s\n{body}")
+                self.assertEqual(self.run_main(self.root), (0, ""))
+
+    def test_local_interpolation_ends_with_its_scope(self) -> None:
+        macro = '  local macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+        body = (
+            'theorem drains_idle : True := by\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  trivial\n'
+        )
+        for label in ("", " Example"):
+            with self.subTest(label=label):
+                declaration = f"import Lean\nsection{label}\n{macro}"
+                self.write(PROOFS, f"{declaration}{body}end{label}\n")
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorry`", err)
+                self.write(PROOFS, f"{declaration}end{label}\ndef describe! (s : String) : String := s\n{body}")
+                self.assertEqual(self.run_main(self.root), (0, ""))
+
     def test_anonymous_receiver_in_qualified_admit_passes(self) -> None:
         for proof in (
             "(show Nat → Nat from (·.admit)) 0 = 0 := rfl",
