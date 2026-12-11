@@ -115,6 +115,10 @@ impl CoordinatedShutdown {
     Self { shared }
   }
 
+  pub(in crate::kernel::actor::actor_system) fn belongs_to(&self, system: &WeakActorSystem) -> bool {
+    self.shared.system.same_system(system)
+  }
+
   /// Ties the shutdown to `system`, and adds the task that terminates it to
   /// the `actor-system-terminate` phase.
   ///

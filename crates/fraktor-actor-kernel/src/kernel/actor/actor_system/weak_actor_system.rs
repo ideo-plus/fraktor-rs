@@ -21,10 +21,12 @@
 //! A handle to an actor system that does not keep it alive.
 
 use alloc::string::String;
+use core::any::Any;
 use core::time::Duration;
 
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
+use crate::kernel::actor::actor_system::coordinated_shutdown::CoordinatedShutdown;
 use crate::kernel::actor::actor_system::RejectedExecutionException;
 use crate::kernel::actor::extension::{ExtensionError, ExtensionId};
 use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
@@ -94,6 +96,10 @@ impl WeakActorSystem {
     default_task_executor: Weak<dyn TaskExecutor>,
   ) -> Self {
     Self { name, executor, boundary, dead_letters, scheduler, default_task_executor }
+  }
+
+  pub(super) fn same_system(&self, other: &Self) -> bool {
+    Weak::ptr_eq(&self.executor, &other.executor)
   }
 
   /// Returns the random uid the system drew when it started.
@@ -209,6 +215,7 @@ impl WeakActorSystem {
   ///
   /// This uses the same registry as classic extension registration. The
   /// factory runs outside the registry lock and can start a system actor.
+  /// A coordinated shutdown must have been created for this system.
   ///
   /// # Errors
   ///
@@ -231,7 +238,17 @@ impl WeakActorSystem {
   ) -> Result<Arc<E::Ext>, ExtensionError> {
     let executor = self.upgrade();
     let extensions = executor.extension_registry().ok_or_else(ExtensionError::not_registered)?;
-    extensions.register_with::<E>(id, executor.effective_context_id(), || create(self))
+    extensions.register_with::<E>(id, executor.effective_context_id(), || {
+      let value = create(self)?;
+      let coordinator = (&value as &dyn Any).downcast_ref::<CoordinatedShutdown>();
+      if coordinator.is_some_and(|coordinator| !coordinator.belongs_to(self)) {
+        return Err(ExtensionError::new(
+          "ExtensionSystemMismatch",
+          "coordinated shutdown belongs to a different actor system",
+        ));
+      }
+      Ok(value)
+    })
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.

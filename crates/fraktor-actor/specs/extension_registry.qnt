@@ -23,6 +23,7 @@ module extension_registry {
   var state: State
 
   pure val reentryError = 2
+  pure val coordinatorSystemMismatch = 3
 
   action init = state' = {
     mode: "fresh",
@@ -139,6 +140,20 @@ module extension_registry {
     state' = { ...state, registry: { ...state.registry, observed: reply(state.registry.entry, request) } },
   }
 
+  action registerCoordinator(owned: bool): bool = all {
+    state.mode == "fresh",
+    val entry = if (owned) Ready(1) else Failed(coordinatorSystemMismatch)
+    state' = { ...state,
+      mode: if (owned) "localCoordinator" else "foreignCoordinator",
+      registry: { ...state.registry, entry: entry, factories: 1, owner: reply(entry, "register") },
+    },
+  }
+
+  action retryCoordinator = all {
+    state.mode == "localCoordinator" or state.mode == "foreignCoordinator",
+    state' = { ...state, registry: { ...state.registry, observed: reply(state.registry.entry, "register") } },
+  }
+
   // 1 is the shared ID, 2 fails, and 3 and 4 distinguish the two columns.
   pure val startupPlans = Set(
     ([], [1]), ([1, 1, 3], [1, 4]), ([1, 1, 3], [1, 2, 4]), ([1, 2, 3], [1, 4]),
@@ -190,6 +205,11 @@ module extension_registry {
       boot(plan._1, plan._2)
     },
     bootLinked, observeStartup,
+    {
+      nondet owned = Set(true, false).oneOf()
+      registerCoordinator(owned)
+    },
+    retryCoordinator,
   }
 
   val singleFactory = state.registry.factories == (if (state.registry.entry == Empty) 0 else 1)
@@ -226,6 +246,10 @@ module extension_registry {
       | Failed(error) => observed == InitError(error)
     }
   }
+  val coordinatorOwnership = all {
+    state.mode == "localCoordinator" implies state.registry.entry == Ready(1),
+    state.mode == "foreignCoordinator" implies state.registry.entry == Failed(coordinatorSystemMismatch),
+  }
   val startupCreatesEachIdOnce =
     Set(1, 2, 3, 4).forall(id => countId(state.startup.attempted, id) <= 1)
   val startupStopsAtFailure = if (state.startup.failure)
@@ -235,7 +259,7 @@ module extension_registry {
   val startupFailureTerminates = state.startup.failure == state.startup.terminated
   val invariant = all {
     singleFactory, unpublishedWhileCreating, distinctCallersWait, completionNotifiesWaiter,
-    reentryFailureIsRetained, callersAgree, readsAgree,
+    reentryFailureIsRetained, callersAgree, readsAgree, coordinatorOwnership,
     startupCreatesEachIdOnce, startupStopsAtFailure, startupResultMatchesFactory, startupFailureTerminates,
   }
 
@@ -308,6 +332,14 @@ module extension_registry {
   run noWaitSignalTest = init
     .then(open).then(begin("named")).then(queue("noSignal")).expect(state.registry.contender == InProgress)
     .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run localCoordinatorRegistrationTest = init
+    .then(registerCoordinator(true)).expect(state.registry.owner == Instance(1) and invariant)
+    .then(retryCoordinator).expect(state.registry.observed == Instance(1) and invariant)
+
+  run foreignCoordinatorRegistrationTest = init
+    .then(registerCoordinator(false)).expect(state.registry.owner == InitError(coordinatorSystemMismatch) and invariant)
+    .then(retryCoordinator).expect(state.registry.observed == InitError(coordinatorSystemMismatch) and invariant)
 
   run autoloadLibraryTest = init.then(bootLinked)
     .expect(state.startup == { attempted: [1], failure: false, terminated: false })

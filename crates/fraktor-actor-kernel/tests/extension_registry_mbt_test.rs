@@ -31,6 +31,9 @@ use std::iter::repeat_n;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::{
+  CoordinatedShutdown, CoordinatedShutdownId,
+};
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 use fraktor_actor_kernel::library_extension;
@@ -59,13 +62,15 @@ impl ExtensionId for LinkedId {
 library_extension!(LinkedId);
 library_extension!(LinkedId);
 
-#[derive(Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
 enum Mode {
   #[default]
   Fresh,
   Live,
   Startup,
+  LocalCoordinator,
+  ForeignCoordinator,
 }
 
 #[derive(Debug, Default, Deserialize, Eq, PartialEq)]
@@ -104,6 +109,8 @@ struct Traces {
   classic_against_weak_test: Vec<Step>,
   weak_against_classic_test: Vec<Step>,
   no_wait_signal_test: Vec<Step>,
+  local_coordinator_registration_test: Vec<Step>,
+  foreign_coordinator_registration_test: Vec<Step>,
   autoload_library_test: Vec<Step>,
   autoload_listed_test: Vec<Step>,
   duplicate_startup_test: Vec<Step>,
@@ -112,7 +119,7 @@ struct Traces {
 }
 
 impl Traces {
-  fn runs(self) -> [(&'static str, Vec<Step>); 18] {
+  fn runs(self) -> [(&'static str, Vec<Step>); 20] {
     [
       ("concurrentRegistrationTest", self.concurrent_registration_test),
       ("failedRegistrationTest", self.failed_registration_test),
@@ -127,6 +134,8 @@ impl Traces {
       ("classicAgainstWeakTest", self.classic_against_weak_test),
       ("weakAgainstClassicTest", self.weak_against_classic_test),
       ("noWaitSignalTest", self.no_wait_signal_test),
+      ("localCoordinatorRegistrationTest", self.local_coordinator_registration_test),
+      ("foreignCoordinatorRegistrationTest", self.foreign_coordinator_registration_test),
       ("autoloadLibraryTest", self.autoload_library_test),
       ("autoloadListedTest", self.autoload_listed_test),
       ("duplicateStartupTest", self.duplicate_startup_test),
@@ -168,11 +177,74 @@ impl StartupReplay {
   }
 }
 
+struct CoordinatorReplay {
+  target: ActorSystem,
+  mode: Mode,
+  registered: Result<Arc<CoordinatedShutdown>, ExtensionError>,
+  observed: Reply,
+  factories: usize,
+}
+
+impl CoordinatorReplay {
+  fn register(owned: bool) -> Self {
+    let mut target = ActorSystem::new("coordinator-mbt", Arc::new(Boundary::default()));
+    let mut foreign = (!owned).then(|| ActorSystem::new("coordinator-mbt", Arc::new(Boundary::default())));
+    let coordinator = CoordinatedShutdownId.create_extension(foreign.as_mut().unwrap_or(&mut target)).unwrap();
+    let mut factories = 0;
+    let registered = target.downgrade().register_extension_with(&CoordinatedShutdownId, |_| {
+      factories += 1;
+      Ok(coordinator)
+    });
+    let mode = if owned { Mode::LocalCoordinator } else { Mode::ForeignCoordinator };
+    Self { target, mode, registered, observed: Reply::None, factories }
+  }
+
+  fn retry(&mut self) {
+    let result = self
+      .target
+      .downgrade()
+      .register_extension_with(&CoordinatedShutdownId, |_| panic!("the coordinator's registration result is retained"));
+    match (&self.registered, &result) {
+      | (Ok(first), Ok(later)) => assert!(Arc::ptr_eq(first, later)),
+      | (Err(first), Err(later)) => assert_eq!(first, later),
+      | _ => {},
+    }
+    self.observed = Self::reply(&result);
+  }
+
+  fn observe(&self) -> Snapshot {
+    let entry = match Self::reply(&self.target.extension(&CoordinatedShutdownId)) {
+      | Reply::Instance(token) => Entry::Ready(token),
+      | Reply::InitError(token) => Entry::Failed(token),
+      | Reply::Unregistered => Entry::Empty,
+      | other => panic!("unexpected coordinator lookup {other:?}"),
+    };
+    let registry = Registry {
+      entry,
+      owner: Self::reply(&self.registered),
+      observed: self.observed,
+      factories: self.factories,
+      ..Registry::default()
+    };
+    Snapshot { mode: self.mode, registry, ..Snapshot::default() }
+  }
+
+  fn reply(result: &Result<Arc<CoordinatedShutdown>, ExtensionError>) -> Reply {
+    match result {
+      | Ok(_) => Reply::Instance(1),
+      | Err(error) if error.cause_name() == "ExtensionSystemMismatch" => Reply::InitError(3),
+      | Err(error) if error.cause_name() == "ExtensionNotRegistered" => Reply::Unregistered,
+      | Err(other) => panic!("unexpected coordinator error {other}"),
+    }
+  }
+}
+
 #[derive(Default)]
 enum Replay {
   #[default]
   Fresh,
   Live(Box<LiveReplay>),
+  Coordinator(Box<CoordinatorReplay>),
   Startup(StartupReplay),
   Linked {
     system: Box<ActorSystem>,
@@ -199,6 +271,14 @@ impl Replay {
       | ("resolve", "") => self.live().resolve(),
       | ("expire", "") => self.live().expire(),
       | ("call", request) => self.live().call(from_str(request).expect("direct request")),
+      | ("registerCoordinator", owned) => {
+        self.require_fresh();
+        *self = Self::Coordinator(Box::new(CoordinatorReplay::register(from_str(owned).expect("coordinator owner"))));
+      },
+      | ("retryCoordinator", "") => match self {
+        | Self::Coordinator(coordinator) => coordinator.retry(),
+        | _ => panic!("coordinator registration required"),
+      },
       | ("boot", columns) => {
         self.require_fresh();
         let (library, listed): (Vec<u8>, Vec<u8>) = from_str(&format!("[{columns}]")).expect("startup columns");
@@ -224,7 +304,7 @@ impl Replay {
   fn live(&mut self) -> &mut LiveReplay {
     match self {
       | Self::Live(live) => live,
-      | Self::Fresh | Self::Startup(_) | Self::Linked { .. } => panic!("lazy registry action requires an open system"),
+      | _ => panic!("lazy registry action requires an open system"),
     }
   }
 
@@ -232,6 +312,7 @@ impl Replay {
     match self {
       | Self::Fresh => Snapshot::default(),
       | Self::Live(live) => Snapshot { mode: Mode::Live, registry: live.observe(), ..Snapshot::default() },
+      | Self::Coordinator(coordinator) => coordinator.observe(),
       | Self::Startup(startup) => Snapshot { mode: Mode::Startup, startup: startup.observe(), ..Snapshot::default() },
       | Self::Linked { system, attempts_before } => {
         assert!(system.has_extension(&LinkedId), "linked registration should install the extension at startup");
@@ -321,6 +402,7 @@ fn extension_registry_rejects_negative_runs() {
   }
   reject_broken_waiters();
   reject_broken_reentry();
+  reject_foreign_coordinator();
 }
 
 fn reject_skipped_termination(steps: Vec<Step>, action: &str) {
@@ -375,4 +457,17 @@ fn reject_broken_reentry() {
   assert_eq!(diff.runtime.registry.owner, Reply::InitError(2));
   diff.runtime.registry.entry = Entry::Ready(1);
   assert_eq!(diff.model, diff.runtime, "the factory result must preserve the published re-entry failure");
+}
+
+fn reject_foreign_coordinator() {
+  let steps = single_run(
+    include_str!("extension_registry_accept_foreign_coordinator_traces.json"),
+    "foreignCoordinatorRegistrationTest",
+  );
+  let mut diff = reject(steps, "registerCoordinator(false)");
+  assert_eq!(diff.runtime.registry.owner, Reply::InitError(3));
+  assert_eq!(diff.runtime.registry.entry, Entry::Failed(3));
+  diff.runtime.registry.owner = Reply::Instance(1);
+  diff.runtime.registry.entry = Entry::Ready(1);
+  assert_eq!(diff.model, diff.runtime, "a foreign coordinator must not be published as success");
 }

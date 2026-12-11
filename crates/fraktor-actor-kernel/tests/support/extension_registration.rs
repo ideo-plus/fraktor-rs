@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::actor_system::coordinated_shutdown::CoordinatedShutdownId;
 use fraktor_actor_kernel::kernel::actor::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor_kernel::kernel::actor::extension::{
   Extension, ExtensionCreationTimeout, ExtensionError, ExtensionId,
@@ -94,6 +95,32 @@ fn factory_error() -> ExtensionError {
 
 type Registration = Result<Arc<Marker>, ExtensionError>;
 type Reply = Result<Registration, String>;
+
+#[test]
+fn weak_registration_rejects_a_coordinator_from_another_system() {
+  let mut target = classic_system(false);
+  let mut foreign = classic_system(false);
+  let coordinator = CoordinatedShutdownId.create_extension(&mut foreign).expect("coordinator for the foreign system");
+  let result = target.downgrade().register_extension_with(&CoordinatedShutdownId, |_| Ok(coordinator));
+
+  let termination = target.terminate();
+  foreign.run_until_idle();
+  target.run_until_idle();
+  assert!(
+    termination.is_completed() && !foreign.is_terminated(),
+    "terminating the registration system must complete its own termination and leave the foreign system running \
+     (target completed: {}, foreign terminated: {})",
+    termination.is_completed(),
+    foreign.is_terminated(),
+  );
+
+  let error = result.err().expect("registration must reject a coordinator owned by a different system");
+  assert_eq!(error.cause_name(), "ExtensionSystemMismatch");
+  assert!(!target.has_extension(&CoordinatedShutdownId));
+  assert_eq!(target.extension(&CoordinatedShutdownId).err(), Some(error.clone()));
+  let retry = target.downgrade().register_extension_with(&CoordinatedShutdownId, |_| panic!("the failure is retained"));
+  assert_eq!(retry.err(), Some(error));
+}
 
 #[test]
 fn extension_prereview_waiting_context_can_unblock_creator() {

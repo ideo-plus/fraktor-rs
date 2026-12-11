@@ -20,6 +20,8 @@ FIXTURE = Fixture(
         "classicAgainstWeakTest",
         "weakAgainstClassicTest",
         "noWaitSignalTest",
+        "localCoordinatorRegistrationTest",
+        "foreignCoordinatorRegistrationTest",
         "autoloadLibraryTest",
         "autoloadListedTest",
         "duplicateStartupTest",
@@ -99,6 +101,14 @@ FIXTURE = Fixture(
             ("reentryFailureWakesWaiterTest",),
             (),
             ("reentryFailureIsRetained", "complete"),
+        ),
+        Mutant(
+            "accept_foreign_coordinator",
+            (("val entry = if (owned) Ready(1) else Failed(coordinatorSystemMismatch)",
+              "val entry = Ready(1)"),),
+            ("foreignCoordinatorRegistrationTest",),
+            (),
+            ("coordinatorOwnership", "registerCoordinator"),
         ),
     ),
 )
