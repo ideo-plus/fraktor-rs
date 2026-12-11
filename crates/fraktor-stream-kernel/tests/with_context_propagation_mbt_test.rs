@@ -25,7 +25,6 @@ extern crate fraktor_actor;
 
 use std::{
   collections::BTreeMap,
-  panic,
   sync::{Arc, Mutex},
 };
 
@@ -41,16 +40,10 @@ use fraktor_stream_kernel::{
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct TraceRow {
   action: String,
-  pair_count: i64,
-  ctx_swapped: bool,
-  map_concat_expanded: i64,
-  map_concat_origin_ctx_kept: bool,
-  grouped_elem_len: i64,
-  grouped_ctx_len: i64,
-  unsafe_via_paired: bool,
+  #[serde(flatten)]
+  state: Snapshot,
 }
 
 struct Script<T>(Arc<Mutex<Vec<T>>>);
@@ -116,8 +109,10 @@ fn input() -> Vec<(i32, String)> {
   (1..=4).map(|i| (i, format!("ctx-{i}"))).collect()
 }
 
-#[derive(Default)]
-struct Model {
+/// The state variables of the model, as the replay accumulates them from the flows it runs.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
   pair_count: i64,
   ctx_swapped: bool,
   map_concat_expanded: i64,
@@ -127,8 +122,16 @@ struct Model {
   unsafe_via_paired: bool,
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
-  let mut m = Model { map_concat_origin_ctx_kept: true, unsafe_via_paired: true, ..Model::default() };
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Snapshot,
+  expected: Snapshot,
+}
+
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
+  let mut m = Snapshot { map_concat_origin_ctx_kept: true, unsafe_via_paired: true, ..Snapshot::default() };
   for (idx, row) in rows.iter().enumerate() {
     match row.action.as_str() {
       | "init" => {},
@@ -160,15 +163,24 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       },
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
-    let at = format!("{run_name} step {idx} ({})", row.action);
-    assert_eq!(m.pair_count, row.pair_count, "{at} pairCount");
-    assert_eq!(m.ctx_swapped, row.ctx_swapped, "{at} ctxSwapped");
-    assert_eq!(m.map_concat_expanded, row.map_concat_expanded, "{at} mapConcatExpanded");
-    assert_eq!(m.map_concat_origin_ctx_kept, row.map_concat_origin_ctx_kept, "{at} mapConcatOriginCtxKept");
-    assert_eq!(m.grouped_elem_len, row.grouped_elem_len, "{at} groupedElemLen");
-    assert_eq!(m.grouped_ctx_len, row.grouped_ctx_len, "{at} groupedCtxLen");
-    assert_eq!(m.unsafe_via_paired, row.unsafe_via_paired, "{at} unsafeViaPaired");
+    if m != row.state {
+      return Err(Box::new(Divergence {
+        step: idx,
+        action: row.action.clone(),
+        actual: m,
+        expected: row.state.clone(),
+      }));
+    }
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.state != mutant.state)
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -178,7 +190,9 @@ fn with_context_propagation_runs_replay_on_flow_with_context() {
       .expect("decode with_context_propagation_traces.json");
   assert_eq!(traces.len(), 1);
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
@@ -186,14 +200,24 @@ fn with_context_propagation_runs_replay_on_flow_with_context() {
 fn with_context_propagation_rejects_swap_ctx_mutant() {
   // Negative control (bugSwapCtxBetweenElements): the mutant spec swaps a context in map /
   // filter; the stage keeps every context with its element, so the replay must reject it.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("with_context_propagation_traces.json"))
+      .expect("decode with_context_propagation_traces.json");
   let mutant: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("with_context_propagation_swap_ctx_traces.json"))
       .expect("decode with_context_propagation_swap_ctx_traces.json");
   assert!(!mutant.is_empty());
   for (run_name, rows) in &mutant {
-    assert!(
-      panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: the replay must reject the swap_ctx mutant"
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the flow follows the swap_ctx mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, "mapOrFilterPreserveCtx"), "{run_name}");
+    assert_eq!(divergence.actual, model[step].state, "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, rows[step].state, "{run_name}: state of the mutant");
+    assert_eq!(
+      divergence.actual,
+      Snapshot { ctx_swapped: false, ..divergence.expected.clone() },
+      "{run_name}: the flow keeps every context with its element"
     );
   }
 

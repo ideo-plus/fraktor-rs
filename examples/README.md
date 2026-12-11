@@ -1,7 +1,7 @@
 # fraktor-examples
 
 `fraktor-examples` は、`crates/` の外に独立して配置したサンプル専用ワークスペースクレートです。
-各サンプルは再エクスポートに頼らず、型を定義元のクレートパス（`fraktor_actor_kernel::...`・`fraktor_actor_typed::...` 等）から直接 import します。
+各サンプルは再エクスポートに頼らず、型を定義元のクレートパス（`fraktor_actor_kernel::...`・`fraktor_actor_adaptor_std::...`・`fraktor_actor_typed::...` 等）から直接 import します。
 
 ## 実行方法
 
@@ -15,14 +15,21 @@ cargo run -p fraktor-examples --example <example-name>
 cargo run -p fraktor-examples --example smoke_hello
 ```
 
+`std` アダプタと `tokio` アダプタの比較サンプル:
+
+```sh
+cargo run -p fraktor-examples --example adaptor_std_hello
+cargo run -p fraktor-examples --example adaptor_tokio_hello --features tokio
+```
+
 ## 出力照合の検証
 
 各サンプルの期待標準出力は `examples/expected/<example-name>.out` に置きます。
-以下のどちらでも、全サンプルの実行結果と期待出力の一致を検証できます。
+以下のどちらでも、全サンプルの実行結果と期待出力の一致を検証できます（feature 必須サンプルを含める場合は `--all-features` を付けます）。
 
 ```sh
 cargo test -p fraktor-examples
-uv run python3 scripts/check_examples_output.py
+uv run python3 scripts/check_examples_output.py --all-features
 ```
 
 ## サンプル索引
@@ -56,6 +63,8 @@ uv run python3 scripts/check_examples_output.py
 | 24 | `classic_custom_routing_logic` | カスタム `RoutingLogic`（`RedundancyRoutingLogic`）と `CustomRoutee` テスト | 上級 | classic | `docs/src/test/scala/docs/routing/CustomRouterDocSpec.scala` |
 | 25 | `classic_worker_pool` | ワーカープール（`Master` 内蔵 `Router` と `Terminated` 時の自動補充） | 中級 | classic | `docs/src/test/scala/docs/routing/RouterDocSpec.scala`（`#router-in-actor`） |
 | 26 | `classic_mini_rate_limiter` | ミニアプリ：rate limiter（`Limiter` アクターによるトークン補充・待機・拒否） | 応用 | classic | `docs/src/test/scala/docs/stream/cookbook/RecipeGlobalRateLimit.scala`（`#global-limiter-actor`） |
+| 27 | `adaptor_std_hello` | `fraktor-actor-adaptor-std` による同期入口（hello + `ask`） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
+| 28 | `adaptor_tokio_hello` | `fraktor-actor-adaptor-tokio` による Tokio 入口（hello + `ask` の `async fn` 呼び出し、`--features tokio`） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
 
 ### テスト例（`examples/tests/`）
 

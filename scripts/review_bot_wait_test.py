@@ -282,6 +282,51 @@ class Decide(unittest.TestCase):
         self.assertEqual(evaluate, "evaluate=true")
 
 
+def workflow_marks() -> list[tuple[str, str]]:
+    """The marks of the workflow, shared by this script and the gate's ignored report patterns."""
+    lines = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8").splitlines()
+    start = lines.index("          DECLINED_MARKS: &ignored_report_authors |") + 1
+    block = []
+    for line in lines[start:]:
+        if not line.startswith("            "):
+            break
+        block.append(line)
+    return review_bot_wait.parse_marks("\n".join(block))
+
+
+def coderabbit(body: str, login: str = "coderabbitai[bot]") -> dict:
+    return {"user": {"login": login}, "created_at": "2026-12-11T04:49:38Z", "body": body}
+
+
+# #2401 issuecomment-7610216711, the only comment the gate still counted on that PR.
+PAUSED_NOTICE = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n@j5ik2o CodeRabbit paused automatic reviews for this PR after"
+    " reaching the reviewed commit limit. Later commits may go unreviewed while reviews are paused. Comment"
+    " `@coderabbitai resume` to resume automatic reviews.\n\n<!-- This is an auto-generated comment by CodeRabbit -->"
+)
+
+
+class PausedNotice(unittest.TestCase):
+    SINCE = datetime.fromisoformat("2026-12-11T04:43:14+00:00")
+
+    def marked(self, comment: dict) -> bool:
+        return review_bot_wait.declined_bots([comment], workflow_marks(), self.SINCE) == frozenset({"coderabbitai"})
+
+    def test_the_paused_notice_is_ignored(self):
+        self.assertTrue(self.marked(coderabbit(PAUSED_NOTICE)))
+
+    def test_other_coderabbit_comments_are_not_ignored(self):
+        # The heads of #2401's review summary (review 6290716859) and walkthrough (issuecomment-7604883495).
+        self.assertFalse(self.marked(coderabbit(
+            "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n## Actionable comments\n")))
+        self.assertFalse(self.marked(coderabbit(
+            "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n")))
+        self.assertFalse(self.marked(coderabbit("_⚠️ Potential issue_ | _🟠 Major_\n\nReviews are paused here on purpose.")))
+
+    def test_the_notice_quoted_by_someone_else_is_not_ignored(self):
+        self.assertFalse(self.marked(coderabbit(PAUSED_NOTICE, login="j5ik2o")))
+
+
 class Workflow(unittest.TestCase):
     def test_the_bots_of_the_job_and_of_the_script_agree(self):
         text = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8")
