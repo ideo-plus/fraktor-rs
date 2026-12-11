@@ -11,17 +11,19 @@ import sys
 import subprocess
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from select_fast_gates import PYTHON_TESTS  # noqa: E402
+from select_fast_gates import GATE_INPUTS, PYTHON_TESTS  # noqa: E402
 
 SLOW_TESTS = [test for test in PYTHON_TESTS if test.inputs is not None]
 RECORDER = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$GATE_LOG"\n'
 GATE_COMMANDS = {
+    "public-api": "uv run python3 scripts/check_public_api_verif_coverage.py",
     "python": "uv run python3 scripts/local_rust_pause_guard_test.py",
     "ledger": "uv run --with pyyaml python3 scripts/check_pekko_differences.py",
     "license": "uv run python3 tools/license-headers/license_headers.py --check"
@@ -105,8 +107,8 @@ class FastGatesTest(unittest.TestCase):
         cases = {
             "README.md": (),
             "docs/notes.md": ("ledger",),
-            "crates/a/src/deep/new file.rs": ("license", "hygiene", "aislop"),
-            "crates/a/specs/model.qnt": ("python", "hygiene"),
+            "crates/a/src/deep/new file.rs": ("public-api", "license", "hygiene", "aislop"),
+            "crates/a/specs/model.qnt": ("public-api", "python", "hygiene"),
             "tools/license-headers/header_check.py": ("python", "license", "aislop"),
             "docs/design/issue-206-known-exceptions.md": ("ledger", "license"),
             "ledger/nodes.yaml": ("ledger",),
@@ -125,13 +127,22 @@ class FastGatesTest(unittest.TestCase):
             "scripts/review_bot_wait.py": ("python", "ledger", "aislop"),
             "scripts/check_typed_actor_context_tests.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_typed_actor_context_tests_test.py": ("python", "ledger", "aislop"),
-            "scripts/check_direct_spin_mutex.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_direct_spin_mutex.py": ("public-api", "python", "ledger", "hygiene", "aislop"),
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
+            "scripts/check_domain_lean_coverage.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_domain_lean_coverage_test.py": ("python", "ledger", "aislop"),
+            "tools/lean/targets.json": ("public-api", "python", "hygiene"),
+            "tools/lean/PoolDrain/Proofs.lean": ("public-api", "python", "hygiene"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
             "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),
-            "scripts/quint_lean_inventory.py": ("python", "ledger", "aislop"),
+            "scripts/quint_lean_inventory.py": ("public-api", "python", "ledger", "aislop"),
             "docs/design/quint-lean-coverage.md": ("python", "ledger"),
-            "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
+            "tools/kernel-source-tests/src/lib.rs": ("public-api", "hygiene", "aislop"),
+            "docs/verification/public-api-coverage.tsv": ("public-api", "ledger"),
+            "docs/verification/public-api-evidence.json": ("public-api", "ledger"),
+            "scripts/oversized.py": ("ledger", "aislop"),
+            "scripts/actor_system_close_traces.py": ("public-api", "ledger", "aislop"),
+            "mbt-replays/actor-system-close.json": ("public-api", "python"),
             "examples/demo/main.rs": ("hygiene", "aislop"),
             "scripts/aislop-accepted.json": ("ledger", "aislop"),
         }
@@ -147,12 +158,12 @@ class FastGatesTest(unittest.TestCase):
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write(source, "fn changed() {}\n")
-        self.assert_gates("license", "hygiene", "aislop")
+        self.assert_gates("public-api", "license", "hygiene", "aislop")
         self.write("mbt-replays/tick.json", '{"source": "./%s"}\n' % source)
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write(source, "fn changed_again() {}\n")
-        self.assert_gates("python", "license", "hygiene", "aislop")
+        self.assert_gates("public-api", "python", "license", "hygiene", "aislop")
 
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
@@ -169,14 +180,14 @@ class FastGatesTest(unittest.TestCase):
         self.git("switch", "-q", "topic")
         self.write("crates/a/src/lib.rs", "committed change\n")
         self.commit()
-        self.assert_gates("license", "hygiene", "aislop")
+        self.assert_gates("public-api", "license", "hygiene", "aislop")
 
     def test_staged_and_unstaged_paths(self) -> None:
         self.write("crates/a/src/lib.rs", "staged change\n")
         self.git("add", "crates/a/src/lib.rs")
         self.write("crates/a/src/lib.rs")
         self.write("docs/pekko-differences/219.yaml", "unstaged change\n")
-        self.assert_gates("ledger", "license", "hygiene", "aislop")
+        self.assert_gates("public-api", "ledger", "license", "hygiene", "aislop")
 
     def test_differences_document_selects_ledger_gate(self) -> None:
         self.write("docs/pekko-differences/1511.yaml", "new differences\n")
@@ -187,7 +198,7 @@ class FastGatesTest(unittest.TestCase):
 
     def test_rename_checks_the_old_and_new_paths(self) -> None:
         self.git("mv", "crates/a/src/lib.rs", "docs/old.rs")
-        self.assert_gates("ledger", "license", "hygiene", "aislop")
+        self.assert_gates("public-api", "ledger", "license", "hygiene", "aislop")
 
     def test_deleted_manifest_entry_selects_license_gate(self) -> None:
         self.git("rm", "docs/licensed.md")
@@ -231,7 +242,7 @@ class FastGatesTest(unittest.TestCase):
         for mode in ({"args": ("--all", "--skip-aislop")},
                      {"args": ("--skip-aislop",), "ci": True}):
             with self.subTest(mode=mode):
-                self.assert_gates("python", "ledger", "license", "hygiene", **mode)
+                self.assert_gates("public-api", "python", "ledger", "license", "hygiene", **mode)
 
     def test_missing_base_runs_all_gates(self) -> None:
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -272,7 +283,15 @@ class FastGatesTest(unittest.TestCase):
             },
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
-            "tools/syn-check/Cargo.toml": {"ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py"},
+            "scripts/public_api_verif_evidence.py": {"scripts/check_public_api_verif_coverage_test.py"},
+            "scripts/bug_pr_mbt_routes.py": {
+                "scripts/bug_pr_mbt_test.py", "scripts/check_public_api_verif_coverage_test.py",
+                "scripts/select_fast_gates_audit_test.py",
+            },
+            "tools/syn-check/Cargo.toml": {
+                "ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py",
+                "scripts/check_public_api_verif_coverage_test.py",
+            },
         }
         slow = {test.path for test in SLOW_TESTS}
         for path, expected in cases.items():
@@ -366,6 +385,55 @@ def local_import_closure(start: Path) -> set[str]:
                         pending.append(candidate)
                         break
     return {path.relative_to(REPO).as_posix() for path in seen}
+
+
+def local_imports(path: Path) -> set[Path]:
+    """Python files next to `path` that it imports at the top level."""
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module.split(".")[0])
+    return {path.with_name(f"{name}.py") for name in names if path.with_name(f"{name}.py").is_file()}
+
+
+def scripts_run_by(path: Path) -> set[Path]:
+    """Python files next to `path` that it names, as a test names the script it runs."""
+    return {
+        path.with_name(node.value) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        and node.value.endswith(".py") and "/" not in node.value and path.with_name(node.value).is_file()
+    }
+
+
+def python_closure(entry: Path) -> set[str]:
+    pending, seen = [entry, *scripts_run_by(entry)], set()
+    while pending:
+        path = pending.pop()
+        if path not in seen:
+            seen.add(path)
+            pending.extend(local_imports(path))
+    return {path.relative_to(REPO).as_posix() for path in seen}
+
+
+class DeclaredInputsTest(unittest.TestCase):
+    """A slow test or the public-api gate must be selected when any Python file it imports changes."""
+
+    def assert_covered(self, entry: str, patterns: tuple[str, ...]) -> None:
+        missing = sorted(
+            path for path in python_closure(REPO / entry)
+            if not any(fnmatchcase(path, pattern) for pattern in patterns)
+        )
+        self.assertEqual(missing, [], f"add these to the inputs of {entry}")
+
+    def test_slow_tests_declare_every_python_file_they_import(self) -> None:
+        for test in SLOW_TESTS:
+            with self.subTest(test=test.path):
+                self.assert_covered(test.path, (test.path, *test.inputs))
+
+    def test_public_api_gate_declares_every_python_file_it_imports(self) -> None:
+        self.assert_covered("scripts/check_public_api_verif_coverage.py", GATE_INPUTS["public-api"])
 
 
 if __name__ == "__main__":

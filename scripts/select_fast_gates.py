@@ -19,6 +19,17 @@ LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
+    "public-api": (
+        "crates/*", "tools/syn-check/*", "tools/lean/*", "tools/*.rs", "tools/*.qnt",
+        "tools/*.json", "tools/*/Cargo.toml", "mbt-replays/*", "quint-verify/*",
+        "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
+        "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/*_traces.py", "scripts/*_fixtures.py", "scripts/quint_fixtures/*",
+        "docs/verification/public-api-*.tsv", "docs/verification/public-api-*.json",
+        "docs/verification/public-api-*.sha256", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    ),
     "python": (
         "ledger/tools/*", "tools/license-headers/*", "tools/pekko-source/*",
         "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", "tools/lean/*", ".takt/*",
@@ -34,8 +45,10 @@ GATE_INPUTS = {
         "scripts/check_test_time_factor*.py",
         "scripts/check_typed_actor_context_tests*.py",
         "scripts/check_direct_spin_mutex*.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/check_domain_lean_coverage*.py",
         "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
+        "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "scripts/check_mbt_gate*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
@@ -63,6 +76,7 @@ GATE_INPUTS = {
         "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
         "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json",
+        "scripts/check_domain_lean_coverage.py", "tools/lean/*",
         "scripts/src-hygiene-allow-baseline.json",
         "scripts/direct-spin-mutex-baseline.json",
         "scripts/direct-spin-mutex-exclusions.json",
@@ -142,8 +156,15 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_test_time_factor_test.py", yaml=False),
     PythonTest("scripts/check_typed_actor_context_tests_test.py", yaml=False),
     PythonTest("scripts/check_direct_spin_mutex_test.py", yaml=False),
+    PythonTest("scripts/check_domain_lean_coverage_test.py", yaml=False),
     PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
     PythonTest("scripts/pub_api_diff_test.py", yaml=False),
+    PythonTest("scripts/check_public_api_verif_coverage_test.py", yaml=False, inputs=(
+        "scripts/check_public_api_verif_coverage.py", "scripts/public_api_verif_evidence.py", "tools/syn-check/*",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
+        "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
+    )),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
     PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
@@ -152,7 +173,7 @@ PYTHON_TESTS = (
         "scripts/select_fast_gates.py", "scripts/check_fast_gates.sh", "scripts/local_rust_pause_guard.py",
         "ledger/tools/*", "scripts/check_pekko_differences.py", "scripts/check_src_hygiene.py",
         "scripts/check_ignored_tests.py", "scripts/check_typed_actor_context_tests.py",
-        "scripts/check_direct_spin_mutex.py", "scripts/mbt_registry.py",
+        "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py", "scripts/mbt_registry.py",
         "scripts/quint_lean_inventory.py", "scripts/bug_pr_mbt*.py",
     )),
     PythonTest("scripts/select_fast_gates_closure_test.py", yaml=False),
