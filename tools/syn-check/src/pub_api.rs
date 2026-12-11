@@ -15,18 +15,19 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use syn::{Attribute, ImplItem, Item, ItemImpl, ItemMod, UseTree, Visibility};
+use syn::{Attribute, Expr, ImplItem, Item, ItemImpl, ItemMod, Lit, Meta, UseTree, Visibility};
 
-use crate::paths::is_test_file_name;
+/// Canonical API lines and the source files and one-based lines that define them.
+pub type ApiLocations = BTreeMap<String, BTreeSet<(PathBuf, usize)>>;
 
 #[derive(Debug)]
 pub(crate) struct ModuleGraph {
   pub(crate) crate_name: String,
   pub(crate) modules: Vec<ModuleData>,
-  pub(crate) by_path: BTreeMap<Vec<String>, usize>,
-  pub(crate) macro_exports: BTreeSet<String>,
-  /// How many structs, enums, unions, and type aliases of each name the
-  /// crate defines, at any visibility. An inherent `impl` outside the
+  pub(crate) by_path: BTreeMap<Vec<String>, Vec<usize>>,
+  pub(crate) macro_exports: ApiLocations,
+  /// How many structs, enums, unions, type aliases, and traits (keyed as
+  /// `dyn Name`) of each name the crate defines, at any visibility. An inherent `impl` outside the
   /// defining module is attributed to a type only when its name is unique.
   pub(crate) type_name_counts: BTreeMap<String, usize>,
 }
@@ -34,6 +35,7 @@ pub(crate) struct ModuleGraph {
 #[derive(Debug)]
 pub(crate) struct ModuleData {
   pub(crate) path: Vec<String>,
+  pub(crate) file: PathBuf,
   pub(crate) submodules: Vec<SubmoduleEdge>,
   pub(crate) pub_uses: Vec<PubUse>,
   pub(crate) pub_items: Vec<PubItem>,
@@ -45,12 +47,14 @@ pub(crate) struct SubmoduleEdge {
   pub(crate) name: String,
   pub(crate) is_pub: bool,
   pub(crate) target: usize,
+  pub(crate) line: usize,
 }
 
 #[derive(Debug)]
 pub(crate) struct PubUse {
   pub(crate) segments: Vec<String>,
   pub(crate) kind: UseKind,
+  pub(crate) line: usize,
 }
 
 #[derive(Debug)]
@@ -65,6 +69,7 @@ pub(crate) struct PubItem {
   pub(crate) kind_prefix: String,
   pub(crate) suffix: String,
   pub(crate) members: Vec<MemberSignature>,
+  pub(crate) line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -72,24 +77,32 @@ pub(crate) struct MemberSignature {
   pub(crate) kind_prefix: String,
   pub(crate) member_name: String,
   pub(crate) suffix: String,
+  pub(crate) line: usize,
 }
 
 /// Collects the sorted canonical public API lines for a crate directory.
 pub fn collect_crate(crate_dir: &Path) -> Result<Vec<String>, String> {
+  Ok(collect_crate_locations(crate_dir)?.into_keys().collect())
+}
+
+/// Collects every declaration location of the public API, including feature variants.
+pub fn collect_crate_locations(crate_dir: &Path) -> Result<ApiLocations, String> {
   let lib_rs = crate_dir.join("src").join("lib.rs");
   if !lib_rs.is_file() {
-    return Ok(Vec::new());
+    return Ok(ApiLocations::new());
   }
   let crate_name = read_crate_name(crate_dir)?;
   let mut graph = ModuleGraph {
     crate_name: crate_name.clone(),
     modules: Vec::new(),
     by_path: BTreeMap::new(),
-    macro_exports: BTreeSet::new(),
+    macro_exports: ApiLocations::new(),
     type_name_counts: BTreeMap::new(),
   };
   let root_path = vec![crate_name];
-  let root_id = load_file_module(&mut graph, &lib_rs, root_path, true)?;
+  let Some(root_id) = load_file_module(&mut graph, &lib_rs, root_path, true)? else {
+    return Ok(ApiLocations::new());
+  };
   Ok(resolve::emit_public_items(&graph, root_id))
 }
 
@@ -126,20 +139,25 @@ fn load_file_module(
   file_path: &Path,
   mod_path: Vec<String>,
   is_mod_root: bool,
-) -> Result<usize, String> {
+) -> Result<Option<usize>, String> {
   let source = fs::read_to_string(file_path).map_err(|err| format!("failed to read {}: {err}", file_path.display()))?;
   let parsed = syn::parse_file(&source).map_err(|err| format!("failed to parse {}: {err}", file_path.display()))?;
-  let mod_id = allocate_module(graph, mod_path.clone());
+  if has_cfg_test(&parsed.attrs) {
+    return Ok(None);
+  }
+  let mod_id = allocate_module(graph, mod_path.clone(), file_path);
+  let path_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
   let base_dir = module_child_dir(file_path, is_mod_root);
-  collect_items(graph, mod_id, &parsed.items, &base_dir, &mod_path)?;
-  Ok(mod_id)
+  collect_items(graph, mod_id, &parsed.items, &base_dir, path_dir)?;
+  Ok(Some(mod_id))
 }
 
-fn allocate_module(graph: &mut ModuleGraph, mod_path: Vec<String>) -> usize {
+fn allocate_module(graph: &mut ModuleGraph, mod_path: Vec<String>, file: &Path) -> usize {
   let id = graph.modules.len();
-  graph.by_path.insert(mod_path.clone(), id);
+  graph.by_path.entry(mod_path.clone()).or_default().push(id);
   graph.modules.push(ModuleData {
     path: mod_path,
+    file: file.to_path_buf(),
     submodules: Vec::new(),
     pub_uses: Vec::new(),
     pub_items: Vec::new(),
@@ -163,18 +181,19 @@ fn collect_items(
   mod_id: usize,
   items: &[Item],
   base_dir: &Path,
-  mod_path: &[String],
+  path_dir: &Path,
 ) -> Result<(), String> {
   for item in items {
     if has_cfg_test(item_attrs(item)) {
       continue;
     }
     match item {
-      | Item::Mod(item_mod) => handle_mod(graph, mod_id, item_mod, base_dir, mod_path)?,
+      | Item::Mod(item_mod) => handle_mod(graph, mod_id, item_mod, base_dir, path_dir)?,
       | Item::Use(item_use) if is_public(&item_use.vis) => {
         let mut uses = Vec::new();
         let mut prefix = Vec::new();
-        flatten_use_tree(&item_use.tree, &mut prefix, &mut uses);
+        let line = item_use.use_token.span.start().line;
+        flatten_use_tree(&item_use.tree, &mut prefix, &mut uses, line);
         graph.modules[mod_id].pub_uses.extend(uses);
       },
       | Item::Impl(item_impl) => handle_impl(graph, mod_id, item_impl),
@@ -182,7 +201,9 @@ fn collect_items(
         if has_macro_export(&item_macro.attrs)
           && let Some(ident) = &item_macro.ident
         {
-          graph.macro_exports.insert(ident.to_string());
+          let location = (graph.modules[mod_id].file.clone(), ident.span().start().line);
+          let api = format!("pub macro {}::{ident}!", graph.crate_name);
+          graph.macro_exports.entry(api).or_default().insert(location);
         }
       },
       | other => {
@@ -203,45 +224,41 @@ fn handle_mod(
   mod_id: usize,
   item_mod: &ItemMod,
   base_dir: &Path,
-  mod_path: &[String],
+  path_dir: &Path,
 ) -> Result<(), String> {
   let name = item_mod.ident.to_string();
   let is_pub = is_public(&item_mod.vis);
-  let mut child_path = mod_path.to_vec();
+  let line = item_mod.mod_token.span.start().line;
+  let mut child_path = graph.modules[mod_id].path.clone();
   child_path.push(name.clone());
 
-  if let Some((_, inline_items)) = &item_mod.content {
-    let child_id = allocate_module(graph, child_path.clone());
-    let inline_dir = base_dir.join(&name);
-    collect_items(graph, child_id, inline_items, &inline_dir, &child_path)?;
-    graph.modules[mod_id].submodules.push(SubmoduleEdge { name, is_pub, target: child_id });
-    return Ok(());
-  }
-
-  let Some((child_file, child_is_root)) = resolve_mod_file(base_dir, &name, &item_mod.attrs) else {
-    return Ok(());
+  let target = if let Some((_, inline_items)) = &item_mod.content {
+    let file = graph.modules[mod_id].file.clone();
+    let child_id = allocate_module(graph, child_path, &file);
+    let inline_dir = base_dir.join(extract_path_attr(&item_mod.attrs).as_deref().unwrap_or(&name));
+    collect_items(graph, child_id, inline_items, &inline_dir, &inline_dir)?;
+    child_id
+  } else {
+    let Some((child_file, child_is_root)) = resolve_mod_file(base_dir, path_dir, &name, &item_mod.attrs) else {
+      // A cfg-gated module whose file is absent is not compiled in this tree.
+      if has_cfg(&item_mod.attrs) {
+        return Ok(());
+      }
+      return Err(format!("{}:{line}: could not load module `{name}`", graph.modules[mod_id].file.display()));
+    };
+    let Some(child_id) = load_file_module(graph, &child_file, child_path, child_is_root)? else {
+      return Ok(());
+    };
+    child_id
   };
-  if is_test_file_name(&child_file) {
-    return Ok(());
-  }
-  let child_id = load_file_module(graph, &child_file, child_path, child_is_root)?;
-  graph.modules[mod_id].submodules.push(SubmoduleEdge { name, is_pub, target: child_id });
+  graph.modules[mod_id].submodules.push(SubmoduleEdge { name, is_pub, target, line });
   Ok(())
 }
 
-fn resolve_mod_file(base_dir: &Path, name: &str, attrs: &[Attribute]) -> Option<(PathBuf, bool)> {
+fn resolve_mod_file(base_dir: &Path, path_dir: &Path, name: &str, attrs: &[Attribute]) -> Option<(PathBuf, bool)> {
   if let Some(explicit) = extract_path_attr(attrs) {
-    let candidate = base_dir.join(&explicit);
-    if candidate.is_file() {
-      return Some((candidate, false));
-    }
-    if let Some(parent) = base_dir.parent() {
-      let sibling = parent.join(&explicit);
-      if sibling.is_file() {
-        return Some((sibling, false));
-      }
-    }
-    return None;
+    let candidate = path_dir.join(explicit);
+    return candidate.is_file().then_some((candidate, true));
   }
   let file_candidate = base_dir.join(format!("{name}.rs"));
   if file_candidate.is_file() {
@@ -259,9 +276,9 @@ fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
     if !attr.path().is_ident("path") {
       continue;
     }
-    if let syn::Meta::NameValue(nv) = &attr.meta
-      && let syn::Expr::Lit(expr_lit) = &nv.value
-      && let syn::Lit::Str(lit_str) = &expr_lit.lit
+    if let Meta::NameValue(nv) = &attr.meta
+      && let Expr::Lit(expr_lit) = &nv.value
+      && let Lit::Str(lit_str) = &expr_lit.lit
     {
       return Some(lit_str.value());
     }
@@ -290,11 +307,11 @@ fn handle_impl(graph: &mut ModuleGraph, mod_id: usize, item_impl: &ItemImpl) {
   }
 }
 
-fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<PubUse>) {
+fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<PubUse>, line: usize) {
   match tree {
     | UseTree::Path(path) => {
       prefix.push(path.ident.to_string());
-      flatten_use_tree(&path.tree, prefix, out);
+      flatten_use_tree(&path.tree, prefix, out, line);
       prefix.pop();
     },
     | UseTree::Name(name) => {
@@ -302,11 +319,11 @@ fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<PubU
       let mut segments = prefix.clone();
       if ident == "self" {
         if let Some(last) = segments.last().cloned() {
-          out.push(PubUse { segments, kind: UseKind::Single { alias: last } });
+          out.push(PubUse { segments, kind: UseKind::Single { alias: last }, line });
         }
       } else {
         segments.push(ident.clone());
-        out.push(PubUse { segments, kind: UseKind::Single { alias: ident } });
+        out.push(PubUse { segments, kind: UseKind::Single { alias: ident }, line });
       }
     },
     | UseTree::Rename(rename) => {
@@ -319,14 +336,14 @@ fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<PubU
       if ident != "self" {
         segments.push(ident);
       }
-      out.push(PubUse { segments, kind: UseKind::Single { alias } });
+      out.push(PubUse { segments, kind: UseKind::Single { alias }, line });
     },
     | UseTree::Glob(_) => {
-      out.push(PubUse { segments: prefix.clone(), kind: UseKind::Glob });
+      out.push(PubUse { segments: prefix.clone(), kind: UseKind::Glob, line });
     },
     | UseTree::Group(group) => {
       for item in &group.items {
-        flatten_use_tree(item, prefix, out);
+        flatten_use_tree(item, prefix, out, line);
       }
     },
   }
@@ -334,6 +351,10 @@ fn flatten_use_tree(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<PubU
 
 pub(crate) fn is_public(vis: &Visibility) -> bool {
   matches!(vis, Visibility::Public(_))
+}
+
+fn has_cfg(attrs: &[Attribute]) -> bool {
+  attrs.iter().any(|attr| attr.path().is_ident("cfg"))
 }
 
 pub(crate) fn has_cfg_test(attrs: &[Attribute]) -> bool {
@@ -365,6 +386,7 @@ fn type_name(item: &Item) -> Option<String> {
     | Item::Enum(x) => Some(x.ident.to_string()),
     | Item::Union(x) => Some(x.ident.to_string()),
     | Item::Type(x) => Some(x.ident.to_string()),
+    | Item::Trait(x) => Some(format::dyn_impl_key(&x.ident.to_string())),
     | _ => None,
   }
 }
