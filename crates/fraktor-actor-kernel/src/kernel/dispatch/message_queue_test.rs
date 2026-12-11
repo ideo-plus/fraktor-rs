@@ -19,8 +19,17 @@
 
 mod control_aware_mailbox_mbt_test;
 
+use alloc::boxed::Box;
 use alloc::format;
+use core::any::Any;
+use core::time::Duration;
+use fraktor_actor_port::sync::{LockFactory, RawLock};
+use spin::Mutex;
 use std::collections::VecDeque;
+use std::string::String;
+use std::sync::mpsc;
+use std::thread;
+use std::vec;
 use std::vec::Vec;
 
 use super::MessageQueue;
@@ -41,14 +50,10 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
+use crate::kernel::tests::dilated;
 
 // A message: its number, and a class in 0..3 that is its priority or, for the
 // control-aware queue, a control message when it is 0.
-use core::any::Any;
-use std::string::String;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::vec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Item {
   id: u32,
@@ -273,36 +278,75 @@ fn unbounded_queue_keeps_the_order_across_a_taken_batch() {
   assert!(queue.dequeue().is_none());
 }
 
-// A queue that always holds an envelope never says it is empty, even while
-// the consumer takes from one buffer and a sender puts on the other (review
-// of PR #2366).
+type AfterUnlock = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+struct QueueTestLockFactory(AfterUnlock);
+
+impl LockFactory for QueueTestLockFactory {
+  fn new_lock(&self) -> Box<dyn RawLock> {
+    Box::new(QueueTestLock { inner: SpinLockFactory.new_lock(), after_unlock: Arc::clone(&self.0) })
+  }
+}
+
+struct QueueTestLock {
+  inner: Box<dyn RawLock>,
+  after_unlock: AfterUnlock,
+}
+
+impl QueueTestLock {
+  fn with_hook<T>(&self, section: &mut dyn FnMut(), lock: impl FnOnce(&mut dyn FnMut()) -> T) -> T {
+    let mut hook = None;
+    let result = lock(&mut || {
+      hook = self.after_unlock.lock().take();
+      section();
+    });
+    if let Some(hook) = hook {
+      hook();
+    }
+    result
+  }
+}
+
+// SAFETY: The inner RawLock runs each section under its own lock and releases
+// it even on unwind. The hook only runs after that lock has been released.
+unsafe impl RawLock for QueueTestLock {
+  fn lock(&self, section: &mut dyn FnMut()) {
+    self.with_hook(section, |section| self.inner.lock(section));
+  }
+
+  fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
+    self.with_hook(section, |section| self.inner.try_lock(section))
+  }
+}
+
 #[test]
 fn unbounded_queue_never_looks_empty_while_it_holds_an_envelope() {
-  const ROUNDS: u32 = 200_000;
-  let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
-  assert!(queue.enqueue(envelope(Item { id: 0, class: 0 })).is_ok());
-  let done = Arc::new(AtomicBool::new(false));
-  let pump = {
-    let queue = Arc::clone(&queue);
-    let done = Arc::clone(&done);
-    thread::spawn(move || {
-      for id in 1..=ROUNDS {
-        assert!(queue.enqueue(envelope(Item { id, class: 0 })).is_ok());
-        assert!(queue.dequeue().is_some(), "the queue held an envelope before this one");
-      }
-      done.store(true, Ordering::Release);
-    })
-  };
-  let mut empty_reads = 0_u32;
-  // A pump that panics never sets `done`; its end stops the loop too, and
-  // the join below reports the panic.
-  while !done.load(Ordering::Acquire) && !pump.is_finished() {
-    if !queue.has_messages() {
-      empty_reads += 1;
-    }
-  }
-  pump.join().expect("the pump");
-  assert_eq!(empty_reads, 0, "has_messages said empty while an envelope was queued");
+  let after_unlock: AfterUnlock = Arc::default();
+  let queue = Arc::new(UnboundedQueue::new(&QueueTestLockFactory(Arc::clone(&after_unlock))));
+  assert!(queue.enqueue(envelope(Item { id: 1, class: 0 })).is_ok());
+  assert!(queue.enqueue(envelope(Item { id: 2, class: 0 })).is_ok());
+
+  let timeout = dilated(Duration::from_secs(5));
+  let (released_tx, released_rx) = mpsc::channel();
+  let (dequeued_tx, dequeued_rx) = mpsc::channel();
+  let consumer_queue = Arc::clone(&queue);
+  let consumer = thread::spawn(move || {
+    released_rx.recv_timeout(timeout).expect("the observer releases its lock");
+    let id = consumer_queue.dequeue().map(|envelope| item_of(&envelope).id);
+    dequeued_tx.send(id).expect("the observer waits for the dequeued envelope");
+  });
+
+  // Run the consumer when the observer releases its first lock. The consumer
+  // moves both envelopes to outgoing and takes the first. Separate reads
+  // would see empty outgoing before the move and empty incoming after it.
+  *after_unlock.lock() = Some(Box::new(move || {
+    released_tx.send(()).expect("the consumer waits for the observer");
+    assert_eq!(dequeued_rx.recv_timeout(timeout).expect("the consumer dequeues"), Some(1));
+  }));
+  let has_messages = queue.has_messages();
+  consumer.join().expect("the consumer");
+  assert_eq!(queue.dequeue().map(|envelope| item_of(&envelope).id), Some(2));
+  assert!(has_messages, "has_messages said empty while an envelope was queued");
 }
 
 // Capacities 0 to 3, with sequences long enough to go two past each.
