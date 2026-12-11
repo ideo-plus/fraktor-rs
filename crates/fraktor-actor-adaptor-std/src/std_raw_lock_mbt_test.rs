@@ -238,7 +238,8 @@ impl Replay {
   }
 
   fn request(&mut self, t: usize) {
-    if self.state() != FREE {
+    let free = self.state() == FREE;
+    if !free {
       self.gate.set(true);
     }
     let (leave_tx, leave) = channel::<()>();
@@ -253,7 +254,7 @@ impl Replay {
       });
       events.send(Event::Returned(t)).unwrap_or(());
     }));
-    if self.state() == FREE {
+    if free {
       self.wait_for(|replay| replay.status[&t] == Status::InSection);
     }
   }
@@ -326,6 +327,16 @@ impl Replay {
         self.wait_for(|replay| replay.status[&t] == Status::InSection);
       }
     }
+    // A sleeper woken spuriously holds `sleepers` until it waits again, so
+    // `sleepers` counts as held only when it stays taken up to the bound. A
+    // thread that holds it at a compared row has no name in the model; 9
+    // stands for it.
+    let mut free = self.gate.shut;
+    self.wait_for(|replay| {
+      free = free || replay.lock.sleepers.try_lock().is_ok();
+      free
+    });
+    let sleepers_holder = if free { 0 } else { 9 };
     self.drain();
     let pc = THREADS
       .iter()
@@ -340,9 +351,6 @@ impl Replay {
         (t.to_string(), String::from(pc))
       })
       .collect();
-    // A thread that holds `sleepers` at a compared row has no name in the
-    // model; 9 stands for it.
-    let sleepers_holder = if self.gate.shut || self.lock.sleepers.try_lock().is_ok() { 0 } else { 9 };
     let asleep = THREADS.iter().filter(|t| self.asleep[t]).map(|&t| t as u8).collect();
     Row { action: String::new(), lock_state: self.state(), pc, sleepers_holder, asleep }
   }
