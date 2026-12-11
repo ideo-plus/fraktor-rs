@@ -21,7 +21,9 @@ requirements:
   - id: EARS-STASH-003
     parent: SRS-STASH-003
     pattern: event_driven
-    text: 退避済みメッセージを持つアクターが停止するとき、システムは退避済みメッセージを破棄せず順序どおりにメールボックスへ戻してから未処理分を DeadLetters へ配送しなければならない。
+    text: >-
+      退避済みメッセージを持つアクターが停止するとき、システムはメールボックスに収まる退避済みメッセージを退避順にメールボックスの先頭へ戻し、
+      収まらなかった退避済みメッセージを退避した順序を逆にして DeadLetters へ配送した後、メールボックスの未処理分を先頭から DeadLetters へ配送しなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:93-101

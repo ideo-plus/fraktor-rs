@@ -13,7 +13,7 @@ pekko:
   ref: v2.0.0
   commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
 # この領域が全部のケースを受け持つ台帳（ledger/nodes.yaml）のノード。
-# typed Stash 系（stash_buffer / stash_buffer_lending / stash_unstash_failure）は別領域として other_domain で結ぶ。
+# typed Stash 系の原典ケースは、対応する仕様に other_domain で結ぶ。
 ledger:
   nodes:
     - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
@@ -115,9 +115,9 @@ source_cases:
   - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala
     case: process elements in the right order
     other_domain:
-      domain: stash_buffer_lending
-      spec: crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt
-      reason: typed StashBuffer の読み出し貸出・再入整合は stash_buffer_lending.qnt が持つ（負の対照追加は #1885 で追跡中）
+      domain: stash_buffer
+      spec: crates/fraktor-actor-typed/specs/stash_buffer.qnt
+      reason: typed StashBuffer の FIFO 順序を stash_buffer.qnt の firstInFirstOut が検証する（#1805）
   - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashSpec.scala
     case: signal PostStop to the latest unstashed behavior on failure
     other_domain:

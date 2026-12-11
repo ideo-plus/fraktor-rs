@@ -30,7 +30,10 @@ requirements:
   - id: SRS-STASH-003
     parent: SRS-STASH-000
     title: アクター停止時の退避メッセージ解放と保存則
-    description: アクターが停止するとき、退避済みメッセージを失わず重複させず順序を保ってメールボックスへ戻し、未処理分を DeadLetters へ配送すること。
+    description: >-
+      アクターが停止するとき、退避済みメッセージのうちメールボックスに収まるものを退避順にメールボックスの先頭へ戻すこと。
+      メールボックスに収まらなかった退避済みメッセージは退避した順序を逆にして DeadLetters へ配送すること。
+      その後、メールボックスの未処理分を先頭から DeadLetters へ配送すること。退避済みメッセージは失わず、重複させないこと。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:93-101

@@ -257,6 +257,17 @@ class FindingsTests(unittest.TestCase):
                      "  val invariant = nonNegative and small",
                      "  val invariant: bool = all {\n    nonNegative,\n  }")
         self.assertEqual(self.fx.rules(), set())
+        self.fx.edit("crates/x/specs/mini.qnt",
+                     "    nonNegative,\n  }",
+                     "    nonNegative,\n  } val unrelated = nonNegative and small")
+        self.assertEqual(self.fx.rules(), set())
+
+    def test_invariant_after_all_block_is_reported_when_untraced(self):
+        self.fx.edit("crates/x/specs/mini.qnt",
+                     "  val invariant = and {\n    nonNegative,\n  }",
+                     "  val small = n < 10\n  val invariant = all { nonNegative } and small")
+        found = {(f.rule, f.key) for f in rt.findings(Tree(self.fx.root))}
+        self.assertEqual(found, {("quint-untraced", "invariant.small")})
 
     def test_actions_on_one_line_are_each_read(self):
         self.fx.edit("crates/x/specs/mini.qnt", "    bump,\n    reset,\n", "    bump, reset, nondet k = oneOf(Set(1, 2)) bump,\n")
