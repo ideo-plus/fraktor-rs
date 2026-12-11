@@ -28,7 +28,6 @@ mod circuit_breaker_error;
 mod circuit_breaker_listeners;
 mod circuit_breaker_open_exception;
 mod circuit_breaker_settings;
-mod circuit_breaker_settings_error;
 mod circuit_breaker_shared;
 mod circuit_breaker_value;
 mod weak_circuit_breaker;
@@ -42,7 +41,6 @@ pub(crate) use circuit_breaker_listeners::{
 };
 pub use circuit_breaker_open_exception::CircuitBreakerOpenException;
 pub use circuit_breaker_settings::CircuitBreakerSettings;
-pub use circuit_breaker_settings_error::CircuitBreakerSettingsError;
 pub(crate) use circuit_breaker_shared::CircuitBreakerShared;
 pub use circuit_breaker_value::CircuitBreaker;
 pub use weak_circuit_breaker::WeakCircuitBreaker;

@@ -47,8 +47,11 @@
 //   configured timeout (:942-945). The model takes `randomFactor` as 0, so
 //   `rnd` is 1; the Rust kernel computes the product and the domain clamps it.
 // - The scheduler may refuse a timer (a delay beyond its range, or a
-//   scheduler that has shut down); both refusals are permanent, so each is a
-//   constant of the run. A refused call timer throws before the body is
+//   scheduler that has shut down). The call timer's delay never changes, so
+//   its refusal is a constant of the run. The reset timer's delay grows with
+//   the backoff, so the scheduler refuses each reset whose delay is above
+//   `resetLimit`: an early reset may be scheduled and a later, longer one
+//   refused (0 refuses every reset). A refused call timer throws before the body is
 //   evaluated (:837-843): the call ends at once, its body never runs, and a
 //   half-open probe it took stays taken, as nothing will settle it. A refused
 //   reset timer throws out of `Open._enter` (:1052-1057): the breaker stays
@@ -108,7 +111,7 @@ module circuit_breaker {
     maxFailures: int,
     hasCallTimeout: bool,
     refusesCallTimer: bool,
-    refusesReset: bool,
+    resetLimit: int,
     backoffOverflows: bool,
     backoffFactor: int,
     baseResetTimeout: int,
@@ -130,6 +133,8 @@ module circuit_breaker {
     unscheduledCalls: int,
     resetRefusals: int,
     backoffOverflowReports: int,
+    earlyFailureNotes: int,
+    rejectedTimeout: int,
   }
 
   var cb: Breaker
@@ -157,13 +162,14 @@ module circuit_breaker {
     | Open =>
       // `_enter` throws when the scheduler refuses the reset, or when the
       // backed-off timeout overflows after the reset was scheduled.
-      val overflows = not(b.refusesReset) and b.backoffOverflows
-      val quiet = (b.refusesReset or overflows) and b.mode != NotifiesQuietOpen
+      val refused = b.currentResetTimeout > b.resetLimit
+      val overflows = not(refused) and b.backoffOverflows
+      val quiet = (refused or overflows) and b.mode != NotifiesQuietOpen
       { ...b,
         phase: Open,
-        resetTimerArmed: not(b.refusesReset) or b.mode == ArmsRefusedReset,
-        scheduledResetTimeout: if (b.refusesReset) b.scheduledResetTimeout else b.currentResetTimeout,
-        resetRefusals: if (b.refusesReset) b.resetRefusals + 1 else b.resetRefusals,
+        resetTimerArmed: not(refused) or b.mode == ArmsRefusedReset,
+        scheduledResetTimeout: if (refused) b.scheduledResetTimeout else b.currentResetTimeout,
+        resetRefusals: if (refused) b.resetRefusals + 1 else b.resetRefusals,
         backoffOverflowReports: if (overflows) b.backoffOverflowReports + 1 else b.backoffOverflowReports,
         currentResetTimeout:
           if (quiet) b.currentResetTimeout
@@ -214,7 +220,13 @@ module circuit_breaker {
     { ...counted, calls: counted.calls.append(call) }
   }
 
-  pure def reject(b: Breaker): Breaker = { ...b, breakerOpenNotes: b.breakerOpenNotes + 1 }
+  // An open breaker reports the time left on its current reset timeout
+  // (`remainingDuration`, :1025-1030), a half-open one zero (:971-972).
+  // `rejectedTimeout` is the timeout the last refusal measured against.
+  pure def reject(b: Breaker): Breaker = { ...b,
+    breakerOpenNotes: b.breakerOpenNotes + 1,
+    rejectedTimeout: if (b.phase == Open) b.currentResetTimeout else 0,
+  }
 
   pure def settle(b: Breaker, i: int): Breaker = {
     val call = b.calls[i]
@@ -259,7 +271,7 @@ module circuit_breaker {
       val noted = { ...settled, failureNotes: settled.failureNotes + 1 }
       callFails(callSucceeds(noted, noted.phase), origin)
     } else if (b.mode == NotifiesFailureFirst) {
-      val noted = { ...settled, failureNotes: settled.failureNotes + 1 }
+      val noted = { ...settled, failureNotes: settled.failureNotes + 1, earlyFailureNotes: settled.earlyFailureNotes + 1 }
       val listened = callSucceeds(noted, noted.phase)
       if (defined) callFails(listened, origin)
       else callSucceeds({ ...listened, successNotes: listened.successNotes + 1 }, origin)
@@ -285,7 +297,7 @@ module circuit_breaker {
     maxFailures: int,
     hasCallTimeout: bool,
     refusesCallTimer: bool,
-    refusesReset: bool,
+    resetLimit: int,
     backoffOverflows: bool,
     backoffFactor: int,
     mode: Mode,
@@ -294,7 +306,7 @@ module circuit_breaker {
     maxFailures: maxFailures,
     hasCallTimeout: hasCallTimeout,
     refusesCallTimer: refusesCallTimer,
-    refusesReset: refusesReset,
+    resetLimit: resetLimit,
     backoffOverflows: backoffOverflows,
     backoffFactor: backoffFactor,
     baseResetTimeout: BASE_RESET_TIMEOUT,
@@ -316,15 +328,17 @@ module circuit_breaker {
     unscheduledCalls: 0,
     resetRefusals: 0,
     backoffOverflowReports: 0,
+    earlyFailureNotes: 0,
+    rejectedTimeout: 0,
   }
 
   action initMode(mode: Mode): bool = {
     nondet maxFailures = 1.to(2).oneOf()
     nondet hasCallTimeout = Set(true, false).oneOf()
     nondet refusesCallTimer = Set(true, false).oneOf()
-    nondet refusesReset = Set(true, false).oneOf()
+    nondet resetLimit = Set(0, MAX_RESET_TIMEOUT).oneOf()
     nondet backoffFactor = 1.to(2).oneOf()
-    initWith(maxFailures, hasCallTimeout, refusesCallTimer, refusesReset, false, backoffFactor, mode)
+    initWith(maxFailures, hasCallTimeout, refusesCallTimer, resetLimit, false, backoffFactor, mode)
   }
 
   action init = initMode(Fixed)
@@ -424,8 +438,13 @@ module circuit_breaker {
   val closedBelowMax = cb.phase == Closed implies cb.failureCount < cb.maxFailures
 
   // Exactly one reset timer is pending while the breaker is open, none
-  // otherwise; none at all when the scheduler refuses it.
-  val resetTimerIffOpen = cb.resetTimerArmed == (cb.phase == Open and not(cb.refusesReset))
+  // otherwise; none once the scheduler refused one, which leaves the breaker
+  // open for good.
+  val resetTimerIffOpen = cb.resetTimerArmed == (cb.phase == Open and cb.resetRefusals == 0)
+
+  // A timed call's failure is judged and counted before its failure
+  // listeners run, so a listener that re-enters sees the counted failure.
+  val failureNotedAfterJudgment = cb.earlyFailureNotes == 0
 
   // Half-open lets one call of its epoch through, and only once the probe is taken.
   val singleProbe = cb.phase == HalfOpen implies probesIn(cb) == (if (cb.probeAvailable) 0 else 1)
@@ -465,10 +484,11 @@ module circuit_breaker {
     probeResolvable,
     transitionAccounting,
     resetTimeoutBounded,
+    failureNotedAfterJudgment,
   }
 
   run tripsAtMaxFailuresTest =
-    initWith(2, true, false, false, false, 1, Fixed)
+    initWith(2, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(complete(0, true, true))
       .expect(cb.phase == Closed and cb.failureCount == 1 and cb.failureNotes == 1)
@@ -479,7 +499,7 @@ module circuit_breaker {
       .expect(cb.breakerOpenNotes == 1 and cb.calls.length() == 2 and invariant)
 
   run successResetsCountTest =
-    initWith(2, true, false, false, false, 1, Fixed)
+    initWith(2, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(complete(0, true, true))
       .then(invoke)
@@ -490,7 +510,7 @@ module circuit_breaker {
       .expect(cb.failureCount == 0 and invariant)
 
   run definedVerdictTest =
-    initWith(2, true, false, false, false, 1, Fixed)
+    initWith(2, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(complete(0, false, true))
       .expect(cb.failureCount == 1 and cb.successNotes == 0 and cb.failureNotes == 0)
@@ -499,7 +519,7 @@ module circuit_breaker {
       .expect(cb.failureCount == 0 and cb.successNotes == 1 and cb.failureNotes == 1 and invariant)
 
   run zeroCallTimeoutIgnoresDefinitionTest =
-    initWith(2, false, false, false, false, 1, Fixed)
+    initWith(2, false, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(complete(0, false, true))
       .expect(cb.failureCount == 0 and cb.successNotes == 1)
@@ -508,7 +528,7 @@ module circuit_breaker {
       .expect(cb.failureCount == 1 and cb.failureNotes == 1 and invariant)
 
   run halfOpenSingleProbeTest =
-    initWith(1, true, false, false, false, 1, Fixed)
+    initWith(1, true, false, 5, false, 1, Fixed)
       .then(manualFail)
       .expect(cb.phase == Open and cb.failureCount == 1)
       .then(manualSucceed)
@@ -523,7 +543,7 @@ module circuit_breaker {
       .expect(cb.phase == Closed and cb.closes == 1 and cb.failureCount == 0 and invariant)
 
   run halfOpenProbeFailureReopensTest =
-    initWith(1, true, false, false, false, 1, Fixed)
+    initWith(1, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(complete(0, true, true))
       .then(resetTimerFires)
@@ -532,7 +552,7 @@ module circuit_breaker {
       .expect(cb.phase == Open and cb.opens == 2 and cb.resetTimerArmed and cb.failureCount == 1 and invariant)
 
   run callTimeoutCountsFailureTest =
-    initWith(1, true, false, false, false, 1, Fixed)
+    initWith(1, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(timeout(0, true))
       .expect(cb.phase == Open and cb.timeoutNotes == 1 and cb.failureCount == 1 and cb.calls[0].settles == 1)
@@ -542,7 +562,7 @@ module circuit_breaker {
       .expect(cb.phase == Closed and cb.timeoutNotes == 2 and cb.successNotes == 1 and invariant)
 
   run staleClosedFailureWhileOpenTest =
-    initWith(1, true, false, false, false, 1, Fixed)
+    initWith(1, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(invoke)
       .then(complete(0, true, true))
@@ -551,7 +571,7 @@ module circuit_breaker {
       .expect(cb.phase == Open and cb.failureCount == 2 and cb.opens == 1 and invariant)
 
   run droppedProbeTimesOutTest =
-    initWith(1, true, false, false, false, 1, Fixed)
+    initWith(1, true, false, 5, false, 1, Fixed)
       .then(manualFail)
       .then(resetTimerFires)
       .then(invoke)
@@ -561,7 +581,7 @@ module circuit_breaker {
       .expect(cb.phase == Open and cb.opens == 2 and cb.timeoutNotes == 1 and invariant)
 
   run staleProbeClosesLaterEpochTest =
-    initWith(1, true, false, false, false, 1, Fixed)
+    initWith(1, true, false, 5, false, 1, Fixed)
       .then(manualFail)
       .then(resetTimerFires)
       .then(invoke)
@@ -572,7 +592,7 @@ module circuit_breaker {
       .expect(cb.phase == Closed and cb.closes == 1 and invariant)
 
   run backoffGrowsBelowMaxTest =
-    initWith(1, true, false, false, false, 2, Fixed)
+    initWith(1, true, false, 5, false, 2, Fixed)
       .then(manualFail)
       .expect(cb.scheduledResetTimeout == 1 and cb.currentResetTimeout == 2 and remainingAfter(cb.currentResetTimeout, 0) == 2)
       .then(resetTimerFires)
@@ -588,7 +608,7 @@ module circuit_breaker {
       .expect(cb.phase == Open and cb.scheduledResetTimeout == 1 and cb.currentResetTimeout == 2 and invariant)
 
   run reentrantFailBeforeSuccessTest =
-    initWith(2, false, false, false, false, 1, Fixed)
+    initWith(2, false, false, 5, false, 1, Fixed)
       .then(manualFail)
       .then(manualFail)
       .then(resetTimerFires)
@@ -597,7 +617,7 @@ module circuit_breaker {
       .expect(cb.phase == Open and cb.opens == 2 and cb.closes == 0 and cb.successNotes == 1 and invariant)
 
   run reentrantFailInClosedTest =
-    initWith(2, true, false, false, false, 1, Fixed)
+    initWith(2, true, false, 5, false, 1, Fixed)
       .then(invoke)
       .then(completeReentrant(0, false))
       .expect(cb.phase == Closed and cb.failureCount == 0 and cb.successNotes == 1)
@@ -606,7 +626,7 @@ module circuit_breaker {
       .expect(cb.phase == Closed and cb.failureCount == 1 and cb.successNotes == 1 and invariant)
 
   run refusedCallTimerSkipsBodyTest =
-    initWith(1, true, true, false, false, 1, Fixed)
+    initWith(1, true, true, 5, false, 1, Fixed)
       .then(invoke)
       .expect(cb.unscheduledCalls == 1 and cb.phase == Closed and cb.failureCount == 0 and not(cb.calls[0].alive))
       .then(manualFail)
@@ -618,7 +638,7 @@ module circuit_breaker {
       .expect(cb.phase == Closed and cb.closes == 1 and invariant)
 
   run refusedResetStaysOpenTest =
-    initWith(1, false, false, true, false, 2, Fixed)
+    initWith(1, false, false, 0, false, 2, Fixed)
       .then(invoke)
       .then(complete(0, true, true))
       .expect(all {
@@ -630,11 +650,30 @@ module circuit_breaker {
         cb.currentResetTimeout == 1,
       })
       .then(invoke)
+      .expect(cb.rejectedTimeout == 1)
       .then(manualSucceed)
       .expect(cb.phase == Open and cb.breakerOpenNotes == 1 and invariant)
 
+  run laterResetRefusedTest =
+    initWith(1, false, false, 1, false, 2, Fixed)
+      .then(manualFail)
+      .expect(cb.phase == Open and cb.resetTimerArmed and cb.scheduledResetTimeout == 1 and cb.currentResetTimeout == 2)
+      .then(resetTimerFires)
+      .then(manualFail)
+      .expect(all {
+        cb.phase == Open,
+        not(cb.resetTimerArmed),
+        cb.resetRefusals == 1,
+        cb.opens == 1,
+        cb.scheduledResetTimeout == 1,
+        cb.currentResetTimeout == 2,
+        invariant,
+      })
+      .then(invoke)
+      .expect(cb.rejectedTimeout == 2 and cb.breakerOpenNotes == 1)
+
   run backoffOverflowKeepsResetTest =
-    initWith(1, false, false, false, true, 2, Fixed)
+    initWith(1, false, false, 5, true, 2, Fixed)
       .then(manualFail)
       .expect(all {
         cb.phase == Open,
@@ -649,21 +688,21 @@ module circuit_breaker {
       .expect(cb.phase == Open and cb.halfOpens == 1 and cb.backoffOverflowReports == 2 and cb.opens == 0 and invariant)
 
   run reentrantSucceedAfterTimedFailureTest =
-    initWith(2, true, false, false, false, 1, Fixed)
+    initWith(2, true, false, 5, false, 1, Fixed)
       .then(manualFail)
       .then(invoke)
       .then(completeFailReentrant(0, true))
       .expect(cb.phase == Open and cb.failureCount == 2 and cb.opens == 1 and cb.failureNotes == 1 and invariant)
 
   run reentrantSucceedBeforeUntimedFailureTest =
-    initWith(2, false, false, false, false, 1, Fixed)
+    initWith(2, false, false, 5, false, 1, Fixed)
       .then(manualFail)
       .then(invoke)
       .then(completeFailReentrant(0, true))
       .expect(cb.phase == Closed and cb.failureCount == 1 and cb.opens == 0 and cb.failureNotes == 1 and invariant)
 
   run bugProbeTwiceTest =
-    initWith(1, true, false, false, false, 1, ProbeTwice)
+    initWith(1, true, false, 5, false, 1, ProbeTwice)
       .then(manualFail)
       .then(resetTimerFires)
       .then(invoke)
@@ -671,7 +710,7 @@ module circuit_breaker {
       .expect(not(singleProbe))
 
   run bugKeepCountOnCloseTest =
-    initWith(1, true, false, false, false, 1, KeepCountOnClose)
+    initWith(1, true, false, 5, false, 1, KeepCountOnClose)
       .then(manualFail)
       .then(resetTimerFires)
       .then(invoke)
@@ -679,14 +718,14 @@ module circuit_breaker {
       .expect(not(closedBelowMax))
 
   run bugDoubleSettleTest =
-    initWith(2, true, false, false, false, 1, DoubleSettle)
+    initWith(2, true, false, 5, false, 1, DoubleSettle)
       .then(invoke)
       .then(timeout(0, true))
       .then(complete(0, true, true))
       .expect(not(settledOnce))
 
   run bugDropCancelsTimerTest =
-    initWith(1, true, false, false, false, 1, DropCancelsTimer)
+    initWith(1, true, false, 5, false, 1, DropCancelsTimer)
       .then(manualFail)
       .then(resetTimerFires)
       .then(invoke)
@@ -694,19 +733,19 @@ module circuit_breaker {
       .expect(not(probeResolvable))
 
   run bugNotifiesQuietOpenTest =
-    initWith(1, false, false, true, false, 2, NotifiesQuietOpen)
+    initWith(1, false, false, 0, false, 2, NotifiesQuietOpen)
       .then(manualFail)
       .expect(not(transitionAccounting))
 
   run bugNotifiesFailureFirstTest =
-    initWith(2, true, false, false, false, 1, NotifiesFailureFirst)
+    initWith(2, true, false, 5, false, 1, NotifiesFailureFirst)
       .then(manualFail)
       .then(invoke)
       .then(completeFailReentrant(0, true))
-      .expect(cb.phase == Closed and cb.failureCount == 1 and cb.opens == 0)
+      .expect(cb.phase == Closed and cb.failureCount == 1 and cb.opens == 0 and not(failureNotedAfterJudgment))
 
   run bugArmsRefusedResetTest =
-    initWith(1, false, false, true, false, 1, ArmsRefusedReset)
+    initWith(1, false, false, 0, false, 1, ArmsRefusedReset)
       .then(manualFail)
       .expect(not(resetTimerIffOpen))
 }

@@ -89,6 +89,7 @@ struct ModelBreaker {
   unscheduled_calls: usize,
   reset_refusals: usize,
   backoff_overflow_reports: usize,
+  rejected_timeout: u64,
 }
 
 /// The part of the model's state the breaker shows through its public API.
@@ -109,6 +110,9 @@ struct Observed {
   unscheduled_calls: usize,
   reset_refusals: usize,
   backoff_overflow_reports: usize,
+  /// The reset timeout, in reset units, the last refusal measured its time
+  /// left against: the time left plus the time since the breaker opened.
+  rejected_timeout: u64,
 }
 
 impl From<&ModelBreaker> for Observed {
@@ -129,6 +133,7 @@ impl From<&ModelBreaker> for Observed {
       unscheduled_calls: model.unscheduled_calls,
       reset_refusals: model.reset_refusals,
       backoff_overflow_reports: model.backoff_overflow_reports,
+      rejected_timeout: model.rejected_timeout,
     }
   }
 }
@@ -152,6 +157,7 @@ impl Observed {
       ("unscheduled_calls", self.unscheduled_calls != other.unscheduled_calls),
       ("reset_refusals", self.reset_refusals != other.reset_refusals),
       ("backoff_overflow_reports", self.backoff_overflow_reports != other.backoff_overflow_reports),
+      ("rejected_timeout", self.rejected_timeout != other.rejected_timeout),
     ];
     fields.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name).collect()
   }
@@ -247,10 +253,14 @@ struct DriverCall {
 }
 
 impl DriverCall {
-  /// Checks the outcome the failure judgment of a timed call last received.
+  /// Checks the outcome the failure judgment of a timed call last received,
+  /// and that a call without a call timer never called it.
   fn judged_as(&self, expected: Judged) -> Result<(), String> {
     if self.timer.is_none() {
-      return Ok(());
+      return match self.judged.load(Ordering::SeqCst) {
+        | 0 => Ok(()),
+        | judged => Err(format!("a call without a call timer called its failure judgment {judged} times")),
+      };
     }
     match *self.judged_outcome.lock().unwrap() {
       | Some(judged) if judged == expected => Ok(()),
@@ -276,6 +286,14 @@ struct Driver {
   notes: Arc<Notes>,
   calls: Vec<DriverCall>,
   unscheduled_calls: usize,
+  /// Whether the breaker has a call timeout, so an admitted call arms one timer.
+  timed: bool,
+  /// When the breaker last entered the open state, on its scheduler's clock.
+  opened_at: Duration,
+  /// Whether the breaker was open after the last action.
+  was_open: bool,
+  /// The reset timeout the last refusal measured against, in reset units.
+  rejected_timeout: u64,
 }
 
 impl Drop for Driver {
@@ -308,15 +326,15 @@ impl Driver {
     let max_failures: u32 = args[0].parse().unwrap();
     let call_timeout = if args[1] == "true" { CALL_TIMEOUT } else { Duration::ZERO };
     let refuses_call_timer = args[2] == "true";
-    let refuses_reset = args[3] == "true";
+    // The scheduler refuses each reset longer than this many reset units.
+    let reset_limit = RESET_UNIT * args[3].parse::<u32>().unwrap();
     // 1e10 times the 1 s reset unit is 1e19 ns, finite and beyond Long.MaxValue.
     let factor: f64 = if args[4] == "true" { 1e10 } else { args[5].parse().unwrap() };
     let settings = CircuitBreakerSettings::new(max_failures, call_timeout, RESET_UNIT)
       .with_max_reset_timeout(RESET_UNIT * 5)
-      .with_exponential_backoff_factor(factor)
-      .unwrap();
+      .with_exponential_backoff_factor(factor);
     let scheduler = SteppedScheduler::new();
-    scheduler.refuse_when(move |delay| if delay == CALL_TIMEOUT { refuses_call_timer } else { refuses_reset });
+    scheduler.refuse_when(move |delay| if delay == CALL_TIMEOUT { refuses_call_timer } else { delay > reset_limit });
     let notes = Arc::new(Notes::default());
     let executor: Arc<dyn TaskExecutor> =
       Arc::new(ReportingExecutor { inline: InlineTaskExecutor::new(), notes: Arc::clone(&notes) });
@@ -384,7 +402,18 @@ impl Driver {
       .on_call_success(succeeded)
       .on_call_failure(failed)
       .on_call_timeout(timed(|notes| &notes.timeout));
-    Self { scheduler, breaker, slot, notes, calls: Vec::new(), unscheduled_calls: 0 }
+    Self {
+      scheduler,
+      breaker,
+      slot,
+      notes,
+      calls: Vec::new(),
+      unscheduled_calls: 0,
+      timed: !call_timeout.is_zero(),
+      opened_at: Duration::ZERO,
+      was_open: false,
+      rejected_timeout: 0,
+    }
   }
 
   fn phase(&self) -> Phase {
@@ -432,8 +461,36 @@ impl Driver {
       }
     };
     let mut future = Box::pin(self.breaker.call_with_circuit_breaker_defining_failure(body, verdict));
-    let (future, ended) = match poll_once(future.as_mut()) {
-      | Poll::Ready(Err(CircuitBreakerError::Open(_))) => return Ok(()),
+    let polled = poll_once(future.as_mut());
+    let new_timers: Vec<usize> = self.scheduler.scheduled()[before..]
+      .iter()
+      .filter(|(_, delay)| *delay == CALL_TIMEOUT)
+      .map(|(id, _)| *id)
+      .collect();
+    let armed = usize::from(self.timed && polled.is_pending());
+    if new_timers.len() != armed {
+      return Err(format!("the call armed {} call timers, not {armed}", new_timers.len()));
+    }
+    let (future, ended) = match polled {
+      | Poll::Ready(Err(CircuitBreakerError::Open(open))) => {
+        let remaining = open.remaining_duration();
+        self.rejected_timeout = if origin == Phase::Open {
+          if remaining.is_zero() {
+            return Err(String::from("an open breaker refused with no time left, which the model cannot place"));
+          }
+          let elapsed = self.scheduler.monotonic().saturating_sub(self.opened_at);
+          let timeout = remaining + elapsed;
+          if timeout.subsec_nanos() != 0 {
+            return Err(format!("an open breaker measured its time left against {timeout:?}"));
+          }
+          timeout.as_secs() / RESET_UNIT.as_secs()
+        } else if remaining.is_zero() {
+          0
+        } else {
+          return Err(format!("a half-open breaker refused with {remaining:?} left, not zero"));
+        };
+        return Ok(());
+      },
       | Poll::Ready(Err(CircuitBreakerError::Unscheduled(_))) => {
         if bodies.load(Ordering::SeqCst) != 0 {
           return Err(String::from("a call whose timer was refused ran its body"));
@@ -444,7 +501,7 @@ impl Driver {
       | Poll::Ready(other) => return Err(format!("an admitted call whose body waits ended with {other:?}")),
       | Poll::Pending => (Some(future), false),
     };
-    let timer = if ended { None } else { self.scheduler.scheduled().get(before).map(|(id, _)| *id) };
+    let timer = new_timers.first().copied();
     self.calls.push(DriverCall {
       origin,
       future,
@@ -508,6 +565,16 @@ impl Driver {
   }
 
   fn apply(&mut self, action: &str) -> Result<(), String> {
+    let applied = self.apply_action(action);
+    let open = self.phase() == Phase::Open;
+    if open && !self.was_open {
+      self.opened_at = self.scheduler.monotonic();
+    }
+    self.was_open = open;
+    applied
+  }
+
+  fn apply_action(&mut self, action: &str) -> Result<(), String> {
     let name = action.split_once('(').map_or(action, |(name, _)| name);
     let args = args(action);
     let outcome = |is_err: &str| if is_err == "true" { Err(()) } else { Ok(()) };
@@ -579,6 +646,7 @@ impl Driver {
       unscheduled_calls: self.unscheduled_calls,
       reset_refusals: self.notes.reset_refusals.load(Ordering::SeqCst),
       backoff_overflow_reports: self.notes.backoff_overflows.load(Ordering::SeqCst),
+      rejected_timeout: self.rejected_timeout,
     }
   }
 }
@@ -637,6 +705,7 @@ struct Traces {
   reentrant_fail_in_closed_test: Vec<Step>,
   refused_call_timer_skips_body_test: Vec<Step>,
   refused_reset_stays_open_test: Vec<Step>,
+  later_reset_refused_test: Vec<Step>,
   backoff_overflow_keeps_reset_test: Vec<Step>,
   reentrant_succeed_after_timed_failure_test: Vec<Step>,
   reentrant_succeed_before_untimed_failure_test: Vec<Step>,
@@ -672,6 +741,7 @@ fn circuit_breaker_matches_quint_spec() {
     ("reentrantFailInClosedTest", &traces.reentrant_fail_in_closed_test),
     ("refusedCallTimerSkipsBodyTest", &traces.refused_call_timer_skips_body_test),
     ("refusedResetStaysOpenTest", &traces.refused_reset_stays_open_test),
+    ("laterResetRefusedTest", &traces.later_reset_refused_test),
     ("backoffOverflowKeepsResetTest", &traces.backoff_overflow_keeps_reset_test),
     ("reentrantSucceedAfterTimedFailureTest", &traces.reentrant_succeed_after_timed_failure_test),
     ("reentrantSucceedBeforeUntimedFailureTest", &traces.reentrant_succeed_before_untimed_failure_test),

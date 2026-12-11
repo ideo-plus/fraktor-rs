@@ -223,10 +223,11 @@ impl CircuitBreakerShared {
   }
 
   /// The rest of Pekko's `Open._enter` once the breaker is open: schedules
-  /// the reset with `reset_delay`, then moves the reset timeout to the
+  /// the reset with `reset_delay`, then moves the reset timeout, read again
+  /// after the scheduling as Pekko reads `currentResetTimeout`, to its
   /// backed-off candidate (`CircuitBreaker.scala:1052-1065`). Returns `false`
   /// where Pekko throws out of `_enter` before `enter` notifies the
-  /// transition listeners (`:897-900`): the scheduler refuses the reset, or
+  /// transition listeners (`:897-899`): the scheduler refuses the reset, or
   /// the candidate is a finite duration beyond Pekko's range. Either leaves
   /// the breaker open with its reset timeout unchanged, and is reported to
   /// the executor.
@@ -235,13 +236,19 @@ impl CircuitBreakerShared {
       self.executor.report_failure(Some(&format!("circuit breaker could not schedule its reset timer: {error:?}")));
       return false;
     }
-    let Some(candidate) = self.settings.backoff_candidate(reset_delay, draw) else {
+    let settings = self.settings;
+    let advanced: Result<(), Duration> = self.state.with(|state| {
+      let current = state.backoff.current();
+      let candidate = settings.backoff_candidate(current, draw).ok_or(current)?;
+      state.backoff.advance(candidate);
+      Ok(())
+    });
+    if let Err(current) = advanced {
       self.executor.report_failure(Some(&format!(
-        "circuit breaker could not back off its reset timeout of {reset_delay:?}: the next one is too large a duration"
+        "circuit breaker could not back off its reset timeout of {current:?}: the next one is too large a duration"
       )));
       return false;
-    };
-    self.state.with(|state| state.backoff.advance(candidate));
+    }
     true
   }
 
@@ -267,10 +274,10 @@ impl CircuitBreakerShared {
     self.scheduler.schedule_once(delay, Arc::from(Box::new(task) as Box<dyn SchedulerTask>), self.executor()).map(drop)
   }
 
-  /// Reports a failure judgment that panicked, as the promise behind a Pekko
+  /// Reports a call settlement that panicked, as the promise behind a Pekko
   /// call reports a completion callback that throws (`Promise.scala`,
   /// `Transformation.handleFailure`).
-  pub(crate) fn report_judgment_panic(&self, payload: PanicPayload) {
+  pub(crate) fn report_settlement_panic(&self, payload: PanicPayload) {
     let message = payload
       .downcast_ref::<&'static str>()
       .map(|text| String::from(*text))

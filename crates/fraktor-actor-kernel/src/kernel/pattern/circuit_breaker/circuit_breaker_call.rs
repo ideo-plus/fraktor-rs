@@ -219,11 +219,12 @@ impl<T, E> Attempt<T, E> {
 }
 
 /// Pekko's completion callback of a timed call (`CircuitBreaker.scala:828-834`):
-/// judges `result` with `define_failure` and counts it in `origin`. A
-/// judgment that panics counts the call neither way and is reported, as the
-/// promise reports a callback that throws and goes on (`Promise.scala`,
-/// `Transformation.handleFailure`), so the timer or poll that settled the
-/// call carries on. A host that cannot catch a panic lets it unwind.
+/// judges `result` with `define_failure` and counts it in `origin`. A panic
+/// in the judgment or in what counting it runs (an inline listener) is
+/// reported, as the promise reports a callback that throws and goes on
+/// (`Promise.scala`, `Transformation.handleFailure`), so the timer or poll
+/// that settled the call carries on; what was counted before the panic stays
+/// counted. A host that cannot catch a panic lets it unwind.
 fn settle_judged<T, E>(
   breaker: &Arc<CircuitBreakerShared>,
   origin: CircuitBreakerPhase,
@@ -231,13 +232,16 @@ fn settle_judged<T, E>(
   define_failure: &DefineFailureFn<T, E>,
   result: &Result<T, CircuitBreakerError<E>>,
 ) {
-  match catch_unwind(|| define_failure(result)) {
-    | Ok(true) => breaker.call_failed(origin),
-    | Ok(false) => {
+  let settled = catch_unwind(|| {
+    if define_failure(result) {
+      breaker.call_failed(origin);
+    } else {
       breaker.notify_call_success(start);
       breaker.call_succeeded(origin);
-    },
-    | Err(payload) => breaker.report_judgment_panic(payload),
+    }
+  });
+  if let Err(payload) = settled {
+    breaker.report_settlement_panic(payload);
   }
 }
 

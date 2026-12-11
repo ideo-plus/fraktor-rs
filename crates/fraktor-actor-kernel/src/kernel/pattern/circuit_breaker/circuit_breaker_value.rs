@@ -24,8 +24,8 @@ use fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase;
 use fraktor_actor_port::Clock;
 
 use super::{
-  run_sync, CallFn, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerSettingsError,
-  CircuitBreakerShared, DefineFailureFn, TransitionFn, WeakCircuitBreaker,
+  run_sync, CallFn, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerShared,
+  DefineFailureFn, TransitionFn, WeakCircuitBreaker,
 };
 use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::sync::Arc;
@@ -94,12 +94,13 @@ impl CircuitBreaker {
   /// Returns a new closed breaker like this one, with `random_factor` (Pekko's
   /// `withRandomFactor`). The new breaker has no listeners.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`CircuitBreakerSettingsError::RandomFactorOutOfRange`] when the
-  /// factor is outside 0.0 to 1.0.
-  pub fn with_random_factor(&self, random_factor: f64) -> Result<Self, CircuitBreakerSettingsError> {
-    Ok(self.with_settings(self.settings().with_random_factor(random_factor)?))
+  /// Panics when the factor is outside 0.0 to 1.0, as Pekko's constructor
+  /// `require`s (`CircuitBreaker.scala:146`).
+  #[must_use]
+  pub fn with_random_factor(&self, random_factor: f64) -> Self {
+    self.with_settings(self.settings().with_random_factor(random_factor))
   }
 
   fn with_settings(&self, settings: CircuitBreakerSettings) -> Self {

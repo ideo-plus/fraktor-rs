@@ -33,9 +33,7 @@ use super::CircuitBreaker;
 use crate::kernel::actor::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
-use crate::kernel::pattern::circuit_breaker::{
-  CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerSettingsError, CircuitBreakerShared,
-};
+use crate::kernel::pattern::circuit_breaker::{CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerShared};
 use crate::kernel::sync::{Arc, Weak};
 
 struct Flag(AtomicBool);
@@ -62,6 +60,9 @@ struct Recorded {
 struct RecordingScheduler {
   tasks: Mutex<Vec<Recorded>>,
   refuses: AtomicBool,
+  /// Runs each task as it is scheduled too, as a zero delay on an inline
+  /// executor does.
+  runs_inline: AtomicBool,
 }
 
 impl RecordingScheduler {
@@ -99,7 +100,10 @@ impl Scheduler for RecordingScheduler {
       return Err(ScheduleError::DelayTooLong(String::from("refused")));
     }
     let cancel = Arc::new(Flag(AtomicBool::new(false)));
-    self.tasks.lock().push(Recorded { delay, task, cancel: Arc::clone(&cancel) });
+    self.tasks.lock().push(Recorded { delay, task: Arc::clone(&task), cancel: Arc::clone(&cancel) });
+    if self.runs_inline.swap(false, Ordering::SeqCst) {
+      task.run();
+    }
     Ok(cancel)
   }
 
@@ -285,8 +289,7 @@ fn a_body_that_outlives_its_call_timeout_ends_with_the_timeout() {
 
 #[test]
 fn an_open_breaker_reports_the_time_left_on_its_backed_off_reset_timeout() {
-  let settings =
-    untimed(1).with_max_reset_timeout(Duration::from_secs(60)).with_exponential_backoff_factor(2.0).unwrap();
+  let settings = untimed(1).with_max_reset_timeout(Duration::from_secs(60)).with_exponential_backoff_factor(2.0);
   let Fixture { scheduler, clock, breaker } = fixture(settings);
   breaker.fail();
   clock.set(Duration::from_secs(3));
@@ -313,17 +316,40 @@ fn a_half_open_breaker_refuses_with_no_time_left() {
 }
 
 #[test]
-fn settings_reject_what_pekko_requires_against() {
-  let settings = untimed(1);
-  assert_eq!(settings.with_exponential_backoff_factor(0.5), Err(CircuitBreakerSettingsError::BackoffFactorBelowOne));
-  assert_eq!(
-    settings.with_exponential_backoff_factor(f64::NAN),
-    Err(CircuitBreakerSettingsError::BackoffFactorBelowOne)
-  );
-  assert_eq!(settings.with_random_factor(1.5), Err(CircuitBreakerSettingsError::RandomFactorOutOfRange));
-  assert_eq!(settings.with_random_factor(-0.1), Err(CircuitBreakerSettingsError::RandomFactorOutOfRange));
-  assert_eq!(settings.with_random_factor(f64::NAN), Err(CircuitBreakerSettingsError::RandomFactorOutOfRange));
-  assert!(settings.with_random_factor(1.0).is_ok());
+#[should_panic(expected = "exponentialBackoffFactor must be >= 1.0")]
+fn settings_require_a_backoff_factor_of_at_least_one() {
+  let _settings = untimed(1).with_exponential_backoff_factor(0.5);
+}
+
+#[test]
+#[should_panic(expected = "exponentialBackoffFactor must be >= 1.0")]
+fn settings_require_a_backoff_factor_that_is_a_number() {
+  let _settings = untimed(1).with_exponential_backoff_factor(f64::NAN);
+}
+
+#[test]
+#[should_panic(expected = "randomFactor must be between 0.0 and 1.0")]
+fn settings_require_a_random_factor_up_to_one() {
+  let _settings = untimed(1).with_random_factor(1.5);
+}
+
+#[test]
+#[should_panic(expected = "randomFactor must be between 0.0 and 1.0")]
+fn settings_require_a_random_factor_from_zero() {
+  let _settings = untimed(1).with_random_factor(-0.1);
+}
+
+#[test]
+#[should_panic(expected = "randomFactor must be between 0.0 and 1.0")]
+fn settings_require_a_random_factor_that_is_a_number() {
+  let _settings = untimed(1).with_random_factor(f64::NAN);
+}
+
+#[test]
+fn settings_accept_the_bounds_pekko_requires() {
+  let settings = untimed(1).with_exponential_backoff_factor(1.0).with_random_factor(1.0).with_random_factor(0.0);
+  assert_eq!(settings.exponential_backoff_factor(), 1.0);
+  assert_eq!(settings.random_factor(), 0.0);
 }
 
 #[test]
@@ -343,7 +369,6 @@ fn backed_off_breakers_are_fresh_breakers_without_listeners() {
   assert_eq!(backed_off.settings().exponential_backoff_factor(), 2.0);
   backed_off.fail();
   assert_eq!(opened.load(Ordering::SeqCst), 1, "the new breaker does not share the listeners");
-  assert!(breaker.with_random_factor(2.0).is_err());
 }
 
 #[test]
@@ -423,7 +448,7 @@ fn a_call_timer_that_fires_while_the_body_completes_wins_the_one_completion() {
 
 #[test]
 fn the_backoff_rounds_each_multiplication_to_whole_nanoseconds() {
-  let settings = untimed(1).with_exponential_backoff_factor(1.5).unwrap().with_random_factor(1.0).unwrap();
+  let settings = untimed(1).with_exponential_backoff_factor(1.5).with_random_factor(1.0);
   let one = Duration::from_nanos(1);
   assert_eq!(settings.backoff_candidate(one, 0.5), Some(Duration::from_nanos(3)), "1ns * 1.5 is 2ns, 2ns * 1.5 is 3ns");
   assert_eq!(settings.backoff_candidate(one, 0.0), Some(Duration::from_nanos(2)), "1ns * 1.5 is 2ns, 2ns * 1.0 is 2ns");
@@ -444,7 +469,7 @@ fn the_backoff_rounding_keeps_a_whole_nanosecond_count() {
   );
   let limit = Duration::from_nanos(1_u64 << 62);
   assert_eq!(
-    untimed(1).with_exponential_backoff_factor(2.0).unwrap().backoff_candidate(limit, 0.0),
+    untimed(1).with_exponential_backoff_factor(2.0).backoff_candidate(limit, 0.0),
     Some(Duration::from_nanos(i64::MAX as u64)),
     "a product of exactly 2^63 rounds to Long.MaxValue, as Scala's fromNanos does"
   );
@@ -453,9 +478,9 @@ fn the_backoff_rounding_keeps_a_whole_nanosecond_count() {
 #[test]
 fn the_backoff_keeps_an_infinite_product_and_refuses_a_finite_one_beyond_range() {
   let ten = Duration::from_secs(10);
-  let infinite = untimed(1).with_exponential_backoff_factor(f64::INFINITY).unwrap();
+  let infinite = untimed(1).with_exponential_backoff_factor(f64::INFINITY);
   assert_eq!(infinite.backoff_candidate(ten, 0.0), Some(ten), "Pekko keeps the current timeout for Duration.Inf");
-  let huge = untimed(1).with_exponential_backoff_factor(1e9).unwrap();
+  let huge = untimed(1).with_exponential_backoff_factor(1e9);
   assert_eq!(
     huge.backoff_candidate(ten, 0.0),
     None,
@@ -514,8 +539,7 @@ fn remaining_of(breaker: &CircuitBreaker) -> Option<Duration> {
 
 #[test]
 fn a_refused_reset_leaves_the_backoff_and_the_open_listeners_alone() {
-  let settings =
-    untimed(1).with_max_reset_timeout(Duration::from_secs(60)).with_exponential_backoff_factor(2.0).unwrap();
+  let settings = untimed(1).with_max_reset_timeout(Duration::from_secs(60)).with_exponential_backoff_factor(2.0);
   let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(settings);
   let opened = counting(&breaker);
   scheduler.refuse();
@@ -530,7 +554,7 @@ fn a_refused_reset_leaves_the_backoff_and_the_open_listeners_alone() {
 
 #[test]
 fn a_backoff_beyond_range_keeps_the_reset_but_not_the_open_listeners() {
-  let settings = untimed(1).with_exponential_backoff_factor(1e9).unwrap();
+  let settings = untimed(1).with_exponential_backoff_factor(1e9);
   let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(settings);
   let opened = counting(&breaker);
 
@@ -680,4 +704,66 @@ fn a_call_timer_wakes_the_task_waiting_on_its_call() {
     | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
     | other => panic!("expected the call timeout, got {other:?}"),
   }
+}
+
+#[test]
+fn a_reset_that_runs_while_it_is_scheduled_backs_off_from_the_timeout_it_left() {
+  let settings = untimed(1).with_max_reset_timeout(Duration::from_secs(60)).with_exponential_backoff_factor(2.0);
+  let Fixture { scheduler, breaker, .. } = fixture(settings);
+  let closes_on_half_open = Arc::new(AtomicBool::new(false));
+  breaker.on_half_open({
+    let weak = breaker.downgrade();
+    let closes_on_half_open = Arc::clone(&closes_on_half_open);
+    move || {
+      if closes_on_half_open.load(Ordering::SeqCst) {
+        weak.upgrade().expect("a live breaker").succeed();
+      }
+    }
+  });
+  breaker.fail();
+  scheduler.run(0);
+  assert!(breaker.is_half_open());
+
+  closes_on_half_open.store(true, Ordering::SeqCst);
+  scheduler.runs_inline.store(true, Ordering::SeqCst);
+  breaker.fail();
+
+  assert_eq!(
+    scheduler.delays(),
+    [Duration::from_secs(10), Duration::from_secs(20)],
+    "the probe's failure reopens for 20s"
+  );
+  assert!(
+    breaker.is_closed(),
+    "the 20s reset ran while it was scheduled, and the half-open listener closed the breaker"
+  );
+  breaker.fail();
+  assert_eq!(
+    scheduler.delays().last(),
+    Some(&Duration::from_secs(20)),
+    "Pekko reads currentResetTimeout after scheduling: closing returned it to 10s, so the next one is 20s, not 40s"
+  );
+}
+
+#[test]
+fn a_listener_that_panics_while_the_timer_counts_the_call_is_reported_and_the_timer_carries_on() {
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(timed(1));
+  breaker.on_open(|| panic!("the open listener fails"));
+  let timeouts = Arc::new(AtomicUsize::new(0));
+  breaker.on_call_timeout({
+    let timeouts = Arc::clone(&timeouts);
+    move |_| {
+      timeouts.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  let mut call = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
+  let mut context = Context::from_waker(Waker::noop());
+  assert!(call.as_mut().poll(&mut context).is_pending());
+
+  scheduler.run(0);
+
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 1, "the listener's panic is reported");
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1, "the timer still notifies the timeout");
+  assert!(breaker.is_open(), "the transition made before the panic stays made");
+  assert_eq!(breaker.current_failure_count(), 1, "the call is counted once");
 }

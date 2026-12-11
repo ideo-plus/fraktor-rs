@@ -26,6 +26,7 @@ FIXTURE = actor_fixture(
         "reentrantFailInClosedTest",
         "refusedCallTimerSkipsBodyTest",
         "refusedResetStaysOpenTest",
+        "laterResetRefusedTest",
         "backoffOverflowKeepsResetTest",
         "reentrantSucceedAfterTimedFailureTest",
         "reentrantSucceedBeforeUntimedFailureTest",
