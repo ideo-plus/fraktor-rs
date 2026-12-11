@@ -14,7 +14,7 @@
 //      Resume timeout holds ordered buffer, per-partition start limit, watch stage ends on upstreamComplete)
 //   2) Unexecuted Drop after enqueue (cancel / target actor stop / Stop-supervision failure, frozen emitted record)
 //   3) Reachable re-entrant callback decoupled from emission so non-head callbacks never deadlock
-module stream_typed_actor_flow {
+module stream_typed_actor_flow_model {
   // Configuration
   var parallelism: int         // 1 or 2
   var orderingMode: str        // "actor_flow" | "partitioned_ordered" | "partitioned_unordered"
@@ -1379,6 +1379,13 @@ module stream_typed_actor_flow {
   }
 
   action mutantStep: bool = any { step, bugExceedParallelism }
+
+}
+
+// The runs live apart from the model so that stream_typed_actor_flow_ordering.qnt can import
+// the model without its runs.
+module stream_typed_actor_flow {
+  import stream_typed_actor_flow_model.*
 
   // --- Positive witness runs ---
   // Re-entry decoupled from emission, slot reuse for 3rd ask, upstreamComplete drain

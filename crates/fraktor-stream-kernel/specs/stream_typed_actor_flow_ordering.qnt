@@ -8,7 +8,7 @@
 // non-failure transitions: dispatch, partition queueing, replies with callback re-entry,
 // stale replies, emission, upstream completion and drain.
 module stream_typed_actor_flow_ordering {
-  import stream_typed_actor_flow as flow from "./stream_typed_actor_flow"
+  import stream_typed_actor_flow_model as flow from "./stream_typed_actor_flow"
 
   action init: bool = flow::init
 
@@ -35,4 +35,28 @@ module stream_typed_actor_flow_ordering {
   val invariant = flow::invariant
 
   action mutantStep: bool = any { step, flow::bugExceedParallelism }
+
+  // Re-entry decoupled from emission, slot reuse for the third ask and drain, using only
+  // transitions of this step.
+  run thirdEmissionAfterSlotReuseTest =
+    flow::initWith(2, "actor_flow", "stop")
+      .then(flow::dispatchSlot1)
+      .then(flow::dispatchSlot2)
+      .then(flow::enterReplyCallbackSlot1(1))
+      .then(flow::deferReentrantReplySlot2(2))
+      .then(flow::exitReplyCallback)
+      .then(flow::emitSlot1)
+      .then(flow::emitSlot2)
+      .then(flow::dispatchSlot1)
+      .then(flow::receiveUpstreamComplete)
+      .then(flow::enterReplyCallbackSlot1(3))
+      .then(flow::exitReplyCallback)
+      .then(flow::emitSlot1)
+      .then(flow::completeAfterDrain)
+      .expect(and {
+        invariant,
+        flow::streamState == "completed",
+        flow::emittedCount == 3,
+        flow::firstEmittedId == 1 and flow::secondEmittedId == 2 and flow::thirdEmittedId == 3,
+      })
 }
