@@ -14,6 +14,9 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use std::env;
+use std::io::{self, Write};
+use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -27,6 +30,7 @@ use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
 use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::calculate_delay;
 use tokio::runtime::Builder;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
@@ -35,6 +39,46 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use tokio::task::yield_now;
 use tokio::time;
 use tokio::time::timeout;
+
+const JITTER_CHILD: &str = "FRAKTOR_TEST_TOKIO_JITTER_CHILD";
+
+#[test]
+fn spawned_system_seeds_retry_jitter_per_process() {
+  if env::var_os(JITTER_CHILD).is_none() {
+    assert_ne!(retry_delays_from_child(), retry_delays_from_child(), "fresh processes must have different jitter");
+    return;
+  }
+
+  let runtime = Builder::new_current_thread().enable_time().build().expect("build Tokio runtime");
+  let (running, delays) = spawn_system(runtime.handle(), "TokioJitter", ActorSystemSetup::empty(), |_| {
+    [0, 1, 2, 3].map(|count| calculate_delay(count, Duration::from_secs(1), Duration::from_secs(10), 1.0))
+  });
+  runtime.block_on(async {
+    timeout(Duration::from_secs(5), running.shutdown())
+      .await
+      .expect("shutdown completes")
+      .expect("the driver joins")
+      .expect("the system terminates");
+  });
+  writeln!(io::stdout(), "\nretry-delays={delays:?}").expect("report the retry delays to the parent");
+}
+
+fn retry_delays_from_child() -> String {
+  let child = Command::new(env::current_exe().expect("the test executable has a path"))
+    .args(["--exact", "spawned_system::spawned_system_seeds_retry_jitter_per_process", "--nocapture"])
+    .env(JITTER_CHILD, "1")
+    .output()
+    .expect("run the test in a fresh process");
+  let stdout = String::from_utf8_lossy(&child.stdout);
+  let stderr = String::from_utf8_lossy(&child.stderr);
+  assert!(child.status.success(), "child process failed ({}):\n{stdout}\n{stderr}", child.status);
+  stdout
+    .lines()
+    .find_map(|line| line.strip_prefix("retry-delays="))
+    .expect("the child reports its retry delays")
+    .to_owned()
+}
+
 struct Echo(mpsc::UnboundedSender<u32>);
 
 impl Actor for Echo {
