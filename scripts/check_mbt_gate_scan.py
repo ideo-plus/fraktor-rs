@@ -8,10 +8,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-IO_ADAPTOR_CRATES = (
-    ("fraktor-actor-adaptor-std", "crates/fraktor-actor-adaptor-std/src"),
-    ("fraktor-actor-adaptor-tokio", "crates/fraktor-actor-adaptor-tokio/src"),
-)
 EXCLUDED_DIRS = frozenset({".git", "node_modules", "target", "pekko", ".aeneas"})
 
 # Verified non-replay tool-input .qnt files: spec path -> companion script that reads it.
@@ -45,16 +41,6 @@ SWALLOWED_ARM_RE = re.compile(
     r"\s*(?:,|\}|$)",
     re.M,
 )
-STATEFUL_PRIMITIVE_RE = re.compile(
-    r"\b(?:Mutex|Condvar|Notify|Waker|Atomic[A-Za-z0-9_]*|spawn_blocking|BinaryHeap|VecDeque|mpsc)\b"
-    r"|thread::(?:spawn|park|park_timeout)\b"
-    r"|thread_local!"
-    r"|impl(?:<[^>]*>)?\s+Drop\b"
-)
-PUB_TYPE_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)")
-PUB_FN_LINE_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
-
-
 @dataclass(frozen=True)
 class Violation:
     """One structural or schema violation detected by the MBT gate."""
@@ -251,7 +237,10 @@ def is_documented_apalache_exemption(root: Path, rel_path: str) -> bool:
     return doc_path.is_file() and rel_path in doc_path.read_text(encoding="utf-8")
 
 
-def check_qnt_files(root: Path, replay_specs: set[str], quint_specs: set[str], violations: list[Violation]) -> None:
+def check_qnt_files(
+    root: Path, replay_specs: set[str], quint_specs: set[str], violations: list[Violation],
+    scope: tuple[set[str], tuple[str, ...]] | None = None,
+) -> None:
     """Check `.qnt` locations, mechanical library detection, and 1:1 registry registration."""
     qnt_files = iter_repo_files(root, ".qnt")
     resolved_root = root.resolve()
@@ -266,6 +255,8 @@ def check_qnt_files(root: Path, replay_specs: set[str], quint_specs: set[str], v
             imported.add(target.relative_to(resolved_root).as_posix())
     for qnt_path in qnt_files:
         rel = qnt_path.relative_to(root).as_posix()
+        if scope is not None and rel not in scope[0] and not rel.startswith(scope[1]):
+            continue
         if not SPEC_LOCATION_RE.match(rel):
             fail(violations, "STRAY_QNT_LOCATION", rel, "`.qnt` must live under `crates/*/specs/` or `tools/*/specs/`")
             continue
@@ -278,7 +269,9 @@ def check_qnt_files(root: Path, replay_specs: set[str], quint_specs: set[str], v
             fail(violations, "UNREGISTERED_QNT", rel, f"executable `.qnt` is missing from {', '.join(missing)}")
 
 
-def check_unregistered_mbt_files(root: Path, registered_sources: set[str], violations: list[Violation]) -> None:
+def check_unregistered_mbt_files(
+    root: Path, registered_sources: set[str], violations: list[Violation], only_prefixes: tuple[str, ...] = (),
+) -> None:
     """Detect `*mbt*.rs` and `*_replay_test.rs` test files not registered in `mbt-replays/*.json`."""
     for base_name in ("crates", "tools"):
         base_dir = root / base_name
@@ -286,6 +279,8 @@ def check_unregistered_mbt_files(root: Path, registered_sources: set[str], viola
             continue
         for rs_path in iter_repo_files(base_dir, ".rs"):
             rel = rs_path.relative_to(root).as_posix()
+            if only_prefixes and not rel.startswith(only_prefixes):
+                continue
             if rel.startswith("tools/syn-check/tests/ui/") or rel in registered_sources:
                 continue
             name_lower = rs_path.name.lower()
@@ -352,71 +347,3 @@ def check_mbt_source_quality(root: Path, replays: dict[str, ReplayEntry], violat
             fail(violations, "SWALLOWED_ACTION_WILDCARD", rel, f"action match `{scrutinee}` swallows unknown arm with `_ =>`")
         if not (DRIVER_IMPL_RE.search(clean) or has_verified_step_loop(clean)):
             fail(violations, "MISSING_STEP_VERIFICATION", rel, "MBT source has neither `Driver` impl nor per-step check in loop")
-
-
-def top_level_pub_symbols(clean_body: str) -> set[str]:
-    """Return public types/traits and depth-0 free functions (excluding `impl` methods like `new`)."""
-    symbols = set(PUB_TYPE_RE.findall(clean_body))
-    depth = 0
-    for line in clean_body.splitlines():
-        if depth == 0:
-            found = PUB_FN_LINE_RE.match(line)
-            if found:
-                symbols.add(found.group(1))
-        depth += line.count("{") - line.count("}")
-    return symbols
-
-
-def io_adaptor_file_covered(
-    rel_path: str,
-    src_path: Path,
-    clean_body: str,
-    positive_io_entries: list[ReplayEntry],
-    source_cache: dict[str, str],
-) -> bool:
-    """Return True if a stateful `io-adaptor` file is covered by at least one positive `io-adaptor` replay."""
-    stem = src_path.stem
-    pub_symbols = top_level_pub_symbols(clean_body)
-    for entry in positive_io_entries:
-        target_files = entry.data.get("target_files")
-        if isinstance(target_files, list) and rel_path in target_files:
-            return True
-        source_rel = entry.data.get("source")
-        if not isinstance(source_rel, str):
-            continue
-        if Path(source_rel).stem in (f"{stem}_mbt_test", f"{stem}_replay_test"):
-            return True
-        source_text = source_cache.get(source_rel, "")
-        if any(re.search(rf"\b{re.escape(sym)}\b", source_text) for sym in pub_symbols):
-            return True
-    return False
-
-
-def check_io_adaptor_coverage(root: Path, replays: dict[str, ReplayEntry], violations: list[Violation]) -> None:
-    """Require every stateful/concurrent file in `adaptor-std`/`adaptor-tokio` to be covered by an `io-adaptor` MBT."""
-    positive_by_crate: dict[str, list[ReplayEntry]] = {}
-    source_cache: dict[str, str] = {}
-    for entry in replays.values():
-        if entry.data.get("layer") != "io-adaptor" or entry.data.get("role") != "positive":
-            continue
-        crate = entry.data.get("target_crate")
-        if isinstance(crate, str):
-            positive_by_crate.setdefault(crate, []).append(entry)
-        source_rel = entry.data.get("source")
-        if isinstance(source_rel, str) and source_rel not in source_cache:
-            src_file = root / source_rel
-            source_cache[source_rel] = strip_comments(src_file.read_text(encoding="utf-8")) if src_file.is_file() else ""
-    for crate_name, rel_dir in IO_ADAPTOR_CRATES:
-        src_dir = root / rel_dir
-        if not src_dir.is_dir():
-            continue
-        entries = positive_by_crate.get(crate_name, [])
-        for rs_path in iter_repo_files(src_dir, ".rs"):
-            if rs_path.name.endswith("_test.rs"):
-                continue
-            rel = rs_path.relative_to(root).as_posix()
-            clean = strip_cfg_test(strip_comments(rs_path.read_text(encoding="utf-8")))
-            primitives = sorted(set(STATEFUL_PRIMITIVE_RE.findall(clean)))
-            if primitives and not io_adaptor_file_covered(rel, rs_path, clean, entries, source_cache):
-                found = ", ".join(primitives)
-                fail(violations, "IO_ADAPTOR_UNCOVERED_STATEFUL_FILE", rel, f"stateful io-adaptor file ({found}) lacks MBT")

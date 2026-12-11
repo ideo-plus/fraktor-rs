@@ -172,10 +172,10 @@ def build_valid_repo(root: Path) -> None:
     write_json(root, "ledger/mbt-targets/sample-target.json", {"spec": "crates/fraktor-actor/specs/sample.qnt", "run": "sampleRunTest", "replay": "sample"})
 
 
-def run_cli(root: Path) -> tuple[int, str]:
+def run_cli(root: Path, *extra: str) -> tuple[int, str]:
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr):
-        rc = gate.main(["--root", str(root)])
+        rc = gate.main(["--root", str(root), *extra])
     return rc, stderr.getvalue()
 
 
@@ -1117,6 +1117,182 @@ fn sample_rejects_mutant() {
 }
 """)
         self.assertEqual(run_cli(self.root), (0, ""))
+
+    def test_io_adaptor_mode_ignores_legacy_runtime_and_enforces_io_adaptor(self) -> None:
+        # Break the legacy runtime entry; full mode fails while --io-adaptor passes.
+        sample = json.loads((self.root / "mbt-replays/sample.json").read_text(encoding="utf-8"))
+        del sample["layer"]
+        del sample["negative_controls"]
+        write_json(self.root, "mbt-replays/sample.json", sample)
+        self.assertEqual(run_cli(self.root)[0], 1)
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
+        # Uncovered stateful file in adaptor-tokio must fail --io-adaptor.
+        write_text(
+            self.root,
+            "crates/fraktor-actor-adaptor-tokio/src/queue.rs",
+            "use std::sync::Mutex;\npub struct Queue(Mutex<usize>);\n",
+        )
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn("[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE]", err)
+        self.assertIn("crates/fraktor-actor-adaptor-tokio/src/queue.rs", err)
+        (self.root / "crates/fraktor-actor-adaptor-tokio/src/queue.rs").unlink()
+
+        # Unregistered .qnt under adaptor-std must fail --io-adaptor.
+        write_text(
+            self.root,
+            "crates/fraktor-actor-adaptor-std/specs/orphan.qnt",
+            "module orphan {\n  var x: int\n  action init = { x' = 0 }\n}\n",
+        )
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn("[UNREGISTERED_QNT]", err)
+        self.assertIn("crates/fraktor-actor-adaptor-std/specs/orphan.qnt", err)
+        (self.root / "crates/fraktor-actor-adaptor-std/specs/orphan.qnt").unlink()
+
+        # Misclassified io-adaptor replay (layer changed to runtime) must still be caught.
+        io_replay = json.loads((self.root / "mbt-replays/tokio-channel.json").read_text(encoding="utf-8"))
+        io_replay["layer"] = "runtime"
+        write_json(self.root, "mbt-replays/tokio-channel.json", io_replay)
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn("[LAYER_CRATE_MISMATCH]", err)
+        self.assertIn("mbt-replays/tokio-channel.json", err)
+
+    def test_io_adaptor_mode_scopes_trace_rules_to_io_adaptor_paths(self) -> None:
+        no_trace = "#[test]\nfn replays() {}\n"
+        write_text(self.root, "crates/fraktor-actor/tests/no_trace_mbt_test.rs", no_trace)
+        rc, err = run_cli(self.root)
+        self.assertEqual(rc, 1)
+        self.assertIn("[MBT_FILE_WITHOUT_TRACE] crates/fraktor-actor/tests/no_trace_mbt_test.rs", err)
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
+        write_text(self.root, "crates/fraktor-actor-adaptor-std/tests/no_trace_mbt_test.rs", no_trace)
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn("[MBT_FILE_WITHOUT_TRACE] crates/fraktor-actor-adaptor-std/tests/no_trace_mbt_test.rs", err)
+        self.assertNotIn("crates/fraktor-actor/tests/no_trace_mbt_test.rs", err)
+
+    def test_io_adaptor_mode_scopes_dead_registrations_to_io_adaptor_specs(self) -> None:
+        write_json(self.root, "quint-verify/legacy-dead.json", {"spec": "crates/fraktor-actor/specs/gone.qnt"})
+        write_json(self.root, "ledger/mbt-targets/legacy-dead.json", {"spec": "crates/fraktor-actor/specs/gone.qnt", "replay": "gone"})
+        self.assertEqual(run_cli(self.root)[0], 1)
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
+        write_json(self.root, "quint-verify/io-dead.json", {"spec": "crates/fraktor-actor-adaptor-std/specs/gone.qnt"})
+        write_json(self.root, "ledger/mbt-targets/io-dead.json", {"spec": "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt", "replay": "tokio-gone"})
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn("[DEAD_REGISTRATION] quint-verify/io-dead.json", err)
+        self.assertIn("[DEAD_REGISTRATION] ledger/mbt-targets/io-dead.json", err)
+        self.assertNotIn("legacy-dead", err)
+
+    def test_spec_with_only_negative_replays_fails_in_both_modes(self) -> None:
+        (self.root / "mbt-replays/tokio-channel.json").unlink()
+        for extra in ((), ("--io-adaptor",)):
+            with self.subTest(mode=extra):
+                rc, err = run_cli(self.root, *extra)
+                self.assertEqual(rc, 1)
+                self.assertIn("[SPEC_WITHOUT_POSITIVE_REPLAY] crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt", err)
+
+    def test_io_adaptor_and_trace_rules_modes_are_exclusive(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            gate.main(["--root", str(self.root), "--io-adaptor", "--trace-rules"])
+
+    def test_actor_side_tokio_spec_requires_replays_even_without_a_target_row(self) -> None:
+        spec = "crates/fraktor-actor/specs/tokio_tick_shutdown.qnt"
+        write_text(self.root, spec, "module tokio_tick_shutdown { action init = true }\n")
+        for name in ("tokio-channel", "tokio-channel-mutants"):
+            path = self.root / f"mbt-replays/{name}.json"
+            row = json.loads(path.read_text())
+            write_json(self.root, path.relative_to(self.root), {**row, "spec": spec})
+        write_json(self.root, "quint-verify/tokio_channel.json", {"spec": spec})
+        (self.root / "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt").unlink()
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+        for name in ("tokio-channel", "tokio-channel-mutants"):
+            (self.root / f"mbt-replays/{name}.json").unlink()
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"[UNREGISTERED_QNT] {spec}: executable `.qnt` is missing from mbt-replays", err)
+
+    def test_io_adaptor_allows_a_shared_spec_with_a_runtime_target(self) -> None:
+        (self.root / "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt").unlink()
+        (self.root / "quint-verify/tokio_channel.json").unlink()
+        for name in ("tokio-channel", "tokio-channel-mutants"):
+            path = f"mbt-replays/{name}.json"
+            row = json.loads((self.root / path).read_text())
+            write_json(self.root, path, {**row, "spec": "crates/fraktor-actor/specs/sample.qnt"})
+        self.assertEqual(run_cli(self.root), (0, ""))
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
+    def test_io_adaptor_detects_duplicate_tests_across_layers(self) -> None:
+        actor_spec = "crates/fraktor-actor/specs/tokio_channel.qnt"
+        source = "crates/fraktor-actor/tests/channel_mbt_test.rs"
+        fixture = "crates/fraktor-actor/tests/channel_traces.json"
+        adaptor = self.root / "crates/fraktor-actor-adaptor-tokio"
+        (adaptor / "specs/tokio_channel.qnt").rename(self.root / actor_spec)
+        (adaptor / "tests/channel_mbt_test.rs").rename(self.root / source)
+        (adaptor / "tests/channel_traces.json").rename(self.root / fixture)
+        write_json(self.root, "quint-verify/tokio_channel.json", {"spec": actor_spec})
+        for name in ("tokio-channel", "tokio-channel-mutants"):
+            path = f"mbt-replays/{name}.json"
+            row = json.loads((self.root / path).read_text())
+            write_json(self.root, path, {**row, "spec": actor_spec, "source": source, "fixture": fixture, "package": "fraktor-actor"})
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+        path = "mbt-replays/tokio-channel.json"
+        row = json.loads((self.root / path).read_text())
+        for name in ("a-runtime-copy", "z-runtime-copy"):
+            copy = f"mbt-replays/{name}.json"
+            write_json(self.root, copy, {**row, "layer": "runtime", "target_crate": "fraktor-actor"})
+            rc, err = run_cli(self.root, "--io-adaptor")
+            self.assertEqual(rc, 1)
+            self.assertIn("[DUPLICATE_REPLAY_TEST]", err)
+            self.assertIn(copy, err)
+            (self.root / copy).unlink()
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
+    def test_array_values_produce_diagnostics_without_breaking_scope(self) -> None:
+        runtime_path = "mbt-replays/sample.json"
+        runtime = json.loads((self.root / runtime_path).read_text())
+        write_json(self.root, runtime_path, {**runtime, "target_crate": ["fraktor-actor"], "package": ["fraktor-actor"]})
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+        path = "mbt-replays/tokio-channel.json"
+        row = json.loads((self.root / path).read_text())
+        write_json(self.root, path, {**row, "role": ["positive"]})
+        for args in ((), ("--io-adaptor",)):
+            with self.subTest(args=args):
+                rc, err = run_cli(self.root, *args)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"[INVALID_SCHEMA] {path}: `role`", err)
+
+    def test_io_adaptor_target_replay_must_cover_the_target_spec(self) -> None:
+        target = "ledger/mbt-targets/io-target.json"
+        spec = "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt"
+        row = {"spec": spec, "run": "channelTest", "replay": "tokio-channel"}
+        write_json(self.root, target, row)
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+        write_json(self.root, target, {**row, "replay": "sample"})
+        self.assertEqual(run_cli(self.root), (0, ""))
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"[TARGET_REPLAY_SPEC_MISMATCH] {target}: replay `sample`", err)
+
+    def test_io_adaptor_same_named_type_requires_an_explicit_target_file(self) -> None:
+        src = "crates/fraktor-actor-adaptor-tokio/src"
+        write_text(self.root, f"{src}/lib.rs", "pub mod channel;\npub mod another;\n")
+        duplicate = f"{src}/another.rs"
+        write_text(self.root, duplicate, (self.root / src / "channel.rs").read_text())
+        path = "mbt-replays/tokio-channel.json"
+        row = json.loads((self.root / path).read_text())
+        write_json(self.root, path, {**row, "target_files": [f"{src}/channel.rs"]})
+        self.assertEqual(run_cli(self.root), (0, ""))
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {duplicate}", err)
+        self.assertNotIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {src}/channel.rs", err)
+        write_json(self.root, path, {**row, "target_files": [f"{src}/channel.rs", duplicate]})
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
 
 
 class StripCommentsLexTest(unittest.TestCase):

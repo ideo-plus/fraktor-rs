@@ -426,6 +426,19 @@ class FastGatesTest(unittest.TestCase):
         self.assertIn("uv run --with pyyaml python3 ledger/tools/goal_complete_gate_test.py", calls)
         self.assertNotIn("uv run --with pyyaml python3 ledger/tools/verify_red_test.py", calls)
 
+    def test_io_adaptor_change_runs_io_adaptor_mbt_gate(self) -> None:
+        for path in (
+            "crates/fraktor-actor-adaptor-std/src/lib.rs",
+            "crates/fraktor-actor-adaptor-tokio/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                self.assert_gates("public-api", "python", "license", "hygiene", "aislop")
+                calls = self.log.read_text(encoding="utf-8").splitlines()
+                self.assertIn("uv run python3 scripts/check_mbt_gate.py --io-adaptor", calls)
+
 def local_import_closure(start: Path) -> set[str]:
     """Return the repo files a test imports, directly or not, from its own directory or scripts/."""
     seen: set[Path] = set()

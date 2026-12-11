@@ -55,6 +55,7 @@ GATE_INPUTS = {
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "scripts/check_mbt_gate*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "scripts/mbt-trace-gate-baseline.json", "*mbt*.rs", "*_replay_test.rs",
+        "crates/fraktor-actor-adaptor-std/*", "crates/fraktor-actor-adaptor-tokio/*",
         "scripts/formal_verification_catches*.py", "ledger/formal-verification-catches/*",
         "ledger/formal-verification-catches.json",
         "scripts/collect_dev_metrics*.py",
