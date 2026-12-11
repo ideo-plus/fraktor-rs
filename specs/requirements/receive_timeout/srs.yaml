@@ -13,7 +13,7 @@ requirements:
   - id: SRS-RT-001
     parent: SRS-RT-000
     title: 有限タイムアウトの設定・解除・未指定時の抑止
-    description: 有限時間の受信タイムアウトを設定したときだけ期限を予約し、未指定または無限設定では予約を取り消し発火させないこと。
+    description: 受信タイムアウトの設定は値を置くだけとし、設定を検査するとき（設定を変えたメッセージ処理の後、または次のメッセージ処理の後）に、有限設定なら期限を予約し、未指定または無限設定なら予約済みの期限を取り消して以後は発火させないこと。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:36-78
@@ -23,7 +23,7 @@ requirements:
   - id: SRS-RT-002
     parent: SRS-RT-000
     title: 通常メッセージと NotInfluenceReceiveTimeout による再予約・維持
-    description: タイムアウトに影響する通常メッセージ処理では有限タイムアウトを取り消して再予約し、NotInfluenceReceiveTimeout メッセージでは設定変更が無い限り既存の期限および発火状態を維持すること。
+    description: タイムアウトに影響する通常メッセージ処理では有限タイムアウトを取り消して再予約し、NotInfluenceReceiveTimeout メッセージでは設定変更が無く有限設定が有効な限り既存の期限および発火状態を維持すること。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
@@ -46,7 +46,7 @@ requirements:
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:160-185
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:287-291
-      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:330-350
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:343-350
   - id: SRS-RT-005
     parent: SRS-RT-000
     title: 子アクター終了フックとタイムアウトの独立性

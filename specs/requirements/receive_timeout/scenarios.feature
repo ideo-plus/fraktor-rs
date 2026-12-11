@@ -19,10 +19,10 @@
     ならば タイムアウトタスクは新しい世代の予約状態へ更新される
 
   @SCN-RT-003 @EARS-RT-004 @status:reverse-draft
-  シナリオ: NotInfluenceReceiveTimeout メッセージは発火済みタスクを再予約せず ReceiveTimeout 処理後に再予約される
-    前提 アクターセルに有限の受信タイムアウトが設定され期限到達により発火済みである
+  シナリオ: NotInfluenceReceiveTimeout メッセージは予約済みの期限も発火済みタスクも動かさず ReceiveTimeout 処理後に再予約される
+    前提 アクターセルに有限の受信タイムアウトが設定され期限が予約済みか期限到達により発火済みである
     もし NotInfluenceReceiveTimeout メッセージを設定変更なしで処理する
-    ならば タイムアウトタスクは発火済みのまま維持される
+    ならば タイムアウトタスクと期限は予約済みまたは発火済みのまま維持される
     もし キューに積まれた ReceiveTimeout を処理する
     ならば ReceiveTimeout が 1 回配送されタイムアウトタスクが予約状態に戻る
 

@@ -70,11 +70,8 @@ scenarios:
     quint_invariants: [firedAreDeliveredOrQueued, liveActorDropsNothing]
     quint_actions: [setTimeout, deadlineComes, processReceiveTimeout]
     mbt_excluded_reason: receive_timeout_mbt と mbt-replays/receive-timeout-mutants.json の discards-after-turn-off が見る。単独の正の再生登録は無い
-    rust_tests:
-      - crates/fraktor-actor/tests/receive_timeout_spec.rs::can_turn_off_timeout
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:56-78
-      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:144-165
   SCN-RT-006:
     quint_runs: [twoDeliveriesAreAllowedTest]
     quint_invariants: [setTimeoutMatchesTask, oneMessagePerFiring, firedAreDeliveredOrQueued]
@@ -97,11 +94,8 @@ scenarios:
     quint_invariants: [scheduledOnlyWhenFinite, firedAreDeliveredOrQueued, unarmedHasNoState]
     quint_actions: [setTimeout, deadlineComes, restart, processInfluencing]
     mbt_excluded_reason: receive_timeout_record_mbt（restartKeepsTheRecordTest）と mbt-replays/receive-timeout-mutants.json の restart-forgets-the-record が見る。単独の正の再生登録は無い
-    rust_tests:
-      - crates/fraktor-actor/tests/receive_timeout_spec.rs::gets_timeout_when_scheduled_immediately_on_restart
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:287-291
-      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:330-341
   SCN-RT-009:
     quint_runs: [childStopKeepsDeadlineTest]
     quint_invariants: [childTerminatedKeepsTask]
@@ -245,7 +239,7 @@ source_cases:
     scenarios: [SCN-RT-002]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: be able to turn off timeout if desired
-    scenarios: [SCN-RT-001, SCN-RT-005]
+    scenarios: [SCN-RT-001]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: not receive timeout message when not specified
     scenarios: [SCN-RT-001]
@@ -272,7 +266,7 @@ source_cases:
     gaps: [GAP-RT-007]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: get the timeout when scheduled immediately on restart
-    scenarios: [SCN-RT-008]
+    gaps: [GAP-RT-008]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: Will cancel receive timeout task if stopped
     scenarios: [SCN-RT-007]
@@ -305,3 +299,7 @@ gaps:
     kind: missing-in-quint
     issue: "#2436"
     note: 1 つの NotInfluenceReceiveTimeout ハンドラの中で設定を複数回変え、最後の設定で期限が予約されること（ReceiveTimeoutSpec.scala:297-327）は receive_timeout.qnt に無い。setTimeout は 1 回のハンドラで 1 回の変更だけを表し、twoDeliveriesAreAllowedTest は発火済みの通知を残した再設定と二配送を見る（Rust 側は receive_timeout_spec.rs::changing_timeout_multiple_times_in_not_influence_handler_uses_the_last_setting が見る）。#2436（#2306 の子）で追跡する
+  - id: GAP-RT-008
+    kind: missing-in-quint
+    issue: "#2436"
+    note: 再起動の preStart で初めて受信タイムアウトを設定し、finishRecreate の検査で期限が予約されること（ReceiveTimeoutSpec.scala:330-341、#28266 の再現）は receive_timeout.qnt に無い。restart は設定を変えない再起動だけを表す（Rust 側は receive_timeout_spec.rs::gets_timeout_when_scheduled_immediately_on_restart が見る）。#2436（#2306 の子）で追跡する

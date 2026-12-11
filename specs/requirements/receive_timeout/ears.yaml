@@ -5,7 +5,7 @@ requirements:
   - id: EARS-RT-001
     parent: SRS-RT-001
     pattern: event_driven
-    text: 受信タイムアウトの設定を変更したとき、アクターセルは有限設定なら新しい期限を予約し未指定または無限設定なら予約済みタスクを取り消さなければならない。
+    text: メッセージの処理中に受信タイムアウトの設定を変更したとき、アクターセルはその処理の後の検査で有限設定なら新しい期限を予約し未指定または無限設定なら予約済みタスクを取り消さなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:39-78
@@ -31,7 +31,7 @@ requirements:
   - id: EARS-RT-004
     parent: SRS-RT-002
     pattern: event_driven
-    text: NotInfluenceReceiveTimeout メッセージを設定変更なしで処理したとき、アクターセルは既存の予約済みまたは発火済みのタスクと期限を変更せず維持しなければならない。
+    text: NotInfluenceReceiveTimeout メッセージを設定変更なしで処理したとき、アクターセルは有限設定が有効なら既存の予約済みまたは発火済みのタスクと期限を変更せず維持しなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
@@ -59,7 +59,6 @@ requirements:
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:56-78
-      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:144-165
   - id: EARS-RT-008
     parent: SRS-RT-004
     pattern: event_driven
@@ -75,7 +74,6 @@ requirements:
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:287-291
-      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:330-341
   - id: EARS-RT-010
     parent: SRS-RT-005
     pattern: event_driven
