@@ -17,18 +17,22 @@
 //! The state a circuit breaker shares with its timers.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::any;
+use core::any::{self, Any};
 use core::time::Duration;
 
-use fraktor_actor_kernel_domain::pattern::{CircuitBreakerMachine, CircuitBreakerPhase, ResetTimeoutBackoff};
+use fraktor_actor_kernel_domain::pattern::{
+  CircuitBreakerFailureClass, CircuitBreakerMachine, CircuitBreakerPhase, ResetTimeoutBackoff,
+};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::{Clock, PanicPayload};
 
 use super::{
-  CallListener, CircuitBreakerListeners, CircuitBreakerOpenException, CircuitBreakerSettings, TransitionListener,
+  CallListener, CircuitBreakerError, CircuitBreakerException, CircuitBreakerListeners, CircuitBreakerOpenException,
+  CircuitBreakerSettings, TransitionListener,
 };
 use crate::kernel::actor::scheduler::{
   Cancellable, FnSchedulerTask, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
@@ -75,6 +79,7 @@ struct Entered {
 /// back into the breaker.
 pub(crate) struct CircuitBreakerShared {
   settings: CircuitBreakerSettings,
+  exception_allowlist: BTreeSet<String>,
   scheduler: Arc<dyn Scheduler>,
   executor: Arc<dyn TaskExecutor>,
   clock: Arc<dyn Clock>,
@@ -88,6 +93,7 @@ impl CircuitBreakerShared {
     scheduler: Arc<dyn Scheduler>,
     executor: Arc<dyn TaskExecutor>,
     clock: Arc<dyn Clock>,
+    exception_allowlist: BTreeSet<String>,
   ) -> Self {
     let state = BreakerState {
       machine: CircuitBreakerMachine::new(settings.max_failures()),
@@ -96,6 +102,7 @@ impl CircuitBreakerShared {
     };
     Self {
       settings,
+      exception_allowlist,
       scheduler,
       executor,
       clock,
@@ -110,6 +117,26 @@ impl CircuitBreakerShared {
 
   pub(crate) const fn settings(&self) -> &CircuitBreakerSettings {
     &self.settings
+  }
+
+  pub(crate) fn exception_allowlist(&self) -> &BTreeSet<String> {
+    &self.exception_allowlist
+  }
+
+  /// Pekko checks the exact class or the immediate completion cause's class
+  /// (CircuitBreaker.scala:747-752).
+  pub(crate) fn ignores_failure<E: 'static>(&self, error: &CircuitBreakerError<E>) -> bool {
+    if self.exception_allowlist.is_empty() {
+      return false;
+    }
+    let class = match error {
+      | CircuitBreakerError::Failed(error) => (error as &dyn Any)
+        .downcast_ref::<CircuitBreakerException>()
+        .map_or(CircuitBreakerFailureClass::Direct(any::type_name::<E>()), CircuitBreakerException::class),
+      | CircuitBreakerError::Timeout(_) => CircuitBreakerFailureClass::Direct(CircuitBreakerException::TIMEOUT_CLASS),
+      | CircuitBreakerError::Open(_) | CircuitBreakerError::Unscheduled(_) => return false,
+    };
+    class.allowlist_class().is_some_and(|name| self.exception_allowlist.contains(name))
   }
 
   pub(crate) fn scheduler(&self) -> Arc<dyn Scheduler> {

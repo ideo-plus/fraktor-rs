@@ -24,18 +24,25 @@
 
 mod call_settlement;
 mod circuit_breaker_call;
+mod circuit_breaker_config;
 mod circuit_breaker_error;
+mod circuit_breaker_exception;
 mod circuit_breaker_listeners;
 mod circuit_breaker_open_exception;
 mod circuit_breaker_settings;
 mod circuit_breaker_shared;
 mod circuit_breaker_value;
+mod circuit_breakers_config;
+mod circuit_breakers_registry;
+mod circuit_breakers_registry_id;
 mod weak_circuit_breaker;
 
 pub(crate) use call_settlement::CallSettlement;
 pub use circuit_breaker_call::CircuitBreakerCall;
 pub(crate) use circuit_breaker_call::{run_sync, DefineFailureFn};
+pub use circuit_breaker_config::CircuitBreakerConfig;
 pub use circuit_breaker_error::CircuitBreakerError;
+pub use circuit_breaker_exception::CircuitBreakerException;
 pub(crate) use circuit_breaker_listeners::{
   CallFn, CallListener, CircuitBreakerListeners, TransitionFn, TransitionListener,
 };
@@ -43,4 +50,7 @@ pub use circuit_breaker_open_exception::CircuitBreakerOpenException;
 pub use circuit_breaker_settings::CircuitBreakerSettings;
 pub(crate) use circuit_breaker_shared::CircuitBreakerShared;
 pub use circuit_breaker_value::CircuitBreaker;
+pub use circuit_breakers_config::CircuitBreakersConfig;
+pub use circuit_breakers_registry::CircuitBreakersRegistry;
+pub use circuit_breakers_registry_id::CircuitBreakersRegistryId;
 pub use weak_circuit_breaker::WeakCircuitBreaker;

@@ -18,6 +18,7 @@ class QuintSymbols:
 
 _RUN = re.compile(r"^\s*run\s+(\w+)\s*=", re.M)
 _DEFINITION = re.compile(r"^\s*(?:pure\s+)?(?:val|def|action|run|temporal)\s+(\w+)", re.M)
+_ACTION_DEFINITION = re.compile(r"^\s*action\s+(\w+)", re.M)
 _COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
 _DECL_BOUNDARY = re.compile(r"^\s*(?:pure\s+)?(?:val|def|action|run|temporal|type|var|module|import)\b", re.M)
 _IDENT = re.compile(r"^[A-Za-z_]\w*$")
@@ -171,28 +172,26 @@ def _strip_bindings(term: str) -> str:
     return s
 
 
-def _action_heads(body: str) -> list[str]:
-    """`any { }` の中身から各枝の action の頭の名前を拾う（`{ nondet ... f(...) }` や `if (...) a else b` にも対応）。"""
-    heads: list[str] = []
+def _action_heads(body: str, action_names: set[str]) -> set[str]:
+    """分岐から action の名前を拾う。`all { ... }` ではガードを除く。"""
+    heads: set[str] = set()
     for term in _split_top_level(body, ","):
         s = _strip_bindings(term)
-        if not s:
-            continue
-        if s.startswith("if"):
-            then_part = re.sub(r"^if\s*\([^)]*\)\s*", "", s, count=1)
+        if header := re.match(r"^if\s*\([^)]*\)\s*", s):
+            then_part = s[header.end():]
             for branch in _split_top_level(then_part, "else"):
-                branch = branch.strip()
-                inner_any = _block_after(branch, re.compile(r"^any\s*\{"))
-                if inner_any is not None:
-                    heads.extend(_action_heads(inner_any))
-                elif (head := re.match(r"(\w+)", _strip_bindings(branch))):
-                    heads.append(head.group(1))
+                heads.update(_action_heads(branch, action_names))
+        elif (inner := _block_after(s, re.compile(r"^any\s*\{"))) is not None:
+            heads.update(_action_heads(inner, action_names))
+        elif (inner := _block_after(s, re.compile(r"^all\s*\{"))) is not None:
+            heads.update(_action_heads(inner, action_names) & action_names)
         elif (head := re.match(r"(\w+)", s)):
-            heads.append(head.group(1))
+            heads.add(head.group(1))
     return heads
 
 
-def _extract_step_actions(text: str, step_action: str, seen: set[str] | None = None) -> set[str] | None:
+def _extract_step_actions(text: str, step_action: str, action_names: set[str],
+                          seen: set[str] | None = None) -> set[str] | None:
     """直下の `any`、`{ ... }` や `all { ... }` 内の `any`、委譲先から action を拾う。"""
     seen = set() if seen is None else seen
     if step_action in seen:
@@ -200,16 +199,16 @@ def _extract_step_actions(text: str, step_action: str, seen: set[str] | None = N
     seen.add(step_action)
     direct = _block_after(text, re.compile(rf"\baction\s+{re.escape(step_action)}(?:\([^)]*\))?(?:\s*:\s*bool)?\s*=\s*any\s*\{{"))
     if direct is not None:
-        return set(_action_heads(direct))
+        return _action_heads(direct, action_names)
     block = _block_after(
         text, re.compile(rf"\baction\s+{re.escape(step_action)}(?:\([^)]*\))?(?:\s*:\s*bool)?\s*=\s*(?:all\s*)?\{{"))
     if block is not None:
         inner_any = _block_after(block, re.compile(r"\bany\s*\{"))
         if inner_any is not None:
-            return set(_action_heads(inner_any))
+            return _action_heads(inner_any, action_names)
     delegated = re.search(rf"\baction\s+{re.escape(step_action)}(?:\s*:\s*bool)?\s*=\s*(\w+)\s*\(", text)
     if delegated:
-        return _extract_step_actions(text, delegated.group(1), seen)
+        return _extract_step_actions(text, delegated.group(1), action_names, seen)
     return None
 
 
@@ -222,7 +221,7 @@ def quint_symbols(text: str, invariant_root: str, step_action: str) -> QuintSymb
         symbols.invariants = invariants
     else:
         symbols.missing_roots.append(f"val {invariant_root} = and {{ … }}")
-    actions = _extract_step_actions(text, step_action)
+    actions = _extract_step_actions(text, step_action, set(_ACTION_DEFINITION.findall(text)))
     if actions is not None:
         symbols.actions = actions
     else:

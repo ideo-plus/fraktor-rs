@@ -16,10 +16,16 @@
 
 //! Pure state transitions of `org.apache.pekko.pattern.CircuitBreaker`.
 
+mod circuit_breaker_duration_millis;
+mod circuit_breaker_failure_class;
 mod circuit_breaker_machine;
 mod circuit_breaker_phase;
 mod reset_timeout_backoff;
+mod resolve_circuit_breaker_setting;
 
+pub use circuit_breaker_duration_millis::circuit_breaker_duration_millis;
+pub use circuit_breaker_failure_class::CircuitBreakerFailureClass;
 pub use circuit_breaker_machine::CircuitBreakerMachine;
 pub use circuit_breaker_phase::CircuitBreakerPhase;
 pub use reset_timeout_backoff::ResetTimeoutBackoff;
+pub use resolve_circuit_breaker_setting::resolve_circuit_breaker_setting;

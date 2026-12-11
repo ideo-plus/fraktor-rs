@@ -61,15 +61,21 @@ impl DispatcherExecutorFactory for TokioDispatcherFactory {
   }
 }
 
-fn setup(tokio: Option<TokioSpawner>) -> ActorSystemSetup {
-  let dispatcher: Arc<dyn DispatcherExecutorFactory> = match tokio {
-    | Some(spawner) => Arc::new(TokioDispatcherFactory(spawner)),
-    | None => Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::MIN)),
+/// What runs the default dispatcher's mailboxes.
+pub(super) enum Executor {
+  /// A `ThreadPoolExecutor` of this many threads.
+  Pool(NonZeroUsize),
+  /// Tasks spawned on a Tokio runtime.
+  Tokio(TokioSpawner),
+}
+
+fn setup(executor: Executor) -> ActorSystemSetup {
+  let dispatcher: Arc<dyn DispatcherExecutorFactory> = match executor {
+    | Executor::Tokio(spawner) => Arc::new(TokioDispatcherFactory(spawner)),
+    | Executor::Pool(threads) => Arc::new(ThreadPoolExecutorFactory::new(threads)),
   };
   let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, dispatcher, Throughput::new(5));
-  ActorSystemSetup::empty()
-    .with_setup(std_dispatcher_prerequisites())
-    .with_setup(dispatchers)
+  ActorSystemSetup::empty().with_setup(std_dispatcher_prerequisites()).with_setup(dispatchers)
 }
 
 struct SpawnBatch {
@@ -133,11 +139,11 @@ fn typed_guardian() -> Behavior<SpawnBatch> {
 pub(super) struct FraktorClassic(ActorSystem);
 
 impl FraktorClassic {
-  pub fn new(tokio: Option<TokioSpawner>) -> Self {
+  pub fn new(executor: Executor) -> Self {
     let system = ActorSystem::with_guardian(
       "CompareClassic",
       Arc::new(ChannelBoundary::new()),
-      setup(tokio),
+      setup(executor),
       Props::new(|| ClassicGuardian),
     );
     Self(system)
@@ -159,8 +165,13 @@ impl Backend for FraktorClassic {
 pub(super) struct FraktorTyped(TypedActorSystem<SpawnBatch>);
 
 impl FraktorTyped {
-  pub fn new(tokio: Option<TokioSpawner>) -> Self {
-    Self(TypedActorSystem::with_setup(typed_guardian(), "CompareTyped", Arc::new(ChannelBoundary::new()), setup(tokio)))
+  pub fn new(executor: Executor) -> Self {
+    Self(TypedActorSystem::with_setup(
+      typed_guardian(),
+      "CompareTyped",
+      Arc::new(ChannelBoundary::new()),
+      setup(executor),
+    ))
   }
 }
 

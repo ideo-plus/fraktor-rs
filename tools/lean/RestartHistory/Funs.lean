@@ -3063,6 +3063,67 @@ def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq :
     fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_duration_millis::circuit_breaker_duration_millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_duration_millis.rs', lines 21:0-28:1
+    Visibility: public -/
+def pattern.circuit_breaker_duration_millis.circuit_breaker_duration_millis
+  (nanos : Std.U128) : Result (Option Std.U64) := do
+  let millis ← nanos / 1000000#u128
+  let i ← lift (IScalar.hcast .U128 core.num.I64.MAX)
+  let i1 ← i / 1000000#u128
+  if millis <= i1
+  then let i2 ← lift (UScalar.cast .U64 millis)
+       ok (some i2)
+  else ok none
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone.clone
+  (self : pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass) :
+  Result pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 23:9-23:14 -/
+@[reducible]
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone
+  : core.clone.Clone
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass := {
+  clone :=
+    pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 23:16-23:20 -/
+@[reducible]
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreMarkerCopy
+  : core.marker.Copy
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass := {
+  cloneInst :=
+    pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}::allowlist_class]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 34:2-39:3
+    Visibility: public -/
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.allowlist_class
+  (self : pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass) :
+  Result (Option Str)
+  := do
+  match self with
+  | pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Direct
+    «class» =>
+    ok (some «class»)
+  | pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Completion
+    cause =>
+    ok cause
+
 /-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:9-33:14
     Visibility: public -/
@@ -3615,6 +3676,19 @@ def pattern.reset_timeout_backoff.ResetTimeoutBackoff.remaining
   Result core.time.Duration
   := do
   core.time.Duration.saturating_sub self.current elapsed
+
+/-- [fraktor_actor_kernel_domain::pattern::resolve_circuit_breaker_setting::resolve_circuit_breaker_setting]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/resolve_circuit_breaker_setting.rs', lines 21:0-29:1
+    Visibility: public -/
+def pattern.resolve_circuit_breaker_setting.resolve_circuit_breaker_setting
+  {T : Type _} (named : Option T) (default : Option T) (reference : T) :
+  Result T
+  := do
+  match named with
+  | none => match default with
+            | none => ok reference
+            | some value => ok value
+  | some value => ok value
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14

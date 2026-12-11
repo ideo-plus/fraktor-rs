@@ -131,6 +131,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
             "scripts/check_domain_lean_coverage.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_domain_lean_coverage_test.py": ("python", "ledger", "aislop"),
+            "scripts/lean_proof_source.py": ("public-api", "python", "ledger", "hygiene", "aislop"),
             "tools/lean/targets/PoolDrain.json": ("public-api", "python", "hygiene"),
             "tools/lean/PoolDrain/Proofs.lean": ("public-api", "python", "hygiene"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
@@ -288,6 +289,9 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
             "docs/goals/g0a.md": {"ledger/tools/goal_complete_gate_test.py"},
             "scripts/public_api_verif_evidence.py": {"scripts/check_public_api_verif_coverage_test.py"},
+            "scripts/lean_proof_source.py": {
+                "scripts/check_public_api_verif_coverage_test.py", "scripts/select_fast_gates_audit_test.py",
+            },
             "scripts/bug_pr_mbt_routes.py": {
                 "scripts/bug_pr_mbt_test.py", "scripts/check_public_api_verif_coverage_test.py",
                 "scripts/select_fast_gates_audit_test.py",

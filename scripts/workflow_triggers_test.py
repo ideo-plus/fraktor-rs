@@ -50,6 +50,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -1130,13 +1131,233 @@ class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
 class QuintNetReport(unittest.TestCase):
     """The push net names the failed part, the PR and the switch (#1786)."""
 
-    def test_only_failed_spec_and_fixture_parts_are_reported(self):
+    actions_user = {"id": 41898282, "login": "github-actions[bot]"}
+
+    def report_run(self, run_id, jobs, annotations, *, issue=None, attempt=1, status=0):
+        repo = "ideo-plus/fraktor-rs"
+        issue = {} if issue is None else issue
+        responses = {
+            f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs": [{"total_count": len(jobs), "jobs": jobs}],
+            f"repos/{repo}/actions/workflows/ci.yml/runs": {"workflow_runs": []},
+        }
+        for job_id, messages in annotations.items():
+            endpoint = f"repos/{repo}/check-runs/{job_id}/annotations"
+            if isinstance(messages, subprocess.SubprocessError):
+                responses[endpoint] = messages
+            else:
+                responses[endpoint] = [[
+                    {"path": ".github", "annotation_level": "failure", "message": message} for message in messages
+                ]]
+
+        def fake_gh(*args, timeout=None):
+            if args[:2] == ("issue", "list"):
+                if "--jq" in args:
+                    return "1" if issue else ""
+                return json.dumps([{"number": 1, **issue}] if issue else [])
+            if args[:2] == ("issue", "create"):
+                issue["body"] = args[args.index("--body") + 1]
+                issue["title"] = args[args.index("--title") + 1]
+                issue["user"] = self.actions_user
+                return f"https://github.com/{repo}/issues/1"
+            if args[:2] == ("issue", "comment"):
+                issue.setdefault("comments", []).append(args[args.index("--body") + 1])
+                return f"https://github.com/{repo}/issues/1#issuecomment-1"
+            if args[-2:] == ("--jq", ".commit.message"):
+                return "Merge (#123)"
+            endpoint = args[-1].split("?", 1)[0]
+            if endpoint.endswith("/issues/1"):
+                return json.dumps({"number": 1, **issue})
+            if endpoint.endswith("/issues/1/comments"):
+                own = [{"body": comment, "user": self.actions_user} for comment in issue.get("comments", [])]
+                return json.dumps([own + issue.get("other_comments", [])])
+            response = responses[endpoint]
+            if isinstance(response, subprocess.SubprocessError):
+                raise response
+            return json.dumps(response)
+
+        env = {"GITHUB_REPOSITORY": repo, "RUN_ID": str(run_id), "RUN_ATTEMPT": str(attempt),
+               "RUN_URL": f"https://github.com/{repo}/actions/runs/{run_id}", "HEAD_SHA": "a" * 40}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(quint_net_report, "gh", side_effect=fake_gh) as gh,
+            patch("sys.stdout"),
+            patch("sys.stderr"),
+        ):
+            self.assertEqual(quint_net_report.main(), status)
+        return [call.args[call.args.index("--body") + 1] for call in gh.call_args_list
+                if call.args[:2] == ("issue", "create")]
+
+    def cancelled_job(self, name, job_id, runner_id, started, completed):
+        return {"id": job_id, "name": name, "conclusion": "cancelled",
+                "runner_id": runner_id, "started_at": started, "completed_at": completed}
+
+    def test_reports_the_two_december_11_spec_timeouts(self):
+        # Fields captured from each attempt's Jobs API and its job's Checks API.
+        runs = (
+            (48727941304, 149792383637, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z"),
+            (48733048763, 149806781668, 1000081042, "2026-12-11T07:02:35Z", "2026-12-11T07:22:51Z"),
+        )
+        for run_id, job_id, runner_id, started, completed in runs:
+            with self.subTest(run=run_id):
+                jobs = [self.cancelled_job("quint (specs)", job_id, runner_id, started, completed)]
+                messages = ["The job has exceeded the maximum execution time of 20m0s", "The operation was canceled."]
+                issues = self.report_run(run_id, jobs, {job_id: messages})
+                self.assertEqual(len(issues), 1)
+                self.assertIn("- quint (specs)（時間切れ）", issues[0])
+
+    def test_does_not_report_the_push_replaced_by_run_48727941304(self):
+        # The attempt's Jobs API returned total_count=0 before any job was assigned.
+        self.assertEqual(self.report_run(48727232529, [], {}), [])
+
+    def test_reports_a_fixture_job_using_its_historical_ten_minute_limit(self):
+        job_id = 146609039704
+        job = self.cancelled_job("quint (fixtures)", job_id, 1000051976, "2026-12-07T11:47:06Z", "2026-12-07T11:57:20Z")
+        messages = ["The job has exceeded the maximum execution time of 10m0s"]
+        issues = self.report_run(47809698176, [job], {job_id: messages})
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (fixtures)（時間切れ）", issues[0])
+
+    def test_does_not_report_a_running_job_cancelled_by_a_person(self):
+        job_id = 145572730094
+        job = self.cancelled_job("quint (specs)", job_id, 1000022812, "2026-12-05T06:21:26Z", "2026-12-05T06:27:50Z")
+        messages = ["The run was canceled by @j5ik2o.", "The operation was canceled."]
+        self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
+        job["completed_at"] = "2026-12-05T06:41:42Z"
+        self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
+
+    def test_timeout_annotation_requires_the_job_to_reach_the_limit(self):
+        job_id = 145572730094
+        job = self.cancelled_job("quint (specs)", job_id, 1000022812, "2026-12-05T06:21:26Z", "2026-12-05T06:27:50Z")
+        messages = ["The job has exceeded the maximum execution time of 20m0s"]
+        self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
+
+    def test_adds_a_timeout_to_an_existing_failure_issue_once_per_attempt(self):
+        issue = {}
+        run_id, job_id = 48727941304, 149792383637
+        failure = {"name": "quint (specs)", "conclusion": "failure"}
+        timeout = self.cancelled_job("quint (mbt)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        annotations = {job_id: ["The job has exceeded the maximum execution time of 20m0s"]}
+        self.report_run(run_id, [failure], {}, issue=issue)
+        original_body = issue["body"]
+        for _ in range(2):
+            self.assertEqual(self.report_run(run_id, [timeout], annotations, issue=issue, attempt=2), [])
+        comments = issue.get("comments", [])
+        self.assertEqual(len(comments), 1)
+        self.assertIn(f"/actions/runs/{run_id}/attempts/2", comments[0])
+        self.assertIn("- quint (mbt)（時間切れ）", comments[0])
+        self.assertEqual(issue["body"], original_body)
+
+    def test_adds_normal_failure_and_recovery_to_an_existing_timeout_issue(self):
+        issue = {}
+        run_id, job_id = 48733048763, 149806781668
+        timeout = self.cancelled_job("quint (specs)", job_id, 1000081042, "2026-12-11T07:02:35Z", "2026-12-11T07:22:51Z")
+        annotations = {job_id: ["The job has exceeded the maximum execution time of 20m0s"]}
+        self.report_run(run_id, [timeout], annotations, issue=issue)
+        failure = {"name": "quint (fixtures)", "conclusion": "failure"}
+        self.assertEqual(self.report_run(run_id, [failure], {}, issue=issue, attempt=2), [])
+        comments = issue.get("comments", [])
+        self.assertEqual(len(comments), 1)
+        self.assertIn(f"/actions/runs/{run_id}/attempts/2", comments[0])
+        self.assertIn("- quint (fixtures)", comments[0])
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", comments[0])
+
+    def test_annotation_error_reports_known_results_and_retries_the_missing_result(self):
+        issue = {}
+        run_id, job_id = 48727941304, 149792383637
+        failure = {"name": "quint (fixtures)", "conclusion": "failure"}
+        timeout = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        jobs = [failure, timeout]
+        created = self.report_run(run_id, jobs, {job_id: subprocess.CalledProcessError(1, "gh api")},
+                                  issue=issue, status=1)
+        self.assertEqual(len(created), 1)
+        self.assertIn("- quint (fixtures)", created[0])
+        self.assertNotIn("quint (specs)（時間切れ）", created[0])
+        annotations = {job_id: ["The job has exceeded the maximum execution time of 20m0s"]}
+        for _ in range(2):
+            self.assertEqual(self.report_run(run_id, jobs, annotations, issue=issue), [])
+        comments = issue.get("comments", [])
+        self.assertEqual(len(comments), 1)
+        self.assertIn("- quint (specs)（時間切れ）", comments[0])
+        self.assertNotIn("- quint (fixtures)", comments[0])
+
+    def test_unknown_cancellation_fails_without_creating_an_issue(self):
+        job_id = 149792383637
+        job = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        error = subprocess.CalledProcessError(1, "gh api")
+        self.assertEqual(self.report_run(48727941304, [job], {job_id: error}, status=1), [])
+
+    def test_annotation_timeout_preserves_a_confirmed_normal_failure(self):
+        job_id = 149792383637
+        cancelled = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        failed = {"name": "quint (fixtures)", "conclusion": "failure"}
+        error = subprocess.TimeoutExpired("gh api", 15)
+        issues = self.report_run(48727941304, [cancelled, failed], {job_id: error}, status=1)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (fixtures)\n", issues[0])
+        self.assertNotIn("quint (specs)（時間切れ）", issues[0])
+
+    def test_annotation_subprocess_has_a_short_deadline(self):
+        job = self.cancelled_job("quint (specs)", 9, 1, "2026-12-11T00:00:00Z", "2026-12-11T00:20:15Z")
+        response = subprocess.CompletedProcess(["gh", "api"], 0, stdout="[[]]")
+        with patch.object(quint_net_report.subprocess, "run", return_value=response) as run:
+            self.assertFalse(quint_net_report.timed_out("ideo-plus/fraktor-rs", job))
+        timeout = run.call_args.kwargs.get("timeout") or 0
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 30)
+
+    def test_a_comment_from_another_author_cannot_suppress_a_normal_failure(self):
+        run_id = 48727941304
+        issue = {}
+        prior = {"name": "quint (specs)", "conclusion": "failure"}
+        self.report_run(run_id, [prior], {}, issue=issue)
+        later = {"name": "quint (fixtures)", "conclusion": "failure"}
+        foreign_text, = self.report_run(run_id, [later], {}, attempt=2)
+        issue["other_comments"] = [{"body": foreign_text, "user": {"id": 123}}]
+        self.assertEqual(self.report_run(run_id, [later], {}, issue=issue, attempt=2), [])
+        comments = issue.get("comments", [])
+        self.assertEqual(len(comments), 1)
+        self.assertIn("- quint (fixtures)\n", comments[0])
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", comments[0])
+
+    def test_a_non_actions_issue_cannot_suppress_a_normal_failure(self):
+        run_id = 48727941304
+        issue = {}
+        failure = {"name": "quint (fixtures)", "conclusion": "failure"}
+        self.report_run(run_id, [failure], {}, issue=issue)
+        issue["user"] = {"id": 123}
+        self.assertEqual(len(self.report_run(run_id, [failure], {}, issue=issue)), 1)
+
+    def test_first_attempt_already_named_in_a_legacy_issue_is_not_reposted(self):
+        run_id = 48727941304
+        issue = {"title": "ci：main への push で Quint の specs・fixtures が落ちた（aaaaaaaaa、#1786 の網）",
+                 "user": self.actions_user,
+                 "body": f"main への push の CI（https://github.com/ideo-plus/fraktor-rs/actions/runs/{run_id}）で、"
+                         f"次のジョブが落ちた。\n- quint (specs)\n\n1. コミット {'a' * 40} を取り出す。"}
+        failure = {"name": "quint (specs)", "conclusion": "failure"}
+        self.assertEqual(self.report_run(run_id, [failure], {}, issue=issue), [])
+        self.assertEqual(issue.get("comments", []), [])
+
+    def test_only_failures_of_the_net_parts_are_reported(self):
         jobs = [{"name": "quint (specs)", "conclusion": "failure"},
                 {"name": "quint (fixtures)", "conclusion": "success"},
                 {"name": "quint (mbt)", "conclusion": "failure"},
                 {"name": "check", "conclusion": "failure"}]
         self.assertEqual(quint_net_report.failed_parts(jobs), ["quint (specs)"])
         self.assertEqual(quint_net_report.failed_parts(jobs[1:]), [])
+
+    def test_reports_a_mutants_failure_with_the_merge_group_recovery(self):
+        jobs = [{"name": "quint (mutants)", "conclusion": "failure"}]
+        issues = self.report_run(2515, jobs, {})
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (mutants)\n", issues[0])
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", issues[0])
+
+    def test_reports_a_mutants_job_that_reached_its_five_minute_limit(self):
+        job = self.cancelled_job("quint (mutants)", 9, 1, "2026-12-11T00:00:00Z", "2026-12-11T00:05:15Z")
+        annotations = {9: ["The job has exceeded the maximum execution time of 5m0s"]}
+        issues = self.report_run(2515, [job], annotations)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (mutants)（時間切れ）", issues[0])
 
     def test_the_pr_comes_from_the_squash_title(self):
         self.assertEqual(quint_net_report.pr_number("ci: x (#1786) (#1790)\n\nbody (#1)"), "1790")
@@ -1193,7 +1414,21 @@ class QuintNetReport(unittest.TestCase):
         self.assertEqual(workflow["on"]["workflow_run"], {"workflows": ["CI"], "types": ["completed"],
                                                           "branches": ["main"]})
         job = workflow["jobs"]["report"]
-        self.assertIn("github.event.workflow_run.event == 'push'", job["if"])
+        cases = (
+            ("push", "main", "failure", True),
+            ("push", "main", "cancelled", True),
+            ("push", "main", "success", False),
+            ("push", "other", "cancelled", False),
+            ("workflow_dispatch", "main", "cancelled", False),
+            ("merge_group", "main", "cancelled", False),
+        )
+        for event, branch, conclusion, runs in cases:
+            with self.subTest(event=event, branch=branch, conclusion=conclusion):
+                run = {"event": event, "head_branch": branch, "conclusion": conclusion}
+                context = {"github": {"event": {"workflow_run": run}}}
+                self.assertEqual(evaluate(job["if"], context), runs)
+        self.assertEqual(workflow["permissions"], {})
+        self.assertEqual(job["permissions"].get("checks"), "read")
         self.assertEqual(job["permissions"]["issues"], "write")
         # A re-run must not hide the reported attempt, and reports of one commit take turns.
         self.assertEqual(job["steps"][-1]["env"]["RUN_ATTEMPT"], "${{ github.event.workflow_run.run_attempt }}")
