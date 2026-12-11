@@ -107,7 +107,7 @@
   - `bug` を閉じる PR の検査で優先枠を使う場合は `heavy-queue-remote-check --priority bug:#<閉じる issue>` を使う（`heavy-queue run` で包まない。包むと Mac の枠を占有したまま待つため）。
   - 出どころ：オーナー（2026-12-05「ローカルのテストスクリプトでCIでやるようなことをチェックしてから、PR作ればいいじゃん」）、元帥（2026-12-06 `msg_f8800f2a14f5`）、項目2298（2026-12-07、#1626・#1657）
 - **重い処理は `heavy-queue run` で包む**：
-  - `cargo` のビルドと試験、Quint（`typecheck`/`test`/`run`）、aislop、Docker ビルドは `heavy-queue run -- <コマンド>` で実行する（性能計測・ベンチは `--exclusive`）。Lean（`lake build`・`lake env lean`・Charon・Aeneas）は `tools/lean/scripts/build.sh`（内部で `heavy-queue run --kind lean --`）、`quint verify`（Apalache）は `heavy-queue-quint-verify --`（フォールバック時は `heavy-queue run --kind apalache -- timeout 300 ...`）を使う。順番待ちの外で重い処理を裏で流しっぱなしにしない。
+  - `cargo` のビルドと試験、Quint（`typecheck`/`test`/`run`）、aislop、Docker ビルドは `heavy-queue run -- <コマンド>` で実行する（性能計測・ベンチは `--exclusive`）。Lean（`lake build`・`lake env lean`・Charon・Aeneas）は `tools/lean/scripts/build.sh`（内部で `heavy-queue run --kind lean --`）、`check_pr.sh` の Lean の段の `lake build` と公理の監査は `heavy-queue-lean-verify`（遠隔の機械で流し、使えないときは自分で `heavy-queue run --kind lean` に戻る。Charon・Aeneas の再抽出は Mac の `build.sh`）、`quint verify`（Apalache）は `heavy-queue-quint-verify --`（フォールバック時は `heavy-queue run --kind apalache -- timeout 300 ...`）を使う。順番待ちの外で重い処理を裏で流しっぱなしにしない。
   - 待機が長時間になる場合は `nohup ... > <ログ> 2>&1 &` で切り離して流し、停止するときは自分が起動した PID のみを指定する（`pkill -f` は他の作業ツリーのプロセスを巻き込むため禁止）。
   - 出どころ：元帥・副元帥（2026-12-06 `msg_f44a958edae8`、2026-12-07）、事故再発防止（2026-12-03）
 - **`target/` と `CARGO_TARGET_DIR`**：

@@ -9,6 +9,8 @@
 # default 3; FRAKTOR_CHECK_PR_SLOTS only lowers it; waits for `--exclusive`; #1657).
 # When `heavy-queue-remote-check` is on PATH, committed HEAD runs in a Spark container
 # and falls back to the Mac queue with FRAKTOR_CHECK_PR_LOCAL=1 (#1626).
+# Phase 3 (Lean) runs `lake build` and the axiom audit through heavy-queue-lean-verify on a
+# remote host, which falls back to the Mac's `heavy-queue run --kind lean` by itself.
 # Usage: bash scripts/check_pr.sh [--all]  |  FRAKTOR_JOBS=2 bash scripts/check_pr.sh
 set -euo pipefail
 unset CDPATH
@@ -90,15 +92,6 @@ for t in json.load(sys.stdin).get("targets", []):
 ')"
   if [ -n "$lean_lines" ]; then
     local lean_build="$repo_root/tools/lean/scripts/build.sh"
-    if [ ! -x "$lean_build" ] || ! command -v lake >/dev/null 2>&1; then
-      echo "error: 'tools/lean/scripts/build.sh' and 'lake' are required for Phase 3 (Lean Verify) when Lean targets change (#2062)." >&2
-      exit 2
-    fi
-    if [ ! -d "$repo_root/tools/lean/.aeneas/backends/lean" ]; then
-      echo "error: 'tools/lean/.aeneas/backends/lean' is missing; unpack the Aeneas release into tools/lean/.aeneas (see docs/guides/lean-aeneas.md) and rerun: bash scripts/check_pr.sh" >&2
-      exit 2
-    fi
-    echo "==> [formal 2/2] Lean Verify (Phase 3, host entrypoint)"
     local lake_targets=()
     local axiom_files=()
     local regen_targets=()
@@ -108,8 +101,41 @@ for t in json.load(sys.stdin).get("targets", []):
       [ -n "$ax" ] && axiom_files+=("$ax")
       [ "$rust_changed" = "1" ] && [ -n "$name" ] && regen_targets+=("$name")
     done <<< "$lean_lines"
+    # heavy-queue-lean-verify builds HEAD on a remote host and audits the axioms there; it runs
+    # on the Mac as `heavy-queue run --kind lean` by itself when no host can take it. Charon and
+    # Aeneas (the regeneration) still run on the Mac, and need lake and .aeneas there.
+    local remote_lean=false
+    command -v heavy-queue-lean-verify >/dev/null 2>&1 && remote_lean=true
+    # It refuses an axioms file that is not in HEAD (a new target not committed yet): build.sh runs it.
+    for ax in "${axiom_files[@]+"${axiom_files[@]}"}"; do
+      if $remote_lean && ! git -C "$repo_root" cat-file -e "HEAD:tools/lean/$ax" 2>/dev/null; then
+        echo "  -> tools/lean/$ax is not in HEAD; Lean runs on the Mac through tools/lean/scripts/build.sh"
+        remote_lean=false
+      fi
+    done
+    if ! $remote_lean || [ "${#regen_targets[@]}" -gt 0 ]; then
+      if [ ! -x "$lean_build" ] || ! command -v lake >/dev/null 2>&1; then
+        echo "error: 'tools/lean/scripts/build.sh' and 'lake' are required for Phase 3 (Lean Verify) when Lean targets change (#2062)." >&2
+        exit 2
+      fi
+      if [ ! -d "$repo_root/tools/lean/.aeneas/backends/lean" ]; then
+        echo "error: 'tools/lean/.aeneas/backends/lean' is missing; unpack the Aeneas release into tools/lean/.aeneas (see docs/guides/lean-aeneas.md) and rerun: bash scripts/check_pr.sh" >&2
+        exit 2
+      fi
+    fi
+    echo "==> [formal 2/2] Lean Verify (Phase 3, host entrypoint)"
     if [ "${#regen_targets[@]}" -gt 0 ]; then
       python3 "$repo_root/scripts/lean_regenerate_check.py" --root "$repo_root" "${regen_targets[@]}"
+    fi
+    if $remote_lean; then
+      local ax_args=()
+      for ax in "${axiom_files[@]+"${axiom_files[@]}"}"; do
+        ax_args+=(--axioms "$ax")
+      done
+      # -R: on the Mac fallback, a worktree's .lake may hold a lakefile elaborated before
+      # targets/*.json changed (#2426); build.sh reloads it by checksum, this entry does not.
+      heavy-queue-lean-verify --repo "$repo_root" --dir tools/lean "${ax_args[@]+"${ax_args[@]}"}" -- -R "${lake_targets[@]}" || exit "$?"
+      return
     fi
     local lean_log
     lean_log="$(mktemp)"
