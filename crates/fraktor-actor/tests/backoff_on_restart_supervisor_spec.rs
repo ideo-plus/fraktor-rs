@@ -369,6 +369,8 @@ fn accept_commands_while_child_is_terminating() {
   }
   assert_eq!(*thrown.await_result(Duration::from_secs(1)).downcast_ref::<&'static str>().unwrap(), "THROWN");
 
+  let limbo_pong = child.ask("PING");
+
   // While child is terminating (before Terminated is processed by supervisor),
   // supervisor still answers GetCurrentChild with Some(child) and GetRestartCount with 0.
   let mid_child = supervisor.ask(GetCurrentChild);
@@ -384,6 +386,7 @@ fn accept_commands_while_child_is_terminating() {
   assert_eq!(answered_child.actor_ref(), Some(&child), "the terminating child is still the current one");
   let answered_count = mid_count.await_result(Duration::from_secs(1));
   assert_eq!(answered_count.downcast_ref::<RestartCount>().expect("RestartCount").count(), 0);
+  assert!(!limbo_pong.is_completed(), "the terminating child must not answer PING");
 
   // The child's termination completes and the restart is scheduled; advance the clock to start the new child.
   system.run_until_idle();
