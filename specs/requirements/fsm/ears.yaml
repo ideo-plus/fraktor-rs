@@ -49,7 +49,7 @@ requirements:
   - id: EARS-FSM-006
     parent: SRS-FSM-003
     pattern: event_driven
-    text: 遷移通知の購読者が停止したとき、FSM は終了通知を処理した後にその購読者を一覧から除き停止済み購読者へ遷移通知を配送しないようにしなければならない。
+    text: 遷移通知の購読者が停止したとき、FSM は購読時に終了の監視を張った購読者を終了通知の処理後に一覧から除いて停止済み購読者へ遷移通知を配送せず、購読の前から監視していた購読者は UnsubscribeTransitionCallBack で解除されるまで一覧に残さなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:790-816
@@ -147,7 +147,7 @@ requirements:
   - id: EARS-FSM-017
     parent: SRS-FSM-005
     pattern: event_driven
-    text: 構築中に名前付きタイマーを開始または停止したとき、FSM は構築完了までスケジューラへ登録せず initialize の有無や失敗・上限超過・停止に応じて正当なタイマーだけを保持または解除しなければならない。
+    text: 構築中に名前付きタイマーを開始または解除したとき、FSM は initialize を呼ばなくても開始したタイマーを有効にし、initialize の失敗ではそれまでに開始したタイマーを終わらせてその後に開始したタイマーを残し、スケジューラが開始を拒んだときはそれより前に開始したタイマーだけを残し、停止理由を記録せずに停止したときはすべてのタイマーを解除しなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:593-618

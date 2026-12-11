@@ -144,7 +144,7 @@ scenarios:
     quint_runs: [fsm_timing::defaultTimeoutOnEnterAndStayTest, fsm_timing::unhandledRearmsDefaultTimeoutTest, fsm_timing::stateTimerFiresOnceTest]
     quint_invariants: [fsm_timing::armedMatchesSelection, fsm_timing::stateTimerFiresOnce, fsm_timing::currentGenStateMarkIsLive]
     quint_actions: [fsm_timing::receiveOrdinary, fsm_timing::stateTimerDue]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json]
+    mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint で検査し、Rust 側は下の試験で見る。
     rust_tests:
       - crates/fraktor-actor/tests/fsm_timing_spec.rs::receives_a_state_timeout
       - crates/fraktor-actor/tests/fsm_timing_spec.rs::notifies_unhandled_messages
@@ -156,7 +156,7 @@ scenarios:
     quint_runs: [fsm_timing::forMaxInfiniteDisablesDefaultTimeoutTest, fsm_timing::forMaxAfterOverridesNoDefaultTest, fsm_timing::sameStateGotoRearmsTimeoutTest, fsm_timing::infiniteTimeoutSkipsDelayCheckTest]
     quint_invariants: [fsm_timing::armedMatchesSelection, fsm_timing::infiniteNeverArms]
     quint_actions: [fsm_timing::receiveOrdinary]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json, mbt-replays/fsm-timing-boundaries.json]
+    mbt_replays: [mbt-replays/fsm-timing-boundaries.json]
     rust_tests:
       - crates/fraktor-actor/tests/fsm_timing_spec.rs::allows_a_state_timeout_override
       - crates/fraktor-actor/tests/fsm_actor_spec.rs::allows_cancelling_state_timeout_by_issuing_for_max_infinite
@@ -168,7 +168,7 @@ scenarios:
     quint_runs: [fsm_timing::stateTimeoutRearmsWhenTargetHasDefaultTest]
     quint_invariants: [fsm_timing::armedMatchesSelection, fsm_timing::staleStateNeverFires, fsm_timing::matchingStateMarkIsAccepted]
     quint_actions: [fsm_timing::stateTimerDue, fsm_timing::receiveStateMark]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json]
+    mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint で検査し、Rust 側は下の試験で見る。
     rust_tests:
       - crates/fraktor-actor/tests/fsm_timing_spec.rs::cancels_a_state_timeout
     pekko_sources:
@@ -190,7 +190,7 @@ scenarios:
     quint_runs: [fsm_timing::cancelledTimerQueuedMarkDroppedTest, fsm_timing::cancelBeforePanicDoesNotDeliverTest, fsm_timing::cancelFromFailingTestTransitionDoesNotDeliverTest]
     quint_invariants: [fsm_timing::staleNamedNeverFires]
     quint_actions: [fsm_timing::startNamedTimer, fsm_timing::cancelNamedTimer, fsm_timing::namedTimerDue, fsm_timing::receiveNamedMark]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json, mbt-replays/fsm-timing-boundaries.json]
+    mbt_replays: [mbt-replays/fsm-timing-boundaries.json]
     rust_tests:
       - crates/fraktor-actor/tests/fsm_timer_sender_test.rs::a_queued_mark_of_a_cancelled_named_timer_does_not_deliver_the_new_timer
     pekko_sources:
@@ -200,7 +200,7 @@ scenarios:
     quint_runs: [fsm_timing::namedTimerDoesNotInvalidateStateTimerTest, fsm_timing::namedTimerMarkCancelsStateTimerTest, fsm_timing::namedMarkRearmDropsOldStateMarkTest]
     quint_invariants: [fsm_timing::staleStateNeverFires, fsm_timing::currentGenStateMarkIsLive]
     quint_actions: [fsm_timing::startNamedTimer, fsm_timing::namedTimerDue, fsm_timing::receiveNamedMark, fsm_timing::stateTimerDue, fsm_timing::receiveStateMark]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json]
+    mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint で検査し、Rust 側は下の試験で見る。
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:817-835
@@ -209,7 +209,7 @@ scenarios:
     quint_runs: [fsm_timing::repeatedTimerKeepsFiringUntilCancelledTest, fsm_timing::zeroFixedDelayCancelsOldReservationTest, fsm_timing::zeroFixedRateCancelsOldReservationTest, fsm_timing::duplicateDeliveryStaysQueuedTest]
     quint_invariants: [fsm_timing::repeatStaysInTable]
     quint_actions: [fsm_timing::startNamedTimer, fsm_timing::cancelNamedTimer, fsm_timing::namedTimerDue, fsm_timing::receiveNamedMark]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json, mbt-replays/fsm-timing-boundaries.json]
+    mbt_replays: [mbt-replays/fsm-timing-boundaries.json]
     rust_tests:
       - crates/fraktor-actor/tests/fsm_timing_spec.rs::receives_and_cancels_a_repeated_timer
       - crates/fraktor-actor/tests/fsm_timer_max_delay_test.rs::a_fixed_delay_zero_period_rearm_cancels_the_old_timer_with_the_reason_recorded
@@ -252,7 +252,7 @@ scenarios:
     quint_runs: [fsm_timing::recordedReasonKeepsTimerUntilItFiresTest, fsm_timing::stopWithRecordedReasonLeavesDeadlineTest, fsm_timing::gotoNonExistentClearsTimersTest, fsm_timing::stateTimeoutToNonExistentKeepsSlotTest, fsm_timing::gotoNonExistentUnderForMaxAfterArmsNothingTest]
     quint_invariants: [fsm_timing::armedMatchesSelection, fsm_timing::stoppedNeverArms, fsm_timing::stoppedNeverFires]
     quint_actions: [fsm_timing::receiveOrdinary, fsm_timing::stopActor, fsm_timing::stateTimerDue, fsm_timing::receiveStateMark]
-    mbt_replays: [mbt-replays/fsm-timing-fix-runs.json]
+    mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint で検査し、Rust 側は下の試験で見る。
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:880-950
@@ -379,43 +379,43 @@ negative_control_runs:
   fsm_timing::bugForMaxIgnoredTest:
     ears_ids: [EARS-FSM-010]
     breaks: [fsm_timing::infiniteNeverArms, fsm_timing::armedMatchesSelection]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugStayDropsDefaultTimeoutTest:
     ears_ids: [EARS-FSM-009]
     breaks: [fsm_timing::armedMatchesSelection]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugUnhandledDoesNotRearmTest:
     ears_ids: [EARS-FSM-009]
     breaks: [fsm_timing::armedMatchesSelection]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugSameStateGotoDoesNotRearmTest:
     ears_ids: [EARS-FSM-009]
     breaks: [fsm_timing::armedMatchesSelection]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugNoOverrideNeverArmsTest:
     ears_ids: [EARS-FSM-009]
     breaks: [fsm_timing::armedMatchesSelection]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugUnhandledOnlyNeverArmsTest:
     ears_ids: [EARS-FSM-009]
     breaks: [fsm_timing::armedMatchesSelection]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugStayKeepsOldTimerTest:
     ears_ids: [EARS-FSM-011]
     breaks: [fsm_timing::staleStateNeverFires]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugRestartReusesInstanceIdTest:
     ears_ids: [EARS-FSM-013]
     breaks: [fsm_timing::staleNamedNeverFires]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugNamedMarkKeepsGenerationTest:
     ears_ids: [EARS-FSM-011]
     breaks: [fsm_timing::staleStateNeverFires]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugStateTimerFiresTwiceTest:
     ears_ids: [EARS-FSM-009]
     breaks: [fsm_timing::staleStateNeverFires]
-    mbt_replays: [mbt-replays/fsm-timing-before-fixes.json]
+    mbt_excluded_reason: Quint の負の対照で検査する。登録済みの fsm-timing-before-fixes.json が退ける変異（G1・M06・M13・M31・M32）はこの壊し方を含まない。
   fsm_timing::bugInitDropsDefaultTimeoutTest:
     ears_ids: [EARS-FSM-019]
     breaks: [fsm_timing::armedMatchesSelection]

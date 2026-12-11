@@ -62,7 +62,7 @@ requirements:
   - id: SRS-FSM-005
     parent: SRS-FSM-000
     title: 構築時の初期化順序とタイマー予約
-    description: コンストラクタ構築中・preStart の initialize 順序と終了ハンドラの可視性、構築中タイマーの起動後反映、失敗・上限超過・停止時の予約整合を保つこと。初期遷移には initialize を呼んだ時点の設定を使うこと。
+    description: コンストラクタ構築中・preStart の initialize 順序と終了ハンドラの可視性、構築中に開始したタイマーの有効性、失敗・上限超過・停止時の予約整合を保つこと。初期遷移には initialize を呼んだ時点の設定を使うこと。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:487-489
