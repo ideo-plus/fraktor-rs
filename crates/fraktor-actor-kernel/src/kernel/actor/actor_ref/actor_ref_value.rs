@@ -436,8 +436,16 @@ impl ActorRef {
   }
 
   /// Returns whether this handle's mailbox is currently suspended.
-  pub(crate) fn is_mailbox_suspended(&self) -> bool {
+  pub(crate) fn mailbox_is_suspended(&self) -> bool {
     self.mailbox_endpoint().is_some_and(|mailbox| mailbox.is_suspended())
+  }
+
+  /// Reads the mailbox's suspend state without waiting for an actor turn.
+  /// A reference without a mailbox returns false.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn is_mailbox_suspended(&self) -> bool {
+    self.mailbox_is_suspended()
   }
 
   /// Returns whether the actor behind this handle is currently processing a

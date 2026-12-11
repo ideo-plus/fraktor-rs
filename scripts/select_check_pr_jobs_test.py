@@ -117,7 +117,8 @@ class SelectJobsTest(unittest.TestCase):
             row.split(" (")[0] for row, (kind, _) in check_workflows_check_pr.JOBS.items()
             if kind == check_workflows_check_pr.LOCAL
         }
-        self.assertEqual(set(JOBS), local - {"check", "no-std-reentry"})
+        # docs-check runs the fast gates, which check_pr.sh runs for every change like the check job.
+        self.assertEqual(set(JOBS), local - {"check", "docs-check", "no-std-reentry"})
 
     def test_the_inputs_cover_the_path_dependencies_of_each_job(self):
         workspace = graph()
