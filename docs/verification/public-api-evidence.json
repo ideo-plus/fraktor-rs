@@ -66,6 +66,8 @@
     "lean": [
       "tools/lean/CircuitBreaker/Proofs.lean#transition_refines",
       "tools/lean/CircuitBreaker/Proofs.lean#trips_at_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#admit_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#admit_takes_the_probe_once",
       "tools/lean/CircuitBreaker/Proofs.lean#call_succeeded_refines",
       "tools/lean/CircuitBreaker/Proofs.lean#call_failed_refines",
       "tools/lean/CircuitBreaker/Proofs.lean#reset_timeout_elapsed_refines"

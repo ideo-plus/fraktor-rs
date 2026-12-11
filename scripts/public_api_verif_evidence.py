@@ -19,8 +19,9 @@ from check_mbt_gate import (
     check_required_schema,
 )
 from check_mbt_gate_scan import lex_rust
+from lean_proof_source import read_lean_proofs
 import lean_verify_ci
-from quint_lean_inventory import SORRY_RE, extract_lean_theorems, extract_qnt_symbols
+from quint_lean_inventory import extract_qnt_symbols
 
 AXES = ("quint", "mbt", "pbt", "lean")
 REPLAY_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -274,8 +275,10 @@ class Evidence:
                 raise EvidenceError(f"`{reference}` must iterate and check property cases ({PBT_SHAPES})")
         elif axis == "lean":
             path = self.file(relative, ".lean", ("tools/lean/",))
-            body = extract_lean_theorems(path).get(name)
-            if body is None or SORRY_RE.search(body):
+            proofs = read_lean_proofs(path)
+            if name not in proofs.theorems:
                 raise EvidenceError(f"completed theorem or lemma `{name}` not found in `{relative}`")
+            if proofs.forbidden:
+                raise EvidenceError(f"`{relative}` contains {', '.join(proofs.forbidden)}")
             if not any(fnmatchcase(relative, pattern) for pattern in self.lean_patterns):
                 raise EvidenceError(f"`{relative}` is in no lean_paths of {lean_verify_ci.TARGETS_DIR}/<Name>.json")
