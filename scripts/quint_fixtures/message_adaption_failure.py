@@ -27,6 +27,7 @@ FIXTURE = Fixture(
         "typedParentStopsUnsupervisedChildTest",
         "handledFailureKeepsChildRunningTest",
         "reenteringHandlerTellsItselfTest",
+        "queuedAdaptedPrecedesReenteredTest",
         "droppedRefStillSignalsTest",
     ),
     fields=("status", "starts", "consulted", "handled", "signals"),

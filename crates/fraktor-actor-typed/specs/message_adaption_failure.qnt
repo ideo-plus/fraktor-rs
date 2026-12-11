@@ -120,9 +120,8 @@ module message_adaption_failure {
     handledWhileStopped' = handledWhileStopped,
   }
 
-  // One failure to adapt, delivered while the child runs, followed in the
-  // same drive by the message the handler re-entered with and, when
-  // `queuedBehind`, by an adapted message queued behind the failure.
+  // One failure to adapt, followed by any adapted message already queued
+  // behind it, then any message the signal handler sent to itself.
   action deliverFailure(failure: str, queuedBehind: bool): bool = {
     val delivered = status == Running
     val keeps = delivered and survives(mode)
@@ -135,7 +134,7 @@ module message_adaption_failure {
       failures' = if (delivered) failures + 1 else failures,
       status' = if (delivered and not(survives(mode))) Stopped else status,
       consulted' = (consulted or (delivered and not(survives(mode)) and failsToParent(origin))),
-      handled' = handled.concat(reentered).concat(behind),
+      handled' = handled.concat(behind).concat(reentered),
       handledWhileStopped' = handledWhileStopped + (if (behind.length() > 0 and not(keeps)) 1 else 0),
       starts' = starts,
       origin' = origin,
@@ -236,6 +235,12 @@ module message_adaption_failure {
       .then(failThroughDroppedRef)
       .then(tellAdapted)
       .expect(status == Running and handled == ["reentered", "adapted"])
+
+  run queuedAdaptedPrecedesReenteredTest =
+    init
+      .then(spawn(Named, Reenters))
+      .then(failThenTell)
+      .expect(status == Running and handled == ["adapted", "reentered"])
 
   run droppedRefStillSignalsTest =
     init

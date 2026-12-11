@@ -24,6 +24,9 @@
 //! panics on `0`; the test tells it through that adapter and through a
 //! `to_typed` reference of another type, drives the system to rest after each
 //! action, and compares what it observes with the run's state.
+//! `failThenTell` queues both inputs before driving the system. With a
+//! reentering handler, the replay checks that the second input's adapted
+//! message is handled before the message the signal handler sends to itself.
 
 use std::collections::BTreeMap;
 use std::panic::panic_any;
