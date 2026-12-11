@@ -179,10 +179,10 @@ fn advance(breaker: &Breaker) {
 fn advance_arc(breaker: &Arc<Breaker>) {
   breaker.sleep(Duration::from_millis(35));
 }
-
+fn breaker() -> Breaker { Breaker { scheduler: SteppedScheduler::new() } }
 #[test]
 fn sync_closed_throws_timeout_exception_on_call_timeout() {
-  let breaker = short_call_timeout_cb();
+  let breaker = breaker();
   let _ = breaker.cb().call_with_sync_circuit_breaker(|| {
     breaker.sleep(Duration::from_millis(200));
     Ok::<_, ()>(())
@@ -423,12 +423,13 @@ fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>, rx: std::sync::
   let d = make();
   d.recv_timeout(Duration::from_millis(44));
   match pick { None => if ready { () } else { () } Some(y) => { y.recv_timeout(Duration::from_millis(45)); } }
+  match pick { Some(y) if { ready } && ready => { y.recv_timeout(Duration::from_millis(46)); } _ => {} }
 }
 """)
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stderr.count("unscaled"), 5, result.stderr)
-        for ms in (41, 42, 43, 44, 45):
+        self.assertEqual(result.stderr.count("unscaled"), 6, result.stderr)
+        for ms in (41, 42, 43, 44, 45, 46):
             self.assertIn(f"Duration::from_millis({ms})", result.stderr)
 
 

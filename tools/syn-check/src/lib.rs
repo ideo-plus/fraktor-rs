@@ -23,6 +23,7 @@ pub mod run_error;
 pub mod sink;
 pub mod source_file;
 mod suppression;
+pub mod time_factor_helpers;
 pub mod violation;
 pub mod workspace;
 
