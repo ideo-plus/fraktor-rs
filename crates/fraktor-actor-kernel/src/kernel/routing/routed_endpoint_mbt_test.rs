@@ -22,9 +22,9 @@
 //! routes through it directly. Its routing logic is the model's user code:
 //! each selection reports whether the endpoint's lock is held and, when it
 //! is free and the step asks for it, routes one more message through the
-//! same endpoint. Each user routee the driver adds reports the same on its
-//! drop. The driver keeps no reference to the routees it adds, so clearing
-//! them drops each one where the endpoint lets go of it.
+//! same endpoint. The added routees report whether the lock is held during
+//! delivery and destruction. Removal matches an actor reference with an
+//! inert endpoint so the replaced router can release the last live endpoint.
 
 use alloc::{format, vec::Vec};
 
@@ -34,10 +34,11 @@ use serde::Deserialize;
 
 use super::super::RoutedEndpoint;
 use crate::kernel::{
-  actor::actor_ref::ActorRef,
+  actor::actor_ref::{next_actor_ref, ActorRef, Endpoint},
   actor::actor_system::ActorSystem,
   actor::{Actor, ActorContext, DeadLetter, Props},
   event::EventClass,
+  executor::{FunctionBoundary, NoOpBoundary},
   message::Message,
   routing::{Broadcast, CustomRoutee, Routee, Router, RoutingLogic},
   sync::{Arc, Weak},
@@ -84,11 +85,11 @@ impl CustomRoutee for Recording {
 #[derive(Clone, Copy)]
 struct NoRouteeTrigger;
 
-/// A user's routee whose send and drop are user code.
+/// A probe owned by a routee's delivery handler.
 struct Dropping(Arc<Observed>);
 
-impl CustomRoutee for Dropping {
-  fn send(&self, _message: Message, _sender: ActorRef) {
+impl Dropping {
+  fn record_delivery(&self) {
     let _endpoint = self.0.check_lock();
     self.0.delivered.fetch_add(1, Ordering::SeqCst);
   }
@@ -249,19 +250,23 @@ impl Driver for EndpointDriver {
       },
       | "addRoutee" => {
         let fixture = self.fixture()?;
-        fixture.endpoint.add_routee(Routee::Custom(Arc::new(Dropping(Arc::clone(&fixture.observed)))));
+        let probe = Dropping(Arc::clone(&fixture.observed));
+        let boundary = FunctionBoundary::new(Arc::new(move |_: &ActorRef, _: Message| probe.record_delivery()));
+        let path = fixture.system.dead_letters().path().parent().with_child("routee");
+        fixture.endpoint.add_routee(Routee::ActorRef(next_actor_ref(path, Arc::new(boundary))));
         Ok(())
       },
       | "removeRoutee" => {
         let fixture = self.fixture()?;
-        let target = fixture
-          .endpoint
-          .routees()
-          .into_iter()
-          .next()
-          .ok_or_else(|| io::Error::other("removeRoutee with no routees"))?;
+        let routees = fixture.endpoint.routees();
+        let Some(Routee::ActorRef(routee)) = routees.first() else {
+          return Err(io::Error::other("removeRoutee requires an actor routee").into());
+        };
+        let weak_routee = routee.downgrade();
+        let target = Routee::ActorRef(routee.with_endpoint(Endpoint::Boundary(Arc::new(NoOpBoundary))));
+        drop(routees);
         fixture.endpoint.remove_routee(&target);
-        drop(target);
+        assert!(weak_routee.upgrade().is_none(), "the removed routee's endpoint is released");
         Ok(())
       },
       | "clearRoutees" => {
