@@ -34,7 +34,7 @@ use fraktor_stream_kernel::kernel::{
   error::StreamError,
   framing::FramingError,
   graph_ops::{BidiFlow, GraphDsl, GraphFlow},
-  operators::{FlowStage, MapStage},
+  operators::{FlowStage, MapStage, TypedFlowStage},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
 };
@@ -116,6 +116,11 @@ impl OutHandler for RechunkerOut {
   }
 }
 
+impl TypedFlowStage for Rechunker {
+  type In = ByteString;
+  type Out = ByteString;
+}
+
 impl FlowStage for Rechunker {
   fn create_logic(self: Box<Self>, in_conn: usize, out_conn: usize, _inherited: &Attributes) -> StageLogic {
     let state: Shared = Arc::new(Mutex::new(RechunkerState { buffer: ByteString::empty() }));
@@ -195,7 +200,7 @@ fn allow_truncated_frames_if_configured_so() {
 
 #[test]
 fn support_simple_framing_adapter() {
-  let rechunk = || GraphFlow::from_flow_stage(Box::new(Rechunker));
+  let rechunk = || GraphFlow::from_flow_stage(Rechunker);
   let codec = Framing::simple_framing_protocol(1024)
     .atop(BidiFlow::from_flows(rechunk(), rechunk()))
     .atop(Framing::simple_framing_protocol(1024).reversed())

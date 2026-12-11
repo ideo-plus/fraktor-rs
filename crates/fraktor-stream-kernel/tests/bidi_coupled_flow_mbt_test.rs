@@ -18,17 +18,21 @@
 
 extern crate fraktor_actor;
 
-use std::sync::{
-  atomic::{AtomicU8, Ordering},
-  Arc,
+use std::{
+  sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+  },
+  time::Duration,
 };
 
 use fraktor_stream_kernel::kernel::{
+  attributes::Attributes,
   error::StreamError,
   graph_ops::{BidiFlow, GraphDsl, GraphStage, Inlet, Outlet},
   interpreter::GraphInterpreter,
   shape::{InletId, OutletId},
-  stage::{InHandler, StageContext, StageLogic},
+  stage::{CancellationStrategy, InHandler, StageContext, StageLogic},
 };
 use serde::Deserialize;
 
@@ -149,8 +153,11 @@ struct Runtime {
 
 impl Runtime {
   fn new(coupled: bool) -> Self {
+    Self::with_bidi(if coupled { BidiFlow::coupled() } else { BidiFlow::identity() }, coupled)
+  }
+
+  fn with_bidi(bidi: BidiFlow<i32, i32, i32, i32, ()>, coupled: bool) -> Self {
     let mut b = GraphDsl::new();
-    let bidi = if coupled { BidiFlow::coupled() } else { BidiFlow::identity() };
     let (shape, ()) = bidi.add_to(&mut b).unwrap();
     let terminals: [Arc<AtomicU8>; 2] = [Arc::default(), Arc::default()];
     let sources = [b.add(ManualSource), b.add(ManualSource)];
@@ -244,6 +251,21 @@ fn bidi_coupled_flow_runs_replay() {
   for (name, rows) in load(include_str!("bidi_coupled_flow_traces.json")) {
     assert_eq!(replay(&rows), None, "{name}");
   }
+}
+
+#[test]
+fn identity_keeps_the_other_direction_open_while_a_cancellation_is_deferred() {
+  let deferred = CancellationStrategy::after_delay(Duration::from_secs(60), CancellationStrategy::PropagateFailure);
+  let bidi = BidiFlow::identity().with_attributes(Attributes::cancellation_strategy(deferred));
+  let mut runtime = Runtime::with_bidi(bidi, false);
+
+  runtime.apply(Action::Ch1Cancel);
+  runtime.apply(Action::Ch1Complete);
+  assert_eq!(runtime.terminals[1].load(Ordering::Relaxed), OPEN, "bottom closed by the top's upstream finish");
+  assert!(!runtime.graph.is_completed());
+
+  runtime.apply(Action::Ch2Complete);
+  assert_eq!(runtime.terminals[1].load(Ordering::Relaxed), COMPLETED);
 }
 
 #[test]

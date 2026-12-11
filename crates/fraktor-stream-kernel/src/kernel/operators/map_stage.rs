@@ -21,7 +21,7 @@ use core::error::Error;
 
 use fraktor_stream_kernel_domain::supervision::SupervisionOutcome;
 
-use super::{FlowStage, PullUpstreamOutHandler};
+use super::{FlowStage, PullUpstreamOutHandler, TypedFlowStage};
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
@@ -91,6 +91,11 @@ impl<In: Send + 'static, Out: Send + 'static> InHandler for MapInHandler<In, Out
       },
     }
   }
+}
+
+impl<In: Send + 'static, Out: Send + 'static> TypedFlowStage for MapStage<In, Out> {
+  type In = In;
+  type Out = Out;
 }
 
 impl<In: Send + 'static, Out: Send + 'static> FlowStage for MapStage<In, Out> {

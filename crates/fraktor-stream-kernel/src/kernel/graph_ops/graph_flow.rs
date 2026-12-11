@@ -20,7 +20,7 @@ use alloc::boxed::Box;
 use core::convert::identity;
 
 use super::{linear_graph_stage::LinearGraphStage, BidiFlow, FlowShape, GraphFragment, Inlet, Outlet};
-use crate::kernel::operators::{FlowStage, MapStage};
+use crate::kernel::operators::{MapStage, TypedFlowStage};
 
 /// A graph with one inlet, one outlet and a materialized value.
 pub type GraphFlow<I, O, M> = GraphFragment<FlowShape<I, O>, M>;
@@ -29,15 +29,73 @@ impl<I: Send + 'static, O: Send + 'static> GraphFlow<I, O, ()> {
   /// Creates a mapping stage from a typed function.
   #[must_use]
   pub fn from_fn(map: impl FnMut(I) -> O + Send + 'static) -> Self {
-    Self::from_flow_stage(Box::new(MapStage::new(map)))
+    Self::from_flow_stage(MapStage::new(map))
   }
 
   /// Adds an existing linear stage to GraphDSL.
   ///
-  /// The declared `I` and `O` must be the element types accepted and emitted by the stage.
+  /// The flow's element types come from the stage's [`TypedFlowStage`] declaration, so a stage
+  /// declared for other element types does not fit:
+  ///
+  /// ```compile_fail
+  /// # use fraktor_actor_port::ExecutionHost;
+  /// # struct Host;
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
+  /// #   }
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
+  /// #
+  /// #   fn random_u64(&self) -> u64 {
+  /// #     0x5eed
+  /// #   }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_stream_kernel::kernel::{graph_ops::GraphFlow, operators::MapStage};
+  ///
+  /// let flow: GraphFlow<i32, i32, ()> = GraphFlow::from_flow_stage(MapStage::new(|x: i32| x.to_string()));
+  /// # drop(flow);
+  /// ```
+  ///
+  /// The same stage fits the flow whose element types match its declaration:
+  ///
+  /// ```
+  /// # use fraktor_actor_port::ExecutionHost;
+  /// # struct Host;
+  /// # impl ExecutionHost for Host {
+  /// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn core::any::Any + Send>> {
+  /// #     body();
+  /// #     Ok(())
+  /// #   }
+  /// #   fn resume(&self, _payload: Box<dyn core::any::Any + Send>) -> ! {
+  /// #     panic!("resumed")
+  /// #   }
+  /// #   fn context_id(&self) -> Option<usize> {
+  /// #     None
+  /// #   }
+  /// #
+  /// #   fn random_u64(&self) -> u64 {
+  /// #     0x5eed
+  /// #   }
+  /// # }
+  /// # fraktor_actor_port::define_execution_host!(Host);
+  /// use fraktor_stream_kernel::kernel::{graph_ops::GraphFlow, operators::MapStage};
+  ///
+  /// let flow: GraphFlow<i32, String, ()> = GraphFlow::from_flow_stage(MapStage::new(|x: i32| x.to_string()));
+  /// # drop(flow);
+  /// ```
+  ///
+  /// The declaration is checked against the flow, not against the stage logic: the stage must grab
+  /// and push the element types it declares.
   #[must_use]
-  pub fn from_flow_stage(stage: Box<dyn FlowStage>) -> Self {
-    Self::new(move |builder, attrs| Ok((builder.add(LinearGraphStage::new(stage, attrs.clone())), ())))
+  pub fn from_flow_stage<S: TypedFlowStage<In = I, Out = O> + 'static>(stage: S) -> Self {
+    Self::new(move |builder, attrs| Ok((builder.add(LinearGraphStage::new(Box::new(stage), attrs.clone())), ())))
   }
 }
 

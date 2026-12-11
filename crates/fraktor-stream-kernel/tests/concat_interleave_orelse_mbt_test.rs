@@ -254,18 +254,20 @@ fn measured_seg_count(init: &Init, rows: &[TraceRow]) -> Option<usize> {
   Some(init.segment_size)
 }
 
-/// The first step and spec field whose observed value differs from the trace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The first step and spec field whose observed value differs from the trace, with both values.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Mismatch {
   step: usize,
   field: &'static str,
+  expected: String,
+  actual: String,
 }
 
 fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
   if actual == expected {
     Ok(())
   } else {
-    Err(Mismatch { step, field })
+    Err(Mismatch { step, field, expected: format!("{expected:?}"), actual: format!("{actual:?}") })
   }
 }
 
@@ -307,12 +309,13 @@ fn concat_interleave_orelse_runs_replay() {
   }
 }
 
-const EXPECTED_REJECTIONS: [(&str, Mismatch); 5] = [
-  ("bugConcatPullsSecondEarlyTest", Mismatch { step: 1, field: "activeIdx" }),
-  ("bugInterleaveForgetsCounterResetTest", Mismatch { step: 1, field: "segCount" }),
-  ("interleaveSegmentSwitchAndFinishTest", Mismatch { step: 2, field: "activeIdx" }),
-  ("bugOrElseKeepsSecondaryOpenTest", Mismatch { step: 1, field: "in1Closed" }),
-  ("bugOrElseFallsBackOnErrorTest", Mismatch { step: 1, field: "stageState" }),
+/// Each broken trace with the first diverging step, field, trace value and observed value.
+const EXPECTED_REJECTIONS: [(&str, usize, &str, &str, &str); 5] = [
+  ("bugConcatPullsSecondEarlyTest", 1, "activeIdx", "[1]", "[0]"),
+  ("bugInterleaveForgetsCounterResetTest", 1, "segCount", "2", "0"),
+  ("interleaveSegmentSwitchAndFinishTest", 2, "activeIdx", "[0]", "[1]"),
+  ("bugOrElseKeepsSecondaryOpenTest", 1, "in1Closed", "false", "true"),
+  ("bugOrElseFallsBackOnErrorTest", 1, "stageState", "0", "2"),
 ];
 
 #[test]
@@ -324,13 +327,18 @@ fn concat_interleave_orelse_rejects_broken_modes() {
     for (run_name, rows) in &traces(fixture) {
       let expected = EXPECTED_REJECTIONS
         .iter()
-        .find(|(name, _)| name == run_name)
-        .map(|(_, mismatch)| *mismatch)
+        .find(|(name, ..)| name == run_name)
+        .map(|&(_, step, field, expected, actual)| Mismatch {
+          step,
+          field,
+          expected: expected.to_owned(),
+          actual: actual.to_owned(),
+        })
         .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
       assert_eq!(
         replay_run(rows).err(),
         Some(expected),
-        "{run_name}: the broken trace must fail on its own step and field"
+        "{run_name}: the broken trace must fail on its own step, field and values"
       );
     }
   }

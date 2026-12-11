@@ -45,6 +45,9 @@ impl<S: 'static, M: 'static> GraphFragment<S, M> {
   }
 
   /// Installs this graph once and returns its shape and materialized value.
+  ///
+  /// The graph inherits no attributes. Inside the builder function of an enclosing fragment, call
+  /// [`GraphFragment::add_with_attributes`] instead so that the enclosing attributes are kept.
   pub fn add_to(self, builder: &mut GraphDsl) -> Result<(S, M), GraphWiringError> {
     self.add_with_attributes(builder, &Attributes::none())
   }
@@ -53,11 +56,7 @@ impl<S: 'static, M: 'static> GraphFragment<S, M> {
   ///
   /// A fragment built with [`GraphFragment::new`] passes the attributes it receives here so that
   /// nested fragments inherit them.
-  pub fn add_with_attributes(
-    self,
-    builder: &mut GraphDsl,
-    inherited: &Attributes,
-  ) -> Result<(S, M), GraphWiringError> {
+  pub fn add_with_attributes(self, builder: &mut GraphDsl, inherited: &Attributes) -> Result<(S, M), GraphWiringError> {
     builder.status().ensure_building()?;
     let result = (self.add)(builder, &inherited.and(&self.attributes));
     if result.is_err() {
@@ -93,6 +92,9 @@ impl<S: 'static, M: 'static> GraphFragment<S, M> {
   }
 
   /// Adds the async-boundary attribute.
+  ///
+  /// Linear stages see the attribute, but a graph built with [`GraphDsl`] runs in one interpreter,
+  /// so the attribute does not split it into islands.
   #[must_use]
   pub fn async_boundary(self) -> Self {
     self.add_attributes(Attributes::async_boundary())
@@ -115,6 +117,9 @@ impl<S: 'static, M: 'static> GraphFragment<S, M> {
 
 impl<S: 'static> GraphFragment<S, ()> {
   /// Wraps a single GraphDSL stage.
+  ///
+  /// [`GraphStage::create_logic`] takes no attributes, so the fragment's attributes do not reach
+  /// the stage.
   #[must_use]
   pub fn from_stage<G: GraphStage<Shape = S>>(stage: G) -> Self {
     Self::new(move |builder, _attributes| Ok((builder.add(stage), ())))

@@ -77,7 +77,7 @@ impl Framing {
   /// `map(_.drop(4))` (`simpleFramingProtocolDecoder`).
   #[must_use]
   pub fn simple_framing_protocol_decoder(maximum_message_length: i32) -> Vec<Box<dyn FlowStage>> {
-    vec![Self::decoding_length_field(maximum_message_length), Box::new(MapStage::new(strip_length_header))]
+    vec![Box::new(Self::decoding_length_field(maximum_message_length)), Box::new(MapStage::new(strip_length_header))]
   }
 
   /// Encodes outgoing messages and decodes the incoming length-prefixed byte stream.
@@ -85,13 +85,13 @@ impl Framing {
   pub fn simple_framing_protocol(
     maximum_message_length: i32,
   ) -> BidiFlow<ByteString, ByteString, ByteString, ByteString, ()> {
-    let encoder = GraphFlow::from_flow_stage(Self::simple_framing_protocol_encoder(maximum_message_length));
+    let encoder = GraphFlow::from_flow_stage(SimpleFramingProtocolEncoderStage::new(i64::from(maximum_message_length)));
     let decoder = GraphFlow::from_flow_stage(Self::decoding_length_field(maximum_message_length))
       .via(GraphFlow::from_fn(strip_length_header));
     BidiFlow::from_flows(encoder, decoder)
   }
 
-  fn decoding_length_field(maximum_message_length: i32) -> Box<dyn FlowStage> {
-    Self::length_field(4, 0, maximum_message_length.saturating_add(4), ByteOrder::BigEndian)
+  fn decoding_length_field(maximum_message_length: i32) -> LengthFieldFramingStage {
+    LengthFieldFramingStage::new(4, 0, maximum_message_length.saturating_add(4), ByteOrder::BigEndian)
   }
 }

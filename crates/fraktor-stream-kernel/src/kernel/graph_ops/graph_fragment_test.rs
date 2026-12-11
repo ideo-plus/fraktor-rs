@@ -33,8 +33,8 @@ fn observing_fragment(seen: &Arc<LockCell<Option<bool>>>) -> GraphFragment<(), (
 fn nested_fragment_inherits_the_enclosing_attributes() {
   let seen = Arc::new(LockCell::new(None));
   let inner = observing_fragment(&seen);
-  let outer = GraphFragment::new(move |builder, attributes| inner.add_with_attributes(builder, attributes))
-    .async_boundary();
+  let outer =
+    GraphFragment::new(move |builder, attributes| inner.add_with_attributes(builder, attributes)).async_boundary();
 
   outer.add_to(&mut GraphDsl::new()).unwrap();
 

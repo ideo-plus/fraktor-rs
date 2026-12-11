@@ -3032,7 +3032,7 @@ pub fn fraktor_stream_kernel::kernel::graph_ops::GraphDsl::is_inlet_wired<T>(&se
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphDsl::is_outlet_wired<T>(&self, outlet: Outlet<T>) -> bool	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphDsl::stage_count(&self) -> usize	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphDsl::to<T>(&mut self, inlet: Inlet<T>) -> ReversePortOps<'_, T>	stream-graph-fragment-composition
-pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::from_flow_stage(stage: Box<dyn FlowStage>) -> Self	stream-graph-fragment-composition
+pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::from_flow_stage<S: TypedFlowStage<In = I, Out = O> + 'static>(stage: S) -> Self	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::from_fn(map: impl FnMut(I) -> O + Send + 'static) -> Self	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::from_sink_and_source_coupled_mat<L: 'static, R: 'static>(sink: GraphFragment<Inlet<I>, L>, source: GraphFragment<Outlet<O>, R>, combine: impl FnOnce(L, R) -> M + 'static) -> Self	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::identity() -> Self	stream-graph-fragment-composition
@@ -5498,6 +5498,7 @@ pub trait fraktor_stream_kernel::kernel::io::ParseStep<T>: Send	stream-parser-re
 pub trait fraktor_stream_kernel::kernel::operators::FlowStage: Send	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::operators::SinkStage: Send	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::operators::SourceStage: Send	stream-source-stage-contract
+pub trait fraktor_stream_kernel::kernel::operators::TypedFlowStage: FlowStage	stream-graph-fragment-composition
 pub trait fraktor_stream_kernel::kernel::stage::InHandler: Send	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::stage::OutHandler: Send	gap-stream-runtime
 pub trait fraktor_stream_port::BlockingByteSinkPort: Send	stream-converter-sink
@@ -5527,6 +5528,8 @@ pub type fraktor_stream_kernel::async_time::SourceWithContext<T, Out, Ctx> = Flo
 pub type fraktor_stream_kernel::kernel::graph_ops::BidiFlow<I1, O1, I2, O2, M> = GraphFragment<BidiShape<I1, O1, I2, O2>, M>	stream-graph-fragment-composition
 pub type fraktor_stream_kernel::kernel::graph_ops::GraphFlow<I, O, M> = GraphFragment<FlowShape<I, O>, M>	stream-graph-fragment-composition
 pub type fraktor_stream_kernel::kernel::graph_ops::GraphStage::Shape	gap-stream-runtime
+pub type fraktor_stream_kernel::kernel::operators::TypedFlowStage::In	stream-graph-fragment-composition
+pub type fraktor_stream_kernel::kernel::operators::TypedFlowStage::Out	stream-graph-fragment-composition
 pub type fraktor_stream_kernel::kernel::sync::Arc<T> = portable_atomic_util::Arc<T>	gap-stream-runtime
 pub type fraktor_stream_kernel::kernel::sync::Arc<T> = sync::Arc<T>	gap-stream-runtime
 pub type fraktor_stream_kernel::kernel::sync::Weak<T> = portable_atomic_util::Weak<T>	gap-stream-runtime

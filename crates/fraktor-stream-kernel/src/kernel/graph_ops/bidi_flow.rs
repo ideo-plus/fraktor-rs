@@ -100,21 +100,18 @@ impl<I1: 'static, O1: 'static, I2: 'static, O2: 'static> BidiFlow<I1, O1, I2, O2
 }
 
 impl<I: Send + 'static, O: Send + 'static> BidiFlow<I, I, O, O, ()> {
-  /// Passes elements in both directions with independent termination.
+  /// Passes elements in both directions through two separate stages, so each direction terminates
+  /// on its own (`BidiFlow.scala:237-240`).
   #[must_use]
   pub fn identity() -> Self {
-    Self::pass_through(BidiTermination::Independent)
+    Self::from_flows(GraphFlow::identity(), GraphFlow::identity())
   }
 
   /// Passes elements in both directions and propagates the first terminal signal.
   #[must_use]
   pub fn coupled() -> Self {
-    Self::pass_through(BidiTermination::Coupled)
-  }
-
-  fn pass_through(termination: BidiTermination) -> Self {
     Self::new(move |builder, attrs| {
-      let stage = BidiPassThrough::new(termination, attrs.effective_cancellation_strategy());
+      let stage = BidiPassThrough::new(BidiTermination::Coupled, attrs.effective_cancellation_strategy());
       Ok((builder.add(stage), ()))
     })
   }

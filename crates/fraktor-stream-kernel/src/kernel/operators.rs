@@ -40,6 +40,7 @@ mod recover_with_stage;
 mod shared_core;
 mod sink_stage;
 mod source_stage;
+mod typed_flow_stage;
 mod wire_tap_stage;
 
 pub use batch_stage::BatchStage;
@@ -64,4 +65,5 @@ pub use recover_with_stage::RecoverWithStage;
 pub(crate) use shared_core::SharedCore;
 pub use sink_stage::SinkStage;
 pub use source_stage::SourceStage;
+pub use typed_flow_stage::TypedFlowStage;
 pub use wire_tap_stage::WireTapStage;
