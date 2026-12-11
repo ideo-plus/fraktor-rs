@@ -33,7 +33,7 @@ quint_to() {
   local out=$1 status=0
   shift
   "$quint" "$@" >"$out" || status=$?
-  cat "$out"
+  cat "$out" || return 1
   return "$status"
 }
 
