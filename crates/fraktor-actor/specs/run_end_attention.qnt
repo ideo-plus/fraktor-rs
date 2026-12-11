@@ -45,6 +45,19 @@
 // requested end is never left with nobody to drive it.
 
 module run_end_attention {
+  // The action a step took, with the thread it took it on, for the replay
+  // (`mbt::actionTaken` as a sum type).
+  type Step =
+    | Init
+    | StartRun({ t: int })
+    | Peek({ t: int })
+    | LeaveRun({ t: int })
+    | SettleAfterRun({ t: int })
+    | RequestEnd
+    | RaiseAttention
+    | RequesterSettles
+    | Stutter
+
   var mode: str
   // The runs in their frames, across threads.
   var activeRuns: int
@@ -70,6 +83,7 @@ module run_end_attention {
   var driven: bool
   var lastAction: str
   var lastDecision: str
+  var lastStep: Step
 
   pure val MAX_DEPTH = 2
 
@@ -104,6 +118,7 @@ module run_end_attention {
     requester' = 0,
     driven' = false,
     lastAction' = "init",
+    lastStep' = Init,
     lastDecision' = "none",
   }
 
@@ -130,6 +145,7 @@ module run_end_attention {
     requester' = requester,
     driven' = driven,
     lastAction' = "startRun",
+    lastStep' = StartRun({ t: t }),
     lastDecision' = "none",
   }
 
@@ -155,6 +171,7 @@ module run_end_attention {
     requester' = requester,
     driven' = driven,
     lastAction' = "peek",
+    lastStep' = Peek({ t: t }),
     lastDecision' = "none",
   }
 
@@ -175,6 +192,7 @@ module run_end_attention {
     requester' = requester,
     driven' = driven,
     lastAction' = "leaveRun",
+    lastStep' = LeaveRun({ t: t }),
     lastDecision' = "none",
   }
 
@@ -207,6 +225,7 @@ module run_end_attention {
       requester' = requester,
       driven' = if (d == "Drive") true else driven,
       lastAction' = "settleAfterRun",
+      lastStep' = SettleAfterRun({ t: t }),
       lastDecision' = d,
     }
   }
@@ -227,6 +246,7 @@ module run_end_attention {
     requester' = if (mode == "raiseLate") 3 else 1,
     driven' = driven,
     lastAction' = "requestEnd",
+    lastStep' = RequestEnd,
     lastDecision' = "none",
   }
 
@@ -245,6 +265,7 @@ module run_end_attention {
     requester' = 2,
     driven' = driven,
     lastAction' = "raiseAttention",
+    lastStep' = RaiseAttention,
     lastDecision' = "none",
   }
 
@@ -265,6 +286,7 @@ module run_end_attention {
       requester' = if (requester == 3) 4 else 2,
       driven' = if (d == "Drive") true else driven,
       lastAction' = "requesterSettles",
+      lastStep' = RequesterSettles,
       lastDecision' = d,
     }
   }
@@ -282,6 +304,7 @@ module run_end_attention {
     requester' = requester,
     driven' = driven,
     lastAction' = "stutter",
+    lastStep' = Stutter,
     lastDecision' = "none",
   }
 

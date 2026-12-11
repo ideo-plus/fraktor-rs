@@ -11,7 +11,7 @@ against the Spec translated from `crates/fraktor-actor/specs/parallel_executor_l
 | `atMostOneTerminator` (pure core) | `no_double_terminator` |
 | fatal priority over normal end | `fatal_priority_over_normal` |
 | `beginAdvanceEnd` / `finishSystem` | `rust_idle_when_active_or_callbacks` |
-| `run_end_attention.qnt` `decision` (`Skipped`) | `quiet_is_idle`, `rust_quiet_is_idle` |
+| `quietIsIdle` | `quiet_is_idle`, `rust_quiet_is_idle` |
 -/
 import RestartHistory.Funs
 import TerminationSettle.Spec

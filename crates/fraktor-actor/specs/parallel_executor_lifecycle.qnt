@@ -71,6 +71,16 @@ module parallel_executor_lifecycle {
     else if (endRequested or (reserved and manualEmpty)) SETTLE_ADVANCE_END
     else SETTLE_IDLE
 
+  // What a settle that reads `SettleAttention` lowered skips (#2323): with no
+  // fatal shutdown, no finish, no drive of the end, no request and no
+  // reservation, the decision is idle whatever the runs, the callbacks and
+  // the manual queue are, so skipping it changes nothing.
+  pure val quietIsIdle =
+    0.to(2).forall(runs =>
+      Set(false, true).forall(callbacks =>
+        Set(false, true).forall(manualEmpty =>
+          decideTerminationSettle(runs, callbacks, false, false, false, false, false, manualEmpty) == SETTLE_IDLE)))
+
   // Pure transitions: FatalDeliveryState (Lean target: FatalDelivery).
   pure def fatalRecordEscape(state: int): int =
     if (state == FATAL_IDLE) FATAL_ESCAPED else state
@@ -946,6 +956,9 @@ module parallel_executor_lifecycle {
       and fatalStateValid
 
   // Positive scenario tests.
+  run quietIsIdleTest =
+    init.expect(quietIsIdle and invariant)
+
   run parallelActorsRunConcurrentlyTest =
     init
       .then(startRun(1, 1)).expect(runner1 == 1 and activeRuns == 1 and invariant)

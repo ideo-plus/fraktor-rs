@@ -12,7 +12,7 @@ What is translated:
 | `noFinishWhileActive` (pure core) | `IdleWhileActiveOrCallbacks` |
 | `atMostOneTerminator` (pure core) | `NoDoubleTerminator` |
 | fatal priority over normal end | `FatalPriorityOverNormal` |
-| `run_end_attention.qnt` `decision` skips a lowered attention | `QuietIsIdle` |
+| `quietIsIdle` | `QuietIsIdle` |
 -/
 
 namespace TerminationSettle.Spec
@@ -54,7 +54,8 @@ def FatalPriorityOverNormal
   activeRuns = 0 → drivingCallbacks = false → isTerminating = false →
     fatalShutdownRequested = true → a = .driveFatalShutdown
 
-/-- What a settle reads lowered from `SettleAttention` (`run_end_attention.qnt`, #2323): with
+/-- `quietIsIdle` from `parallel_executor_lifecycle.qnt`, what a settle reads lowered from
+`SettleAttention` (`run_end_attention.qnt`, #2323): with
 no fatal shutdown, no finish, no drive of the end, no request and no reservation, the decision
 is `idle` whatever the runs, the callbacks and the manual queue are, so skipping it changes
 nothing. -/
