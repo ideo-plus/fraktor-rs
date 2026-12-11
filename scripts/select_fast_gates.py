@@ -77,7 +77,7 @@ GATE_INPUTS = {
         "scripts/ignored_tests_scan.py", "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py",
         "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
-        "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json",
+        "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json", "tools/syn-check/*",
         "scripts/check_domain_lean_coverage.py", "scripts/lean_verify_ci.py", "tools/lean/*",
         "scripts/src-hygiene-allow-baseline.json",
         "scripts/direct-spin-mutex-baseline.json",

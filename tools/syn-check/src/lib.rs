@@ -23,8 +23,11 @@ pub mod run_error;
 pub mod sink;
 pub mod source_file;
 mod suppression;
+mod time_factor_helpers;
 pub mod violation;
 pub mod workspace;
+
+pub use time_factor_helpers::non_wall_clock_call_sites;
 
 use check_context::CheckContext;
 use options::Options;
