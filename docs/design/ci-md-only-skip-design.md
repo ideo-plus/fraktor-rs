@@ -182,7 +182,7 @@ merge_group・push: main：判定ジョブは流れない。出力は空なの�
 
 - `scripts/select_pr_ci_jobs.py` に `docs_only(paths) -> bool` を足し、`GITHUB_OUTPUT` に `docs-only=true|false` を書く。3 節の条件をそのまま表にする（`DOCS_ONLY_EXCLUDED = (".github/*", "crates/*", "tools/*/tests/*", "tools/*/src/*")`）。
 - `docs-only=true` のとき、`select_pr_ci_jobs` は 6 本の出力を明示して全部 `false` にする。今の `PATH_RULES` だけに任せると、`docs/` と最上位以外の md（`scripts/**/*.md`、`tools/syn-check/*.md`、`benchmarks/**/*.md`）で 6 本とも `true` になるからである（4.3 節）。判定を 1 か所にまとめるため、6 本の `if:` は変えない。
-- `tools/*/src/`・`tools/*/tests/` の除外では、crate の直下の README を `include_str!("../README.md")` で読む形を拾えない。そこで `select_pr_ci_jobs_test.py` に、追跡している `.rs` の中に `.md` を `include_str!`・`include_bytes!` で読む箇所が無いことを確かめる試験を 1 本足す。今は 0 件である（2.1 節）。この試験が落ちたら、その md を `docs-only` の除外に足す。
+- `tools/*/src/`・`tools/*/tests/` の除外では、crate の直下の README を `include_str!("../README.md")` で読む形を拾えない。そこで `select_pr_ci_jobs_test.py` に、追跡している `.rs` の `include_str!`・`include_bytes!` を全部読み、参照先を確かめる試験を 1 本足す。参照先は、マクロを書いた `.rs` の場所からの相対で解決する（引数が複数行にまたがってもよい）。解決した参照先を `docs_only()` に渡し、`docs-only` の対象になる md を埋め込んでいれば落とす。除外に当たる md（`crates/*/README.md` など）は通す。引数が文字列リテラル 1 つでない形（`concat!`・`env!`・生文字列・エスケープ入り）と、リポジトリの外に出るパスは、参照先を確かめられないので落とす。今は落ちる箇所が 0 件である（2.1 節）。この試験が落ちたら、文言に出た参照先を `docs-only` の除外に足すか、引数を文字列リテラル 1 つに直す。
 - 単体試験：`docs-only` が `true` になるのは `pull_request` かつ全部が md かつ除外に当たらないときだけ、を表で確かめる。`tools/syn-check/README.md` だけのときに 6 本の出力が全部 `false` になることも確かめる。負の対照として、`tools/syn-check/tests/ui/legacy/SUMMARY.md`、`.github/ISSUE_TEMPLATE/bug_report.md`、`crates/x/README.md`、md と `.rs` の混在、`merge_group`、空の変更で `false` になることを確かめる。
 
 ### 5.3 `docs-check` ジョブ（ci.yml）

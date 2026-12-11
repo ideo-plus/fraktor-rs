@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -50,6 +52,28 @@ def _init_temp_repo(root: Path) -> str:
     _run_git(root, "add", "README.md")
     _run_git(root, "commit", "-q", "-m", "init")
     return _run_git(root, "rev-parse", "HEAD")
+
+
+_EMBED = re.compile(r"\binclude_(?:str|bytes)\s*!\s*[(\[{]")
+_PLAIN_LITERAL = re.compile(r'\s*"([^"\\]*)"\s*,?\s*[)\]}]')
+
+
+def markdown_embed_problems(rs_path: str, text: str) -> tuple[int, list[str]]:
+    """Count the include_str!/include_bytes! calls in one .rs and list each that a docs-only PR could change or that cannot be resolved."""
+    calls, problems = 0, []
+    for found in _EMBED.finditer(text):
+        calls += 1
+        where = f"{rs_path}:{text.count(chr(10), 0, found.start()) + 1}"
+        literal = _PLAIN_LITERAL.match(text, found.end())
+        if literal is None:
+            problems.append(f"{where}: the argument is not one plain string literal, so its target cannot be resolved")
+            continue
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(rs_path), literal.group(1)))
+        if literal.group(1).startswith("/") or target == ".." or target.startswith("../"):
+            problems.append(f"{where}: {literal.group(1)!r} resolves outside the repository")
+        elif mod.docs_only("pull_request", [target]):
+            problems.append(f"{where}: embeds {target}; add it to DOCS_ONLY_EXCLUDED in scripts/select_pr_ci_jobs.py")
+    return calls, problems
 
 
 class SelectPrCiJobsSafeSkipTests(unittest.TestCase):
@@ -242,11 +266,59 @@ class DocsOnlyTests(unittest.TestCase):
 
     def test_no_rust_source_embeds_markdown(self) -> None:
         listed = subprocess.run(
-            ["git", "-C", str(mod.ROOT), "grep", "-nE", r"include_(str|bytes)!\([^)]*\.md", "--", "*.rs"],
+            ["git", "-C", str(mod.ROOT), "grep", "-lE", "include_(str|bytes)", "--", "*.rs"],
             capture_output=True, text=True,
         )
-        self.assertEqual(listed.returncode, 1, f"a Rust source embeds Markdown; add it to DOCS_ONLY_EXCLUDED:\n{listed.stdout}")
+        self.assertIn(listed.returncode, (0, 1), listed.stderr)
+        calls, problems = 0, []
+        for rs_path in listed.stdout.splitlines():
+            found, found_problems = markdown_embed_problems(rs_path, (mod.ROOT / rs_path).read_text(encoding="utf-8"))
+            calls += found
+            problems += found_problems
+        self.assertGreater(calls, 0, "the scan parsed no include_str!/include_bytes! call")
+        self.assertEqual(problems, [], "a Rust source embeds a file a docs-only PR may change:\n" + "\n".join(problems))
 
+
+class MarkdownEmbedProblemsTests(unittest.TestCase):
+    def test_excluded_crate_readme_is_allowed(self) -> None:
+        text = '#![doc = include_str!("../README.md")]\n'
+        self.assertEqual(markdown_embed_problems("crates/x/src/lib.rs", text), (1, []))
+
+    def test_docs_only_target_names_the_source_and_the_target(self) -> None:
+        text = '//! x\n#![doc = include_str!("../README.md")]\n'
+        self.assertEqual(
+            markdown_embed_problems("tools/x/src/lib.rs", text),
+            (1, ["tools/x/src/lib.rs:2: embeds tools/x/README.md; add it to DOCS_ONLY_EXCLUDED in scripts/select_pr_ci_jobs.py"]),
+        )
+
+    def test_adding_the_target_to_the_exclusion_allows_it(self) -> None:
+        text = '#![doc = include_str!("../README.md")]\n'
+        with mock.patch.object(mod, "DOCS_ONLY_EXCLUDED", (*mod.DOCS_ONLY_EXCLUDED, "tools/x/README.md")):
+            self.assertEqual(markdown_embed_problems("tools/x/src/lib.rs", text), (1, []))
+
+    def test_multi_line_and_bytes_calls_are_resolved(self) -> None:
+        text = 'const A: &str = include_str!(\n    "../../../docs/a.md",\n);\nconst B: &[u8] = include_bytes!("../../../README.md");\n'
+        _, problems = markdown_embed_problems("tools/x/src/m.rs", text)
+        self.assertEqual([problem.split(":")[:3] for problem in problems], [
+            ["tools/x/src/m.rs", "1", " embeds docs/a.md; add it to DOCS_ONLY_EXCLUDED in scripts/select_pr_ci_jobs.py"],
+            ["tools/x/src/m.rs", "4", " embeds README.md; add it to DOCS_ONLY_EXCLUDED in scripts/select_pr_ci_jobs.py"],
+        ])
+
+    def test_unresolvable_arguments_fail(self) -> None:
+        for argument in ('concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")', 'r"../README.md"', '"..\\README.md"', "$path"):
+            calls, problems = markdown_embed_problems("crates/x/src/lib.rs", f"include_str!({argument})\n")
+            self.assertEqual(calls, 1, argument)
+            self.assertEqual(len(problems), 1, argument)
+            self.assertIn("cannot be resolved", problems[0], argument)
+
+    def test_targets_outside_the_repository_fail(self) -> None:
+        for argument in ('"../../../../README.md"', '"/etc/README.md"'):
+            _, problems = markdown_embed_problems("crates/x/src/lib.rs", f"include_str!({argument})\n")
+            self.assertEqual(len(problems), 1, argument)
+            self.assertIn("outside the repository", problems[0], argument)
+
+    def test_non_markdown_target_is_allowed(self) -> None:
+        self.assertEqual(markdown_embed_problems("tools/x/src/lib.rs", 'include_str!("../data.json")\n'), (1, []))
 
 class SelectPrCiJobsCliTests(unittest.TestCase):
     def test_cli_outputs_json_and_github_output(self) -> None:
