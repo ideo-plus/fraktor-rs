@@ -22,6 +22,7 @@ from pathlib import Path
 
 from check_direct_spin_mutex import detect_base_ref
 from direct_spin_mutex_scan import is_test_file, strip_comments_and_literals
+from test_time_factor_helpers import analyze_helpers, is_non_wall_clock_local_call
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = Path("scripts/test-time-factor-baseline.json")
@@ -155,6 +156,12 @@ def scan(source: str) -> list[Violation]:
     code = strip_comments_and_literals(source)
     close = closing_delimiters(code)
     calls = [match for match in CALL.finditer(code) if match.end() - 1 in close]
+    if any(call["name"] in WAIT_ARGUMENTS for call in calls):
+        helpers = analyze_helpers(code, close, WAIT_ARGUMENTS)
+        calls = [
+            call for call in calls
+            if call["name"] not in WAIT_ARGUMENTS or not is_non_wall_clock_local_call(code, close, call, helpers)
+        ]
     scaled = [(call.start(), close[call.end() - 1]) for call in calls if call["name"] == "dilated"]
     functions = list(FUNCTION.finditer(code))
     function_starts = [function.start() for function in functions]

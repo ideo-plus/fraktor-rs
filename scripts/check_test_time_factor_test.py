@@ -152,6 +152,160 @@ fn raw() {
         self.assertEqual(reintroduced.returncode, 1, reintroduced.stderr)
         self.assertIn("unscaled waits: sleep(Duration::from_millis(50))", reintroduced.stderr)
 
+    def test_virtual_clock_helper_method_is_not_flagged(self) -> None:
+        self.write("crates/actor/tests/circuit_breaker_spec.rs", """
+struct Breaker {
+  scheduler: SteppedScheduler,
+}
+
+impl Breaker {
+  fn sleep(&self, amount: Duration) {
+    self.scheduler.advance_until(self.scheduler.monotonic() + amount);
+  }
+
+  fn tick(&self) {
+    self.sleep(Duration::from_millis(10));
+  }
+}
+
+fn short_call_timeout_cb() -> Breaker {
+  Breaker { scheduler: SteppedScheduler::new() }
+}
+
+fn advance(breaker: &Breaker) {
+  breaker.sleep(Duration::from_millis(30));
+}
+
+#[test]
+fn sync_closed_throws_timeout_exception_on_call_timeout() {
+  let breaker = short_call_timeout_cb();
+  let _ = breaker.cb().call_with_sync_circuit_breaker(|| {
+    breaker.sleep(Duration::from_millis(200));
+    Ok::<_, ()>(())
+  });
+  Breaker::sleep(&breaker, Duration::from_millis(40));
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_real_waits_still_fail_alongside_virtual_clock_helper(self) -> None:
+        self.write("crates/actor/tests/mixed_waits.rs", """
+struct Breaker {
+  scheduler: SteppedScheduler,
+}
+
+impl Breaker {
+  fn sleep(&self, amount: Duration) {
+    self.scheduler.advance_until(self.scheduler.monotonic() + amount);
+  }
+}
+
+#[test]
+fn mixed() {
+  let breaker = Breaker { scheduler: SteppedScheduler::new() };
+  breaker.sleep(Duration::from_millis(200));
+  std::thread::sleep(Duration::from_millis(50));
+  tokio::time::sleep(Duration::from_millis(25));
+  rx.recv_timeout(Duration::from_millis(30));
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 3, result.stderr)
+        self.assertNotIn("Duration::from_millis(200)", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(50))", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(25))", result.stderr)
+        self.assertIn("recv_timeout(Duration::from_millis(30))", result.stderr)
+
+    def test_local_helper_wrapping_wall_clock_or_unknown_receiver_still_fails(self) -> None:
+        self.write("crates/actor/tests/wall_clock_wrappers.rs", """
+struct RealWaiter;
+impl RealWaiter {
+  fn sleep(&self, amount: Duration) {
+    std::thread::sleep(amount);
+  }
+}
+
+struct TransitiveWaiter;
+impl TransitiveWaiter {
+  fn pause(&self, amount: Duration) {
+    thread::sleep(amount);
+  }
+  fn sleep(&self, amount: Duration) {
+    self.pause(amount);
+  }
+}
+
+struct BusyWaiter;
+impl BusyWaiter {
+  fn wait(&self, amount: Duration) {
+    let end = Instant::now() + amount;
+    while Instant::now() < end {}
+  }
+}
+
+struct FakeClock;
+impl FakeClock {
+  fn sleep(&self, _amount: Duration) {}
+}
+
+#[test]
+fn wrappers() {
+  let real = RealWaiter;
+  real.sleep(Duration::from_millis(50));
+  let transitive = TransitiveWaiter;
+  transitive.sleep(Duration::from_millis(60));
+  let busy = BusyWaiter;
+  busy.wait(Duration::from_millis(70));
+  unknown.sleep(Duration::from_millis(80));
+  let x = RealWaiter;
+  {
+    let x = FakeClock;
+    x.sleep(Duration::from_millis(10));
+  }
+  x.sleep(Duration::from_millis(90));
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 5, result.stderr)
+        self.assertNotIn("Duration::from_millis(10)", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(50))", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(60))", result.stderr)
+        self.assertIn("wait(Duration::from_millis(70))", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(80))", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(90))", result.stderr)
+
+    def test_local_free_function_virtual_clock_helper_vs_wall_clock_calls(self) -> None:
+        self.write("crates/actor/tests/free_virtual.rs", """
+fn wait(amount: Duration) {
+  advance_virtual_clock(amount);
+}
+
+#[test]
+fn free_and_method() {
+  wait(Duration::from_millis(10));
+  signal.wait(Duration::from_millis(20));
+}
+""")
+        self.write("crates/actor/tests/free_real.rs", """
+fn sleep(amount: Duration) {
+  std::thread::sleep(amount);
+}
+
+#[test]
+fn free_wrapper() {
+  sleep(Duration::from_millis(30));
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 2, result.stderr)
+        self.assertNotIn("Duration::from_millis(10)", result.stderr)
+        self.assertIn("wait(Duration::from_millis(20))", result.stderr)
+        self.assertIn("sleep(Duration::from_millis(30))", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
