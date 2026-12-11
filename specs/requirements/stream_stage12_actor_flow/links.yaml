@@ -21,21 +21,27 @@ scenarios:
   SCN-TAF-001:
     quint_runs:
     - askOrderedAndCompleteTest
+    - slot2FirstCallbackExitNoDeadlockTest
     - askSingleEmissionRecordedTest
+    - partitionedOrderedWaitsForHeadTest
     - partitionedUnorderedDifferentPartitionTest
     quint_invariants:
     - parallelismPositive
     - inFlightWithinParallelism
+    - partitionInFlightAtMostOne
     - submissionAndPartitionOrderPreserved
     - emissionRecordsCompleteAndCtxPaired
     - noReentrantDoubleComplete
     quint_actions:
     - dispatchSlot1
     - dispatchSlot2
-    - replySlot2
+    - startQueuedSlot1
+    - startQueuedSlot2
     - enterReplyCallbackSlot1
+    - replySlot2
     - deferReentrantReplySlot2
-    - exitReplyCallbackEmitSlot1
+    - exitReplyCallback
+    - emitSlot1
     - emitSlot2
     - receiveUpstreamComplete
     - completeAfterDrain
@@ -51,19 +57,24 @@ scenarios:
     - askStatusErrorAndTimeoutTest
     - askTimeoutFailsAndDropsInFlightTest
     - askTargetTerminationAndCancelDropTest
+    - targetTerminationAfterUpstreamCompleteDrainsTest
     - askDownstreamCancelDropTest
     quint_invariants:
     - timeoutMappedToTimeoutException
     - terminalStateHasNoInFlightOrEmission
     - terminatedActorStopsRunningStream
     quint_actions:
-    - slot1StatusError
-    - slot2StatusError
+    - ignoreStaleReply
+    - receiveStatusErrorSlot1
+    - receiveStatusErrorSlot2
+    - superviseHeadStatusErrorSlot1
+    - superviseHeadStatusErrorSlot2
     - slot1TimeoutFailure
     - slot2TimeoutFailure
+    - drainHeadTimedOutSlot1
+    - drainHeadTimedOutSlot2
     - targetActorTerminates
     - downstreamCancel
-    - lateReplyIgnoredAfterTerminal
     mbt_replays:
     - mbt-replays/stream-typed-actor-flow.json
     rust_tests: []

@@ -46,16 +46,22 @@ scenarios:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/ActorSource.scala:28-107
   SCN-TAS-002:
     quint_runs:
+    - actorSinkNoBackpressureAcceptsDirectlyTest
+    - actorSinkBufferedElementDefersCompletionTest
     - actorSinkBackpressureProtocolTest
     - actorSinkTargetTerminationTest
     quint_invariants:
     - sinkInitPrecedesElements
+    - sinkNoCompleteWithPendingElement
     - sinkBackpressureAckObeyed
     - sinkTerminalMessageAtMostOnce
     - sinkDeadTargetCancelsStream
     - noReentrantDoubleSend
     quint_actions:
+    - sinkSendElementNoBackpressure
     - sinkSendInit
+    - sinkBufferElementWhileAwaitingAck
+    - sinkUpstreamCompleteDeferred
     - sinkReceiveAck
     - sinkSendElement
     - sinkReentrantAckSerialized
