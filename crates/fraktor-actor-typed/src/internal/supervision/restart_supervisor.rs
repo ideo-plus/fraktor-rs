@@ -45,6 +45,11 @@ use crate::{
 use crate::internal::context::ErasedContextView;
 use crate::internal::context::RewrapBehaviorFn;
 use core::mem;
+
+#[cfg(test)]
+#[path = "restart_supervisor_test.rs"]
+mod tests;
+
 static NEXT_SUPERVISOR_OWNER_ID: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Clone, Debug)]

@@ -20,6 +20,10 @@ use core::time::Duration;
 
 use crate::logging::LogLevel;
 
+#[cfg(test)]
+#[path = "backoff_supervisor_strategy_test.rs"]
+mod tests;
+
 /// Configuration for
 /// [`SupervisorStrategy::restart_with_backoff`](crate::behavior::SupervisorStrategy::restart_with_backoff).
 ///

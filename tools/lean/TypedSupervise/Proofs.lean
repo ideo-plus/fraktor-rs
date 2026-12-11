@@ -11,8 +11,10 @@ Source of specification (Pekko v2.0.0 `Supervision.scala` and
   - `Backoff` always prepares restart on start failure.
   - `Restart` with unlimited restarts (`none`) propagates immediately to prevent
     infinite start-failure restart loops (`Supervision.scala:305-311`).
-  - `Restart` with `some limit` propagates when `deadline_has_time_left` and
-    `count.saturating_add(1) >= limit`, otherwise prepares restart.
+  - `Restart` with `some limit` propagates when `count.saturating_add(1) >= limit`,
+    otherwise prepares restart. The first start has no deadline yet, so the
+    caller always passes `deadline_has_time_left = true`
+    (`Supervision.scala:219-221`, `typed_supervision.qnt` `failOnStart`).
 * `decide_restart_on_failure`:
   - When `max_restarts = some limit`, `deadline_has_time_left = true`, and
     `count >= limit`: `Backoff` stops with `FailStopped`, `Restart` propagates.
@@ -60,12 +62,6 @@ theorem decide_restart_on_start_below_limit_restarts
       ok .PrepareRestart := by
   have h : ¬ (limit.val ≤ (core.num.U32.saturating_add count 1#u32).val) := hBelow
   simp [SupervisorDecision.decide_restart_on_start, lift, h]
-
-theorem decide_restart_on_start_expired_window_restarts
-    (limit count : Std.U32) :
-    SupervisorDecision.decide_restart_on_start false (some limit) count false =
-      ok .PrepareRestart := by
-  simp [SupervisorDecision.decide_restart_on_start]
 
 /-! ### 2. `decide_restart_on_failure` -/
 

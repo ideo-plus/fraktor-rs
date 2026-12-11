@@ -20,6 +20,7 @@ FIXTURE = Fixture(
         "bypassedMessageFailureRestartsTest",
         "unownedSupervisorSignalReachesBehaviorTest",
         "restartLimitOneStopsAtFirstStartFailureTest",
+        "lastChildStoppedSetupFailureRetriesTest",
     ),
     fields=(
         "strategy",
@@ -34,6 +35,7 @@ FIXTURE = Fixture(
         "droppedCount",
         "droppedWithInput",
         "unownedSignalsDelivered",
+        "unownedSignalsReceived",
         "timersActive",
         "preRestartCount",
         "escalated",

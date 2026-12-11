@@ -22,6 +22,18 @@ use fraktor_testkit::event_filter::CauseHierarchy;
 
 use crate::logging_test_kit::LoggingEvent;
 
+/// The names the kernel gives the exception it raises around the failure of
+/// an actor's creation or restart, as Pekko wraps it in
+/// `ActorInitializationException` and its subclasses `PreRestartException`
+/// and `PostRestartException`.
+///
+/// Such an event keeps the wrapped failure as its cause value, but its cause
+/// is the wrapper: `isInstance` of the wrapped failure's class does not
+/// accept it in Pekko, so a type filter does not accept it either. The names
+/// are the kernel's own, not the hierarchy a test registers, so a direct
+/// cause stays accepted whatever subclasses a test declares.
+const WRAPPING_CAUSES: [&str; 3] = ["ActorInitializationException", "PreRestartException", "PostRestartException"];
+
 /// The cause a [`LoggingTestKit`](super::LoggingTestKit) asks of an event.
 ///
 /// Mirrors the `cause: Option[Class[? <: Throwable]]` of `LoggingTestKitImpl`,
@@ -30,15 +42,6 @@ use crate::logging_test_kit::LoggingEvent;
 /// raises in Pekko's place are known by name, and a name matches its
 /// subclasses through the exception hierarchy of the classic test kit's
 /// `EventFilter` (#382).
-/// The exception the kernel raises around the failure of an actor's creation
-/// or restart, as Pekko wraps it in `ActorInitializationException` and its
-/// subclasses `PreRestartException` and `PostRestartException`.
-///
-/// Such an event keeps the wrapped failure as its cause value, but its cause
-/// is the wrapper: `isInstance` of the wrapped failure's class does not
-/// accept it in Pekko, so a type filter does not accept it either.
-const WRAPPING_CAUSE: &str = "ActorInitializationException";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CauseFilter {
   /// The cause value has this concrete type.
@@ -67,7 +70,7 @@ impl CauseFilter {
     match self {
       | Self::Type { id, .. } => {
         event.cause_type_id() == Some(*id)
-          && !event.cause_name().is_some_and(|actual| hierarchy.is_instance(actual, WRAPPING_CAUSE))
+          && !event.cause_name().is_some_and(|actual| WRAPPING_CAUSES.contains(&actual))
       },
       | Self::Named(name) => {
         let type_name = event

@@ -816,6 +816,10 @@
     ],
     "scope": "入力の BehaviorTag から選ぶ正規化の手順が定義と一致することを証明する。"
   },
+  "typed-dropped-probe-test-harness": {
+    "exclude": "test-harness",
+    "reason": "Dropped を TestProbe<Dropped> へ購読転送する試験キットの入口。Dropped の発行条件は typed-supervision、値そのものは stored-value・data-value で照合し、この入口は supervision_spec で確かめる。"
+  },
   "typed-log-from-classic-code": {
     "lean": [
       "tools/lean/TypedLogLevel/Proofs.lean#classic_code_round_trip",

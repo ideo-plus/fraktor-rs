@@ -1555,8 +1555,9 @@ mod backoff {
       kit.spawn(behavior);
 
       probe.expect_message(Event::StartFailed);
-      // The first start failed, so the restart comes after a delay.
-      probe.expect_no_message_within(dilated(Duration::from_millis(100)));
+      // The first start failed, so the restart comes after a delay. Half the
+      // 100 ms backoff, so the wait does not race with the restart.
+      probe.expect_no_message_within(dilated(Duration::from_millis(50)));
       probe.expect_message(Event::Started);
     });
   }
@@ -2080,7 +2081,9 @@ mod nesting {
       actor.tell(String::from("boom"));
       probe.expect_message(String::from("crashing 1"));
       actor.tell(String::from("ping"));
-      probe.expect_no_message_within(dilated(Duration::from_millis(100)));
+      // Half the 100 ms backoff: the restart cannot have started yet. The
+      // original waits the whole backoff, which races with the restart.
+      probe.expect_no_message_within(dilated(Duration::from_millis(50)));
     });
     probe.expect_message(String::from("started 2"));
     // From the "ping" that waited in the stash.

@@ -16,7 +16,10 @@
 
 //! Replays the runs of `crates/fraktor-actor-typed/specs/typed_supervision.qnt`
 //! directly against real `Behaviors::supervise`, `SupervisorStrategy`,
-//! `Behavior`, `StubbedActorContext`, and `SupervisorSignal` (#2196).
+//! `Behavior`, `StubbedActorContext`, and `SupervisorSignal` (#2196). The
+//! runs the harness replays are replayed twice, once with the supervisor built
+//! by `Behaviors::supervise(..).on_failure` and once by the chained
+//! `Behavior::on_failure` and `Behavior::on_failure_any` (#1397).
 
 use std::{
   collections::BTreeMap,
@@ -48,6 +51,7 @@ use fraktor_actor_typed::{
 };
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit, behavior_test_kit::StubbedActorContext, logging_test_kit::LoggingTestKit,
+  TestKitSettings,
 };
 use serde::Deserialize;
 
@@ -129,6 +133,8 @@ struct Observed {
   dropped_with_input: i64,
   #[serde(deserialize_with = "de_itf_int")]
   unowned_signals_delivered: i64,
+  #[serde(deserialize_with = "de_itf_int")]
+  unowned_signals_received: i64,
   timers_active: bool,
   #[serde(deserialize_with = "de_itf_int")]
   pre_restart_count: i64,
@@ -528,6 +534,7 @@ struct ReplayHarness {
   timers_active: Arc<AtomicBool>,
   pre_restart_count: Arc<AtomicUsize>,
   unowned_signals: Arc<AtomicUsize>,
+  unowned_signals_received: i64,
   start_fail_err: Arc<Mutex<Option<String>>>,
   escalated: bool,
   child_failed_sent: bool,
@@ -543,6 +550,7 @@ impl ReplayHarness {
     max_restarts: i64,
     stop_children: bool,
     catcher_enabled: bool,
+    construction: Construction,
   ) -> Self {
     let timers_active = Arc::new(AtomicBool::new(false));
     let pre_restart_count = Arc::new(AtomicUsize::new(0));
@@ -617,11 +625,14 @@ impl ReplayHarness {
       | other => panic!("unknown strategy: {other}"),
     };
 
-    let supervised = match target_err {
-      | "ErrA" => Behaviors::supervise(inner).on_failure::<ErrA>(strat),
-      | "ErrB" => Behaviors::supervise(inner).on_failure::<ErrB>(strat),
-      | "Any" => Behaviors::supervise(inner).on_failure_any(strat),
-      | other => panic!("unknown target_err: {other}"),
+    let supervised = match (construction, target_err) {
+      | (Construction::Supervise, "ErrA") => Behaviors::supervise(inner).on_failure::<ErrA>(strat),
+      | (Construction::Supervise, "ErrB") => Behaviors::supervise(inner).on_failure::<ErrB>(strat),
+      | (Construction::Supervise, "Any") => Behaviors::supervise(inner).on_failure_any(strat),
+      | (Construction::Chained, "ErrA") => inner.on_failure::<ErrA>(strat),
+      | (Construction::Chained, "ErrB") => inner.on_failure::<ErrB>(strat),
+      | (Construction::Chained, "Any") => inner.on_failure_any(strat),
+      | (_, other) => panic!("unknown target_err: {other}"),
     };
 
     Self {
@@ -638,6 +649,7 @@ impl ReplayHarness {
       timers_active,
       pre_restart_count,
       unowned_signals,
+      unowned_signals_received: 0,
       start_fail_err,
       escalated: false,
       child_failed_sent: false,
@@ -708,6 +720,7 @@ impl ReplayHarness {
         let unowned = SupervisorSignal::ResetRestartCount { current: 0, owner_id: u64::MAX };
         let next = self.behavior.interpret_supervisor_signal(&mut self.ctx, unowned).expect("unowned signal");
         self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
+        self.unowned_signals_received += 1;
         self.last_action = "unownedSignalDelivered".to_string();
       },
       | "resetBackoffCount" => {
@@ -717,11 +730,17 @@ impl ReplayHarness {
         self.restart_count = 0;
         self.last_action = "resetBackoffCount".to_string();
       },
-      | a if a.starts_with("scheduledRestartSetupFailed(") => {
+      | a if a.starts_with("scheduledRestartSetupFailed(") || a.starts_with("lastChildStoppedSetupFailed(") => {
         let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
         *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
-        let sig = self.ctx.scheduled_restart.take().expect("scheduled_restart must be pending");
-        match self.behavior.interpret_supervisor_signal(&mut self.ctx, sig) {
+        let restarted = if a.starts_with("lastChildStoppedSetupFailed(") {
+          let child = self.ctx.waiting_children.remove(0);
+          self.behavior.interpret_signal(&mut self.ctx, &Signal::Terminated(Terminated::new(&child)))
+        } else {
+          let sig = self.ctx.scheduled_restart.take().expect("scheduled_restart must be pending");
+          self.behavior.interpret_supervisor_signal(&mut self.ctx, sig)
+        };
+        match restarted {
           | Err(_) => {
             self.phase = "Stopped".to_string();
             self.escalated = true;
@@ -847,6 +866,7 @@ impl ReplayHarness {
       dropped_count: self.ctx.dropped_count as i64,
       dropped_with_input: self.ctx.dropped_with_input as i64,
       unowned_signals_delivered: self.unowned_signals.load(Ordering::SeqCst) as i64,
+      unowned_signals_received: self.unowned_signals_received,
       timers_active: self.timers_active.load(Ordering::SeqCst),
       pre_restart_count: self.pre_restart_count.load(Ordering::SeqCst) as i64,
       escalated: self.escalated,
@@ -860,8 +880,8 @@ impl ReplayHarness {
 
 /// Replays a `Stop` supervision run on a real `ActorTestKit` + user guardian
 /// and observes actual system-wide `LogLevel::Error` events via `LoggingTestKit`.
-fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
-  let first = rows.first().ok_or_else(|| format!("{run_name}: empty trace"))?;
+fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergence>> {
+  let first = rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace"));
   let kit = ActorTestKit::new("TypedSupervisionLiveMbt");
   let probe = kit.create_test_probe::<()>();
   let error_count = Arc::new(AtomicUsize::new(0));
@@ -910,7 +930,7 @@ fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
         child_failed_sent = true;
         last_action = "failStop".to_string();
       },
-      | other => return Err(format!("{run_name} step {step_idx}: unsupported live action {other}")),
+      | other => panic!("{run_name} step {step_idx}: unsupported live action {other}"),
     }
 
     let actual = Observed {
@@ -926,6 +946,7 @@ fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
       dropped_count: 0,
       dropped_with_input: 0,
       unowned_signals_delivered: 0,
+      unowned_signals_received: 0,
       timers_active: false,
       pre_restart_count: 0,
       escalated: false,
@@ -935,7 +956,13 @@ fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
       last_action: last_action.clone(),
     };
     if actual != row.state {
-      return Err(format!("{run_name} step {step_idx} ({}): expected {:?}, got {:?}", row.action, row.state, actual));
+      return Err(Box::new(Divergence {
+        run: run_name.to_string(),
+        step: step_idx,
+        action: row.action.clone(),
+        expected: row.state.clone(),
+        actual,
+      }));
     }
   }
   Ok(())
@@ -963,8 +990,8 @@ impl BehaviorInterceptor<Cmd, Box<dyn Any + Send>> for CmdToAny {
 /// Replays a run that fails on a `Bypassed` message on a real `ActorTestKit`:
 /// the supervisor's `around_receive` never sees that message, so the run
 /// checks that the failure still reaches the supervisor.
-fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
-  let first = rows.first().ok_or_else(|| format!("{run_name}: empty trace"))?;
+fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergence>> {
+  let first = rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace"));
   let kit = ActorTestKit::new("TypedSupervisionBypassedMbt");
   let probe = kit.create_test_probe::<&'static str>();
   let starts = Arc::new(AtomicUsize::new(0));
@@ -1042,7 +1069,7 @@ fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), String> 
         phase = if alive { "Running" } else { "Stopped" }.to_string();
         last_action = if alive { "failRestartImmediate" } else { "failMismatchEscalate" }.to_string();
       },
-      | other => return Err(format!("{run_name} step {step_idx}: unsupported live action {other}")),
+      | other => panic!("{run_name} step {step_idx}: unsupported live action {other}"),
     }
 
     let actual = Observed {
@@ -1058,6 +1085,7 @@ fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), String> 
       dropped_count: 0,
       dropped_with_input: 0,
       unowned_signals_delivered: 0,
+      unowned_signals_received: 0,
       timers_active: false,
       pre_restart_count: pre_restarts.load(Ordering::SeqCst) as i64,
       escalated: !alive,
@@ -1067,14 +1095,45 @@ fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), String> 
       last_action: last_action.clone(),
     };
     if actual != row.state {
-      return Err(format!("{run_name} step {step_idx} ({}): expected {:?}, got {:?}", row.action, row.state, actual));
+      return Err(Box::new(Divergence {
+        run: run_name.to_string(),
+        step: step_idx,
+        action: row.action.clone(),
+        expected: row.state.clone(),
+        actual,
+      }));
     }
   }
   Ok(())
 }
 
-fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
-  let first = rows.first().ok_or_else(|| format!("{run_name}: empty trace"))?;
+/// The first step at which the real supervisor parts from a trace.
+#[derive(Debug)]
+struct Divergence {
+  run: String,
+  step: usize,
+  action: String,
+  /// The state the trace expects after the step.
+  expected: Observed,
+  /// The state the real supervisor shows after the step.
+  actual: Observed,
+}
+
+/// How the harness builds the supervisor of a run.
+#[derive(Clone, Copy, Debug)]
+enum Construction {
+  /// `Behaviors::supervise(behavior).on_failure::<E>(strategy)`.
+  Supervise,
+  /// `behavior.on_failure::<E>(strategy)`, the chained form.
+  Chained,
+}
+
+fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergence>> {
+  replay_run_with(run_name, rows, Construction::Supervise)
+}
+
+fn replay_run_with(run_name: &str, rows: &[Row], construction: Construction) -> Result<(), Box<Divergence>> {
+  let first = rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace"));
   if rows.iter().any(|row| row.action.starts_with("failOnBypassedMessage(")) {
     return replay_live_bypassed_run(run_name, rows);
   }
@@ -1087,116 +1146,293 @@ fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), String> {
     first.state.max_restarts,
     first.state.stop_children,
     first.state.catcher_enabled,
+    construction,
   );
   for (step_idx, row) in rows.iter().enumerate() {
     harness.apply_action(&row.action);
     let actual = harness.observe();
     if actual != row.state {
-      return Err(format!("{run_name} step {step_idx} ({}): expected {:?}, got {:?}", row.action, row.state, actual));
+      return Err(Box::new(Divergence {
+        run: run_name.to_string(),
+        step: step_idx,
+        action: row.action.clone(),
+        expected: row.state.clone(),
+        actual,
+      }));
     }
   }
   Ok(())
+}
+
+/// The runs that are also replayed on a real `ActorTestKit`, where the
+/// signals, the `Dropped` events and the termination travel the system's own
+/// paths rather than the stubbed context's.
+const REAL_SYSTEM_RUNS: [&str; 3] = [
+  "backoffStashOverflowPublishesInputTest",
+  "unownedSupervisorSignalReachesBehaviorTest",
+  "restartLimitOneStopsAtFirstStartFailureTest",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LiveCmd {
+  FailA,
+  Ping(i64),
+  /// Has the behavior schedule a `ResetRestartCount` no supervisor owns.
+  SendUnownedSignal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LiveEvent {
+  Started(usize),
+  Pong(i64),
+  PreRestart,
+  UnownedSignal,
+}
+
+fn dilated(duration: Duration) -> Duration {
+  TestKitSettings::new().dilated(duration)
+}
+
+/// Replays `rows` on a real `ActorTestKit`, step by step: what the model says
+/// a step does must be observed on the system, and what it says a step does
+/// not do must not be. A step that parts from the model fails the test there.
+fn replay_on_real_system(run_name: &str, rows: &[Row]) {
+  let first = &rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace")).state;
+  let kit = ActorTestKit::new("TypedSupervisionRealSystemMbt");
+  let events = kit.create_test_probe::<LiveEvent>();
+  let dropped = kit.create_dropped_message_probe();
+  let watcher = kit.create_test_probe::<()>();
+  let fail_start = rows.iter().any(|row| row.action.starts_with("failOnStart("));
+  let starts = Arc::new(AtomicUsize::new(0));
+  let reply = events.actor_ref().clone();
+  let inner = Behaviors::try_setup(move |_ctx| {
+    let generation = starts.fetch_add(1, Ordering::SeqCst) + 1;
+    reply.tell(LiveEvent::Started(generation));
+    if fail_start {
+      return Err(ActorError::from(ErrA));
+    }
+    let on_message = reply.clone();
+    let on_signal = reply.clone();
+    Ok(Behaviors::try_receive_with_signal(
+      move |ctx: &mut dyn ActorContext<LiveCmd>, msg: LiveCmd| match msg {
+        | LiveCmd::FailA => Err(ActorError::from(ErrA)),
+        | LiveCmd::Ping(n) => {
+          on_message.tell(LiveEvent::Pong(n));
+          Ok(Behaviors::same())
+        },
+        | LiveCmd::SendUnownedSignal => {
+          let unowned = SupervisorSignal::ResetRestartCount { current: 0, owner_id: u64::MAX };
+          drop(ctx.schedule_supervisor_signal(Duration::from_millis(1), unowned));
+          Ok(Behaviors::same())
+        },
+      },
+      move |_ctx: &mut dyn ActorContext<LiveCmd>, signal: &Signal| {
+        match signal {
+          | Signal::PreRestart => on_signal.tell(LiveEvent::PreRestart),
+          | Signal::Supervisor(_) => on_signal.tell(LiveEvent::UnownedSignal),
+          | _ => {},
+        }
+        Ok(Behaviors::same())
+      },
+    ))
+  });
+  let strategy: SupervisorStrategy = match (first.strategy.as_str(), first.max_restarts) {
+    | ("Backoff", max) => {
+      let backoff = dilated(Duration::from_secs(1));
+      let mut strategy = SupervisorStrategy::restart_with_backoff(backoff, backoff, 0.0).with_stash_capacity(2);
+      if max > 0 {
+        strategy = strategy.with_max_restarts(max as u32);
+      }
+      strategy.into()
+    },
+    | ("Restart", max) if max >= 0 => {
+      SupervisorStrategy::restart().with_limit(max as u32, Duration::from_secs(60)).with_stash_capacity(2).into()
+    },
+    | (other, max) => panic!("{run_name}: no real-system replay for {other} with max {max}"),
+  };
+  let supervised: Behavior<LiveCmd> = match first.target_err.as_str() {
+    | "ErrA" => inner.on_failure::<ErrA>(strategy),
+    | other => panic!("{run_name}: no real-system replay for target {other}"),
+  };
+  let quiet = dilated(Duration::from_millis(20));
+  let mut actor: Option<ActorRef<LiveCmd>> = None;
+  let mut pings = 0;
+  let mut previous = first.clone();
+  for (step, row) in rows.iter().enumerate() {
+    let at = format!("{run_name} step {step} ({})", row.action);
+    let expected = &row.state;
+    match row.action.as_str() {
+      | init if init.starts_with("initWith(") => {},
+      | "startOk" => {
+        actor = Some(kit.spawn(supervised.clone()));
+        assert_eq!(events.receive_message(), LiveEvent::Started(1), "{at}");
+      },
+      | start if start.starts_with("failOnStart(") => {
+        let spawned = kit.spawn(supervised.clone());
+        assert_eq!(events.receive_message(), LiveEvent::Started(1), "{at}");
+        if expected.escalated {
+          watcher.expect_terminated(&spawned);
+        }
+        assert_eq!(expected.restart_count, 0, "{at}: the replay covers a first start that is not restarted");
+        actor = Some(spawned);
+      },
+      | fail if fail.starts_with("failOnMessage(\"ErrA\"") => {
+        actor.as_ref().expect("a started actor").tell(LiveCmd::FailA);
+        if expected.pre_restart_count > previous.pre_restart_count {
+          assert_eq!(events.receive_message(), LiveEvent::PreRestart, "{at}");
+        }
+      },
+      | "receiveWhileRestarting" => {
+        pings += 1;
+        actor.as_ref().expect("a started actor").tell(LiveCmd::Ping(pings));
+        if expected.dropped_with_input > previous.dropped_with_input {
+          let event = dropped.receive_message();
+          assert_eq!(event.with_message(|cmd: &LiveCmd| cmd.clone()), Some(LiveCmd::Ping(pings)), "{at}");
+        } else {
+          dropped.expect_no_message_within(quiet);
+        }
+        events.expect_no_message_within(quiet);
+      },
+      | "scheduledRestartFired" => {
+        assert_eq!(events.receive_message(), LiveEvent::Started(2), "{at}");
+        for n in 1..=previous.stash_len {
+          assert_eq!(events.receive_message(), LiveEvent::Pong(n), "{at}: the stash is replayed");
+        }
+      },
+      | "unownedSupervisorSignal" => {
+        actor.as_ref().expect("a started actor").tell(LiveCmd::SendUnownedSignal);
+        if expected.unowned_signals_delivered > previous.unowned_signals_delivered {
+          assert_eq!(events.receive_message(), LiveEvent::UnownedSignal, "{at}");
+        } else {
+          events.expect_no_message_within(quiet);
+        }
+      },
+      | other => panic!("{at}: no real-system replay for {other}"),
+    }
+    if expected.phase == "Running" {
+      events.expect_no_message_within(quiet);
+    }
+    previous = expected.clone();
+  }
 }
 
 #[test]
 fn typed_supervision_replays_selected_runs() {
   let traces: BTreeMap<String, Vec<Row>> =
     serde_json::from_str(include_str!("typed_supervision_traces.json")).expect("parse positive traces");
-  assert_eq!(traces.len(), 11, "expected 11 positive runs");
+  assert_eq!(traces.len(), 12, "expected 12 positive runs");
   for (run_name, rows) in &traces {
-    if let Err(err) = replay_run(run_name, rows) {
-      panic!("positive trace diverged: {err}");
+    for construction in [Construction::Supervise, Construction::Chained] {
+      if let Err(divergence) = replay_run_with(run_name, rows, construction) {
+        panic!("positive trace diverged with {construction:?}: {divergence:?}");
+      }
+    }
+    if REAL_SYSTEM_RUNS.contains(&run_name.as_str()) {
+      replay_on_real_system(run_name, rows);
     }
   }
 }
 
+// Replays the only run of a broken model's fixture. The real supervisor must
+// part from it at `step`, in the state of the correct model's run, and
+// `differs` names how the broken model's state differs there.
+fn rejects(mutant_json: &str, step: usize, action: &str, differs: impl Fn(&Observed, &Observed) -> bool) {
+  let traces: BTreeMap<String, Vec<Row>> = serde_json::from_str(mutant_json).expect("parse mutant trace");
+  let positive: BTreeMap<String, Vec<Row>> =
+    serde_json::from_str(include_str!("typed_supervision_traces.json")).expect("parse positive traces");
+  assert_eq!(traces.len(), 1, "a mutant fixture has one run");
+  let (name, rows) = traces.iter().next().expect("one mutant run");
+  let divergence = *replay_run(name, rows).expect_err("the real supervisor must reject the mutant");
+  assert_eq!((divergence.run.as_str(), divergence.step), (name.as_str(), step), "{divergence:?}");
+  assert!(divergence.action.starts_with(action), "{divergence:?}");
+  assert_eq!(divergence.actual, positive[name][step].state, "the real supervisor follows the correct model");
+  assert!(differs(&divergence.expected, &divergence.actual), "{divergence:?}");
+}
+
 #[test]
 fn typed_supervision_rejects_mismatched_type_caught_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_mismatched_type_caught_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject mismatched_type_caught mutant");
   // The mutant catches an error of another type; the real supervisor escalates it.
-  assert!(err.starts_with(&format!("{name} step 3 (failOnMessage(")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_mismatched_type_caught_traces.json"),
+    3,
+    "failOnMessage(",
+    |expected, actual| expected.phase != actual.phase && !expected.escalated && actual.escalated,
+  );
 }
 
 #[test]
 fn typed_supervision_rejects_restart_before_children_stop_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_restart_before_children_stop_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject restart_before_children_stop mutant");
   // The mutant restarts before the children stop; the real supervisor waits for them.
-  assert!(err.starts_with(&format!("{name} step 3 (failOnMessage(")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_restart_before_children_stop_traces.json"),
+    3,
+    "failOnMessage(",
+    |expected, actual| expected.phase != actual.phase,
+  );
 }
 
 #[test]
 fn typed_supervision_rejects_unlimited_start_restart_loops_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_unlimited_start_restart_loops_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject unlimited_start_restart_loops mutant");
   // The mutant restarts on a start failure without a limit; the real supervisor stops.
-  assert!(err.starts_with(&format!("{name} step 1 (failOnStart(")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_unlimited_start_restart_loops_traces.json"),
+    1,
+    "failOnStart(",
+    |expected, actual| !expected.escalated && actual.escalated,
+  );
 }
 
 #[test]
 fn typed_supervision_rejects_parent_logs_typed_actor_failed_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_parent_logs_typed_actor_failed_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject parent_logs_typed_actor_failed mutant");
   // The mutant has the parent log the failure of a stopped typed actor; the real parent does not.
-  assert!(err.starts_with(&format!("{name} step 2 (failOnMessage(")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_parent_logs_typed_actor_failed_traces.json"),
+    2,
+    "failOnMessage(",
+    |expected, actual| expected.parent_error_logged && !actual.parent_error_logged,
+  );
 }
 
 #[test]
 fn typed_supervision_rejects_dropped_without_input_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_dropped_without_input_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject dropped_without_input mutant");
   // The mutant publishes Dropped without the input; the real supervisor carries it.
-  assert!(err.starts_with(&format!("{name} step 5 (receiveWhileRestarting")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_dropped_without_input_traces.json"),
+    5,
+    "receiveWhileRestarting",
+    |expected, actual| expected.dropped_with_input < actual.dropped_with_input,
+  );
 }
 
 #[test]
 fn typed_supervision_rejects_bypassed_message_unsupervised_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_bypassed_message_unsupervised_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject bypassed_message_unsupervised mutant");
   // The mutant lets a failure on a message of another type stop the actor; the real supervisor restarts it.
-  assert!(err.starts_with(&format!("{name} step 2 (failOnBypassedMessage(")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_bypassed_message_unsupervised_traces.json"),
+    2,
+    "failOnBypassedMessage(",
+    |expected, actual| expected.escalated && !actual.escalated,
+  );
 }
 
 #[test]
 fn typed_supervision_rejects_unowned_signal_swallowed_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_unowned_signal_swallowed_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject unowned_signal_swallowed mutant");
   // The mutant drops the unowned signal; the real behavior counts it.
-  assert!(
-    err.starts_with(&format!("{name} step 2 (unownedSupervisorSignal)")),
-    "diverged at an unexpected step: {err}"
+  rejects(
+    include_str!("typed_supervision_unowned_signal_swallowed_traces.json"),
+    2,
+    "unownedSupervisorSignal",
+    |expected, actual| expected.unowned_signals_delivered < actual.unowned_signals_delivered,
   );
 }
 
 #[test]
 fn typed_supervision_rejects_start_limit_counts_from_zero_mutant() {
-  let traces: BTreeMap<String, Vec<Row>> =
-    serde_json::from_str(include_str!("typed_supervision_start_limit_counts_from_zero_traces.json"))
-      .expect("parse mutant trace");
-  let (name, rows) = traces.iter().next().expect("one mutant run");
-  let err = replay_run(name, rows).expect_err("real implementation must reject start_limit_counts_from_zero mutant");
   // The mutant restarts after the first start failure; the real supervisor stops.
-  assert!(err.starts_with(&format!("{name} step 1 (failOnStart(")), "diverged at an unexpected step: {err}");
+  rejects(
+    include_str!("typed_supervision_start_limit_counts_from_zero_traces.json"),
+    1,
+    "failOnStart(",
+    |expected, actual| !expected.escalated && actual.escalated,
+  );
 }

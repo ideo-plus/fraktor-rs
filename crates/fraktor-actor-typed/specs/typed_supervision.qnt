@@ -42,6 +42,7 @@ module typed_supervision {
   var lastErrType: str       // "" | "ErrA" | "ErrB"
   var lastVia: str           // "" | "ActorError" | "Panic"
   var unownedSignalsDelivered: int // supervisor timer signals no supervisor owned, delivered to the behavior as signals
+  var unownedSignalsReceived: int // supervisor timer signals no supervisor owned, received by the supervisor
   var lastInputBypassed: bool // the failed message was of another type than the supervisor's, delivered past `around_receive`
   var lastAction: str
 
@@ -96,6 +97,7 @@ module typed_supervision {
     lastVia' = "",
     lastInputBypassed' = false,
     unownedSignalsDelivered' = 0,
+    unownedSignalsReceived' = 0,
     lastAction' = "init",
   }
 
@@ -135,6 +137,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action spawnChild: bool = all {
@@ -165,6 +168,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action armTimer: bool = all {
@@ -195,6 +199,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action expireWindow: bool = all {
@@ -226,6 +231,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action resetBackoffCount: bool = all {
@@ -257,6 +263,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action failOnStart(err: str, via: str): bool = {
@@ -278,6 +285,7 @@ module typed_supervision {
       lastVia' = via,
       lastInputBypassed' = false,
       unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
       timersActive' = false,
       if (shouldPropagate) all {
         phase' = "Stopped",
@@ -374,6 +382,7 @@ module typed_supervision {
       lastVia' = via,
       lastInputBypassed' = bypassed,
       unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
       if (not(matched)) all {
         phase' = "Stopped",
         escalated' = true,
@@ -529,6 +538,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action childTerminated: bool = all {
@@ -563,6 +573,7 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action scheduledRestartFired: bool = all {
@@ -597,22 +608,27 @@ module typed_supervision {
     lastVia' = lastVia,
     lastInputBypassed' = lastInputBypassed,
     unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
-  action scheduledRestartSetupFailed(err: str, via: str): bool = {
+  // The setup of a backoff restart fails. The restart starts the behavior
+  // again on whichever comes last of its timer and the termination of its last
+  // child (`Supervision.scala:226-235,260-263`), so the failure follows either.
+  action restartSetupFailed(err: str, via: str, onLastChild: bool): bool = {
     val caught = canCatch(via, catcherEnabled)
     val matched = caught and matchesTarget(targetErr, err)
     val limitReached = maxRestarts >= 0 and restartCount >= maxRestarts
     all {
       phase == "WaitingRestart",
       strategy == "Backoff",
-      not(gotScheduledRestart),
-      waitingChildren == 0,
+      if (onLastChild) gotScheduledRestart and waitingChildren == 1
+      else not(gotScheduledRestart) and waitingChildren == 0,
       caught,
       lastErrType' = err,
       lastVia' = via,
       lastInputBypassed' = false,
       unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
       timersActive' = false,
       if (not(matched)) all {
         phase' = "Stopped",
@@ -652,18 +668,27 @@ module typed_supervision {
       catcherEnabled' = catcherEnabled,
       windowActive' = windowActive,
       activeChildren' = activeChildren,
-      waitingChildren' = waitingChildren,
+      waitingChildren' = 0,
       droppedCount' = droppedCount,
       droppedWithInput' = droppedWithInput,
       preRestartCount' = preRestartCount,
     }
   }
 
+  // The timer of a backoff restart fires with no child to wait for, and the
+  // setup fails.
+  action scheduledRestartSetupFailed(err: str, via: str): bool = restartSetupFailed(err, via, false)
+
+  // The last child stops after the timer of a backoff restart has fired, and
+  // the setup fails.
+  action lastChildStoppedSetupFailed(err: str, via: str): bool = restartSetupFailed(err, via, true)
+
   // The timer of a supervisor that a restart replaced fires: no supervisor
   // owns its signal any longer.
   action unownedSupervisorSignal: bool = all {
     phase == "Running",
     unownedSignalsDelivered' = if (unownedSignalsReachBehavior) unownedSignalsDelivered + 1 else unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived + 1,
     strategy' = strategy,
     targetErr' = targetErr,
     maxRestarts' = maxRestarts,
@@ -712,6 +737,9 @@ module typed_supervision {
     nondet err = oneOf(Set("ErrA", "ErrB"))
     nondet via = oneOf(Set("ActorError", "Panic"))
     scheduledRestartSetupFailed(err, via),
+    nondet lastChildErr = oneOf(Set("ErrA", "ErrB"))
+    nondet lastChildVia = oneOf(Set("ActorError", "Panic"))
+    lastChildStoppedSetupFailed(lastChildErr, lastChildVia),
   }
 
   // Invariants (blueprint §3.1)
@@ -748,10 +776,10 @@ module typed_supervision {
     (lastInputBypassed and matchesTarget(targetErr, lastErrType) and canCatch(lastVia, catcherEnabled)) implies
       lastAction != "failMismatchEscalate"
 
-  // Each delivery of an unowned supervisor signal reaches the behavior, and
-  // the supervisor's state does not move.
+  // Every unowned supervisor signal the supervisor receives reaches the
+  // behavior, one delivery for each.
   val unownedSupervisorSignalsReachBehavior: bool =
-    (lastAction == "unownedSignalDelivered") implies (unownedSignalsDelivered > 0)
+    unownedSignalsDelivered == unownedSignalsReceived
 
   val typedFailedSuppressesParentErrorLog: bool =
     (phase == "Failed") implies not(parentErrorLogged)
@@ -848,10 +876,21 @@ module typed_supervision {
     initWith("Backoff", "ErrA", -1, false, false)
       .then(startOk)
       .then(unownedSupervisorSignal)
-      .expect(phase == "Running" and unownedSignalsDelivered == 1 and restartCount == 0 and invariant)
+      .then(unownedSupervisorSignal)
+      .expect(phase == "Running" and unownedSignalsDelivered == 2 and restartCount == 0 and invariant)
 
   run restartLimitOneStopsAtFirstStartFailureTest =
     initWith("Restart", "ErrA", 1, true, false)
       .then(failOnStart("ErrA", "ActorError"))
       .expect(phase == "Stopped" and escalated and restartCount == 0 and invariant)
+
+  run lastChildStoppedSetupFailureRetriesTest =
+    initWith("Backoff", "ErrA", 2, true, false)
+      .then(startOk)
+      .then(spawnChild)
+      .then(failOnMessage("ErrA", "ActorError"))
+      .then(receiveWhileRestarting)
+      .then(scheduledRestartFired)
+      .then(lastChildStoppedSetupFailed("ErrA", "ActorError"))
+      .expect(phase == "WaitingRestart" and waitingChildren == 0 and restartCount == 2 and stashLen == 1 and invariant)
 }

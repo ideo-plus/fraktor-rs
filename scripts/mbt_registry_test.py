@@ -89,6 +89,24 @@ class JsonDocumentTests(unittest.TestCase):
     def test_distinct_keys_are_read(self):
         self.assertEqual(mbt_registry.json_document('{"a": 1, "b": {"c": 2}}', "x.json"), {"a": 1, "b": {"c": 2}})
 
+    def test_a_past_commit_with_a_repeated_key_is_still_read(self):
+        """The base a report compares with may predate the check (#1397)."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / mbt_registry.REPLAYS_DIR).mkdir(parents=True)
+            (root / mbt_registry.REPLAYS_DIR / "x.json").write_text('{"role": "a", "role": "positive"}', encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"],
+                check=True,
+            )
+            commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            entries = list(mbt_registry.entry_files(mbt_registry.GitTree(root, commit), mbt_registry.REPLAYS_DIR))
+            self.assertEqual(entries, [("x", f"{mbt_registry.REPLAYS_DIR}/x.json", {"role": "positive"})])
+            with self.assertRaisesRegex(ValueError, "role"):
+                list(mbt_registry.entry_files(mbt_registry.WorkTree(root), mbt_registry.REPLAYS_DIR))
+
 
 class PreSplitCommitTests(unittest.TestCase):
     """A commit made before the split reads as the same registries as its entry files."""

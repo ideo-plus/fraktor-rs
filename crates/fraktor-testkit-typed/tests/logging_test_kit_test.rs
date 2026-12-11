@@ -313,6 +313,16 @@ fn dead_letters_match_the_logging_of_dead_letters() {
 struct MyFailure;
 
 #[test]
+fn a_type_matches_its_direct_cause_whatever_subclasses_a_test_declares() {
+  // Only the kernel's wrapper names exclude a cause value; declaring the
+  // cause's type a subclass of ActorInitializationException does not (#1397).
+  let mine = LoggingEvent::new(LogLevel::Error, "x", "boom").with_cause::<MyFailure>();
+  assert!(LoggingTestKit::error_cause::<MyFailure>()
+    .with_cause_type_subclass::<MyFailure>("ActorInitializationException")
+    .matches(&mine));
+}
+
+#[test]
 fn a_cause_name_matches_a_logged_cause_value_of_a_subclass_type() {
   let mut kit = ActorTestKit::new("LoggingTestKitTypedSubclass");
   let log = LogPublisher::new(&kit.system().classic().event_stream(), "src", LogClass::new(0));
