@@ -10103,10 +10103,10 @@ nodes:
     module: actor-typed-tests
     class: SupervisionSpec
     test_cases_approx: 79
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '原典90件（StubbedSupervisionSpec 12件、SupervisionSpec 64件、allStrategies の5戦略×3件から resume の1件を除いた14件）のうち87件を supervision_spec.rs（原典の部分ごとの4つの mod）に移した（#1397）。apply supervision to adapter function は typed に pipeToSelf が無いので、同じ withSafelyAdapted と MessageAdaptionFailure の経路を通る message adapter の関数の失敗で写した。残る3件は除外の候補で承認待ち：not catch fatal error（JVM の致命的な Throwable）、not allow AbstractBehavior without setup と detect AbstractBehavior with wrong ActorContext（AbstractBehavior が持つ ActorContext の検査）。監督は失敗の具体的な型で照合するため、原典が親の例外型で子の例外を受けるケースは投げる型を監督の型に合わせ、onFailure[Exception] は on_failure_any で写した。latch で子を PostStop に留めるケースは、テストキットが系をテストのスレッドで回すため一定時間止まる子で写した。同期の再起動の連鎖で再起動の後の起動が失敗したときだけ、原典の StackOverflowError の代わりに、上限なしならすぐに伝播し、有限の上限なら時間窓を戻さず上限で止める（環境の違い、docs/pekko-differences/1397-restart-start-failure-chain.yaml）。'
   needs:
     testkit: ['actor-test-kit', 'expect-no-message', 'test-probe', 'expect-terminated', 'expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'logging-test-kit', 'log-capturing']
     premise_flags: ['thread-sleep']
@@ -10114,13 +10114,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 90
+    ported: 87
+    passing: 87
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/supervision_spec.rs
   goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/TerminatedSpec.scala
   name: actor-typed-tests:TerminatedSpec

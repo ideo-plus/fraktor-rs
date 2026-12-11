@@ -40,3 +40,43 @@ Pekko の `TestAppender` はロガーごとに、登録が新しいフィルタ�
 ## 繰り返しタイマーの再 arm での期限の下限の引き下げは、外しても試験では見分けられない
 
 実行器は期限の下限を、索引へタイマーを入れるたびに下げる。繰り返しの FSM タイマーの再 arm は `fire_due_timers` の遅い道の中でしか起きない。そこでは下限が `now` 以下で、次の期限は `now` より後にある。そのため、再 arm で下限を下げなくても、下限はすでに次の期限より前にある。この引き下げは、索引へ入れるたびに下げるという規則を構造として保つために残している（#2322）。 [`fsm_timers.rs:399`](../../crates/fraktor-actor-kernel/src/kernel/executor/fsm_timers.rs#L399) [`executor_value.rs:2515`](../../crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs#L2515)
+
+## 監督は型の違うメッセージも受ける
+
+Pekko の監督は `BehaviorInterceptor[Any, I]` で、`InterceptorImpl.receive` は `interceptMessageClass` が `Any` なので、どの型のメッセージも `aroundReceive` に渡す。`unsafeUpcast` で届いた別の型のメッセージの失敗も、監督の戦略が決める。 [Pekko v2.0.0 の `Supervision.scala:73-74`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala#L73-L74)
+
+fraktor の監督は `BehaviorInterceptor<T>` なので、型の違うメッセージは `around_receive` を通らない。この経路の失敗は監督を素通りして actor を止めていた。`around_bypassed_message` で監督がこの失敗を扱い、再起動中は stash する（#1397）。 [`behavior_interceptor.rs`](../../crates/fraktor-actor-typed/src/behavior/behavior_interceptor.rs) [`typed_supervision.qnt` の `bypassedFailuresSupervised`](../../crates/fraktor-actor-typed/specs/typed_supervision.qnt)
+
+## 持ち主のいない監督のタイマーの signal は behavior に届く
+
+`ScheduledRestart` と `ResetRestartCount` は signal で、監督は自分のものでなければ内側へ渡す。外側の監督の再起動で内側の監督が作り直されると、古い内側の監督が予約した `ResetRestartCount` は持ち主がいないまま behavior に届く。原典の試験はこれを確かめている。fraktor では `Signal::Supervisor` として届く（#1397）。 [Pekko v2.0.0 の `Supervision.scala:240-253`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala#L240-L253) [Pekko v2.0.0 の `SupervisionSpec.scala:1036-1060`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/SupervisionSpec.scala#L1036-L1060)
+
+## 満杯の再起動の stash が捨てた入力は Dropped に載る
+
+原典は、捨てた入力と `Stash is full in [RestartSupervisor]` を `Dropped` に載せる。fraktor は入力を運ばず、理由の文面も違っていた（#1397）。 [Pekko v2.0.0 の `Supervision.scala:123-127`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala#L123-L127)
+
+## restartWithBackoff の randomFactor に上限は無い
+
+原典の `restartWithBackoff` は `randomFactor` を検査しない。試験も 2.0 と 23.0 を使う。fraktor は 0.0 から 1.0 に限っていたので、負でない有限の値を受けるようにした（#1397）。 [Pekko v2.0.0 の `SupervisorStrategy.scala:85`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed/src/main/scala/org/apache/pekko/actor/typed/SupervisorStrategy.scala#L85)
+
+## LoggingTestKit の型の照合は、kernel が包んだ例外に当たらない
+
+kernel は作成や再起動の失敗を `ActorInitializationException`（とその下の `PreRestartException`・`PostRestartException`）の名前で記録し、包んだ失敗を cause の値として持つ。原典の `LoggingTestKit.error[T]` は `isInstance` で比べるので、包んだ例外の型では当たらない。fraktor の型の照合は cause の値の型で比べていたので、包んだ例外の記録にも当たっていた（#1397）。 [`cause_filter.rs`](../../crates/fraktor-testkit-typed/src/logging_test_kit/cause_filter.rs)
+
+## 監督は失敗の具体的な型で照合する
+
+原典の `onFailure[T]` は `T` のサブクラスも受ける。fraktor の監督は `FailureCause` の `is::<T>()` で具体的な型を比べるので、親の型で子の失敗を受けられない。`SupervisionSpec` の移植では、投げる型を監督の型に合わせ、`onFailure[Exception]` を `on_failure_any` で写した。どう直すかは設計の判断として残っている（#1397）。 [`failure_matcher.rs`](../../crates/fraktor-actor-typed/src/internal/supervision/failure_matcher.rs)
+
+## MBT の登録の JSON でキーが重なると前の値が読まれない
+
+`json.loads` は重なったキーの後の値を採る。`mbt-replays/typed-supervision.json` は `negative_controls` を2回持ち、1つ目の負の対照は読まれていなかった。`mbt_registry.py` は重なったキーで落とす（#1397）。 [`mbt_registry.py`](../../scripts/mbt_registry.py)
+
+## heavy-queue-quint-verify の終了コードだけでは検証の結果が分からない
+
+Spark が満席で Mac に戻った回で、`heavy-queue-quint-verify` は判定の行（`[ok]` も `[violation]` も）を出さずに exit 0 で終わった（wall 636 秒）。同じ仕様を直接 `quint verify` で流すと 2 手の反例が出た。検証の結果は判定の行を目で確かめる（#1397、元帥項目 3081 で原因を調べている）。
+
+## 起動の失敗の上限：最初の起動は自分を数え、同期の再起動の連鎖では窓を開いたままにする
+
+最初の起動の失敗は `handleExceptionOnStart` が決め、`(restartCount + 1) >= maxRestarts` で、期限がまだ無ければ期限に余りがあるとみなす。`with_limit(1, ..)` は最初の起動の失敗で止まる。再起動のあとの起動の失敗は `handleException` が決め、`restartCount >= maxRestarts` と期限で比べる（#1397）。 [Pekko v2.0.0 の `Supervision.scala:219-221,298-315,337-344`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala#L298-L344)
+
+原典の `prepareRestart` は、期限が切れていれば再起動の回数を 1 に戻す（`Supervision.scala:437-441`）。子を待たない `Restart` の再起動は同期に続くので、上限が無いか、窓が連鎖より短いと、再起動の後の起動が失敗し続ける限り再帰は終わらない。原典では致命的な `StackOverflowError` でしか抜けられない。fraktor は同期の再起動の連鎖の中で起動が失敗したとき、上限なしならすぐに伝播し（原典が最初の起動に使う規則、`Supervision.scala:305-306`）、有限の上限なら窓を開いたままにして上限の回数で止める。途中で成功し得る一時的な失敗も、上限に届けば止まる。これは原典との差で、環境の違いとして [`docs/pekko-differences/1397-restart-start-failure-chain.yaml`](../pekko-differences/1397-restart-start-failure-chain.yaml) に記録した（元帥項目 3090 e58369・3105 e58543）。 [`restart_supervisor.rs` の `handle_restart_start_failure`](../../crates/fraktor-actor-typed/src/internal/supervision/restart_supervisor.rs) [`supervision_regression_test.rs` の `live_restart_with_tiny_window_start_failure_terminates_without_overflow`](../../crates/fraktor-testkit-typed/tests/supervision_regression_test.rs)

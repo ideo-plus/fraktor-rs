@@ -859,6 +859,10 @@
     ],
     "scope": "入力の BehaviorTag から選ぶ正規化の手順が定義と一致することを証明する。"
   },
+  "typed-dropped-probe-test-harness": {
+    "exclude": "test-harness",
+    "reason": "Dropped を TestProbe<Dropped> へ購読転送する試験キットの入口。Dropped の発行条件は typed-supervision、値そのものは stored-value・data-value で照合し、この入口は supervision_spec で確かめる。"
+  },
   "typed-log-from-classic-code": {
     "lean": [
       "tools/lean/TypedLogLevel/Proofs.lean#classic_code_round_trip",
@@ -988,6 +992,29 @@
       "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#invariant"
     ],
     "scope": "スタブ系のローカルアドレスを作り、終了要求と close 後もアドレスを保つ。"
+  },
+  "typed-supervision": {
+    "lean": [
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_start_limit_reached_propagates",
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_start_below_limit_restarts",
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_start_backoff_restarts",
+      "tools/lean/TypedSupervise/Proofs.lean#decide_restart_on_failure_restart_limit_reached_propagates"
+    ],
+    "mbt": [
+      "typed-supervision"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#failOnStart",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#failOnMessage",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#failOnBypassedMessage",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#receiveWhileRestarting",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#unownedSupervisorSignal",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#droppedOverflowPublishesInput",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#bypassedFailuresSupervised",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#unownedSupervisorSignalsReachBehavior",
+      "crates/fraktor-actor-typed/specs/typed_supervision.qnt#invariant"
+    ],
+    "scope": "Typed の監督（Behaviors.supervise と onFailure の連ね書き）が、起動と稼働中の失敗、型の違うメッセージの失敗、再起動中の stash のあふれで捨てた入力の Dropped、持ち主のいない監督の signal をどう扱うかを、監督の再生と起動の上限の定理で照合する。"
   },
   "typed-system-test-harness": {
     "exclude": "test-harness",

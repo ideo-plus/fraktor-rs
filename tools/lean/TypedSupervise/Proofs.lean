@@ -7,16 +7,21 @@ import TypedSupervise.Generated
 
 Source of specification (Pekko v2.0.0 `Supervision.scala` and
 `crates/fraktor-actor-typed/specs/typed_supervision.qnt`):
-* `decide_restart_on_start`:
+* `decide_restart_on_start` (the first start, `handleExceptionOnStart`):
   - `Backoff` always prepares restart on start failure.
   - `Restart` with unlimited restarts (`none`) propagates immediately to prevent
     infinite start-failure restart loops (`Supervision.scala:305-311`).
-  - `Restart` with `some limit` propagates when `deadline_has_time_left` and
-    `count.saturating_add(1) >= limit`, otherwise prepares restart.
+  - `Restart` with `some limit` propagates when `count.saturating_add(1) >= limit`,
+    otherwise prepares restart. The first start has no deadline yet, so the
+    caller always passes `deadline_has_time_left = true`
+    (`Supervision.scala:219-221`, `typed_supervision.qnt` `failOnStart`).
 * `decide_restart_on_failure`:
   - When `max_restarts = some limit`, `deadline_has_time_left = true`, and
     `count >= limit`: `Backoff` stops with `FailStopped`, `Restart` propagates.
   - Otherwise signals `PreRestart` and prepares restart.
+* `decide_restart_on_chained_start` (a start failure in a synchronous chain of
+  `Restart` restarts): unlimited restarts propagate; a finite limit decides as
+  `decide_restart_on_failure` with the window kept open.
 * `update_restart_count`:
   - `Backoff` or active window increments saturatingly (`count.saturating_add(1)`).
   - `Restart` with expired window resets the count to `1`.
@@ -33,23 +38,11 @@ open internal.supervision.supervisor_decision
 
 /-! ### 1. `decide_restart_on_start` -/
 
-theorem decide_restart_on_start_backoff_unlimited
-    (count : Std.U32) (deadline_has_time_left : Bool) :
-    SupervisorDecision.decide_restart_on_start true none count deadline_has_time_left =
+theorem decide_restart_on_start_backoff_restarts
+    (max_restarts : Option Std.U32) (count : Std.U32) (deadline_has_time_left : Bool) :
+    SupervisorDecision.decide_restart_on_start true max_restarts count deadline_has_time_left =
       ok .PrepareRestart := by
   simp [SupervisorDecision.decide_restart_on_start]
-
-theorem decide_restart_on_start_backoff_limit_reached_fails_stopped
-    (limit count : Std.U32) (deadline_has_time_left : Bool) (hReached : count >= limit) :
-    SupervisorDecision.decide_restart_on_start true (some limit) count deadline_has_time_left =
-      ok .FailStopped := by
-  simp [SupervisorDecision.decide_restart_on_start, hReached]
-
-theorem decide_restart_on_start_backoff_below_limit_restarts
-    (limit count : Std.U32) (deadline_has_time_left : Bool) (hBelow : ¬ (count >= limit)) :
-    SupervisorDecision.decide_restart_on_start true (some limit) count deadline_has_time_left =
-      ok .PrepareRestart := by
-  simp [SupervisorDecision.decide_restart_on_start, hBelow]
 
 theorem decide_restart_on_start_unlimited_propagates
     (count : Std.U32) (deadline_has_time_left : Bool) :
@@ -57,30 +50,35 @@ theorem decide_restart_on_start_unlimited_propagates
       ok .Propagate := by
   simp [SupervisorDecision.decide_restart_on_start]
 
-theorem decide_restart_on_start_zero_limit_propagates
-    (count : Std.U32) (deadline_has_time_left : Bool) :
-    SupervisorDecision.decide_restart_on_start false (some 0#u32) count deadline_has_time_left =
-      ok .Propagate := by
-  simp [SupervisorDecision.decide_restart_on_start]
-  rfl
-
 theorem decide_restart_on_start_limit_reached_propagates
-    (limit count : Std.U32) (deadline_has_time_left : Bool)
-    (hReached : count >= limit) :
-    SupervisorDecision.decide_restart_on_start false (some limit) count deadline_has_time_left =
+    (limit count : Std.U32)
+    (hReached : core.num.U32.saturating_add count 1#u32 >= limit) :
+    SupervisorDecision.decide_restart_on_start false (some limit) count true =
       ok .Propagate := by
-  simp [SupervisorDecision.decide_restart_on_start, hReached]
-  split <;> rfl
+  have h : limit.val ≤ (core.num.U32.saturating_add count 1#u32).val := hReached
+  simp [SupervisorDecision.decide_restart_on_start, lift, h]
 
 theorem decide_restart_on_start_below_limit_restarts
-    (limit count : Std.U32) (deadline_has_time_left : Bool) (hPos : limit ≠ 0#u32)
-    (hBelow : ¬ (count >= limit)) :
-    SupervisorDecision.decide_restart_on_start false (some limit) count deadline_has_time_left =
+    (limit count : Std.U32)
+    (hBelow : ¬ (core.num.U32.saturating_add count 1#u32 >= limit)) :
+    SupervisorDecision.decide_restart_on_start false (some limit) count true =
       ok .PrepareRestart := by
-  simp [SupervisorDecision.decide_restart_on_start, hBelow]
-  split
-  · contradiction
-  · rfl
+  have h : ¬ (limit.val ≤ (core.num.U32.saturating_add count 1#u32).val) := hBelow
+  simp [SupervisorDecision.decide_restart_on_start, lift, h]
+
+/-! The two theorems above hold for any `count`, as properties of the extracted
+function. `failOnStart` in `typed_supervision.qnt` decides the first start,
+whose `restartCount` is 0; the two below translate it. -/
+
+theorem decide_restart_on_start_first_start_limit_reached_propagates
+    (limit : Std.U32) (hReached : core.num.U32.saturating_add 0#u32 1#u32 >= limit) :
+    SupervisorDecision.decide_restart_on_start false (some limit) 0#u32 true = ok .Propagate :=
+  decide_restart_on_start_limit_reached_propagates limit 0#u32 hReached
+
+theorem decide_restart_on_start_first_start_below_limit_restarts
+    (limit : Std.U32) (hBelow : ¬ (core.num.U32.saturating_add 0#u32 1#u32 >= limit)) :
+    SupervisorDecision.decide_restart_on_start false (some limit) 0#u32 true = ok .PrepareRestart :=
+  decide_restart_on_start_below_limit_restarts limit 0#u32 hBelow
 
 /-! ### 2. `decide_restart_on_failure` -/
 
@@ -136,6 +134,36 @@ theorem decide_restart_on_failure_below_limit_restarts
   split
   · contradiction
   · rfl
+
+/-! ### 2b. `decide_restart_on_chained_start`
+
+A start failure inside a synchronous chain of `Restart` restarts
+(`typed_supervision.qnt` `failOnMessageWithFailingRestart`, its `chainStops`):
+unlimited restarts propagate as on the first start (`Supervision.scala:305-306`,
+`unlimitedChainPropagates`), and a finite limit decides as
+`decide_restart_on_failure` with the window kept open. -/
+
+theorem decide_restart_on_chained_start_unlimited_propagates (count : Std.U32) :
+    SupervisorDecision.decide_restart_on_chained_start none count = ok .Propagate := by
+  simp [SupervisorDecision.decide_restart_on_chained_start]
+
+theorem decide_restart_on_chained_start_some_eq (limit count : Std.U32) :
+    SupervisorDecision.decide_restart_on_chained_start (some limit) count =
+      SupervisorDecision.decide_restart_on_failure false (some limit) count true := by
+  simp [SupervisorDecision.decide_restart_on_chained_start]
+
+theorem decide_restart_on_chained_start_limit_reached_propagates
+    (limit count : Std.U32) (hReached : count >= limit) :
+    SupervisorDecision.decide_restart_on_chained_start (some limit) count = ok .Propagate := by
+  rw [decide_restart_on_chained_start_some_eq]
+  exact decide_restart_on_failure_restart_limit_reached_propagates limit count hReached
+
+theorem decide_restart_on_chained_start_below_limit_restarts
+    (limit count : Std.U32) (hPos : limit ≠ 0#u32) (hBelow : ¬ (count >= limit)) :
+    SupervisorDecision.decide_restart_on_chained_start (some limit) count =
+      ok .SignalPreRestartAndPrepare := by
+  rw [decide_restart_on_chained_start_some_eq]
+  exact decide_restart_on_failure_below_limit_restarts false limit count hPos hBelow
 
 /-! ### 3. `update_restart_count` -/
 

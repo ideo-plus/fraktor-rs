@@ -32,7 +32,7 @@ use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor_kernel::kernel::{
   actor::setup::ActorSystemSetup,
   actor::supervision::FailureDescriptions,
-  actor::{DeadLetter as ClassicDeadLetter, UnhandledMessage as ClassicUnhandledMessage},
+  actor::{DeadLetter as ClassicDeadLetter, Dropped as ClassicDropped, UnhandledMessage as ClassicUnhandledMessage},
   event::EventClass,
 };
 use fraktor_actor_typed::{
@@ -40,7 +40,7 @@ use fraktor_actor_typed::{
   actor_system::ActorSystem,
   behavior::{Behavior, Behaviors},
   context::ActorContext,
-  eventstream::{DeadLetter, UnhandledMessage},
+  eventstream::{DeadLetter, Dropped, UnhandledMessage},
 };
 
 use crate::{
@@ -238,6 +238,16 @@ impl ActorTestKit {
   /// returns is delivered to the probe.
   pub fn create_dead_letter_probe(&self) -> TestProbe<DeadLetter> {
     self.subscribe_event_stream_probe::<ClassicDeadLetter, DeadLetter>("deadLetterProbe", DeadLetter::from_classic)
+  }
+
+  /// Creates a probe subscribed to [`Dropped`] events of the system's event
+  /// stream.
+  ///
+  /// Mirrors `ActorTestKit.createDroppedMessageProbe`. Subscription to the
+  /// kernel event stream is synchronous, so any dropped message published after
+  /// this call returns is delivered to the probe.
+  pub fn create_dropped_message_probe(&self) -> TestProbe<Dropped> {
+    self.subscribe_event_stream_probe::<ClassicDropped, Dropped>("droppedMessageProbe", Dropped::from_classic)
   }
 
   fn subscribe_event_stream_probe<C, M>(

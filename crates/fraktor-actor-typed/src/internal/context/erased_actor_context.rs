@@ -25,9 +25,12 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::{
-  actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
-  ActorCreationError, Props as ClassicProps,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
+    ActorCreationError, Props as ClassicProps,
+  },
+  message::Message,
 };
 
 use crate::{
@@ -243,7 +246,7 @@ pub trait ErasedActorContext {
   }
 
   /// Publishes a `Dropped` event for a message discarded by a full supervision stash buffer.
-  fn publish_dropped(&mut self, _reason: &str) {}
+  fn publish_dropped(&mut self, _message: Message, _reason: &str) {}
 
   /// Returns the default stash capacity used while a supervisor waits for restart.
   fn restart_stash_capacity(&self) -> usize {

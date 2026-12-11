@@ -25,9 +25,12 @@ use core::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::{
-  actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, ActorContext as ClassicActorContext,
-  ActorCreationError, Props as ClassicProps,
+use fraktor_actor_kernel::kernel::{
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef, scheduler::Cancellable, supervision::ActorError,
+    ActorContext as ClassicActorContext, ActorCreationError, Props as ClassicProps,
+  },
+  message::Message,
 };
 
 use crate::{
@@ -110,6 +113,43 @@ impl<'a, U: 'static> ErasedContextView<'a, U> {
       | Ok(inner) => *inner,
       | Err(boxed) => boxed,
     }
+  }
+}
+
+impl<U: Send + 'static> ErasedContextView<'_, U> {
+  /// Hands `message`, which an interceptor whose outer type is `O` does not
+  /// intercept, to the behavior `nested` that interceptor wraps.
+  ///
+  /// Mirrors the `receiveTarget.apply` branch of `InterceptorImpl.receive`
+  /// for a message whose class is not the interceptor's
+  /// `interceptMessageClass`.
+  ///
+  /// # Errors
+  ///
+  /// Returns the [`ActorError`] `nested` fails with.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the interceptor changes the message type and `ctx` has no
+  /// erased view.
+  pub(crate) fn deliver_bypassed<O: Send + 'static>(
+    ctx: &mut dyn ActorContext<O>,
+    nested: &Behavior<U>,
+    rewrap: Option<RewrapBehaviorFn<'_, U>>,
+    message: Box<dyn Any + Send>,
+  ) -> Result<Behavior<U>, ActorError> {
+    if let Some(erased) = ctx.as_erased_context() {
+      let mut view =
+        ErasedContextView::<U>::with_nested(erased, nested, rewrap, TypeId::of::<O>() != TypeId::of::<U>());
+      return nested.interpret_any_message(&mut view, message);
+    }
+    if TypeId::of::<O>() == TypeId::of::<U>() {
+      let same_typed: Behavior<O> =
+        *(Box::new(nested.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals I");
+      let next = same_typed.interpret_any_message(ctx, message)?;
+      return Ok(*(Box::new(next) as Box<dyn Any>).downcast::<Behavior<U>>().expect("O equals I"));
+    }
+    panic!("ActorContext must support erased context view for heterogeneous bypass");
   }
 }
 
@@ -306,8 +346,8 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     None
   }
 
-  fn publish_dropped(&mut self, reason: &str) {
-    self.erased.publish_dropped(reason);
+  fn publish_dropped(&mut self, message: Message, reason: &str) {
+    self.erased.publish_dropped(message, reason);
   }
 
   fn restart_stash_capacity(&self) -> usize {
@@ -522,8 +562,8 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.take_nested_behavior_on_failure_erased(expected_type, expected_depth)
   }
 
-  fn publish_dropped(&mut self, reason: &str) {
-    self.erased.publish_dropped(reason);
+  fn publish_dropped(&mut self, message: Message, reason: &str) {
+    self.erased.publish_dropped(message, reason);
   }
 
   fn restart_stash_capacity(&self) -> usize {

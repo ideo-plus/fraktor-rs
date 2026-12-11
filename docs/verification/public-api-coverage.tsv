@@ -2401,9 +2401,12 @@ pub fn fraktor_actor_typed::behavior::Behavior::is_alive(&self) -> bool	gap-type
 pub fn fraktor_actor_typed::behavior::Behavior::is_deferred(&self) -> bool	gap-typed-runtime
 pub fn fraktor_actor_typed::behavior::Behavior::is_same(&self) -> bool	gap-typed-runtime
 pub fn fraktor_actor_typed::behavior::Behavior::is_unhandled(&self) -> bool	gap-typed-runtime
+pub fn fraktor_actor_typed::behavior::Behavior::on_failure<E: Any + Send + Sync + 'static>(self, strategy: impl Into<SupervisorStrategy>) -> Behavior<T> where T: Send	typed-supervision
+pub fn fraktor_actor_typed::behavior::Behavior::on_failure_any(self, strategy: impl Into<SupervisorStrategy>) -> Behavior<T> where T: Send	typed-supervision
 pub fn fraktor_actor_typed::behavior::Behavior::start(self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError>	gap-typed-runtime
 pub fn fraktor_actor_typed::behavior::Behavior::transform_messages<O, F>(self, matcher: F) -> Behavior<O> where O: Send + 'static, T: Send + 'static, F: IntoMessageTransformer<O, T>	typed-transform-messages
 pub fn fraktor_actor_typed::behavior::Behavior::validate_as_initial(self) -> Self	gap-typed-runtime
+pub fn fraktor_actor_typed::behavior::BehaviorInterceptor::around_bypassed_message(&self, ctx: &mut dyn ActorContext<O>, message: Box<dyn Any + Send>, target: &Behavior<I>, rewrap: Option<RewrapBehaviorFn<'_, I>>) -> Result<Behavior<I>, ActorError>	typed-supervision
 pub fn fraktor_actor_typed::behavior::BehaviorInterceptor::around_receive(&self, ctx: &mut dyn ActorContext<O>, message: O, target: &ReceiveTarget<'_, I>) -> Result<Behavior<I>, ActorError>	gap-typed-runtime
 pub fn fraktor_actor_typed::behavior::BehaviorInterceptor::around_signal(&self, ctx: &mut dyn ActorContext<O>, signal: &Signal, target: &SignalTarget<'_, I>) -> Result<Behavior<I>, ActorError>	gap-typed-runtime
 pub fn fraktor_actor_typed::behavior::BehaviorInterceptor::around_start(&self, ctx: &mut dyn ActorContext<O>, target: &PreStartTarget<'_, I>) -> Result<Behavior<I>, ActorError>	gap-typed-runtime
@@ -2477,7 +2480,7 @@ pub fn fraktor_actor_typed::context::ActorContext::message_adapter<U: Send + 'st
 pub fn fraktor_actor_typed::context::ActorContext::message_adapter_erased(&mut self, message_type: TypeId, message_type_name: &'static str, adapt: ErasedMessageAdapter<T>) -> ActorRef<Box<dyn Any + Send>>	gap-typed-runtime
 pub fn fraktor_actor_typed::context::ActorContext::now_monotonic(&self) -> Duration	gap-typed-runtime
 pub fn fraktor_actor_typed::context::ActorContext::on_unhandled(&mut self, message: T)	gap-typed-runtime
-pub fn fraktor_actor_typed::context::ActorContext::publish_dropped(&mut self, _reason: &str)	gap-typed-runtime
+pub fn fraktor_actor_typed::context::ActorContext::publish_dropped(&mut self, _message: Message, _reason: &str)	typed-supervision
 pub fn fraktor_actor_typed::context::ActorContext::restart_stash_capacity(&self) -> usize	gap-typed-runtime
 pub fn fraktor_actor_typed::context::ActorContext::schedule_once<U: Send + Sync + 'static>(&mut self, delay: Duration, target: &ActorRef<U>, message: U) -> Arc<dyn Cancellable>	gap-typed-runtime
 pub fn fraktor_actor_typed::context::ActorContext::schedule_once_erased(&mut self, delay: Duration, target: &ActorRef<Infallible>, payload: Box<dyn ScheduleOncePayload>) -> Arc<dyn Cancellable>	gap-typed-runtime
@@ -2533,6 +2536,12 @@ pub fn fraktor_actor_typed::eventstream::DeadLetter::from_classic(classic: Class
 pub fn fraktor_actor_typed::eventstream::DeadLetter::recipient(&self) -> &ClassicActorRef	gap-actor-event
 pub fn fraktor_actor_typed::eventstream::DeadLetter::sender(&self) -> &ClassicActorRef	gap-actor-event
 pub fn fraktor_actor_typed::eventstream::DeadLetter::with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R>	gap-actor-event
+pub fn fraktor_actor_typed::eventstream::Dropped::classic(&self) -> &ClassicDropped	stored-value
+pub fn fraktor_actor_typed::eventstream::Dropped::from_classic(classic: ClassicDropped) -> Self	data-value
+pub fn fraktor_actor_typed::eventstream::Dropped::reason(&self) -> &str	stored-value
+pub fn fraktor_actor_typed::eventstream::Dropped::recipient(&self) -> &ClassicActorRef	stored-value
+pub fn fraktor_actor_typed::eventstream::Dropped::sender(&self) -> Option<&ClassicActorRef>	stored-value
+pub fn fraktor_actor_typed::eventstream::Dropped::with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R>	stored-value
 pub fn fraktor_actor_typed::eventstream::UnhandledMessage::classic(&self) -> &ClassicUnhandledMessage	gap-actor-event
 pub fn fraktor_actor_typed::eventstream::UnhandledMessage::from_classic(classic: ClassicUnhandledMessage) -> Self	gap-actor-event
 pub fn fraktor_actor_typed::eventstream::UnhandledMessage::recipient(&self) -> &ClassicActorRef	gap-actor-event
@@ -2560,7 +2569,7 @@ pub fn fraktor_actor_typed::internal::context::ErasedActorContext::message_adapt
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::nesting_depth(&self) -> usize	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::now_monotonic(&self) -> Duration	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::on_unhandled(&mut self, message: Box<dyn Any + Send>)	gap-typed-runtime
-pub fn fraktor_actor_typed::internal::context::ErasedActorContext::publish_dropped(&mut self, _reason: &str)	gap-typed-runtime
+pub fn fraktor_actor_typed::internal::context::ErasedActorContext::publish_dropped(&mut self, _message: Message, _reason: &str)	typed-supervision
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::restart_stash_capacity(&self) -> usize	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::schedule_once_erased(&mut self, delay: Duration, target: &ActorRef<Infallible>, payload: Box<dyn ScheduleOncePayload>) -> Arc<dyn Cancellable>	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::schedule_supervisor_signal(&mut self, delay: Duration, signal: SupervisorSignal) -> Arc<dyn Cancellable>	gap-typed-runtime
@@ -3657,6 +3666,7 @@ pub fn fraktor_testkit_typed::TestKitSettings::filter_leeway(&self) -> Duration	
 pub fn fraktor_testkit_typed::TestKitSettings::new() -> Self	gap-testkit-state
 pub fn fraktor_testkit_typed::TestKitSettings::single_expect_default_timeout(&self) -> Duration	gap-testkit-state
 pub fn fraktor_testkit_typed::actor_test_kit::ActorTestKit::create_dead_letter_probe(&self) -> TestProbe<DeadLetter>	gap-testkit-state
+pub fn fraktor_testkit_typed::actor_test_kit::ActorTestKit::create_dropped_message_probe(&self) -> TestProbe<Dropped>	typed-dropped-probe-test-harness
 pub fn fraktor_testkit_typed::actor_test_kit::ActorTestKit::create_test_probe<M: Send + Debug + 'static>(&self) -> TestProbe<M>	gap-testkit-state
 pub fn fraktor_testkit_typed::actor_test_kit::ActorTestKit::create_test_probe_named<M: Send + Debug + 'static>(&self, name: &str) -> TestProbe<M>	gap-testkit-state
 pub fn fraktor_testkit_typed::actor_test_kit::ActorTestKit::create_unhandled_message_probe(&self) -> TestProbe<UnhandledMessage>	gap-testkit-state
@@ -4257,6 +4267,7 @@ pub fraktor_actor_typed::behavior::Signal::ChildFailed(ChildFailed)	gap-typed-ru
 pub fraktor_actor_typed::behavior::Signal::MessageAdaptionFailure(MessageAdaptionFailure)	message-adaption-failure
 pub fraktor_actor_typed::behavior::Signal::PostStop	gap-typed-runtime
 pub fraktor_actor_typed::behavior::Signal::PreRestart	gap-typed-runtime
+pub fraktor_actor_typed::behavior::Signal::Supervisor(SupervisorSignal)	typed-supervision
 pub fraktor_actor_typed::behavior::Signal::Terminated(Terminated)	gap-typed-runtime
 pub fraktor_actor_typed::internal::supervision::SupervisorSignal::ResetRestartCount { current: u32, owner_id: u64 }	gap-typed-runtime
 pub fraktor_actor_typed::internal::supervision::SupervisorSignal::ScheduledRestart { owner_id: u64 }	gap-typed-runtime
@@ -5084,6 +5095,7 @@ pub struct fraktor_actor_typed::context::AskRequest<T: 'static>	gap-typed-runtim
 pub struct fraktor_actor_typed::context::ChildBehavior	gap-typed-runtime
 pub struct fraktor_actor_typed::context::SentAsk<T: 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::eventstream::DeadLetter	gap-actor-event
+pub struct fraktor_actor_typed::eventstream::Dropped	data-value
 pub struct fraktor_actor_typed::eventstream::UnhandledMessage	gap-actor-event
 pub struct fraktor_actor_typed::logging::TraceLogEvent	gap-actor-event
 pub struct fraktor_actor_typed::pattern::StatusReply<T>	gap-typed-runtime
