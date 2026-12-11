@@ -118,7 +118,7 @@ fn is_terminated(routee: &Routee) -> bool {
 
 fn is_suspended(routee: &Routee) -> bool {
   match routee {
-    | Routee::ActorRef(actor_ref) => actor_ref.is_mailbox_suspended() || actor_ref.mailbox_is_closed(),
+    | Routee::ActorRef(actor_ref) => actor_ref.mailbox_is_suspended() || actor_ref.mailbox_is_closed(),
     | Routee::ActorSelection(_) | Routee::Several(_) | Routee::Custom(_) | Routee::NoRoutee => false,
   }
 }

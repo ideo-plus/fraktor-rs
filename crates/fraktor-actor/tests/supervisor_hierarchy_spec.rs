@@ -17,28 +17,35 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorHierarchySpec.scala
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
-use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
-use std::sync::Arc;
-use std::thread;
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex};
 
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::{
-  Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
+  ActorError, Directive, FailureCause, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers};
 use fraktor_actor_kernel::kernel::message::Message;
-use fraktor_testkit::event_filter::EventFilter;
+use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::fraktorspec::FraktorSpec;
-use fraktor_testkit::test_kit::TestLatch;
+use fraktor_testkit::test_kit::{TestKit, TestLatch};
 
-use fraktor_actor_kernel::kernel::actor::supervision;
-use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+mod support {
+  mod supervisor_failure_suspend_mbt_test;
+}
+
 const SYSTEM_NAME: &str = "SupervisorHierarchySpec";
 const LATCH_TIMEOUT: Duration = Duration::from_secs(2);
+const SLOW_RESUMER_DISPATCHER: &str = "slow-resumer-dispatcher";
+const SUSPEND_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn one_for_one(decider: impl Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync + 'static) -> SupervisorStrategy {
   SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(decider)
@@ -72,7 +79,7 @@ impl Actor for SpawningSupervisor {
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
-    _reason: &supervision::FailureCause,
+    _reason: &FailureCause,
     _message: Option<&Message>,
   ) -> Result<(), ActorError> {
     Ok(())
@@ -334,66 +341,73 @@ fn handle_failure_in_creation_when_strategy_returns_resume_and_restart() {
 // SupervisorHierarchySpec.scala:834-861
 // "suspend children while failing"
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/713"]
 fn suspend_children_while_failing() {
-  let mut spec = FraktorSpec::new(SYSTEM_NAME);
-  let latch = TestLatch::new(1, spec.test_kit_settings());
-  let sender = spec.test_actor();
-  let slow_resumer_props = Props::new({
-    let latch = latch.clone();
-    move || SlowResumer { latch: latch.clone(), next_child: 0 }
-  });
-  let slow_resumer = spec.system_mut().actor_of_named(slow_resumer_props, "slowResumer").expect("spawn slowResumer");
+  let mut hierarchy = SuspendedHierarchy::new();
+  let kit = &mut hierarchy.kit;
+  let sender = kit.test_actor();
+  hierarchy.worker.tell("ping", sender.clone());
+  kit.expect_msg(&"pong");
 
-  slow_resumer.tell("spawn", sender.clone());
-  let boss: ActorRef = spec.expect_msg_type();
-  boss.tell("spawn", sender.clone());
-  let middle: ActorRef = spec.expect_msg_type();
-  middle.tell("spawn", sender.clone());
-  let worker: ActorRef = spec.expect_msg_type();
-  worker.tell("ping", sender.clone());
-  spec.expect_msg(&"pong");
-
+  let registry = Arc::new(EventSinkRegistry::new());
+  kit.system().set_event_sink(registry.clone());
   let warning = EventFilter::warning().with_message("expected").with_occurrences(1);
-  spec.intercept(&warning, |spec| {
-    boss.tell("fail", sender.clone());
-    // The original then waits until the worker's mailbox is suspended
-    // (`awaitCond(...mailbox.isSuspended)`); observing that waits for #713.
-    worker.tell("ping", sender.clone());
-    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(2)));
-    latch.count_down();
-  });
-  spec.expect_msg(&"pong");
-  spec.terminate();
+  let armed = registry.arm(warning);
+  hierarchy.boss.tell("fail", sender.clone());
+  kit.await_cond(
+    || hierarchy.decision_pending.load(Ordering::Acquire) && hierarchy.worker.is_mailbox_suspended(),
+    SUSPEND_TIMEOUT,
+  );
+  hierarchy.worker.tell("ping", sender);
+  kit.expect_no_message(kit.test_kit_settings().dilated(Duration::from_secs(2)));
+  hierarchy.resume.send(()).expect("release the supervisor's decision");
+  kit.expect_msg(&"pong");
+  assert_eq!(registry.matched(armed), 1);
+  registry.disarm(armed);
+  kit.shutdown();
 }
 
-struct SlowResumer {
-  latch: TestLatch,
-  next_child: u32,
+struct SuspendedHierarchy {
+  // Disconnects the latch before the system shuts down, including on a panic.
+  resume: mpsc::Sender<()>,
+  decision_pending: Arc<AtomicBool>,
+  boss: ActorRef,
+  middle: ActorRef,
+  worker: ActorRef,
+  kit: TestKit,
 }
 
-impl Actor for SlowResumer {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
-    if message == "spawn" {
-      let name = format!("child-{}", self.next_child);
-      self.next_child += 1;
-      let child = context.actor_of(Props::new(Resumer::default), &name).expect("spawn resumer");
-      context.sender().tell(child, context.self_ref());
-    };
-    Ok(())
-  }
+impl SuspendedHierarchy {
+  fn new() -> Self {
+    let pool = Arc::new(ThreadPoolExecutorFactory::new(NonZeroUsize::MIN));
+    let setup = ActorSystemSetup::empty()
+      .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+      .with_setup(Dispatchers::with_defaults().with_pinned(SLOW_RESUMER_DISPATCHER, pool));
+    let system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
+    let mut kit = TestKit::new(system);
 
-  fn supervisor_strategy(&self) -> SupervisorStrategy {
-    let latch = self.latch.clone();
-    one_for_one(move |_, _| {
-      // Original: `Await.ready(latch, 4.seconds.dilated); SupervisorStrategy.Resume`.
-      let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(4));
-      while !latch.is_open() && Instant::now() < deadline {
-        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
+    let (resume, permit) = mpsc::channel();
+    let permit = Mutex::new(permit);
+    let timeout = kit.test_kit_settings().dilated(Duration::from_secs(4));
+    let decision_pending = Arc::new(AtomicBool::new(false));
+    let strategy = one_for_one({
+      let pending = Arc::clone(&decision_pending);
+      move |_, _| {
+        pending.store(true, Ordering::Release);
+        let result = permit.lock().expect("decision latch").recv_timeout(timeout);
+        pending.store(false, Ordering::Release);
+        assert_ne!(result, Err(mpsc::RecvTimeoutError::Timeout), "the decision latch timed out");
+        Directive::Resume
       }
-      // `Await.ready` throws `TimeoutException` when the latch stays closed.
-      assert!(latch.is_open(), "the latch did not open within 4 seconds");
-      Directive::Resume
-    })
+    });
+    let props = spawning_supervisor_props(strategy, None).with_dispatcher(SLOW_RESUMER_DISPATCHER);
+    let slow_resumer = kit.system_mut().actor_of_named(props, "slowResumer").expect("spawn slowResumer");
+    let sender = kit.test_actor();
+    slow_resumer.tell(Props::new(Resumer::default), sender.clone());
+    let boss: ActorRef = kit.expect_msg_type();
+    boss.tell("spawn", sender.clone());
+    let middle: ActorRef = kit.expect_msg_type();
+    middle.tell("spawn", sender);
+    let worker = kit.expect_msg_type();
+    Self { resume, decision_pending, boss, middle, worker, kit }
   }
 }
