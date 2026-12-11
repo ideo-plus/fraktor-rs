@@ -19,6 +19,9 @@ Source of specification (Pekko v2.0.0 `Supervision.scala` and
   - When `max_restarts = some limit`, `deadline_has_time_left = true`, and
     `count >= limit`: `Backoff` stops with `FailStopped`, `Restart` propagates.
   - Otherwise signals `PreRestart` and prepares restart.
+* `decide_restart_on_chained_start` (a start failure in a synchronous chain of
+  `Restart` restarts): unlimited restarts propagate; a finite limit decides as
+  `decide_restart_on_failure` with the window kept open.
 * `update_restart_count`:
   - `Backoff` or active window increments saturatingly (`count.saturating_add(1)`).
   - `Restart` with expired window resets the count to `1`.
@@ -117,6 +120,35 @@ theorem decide_restart_on_failure_below_limit_restarts
   split
   · contradiction
   · rfl
+
+/-! ### 2b. `decide_restart_on_chained_start`
+
+A start failure inside a synchronous chain of `Restart` restarts
+(`typed_supervision.qnt` `failOnStart` after a restart): unlimited restarts
+propagate as on the first start (`Supervision.scala:305-306`), and a finite
+limit decides as `decide_restart_on_failure` with the window kept open. -/
+
+theorem decide_restart_on_chained_start_unlimited_propagates (count : Std.U32) :
+    SupervisorDecision.decide_restart_on_chained_start none count = ok .Propagate := by
+  simp [SupervisorDecision.decide_restart_on_chained_start]
+
+theorem decide_restart_on_chained_start_some_eq (limit count : Std.U32) :
+    SupervisorDecision.decide_restart_on_chained_start (some limit) count =
+      SupervisorDecision.decide_restart_on_failure false (some limit) count true := by
+  simp [SupervisorDecision.decide_restart_on_chained_start]
+
+theorem decide_restart_on_chained_start_limit_reached_propagates
+    (limit count : Std.U32) (hReached : count >= limit) :
+    SupervisorDecision.decide_restart_on_chained_start (some limit) count = ok .Propagate := by
+  rw [decide_restart_on_chained_start_some_eq]
+  exact decide_restart_on_failure_restart_limit_reached_propagates limit count hReached
+
+theorem decide_restart_on_chained_start_below_limit_restarts
+    (limit count : Std.U32) (hPos : limit ≠ 0#u32) (hBelow : ¬ (count >= limit)) :
+    SupervisorDecision.decide_restart_on_chained_start (some limit) count =
+      ok .SignalPreRestartAndPrepare := by
+  rw [decide_restart_on_chained_start_some_eq]
+  exact decide_restart_on_failure_below_limit_restarts false limit count hPos hBelow
 
 /-! ### 3. `update_restart_count` -/
 

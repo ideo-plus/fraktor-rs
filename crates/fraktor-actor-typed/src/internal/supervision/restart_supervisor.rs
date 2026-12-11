@@ -482,10 +482,12 @@ impl<T: Send + 'static> RestartSupervisor<T> {
   /// `handleException` does inside `restartCompleted`
   /// (`Supervision.scala:337-355,425-433`).
   ///
-  /// Within a synchronous chain of restarts the window stays open: Pekko resets
-  /// an expired window there, so a setup that always fails restarts forever
-  /// until a fatal `StackOverflowError`; fraktor counts each restart of the
-  /// chain and stops at the limit instead.
+  /// Within a synchronous chain of `Restart` restarts the window stays open and
+  /// unlimited restarts propagate: Pekko resets an expired window there and
+  /// restarts without a limit, so a setup that keeps failing restarts on the
+  /// same stack until a fatal `StackOverflowError`; fraktor stops the chain at
+  /// the limit, or at once without one
+  /// ([`SupervisorDecision::decide_restart_on_chained_start`]).
   fn handle_restart_start_failure(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -500,13 +502,16 @@ impl<T: Send + 'static> RestartSupervisor<T> {
     let now = ctx.now_monotonic();
     let (decision, count_for_log) = {
       let guard = self.state.lock();
-      let has_time_left = synchronous || guard.deadline_has_time_left(now, self.config.is_backoff);
-      let decision = SupervisorDecision::decide_restart_on_failure(
-        self.config.is_backoff,
-        self.config.max_restarts,
-        guard.restart_count,
-        has_time_left,
-      );
+      let decision = if synchronous && !self.config.is_backoff {
+        SupervisorDecision::decide_restart_on_chained_start(self.config.max_restarts, guard.restart_count)
+      } else {
+        SupervisorDecision::decide_restart_on_failure(
+          self.config.is_backoff,
+          self.config.max_restarts,
+          guard.restart_count,
+          guard.deadline_has_time_left(now, self.config.is_backoff),
+        )
+      };
       (decision, guard.restart_count.saturating_add(1))
     };
 

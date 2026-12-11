@@ -92,6 +92,22 @@ impl SupervisorDecision {
     }
   }
 
+  /// Decides how a plain `Restart` reacts when the behavior fails to start
+  /// again inside a synchronous chain of restarts, where the restart follows
+  /// its failure in the same call with no child to wait for.
+  ///
+  /// - Unlimited restarts (`max_restarts == None`) propagate, as on the first start (`Supervision.scala:305-306`):
+  ///   restarting would recurse on the same stack without end, which Pekko ends with a fatal `StackOverflowError`
+  ///   that Rust cannot catch.
+  /// - A finite limit propagates once `count >= limit`, keeping the window open (`Supervision.scala:339`).
+  /// - Otherwise signals `PreRestart` and prepares a restart.
+  pub(crate) fn decide_restart_on_chained_start(max_restarts: Option<u32>, count: u32) -> Self {
+    match max_restarts {
+      | None => Self::Propagate,
+      | Some(limit) => Self::decide_restart_on_failure(false, Some(limit), count, true),
+    }
+  }
+
   /// Updates the restart counter when preparing a restart
   /// (`Supervision.scala:357-368`).
   pub(crate) fn update_restart_count(is_backoff: bool, count: u32, deadline_has_time_left: bool) -> u32 {

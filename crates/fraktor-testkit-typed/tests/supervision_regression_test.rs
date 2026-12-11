@@ -584,6 +584,57 @@ fn live_restart_with_tiny_window_start_failure_terminates_without_overflow() {
   assert_eq!(starts.load(Ordering::SeqCst), 3);
 }
 
+/// With unlimited restarts, a restart whose setup fails propagates the failure,
+/// as Pekko does on the first start (`Supervision.scala:305-306`). Pekko keeps
+/// restarting on the same stack until a fatal `StackOverflowError`.
+#[test]
+fn live_unlimited_restart_stops_when_the_restarted_setup_fails() {
+  let kit = ActorTestKit::new("supervision-unlimited-restart-setup");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::try_setup::<(), _>(move |_ctx| {
+      if starts_c.fetch_add(1, Ordering::SeqCst) > 0 {
+        return Err(ActorError::from(Exc1("restarted-setup-fails")));
+      }
+      Ok(Behaviors::try_receive(|_ctx, _: ()| Err(ActorError::from(Exc1("message-fails")))))
+    }))
+    .on_failure::<Exc1>(SupervisorStrategy::restart()),
+  );
+  actor.tell(());
+  let probe = kit.create_test_probe::<()>();
+  probe.expect_terminated(&actor);
+  // The initial start and the one restart whose setup failed.
+  assert_eq!(starts.load(Ordering::SeqCst), 2);
+}
+
+/// Within a synchronous chain of restarts the window stays open, so a setup
+/// that fails as often as the limit allows stops the actor even when the next
+/// setup would succeed. Pekko resets the expired window and goes on to that
+/// setup (`Supervision.scala:437-441`).
+#[test]
+fn live_restart_chain_stops_at_the_limit_before_a_transient_failure_recovers() {
+  let kit = ActorTestKit::new("supervision-transient-chain");
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::try_setup::<(), _>(move |_ctx| {
+      let generation = starts_c.fetch_add(1, Ordering::SeqCst) + 1;
+      // Generations 2 and 3 fail; generation 4 would start.
+      if generation == 2 || generation == 3 {
+        return Err(ActorError::from(Exc1("transient-setup-failure")));
+      }
+      Ok(Behaviors::try_receive(|_ctx, _: ()| Err(ActorError::from(Exc1("message-fails")))))
+    }))
+    .on_failure::<Exc1>(SupervisorStrategy::restart().with_limit(2, Duration::from_nanos(1))),
+  );
+  actor.tell(());
+  let probe = kit.create_test_probe::<()>();
+  probe.expect_terminated(&actor);
+  // The initial start and the two restarts the limit allows.
+  assert_eq!(starts.load(Ordering::SeqCst), 3);
+}
+
 #[test]
 fn live_outer_resume_on_inner_backoff_start_failure_clears_restarting_state() {
   let kit = ActorTestKit::new("supervision-outer-resume-inner-backoff");
