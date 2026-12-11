@@ -24,6 +24,7 @@
 //! while the sender is still held; this test drops it first.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
@@ -61,12 +62,14 @@ fn a_reply_through_the_kept_path_reaches_the_ask_after_the_address_is_dropped() 
   assert!(spec.system().event_stream().subscribe(Some(dead_listener.ref_handle()), EventClass::of::<DeadLetter>()));
   let keeper = spec.system_mut().actor_of_named(Props::new(PathKeeper::default), "keeper").expect("spawn keeper");
 
-  let future = keeper.ask_with_timeout("ask", Timeout::new(Duration::from_secs(5)));
+  let future = keeper.ask_with_timeout("ask", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(5))));
   keeper.tell("reply", keeper.clone());
 
-  let reply = future.try_await_result(Duration::from_secs(1)).expect("the late reply reaches the ask");
+  let reply = future
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("the late reply reaches the ask");
   assert_eq!(reply.downcast_ref::<&str>(), Some(&"late"));
-  dead_listener.expect_no_message(Duration::from_millis(200));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   spec.terminate();
 }
 
@@ -78,12 +81,12 @@ fn a_reply_through_the_kept_path_reaches_the_piped_recipient_after_the_future_is
   let mut recipient = TestProbe::new(spec.system_mut());
   let keeper = spec.system_mut().actor_of_named(Props::new(PathKeeper::default), "keeper").expect("spawn keeper");
 
-  let future = keeper.ask_with_timeout("ask", Timeout::new(Duration::from_secs(5)));
+  let future = keeper.ask_with_timeout("ask", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(5))));
   future.pipe_to(recipient.ref_handle());
   drop(future);
   keeper.tell("reply", keeper.clone());
 
   recipient.expect_msg_within(Duration::from_secs(1), &"late");
-  dead_listener.expect_no_message(Duration::from_millis(200));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   spec.terminate();
 }

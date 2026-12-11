@@ -56,7 +56,7 @@ use fraktor_actor_kernel::kernel::{
 use fraktor_actor_port::{
   DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal, WakeSignalFactory,
 };
-use fraktor_testkit::test_kit_extension::TestKitSettings;
+use fraktor_testkit::test_kit_extension::{TestKitSettings, TestTimeFactor};
 
 use core::future;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
@@ -159,6 +159,7 @@ fn dropping_a_pooled_system_releases_its_actors() {
     Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(5));
   let mut system = pooled_system("PoolDrop", dispatchers);
   let wait = dilated_wait(&system);
+  let poll = dilated(&system, Duration::from_millis(10));
   let token = Arc::new(());
   let weak = Arc::downgrade(&token);
   let (names, named) = mpsc::channel();
@@ -171,7 +172,7 @@ fn dropping_a_pooled_system_releases_its_actors() {
   let deadline = Instant::now() + wait;
   while weak.upgrade().is_some() {
     assert!(std::time::Instant::now() < deadline, "the dropped system still holds its actor");
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(poll);
   }
 }
 
@@ -369,6 +370,7 @@ fn the_default_dispatcher_can_be_pinned() {
   assert_eq!(restored.kind_of(DEFAULT_DISPATCHER_ID), Some(DispatcherKind::Default));
 
   let mut system = pooled_system("DefaultPinned", pinned);
+  let wait = dilated_wait(&system);
   assert_eq!(system.dispatcher().throughput(), Throughput::new(u32::MAX));
 
   let (sink_tx, sink_rx) = mpsc::channel();
@@ -388,10 +390,10 @@ fn the_default_dispatcher_can_be_pinned() {
   internal.tell("three", dead.clone());
   dead.tell("undelivered", dead.clone());
 
-  let (tid1, name1) = rx1.recv_timeout(WAIT).expect("first actor ran on its pinned thread");
-  let (tid2, name2) = rx2.recv_timeout(WAIT).expect("second actor ran on its pinned thread");
-  let (sys_tid, sys_name) = sys_rx.recv_timeout(WAIT).expect("internal actor ran on its pinned thread");
-  let (dl_tid, dl_name) = sink_rx.recv_timeout(WAIT).expect("dead letter listener ran on its pinned thread");
+  let (tid1, name1) = rx1.recv_timeout(wait).expect("first actor ran on its pinned thread");
+  let (tid2, name2) = rx2.recv_timeout(wait).expect("second actor ran on its pinned thread");
+  let (sys_tid, sys_name) = sys_rx.recv_timeout(wait).expect("internal actor ran on its pinned thread");
+  let (dl_tid, dl_name) = sink_rx.recv_timeout(wait).expect("dead letter listener ran on its pinned thread");
 
   let prefix = format!("DefaultPinned-{DEFAULT_DISPATCHER_ID}-");
   for (label, name) in
@@ -466,7 +468,7 @@ struct LateThreads;
 impl TaskExecutor for LateThreads {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) {
     thread::spawn(move || {
-      thread::sleep(Duration::from_millis(100));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
       task();
     });
   }
@@ -603,6 +605,7 @@ fn the_default_dispatcher_can_lead_to_a_pinned_one() {
     .with_setup(Dispatchers::with_defaults().with_pinned("pinned", two_threads()))
     .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
   let mut system = ActorSystem::with_setup("PoolAliasedPinned", Arc::new(ChannelBoundary::new()), setup);
+  let wait = dilated_wait(&system);
   assert_eq!(system.dispatcher().throughput(), Throughput::new(u32::MAX));
 
   let (sink_tx, sink_rx) = mpsc::channel();
@@ -615,8 +618,8 @@ fn the_default_dispatcher_can_lead_to_a_pinned_one() {
   actor.tell("ping", dead.clone());
   dead.tell("undelivered", dead.clone());
 
-  let (actor_tid, actor_name) = rx.recv_timeout(WAIT).expect("actor ran on aliased pinned executor");
-  let (dl_tid, dl_name) = sink_rx.recv_timeout(WAIT).expect("dead letter listener ran on aliased pinned executor");
+  let (actor_tid, actor_name) = rx.recv_timeout(wait).expect("actor ran on aliased pinned executor");
+  let (dl_tid, dl_name) = sink_rx.recv_timeout(wait).expect("dead letter listener ran on aliased pinned executor");
   assert!(actor_name.starts_with("PoolAliasedPinned-pinned-"), "actor ran on {actor_name:?}");
   assert!(dl_name.starts_with("PoolAliasedPinned-pinned-"), "dead letter listener ran on {dl_name:?}");
   assert_ne!(actor_tid, dl_tid, "actor and dead letter listener must use distinct pinned threads");
@@ -718,6 +721,7 @@ fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
     .with_setup(dispatchers);
   let mut system = ActorSystem::with_setup("ManualExcluded", Arc::new(ChannelBoundary::new()), setup);
   let wait = dilated_wait(&system);
+  let poll = dilated(&system, Duration::from_millis(5));
   assert_eq!(system.lookup_dispatcher("manual-disp").expect("manual").throughput(), Throughput::new(5));
   assert_eq!(system.lookup_dispatcher("calling-disp").expect("calling").throughput(), Throughput::new(5));
 
@@ -735,7 +739,7 @@ fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
       | Ok(name) => break name,
       | Err(mpsc::TryRecvError::Empty) => {
         assert!(std::time::Instant::now() < deadline, "manual-disp ran when driven manually");
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(poll);
       },
       | Err(mpsc::TryRecvError::Disconnected) => panic!("manual-disp sender disconnected"),
     }
@@ -752,7 +756,7 @@ fn manual_and_calling_thread_dispatchers_do_not_inherit_pool_fallback() {
       | Ok(name) => break name,
       | Err(mpsc::TryRecvError::Empty) => {
         assert!(std::time::Instant::now() < deadline, "calling-disp ran without a dedicated pool");
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(poll);
       },
       | Err(mpsc::TryRecvError::Disconnected) => panic!("calling-disp sender disconnected"),
     }
@@ -1115,6 +1119,7 @@ fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
     .with_setup(BootstrapSetup::new().with_default_execution_context(Arc::new(NamedThreads)));
   let mut system = ActorSystem::with_setup("PinnedNoBootstrap", Arc::new(ChannelBoundary::new()), setup);
   let wait = dilated_wait(&system);
+  let poll = dilated(&system, Duration::from_millis(5));
   assert_eq!(system.lookup_dispatcher("my-pinned").expect("pinned is configured").throughput(), Throughput::new(5));
   let (names, named) = mpsc::channel();
   let actor = system.actor_of(thread_name_echo(&names).with_dispatcher("my-pinned"));
@@ -1130,7 +1135,7 @@ fn pinned_dispatcher_does_not_inherit_bootstrap_execution_context() {
       | Ok(name) => break name,
       | Err(mpsc::TryRecvError::Empty) => {
         assert!(std::time::Instant::now() < deadline, "manual pinned actor ran when driven");
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(poll);
       },
       | Err(mpsc::TryRecvError::Disconnected) => panic!("pinned sender disconnected"),
     }

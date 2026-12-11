@@ -22,6 +22,7 @@
 // Run it with:
 //   cargo test --release -p fraktor-testkit --test wait_latency_bench -- --ignored --nocapture
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -72,7 +73,7 @@ fn measure(kit: &mut TestKit, target: ActorRef) -> Vec<Duration> {
     let to = target.clone();
     let sender = kit.test_actor();
     let sending = thread::spawn(move || {
-      thread::sleep(Duration::from_millis(2));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(2)));
       let at = Instant::now();
       to.tell("ping", sender);
       sent_at.send(at).unwrap();

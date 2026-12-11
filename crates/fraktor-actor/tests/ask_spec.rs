@@ -22,6 +22,7 @@
 
 use core::any::type_name;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Props};
@@ -35,11 +36,11 @@ use fraktor_testkit::test_kit::TestProbe;
 
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 fn five_seconds() -> Timeout {
-  Timeout::new(Duration::from_secs(5))
+  Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
 }
 
 fn half_second() -> Timeout {
-  Timeout::new(Duration::from_millis(500))
+  Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(500)))
 }
 
 /// Tells `probe` who asked and what, as the original's `p.ref ! sender() -> msg`.
@@ -87,7 +88,10 @@ fn send_request_to_actor_and_wrap_the_answer_in_future() {
 fn return_broken_promises_on_dead_letters() {
   let mut spec = FraktorSpec::new("AskSpecDeadLetters");
 
-  let future = spec.system().dead_letters().ask_with_timeout(42_i32, Timeout::new(Duration::from_secs(1)));
+  let future = spec
+    .system()
+    .dead_letters()
+    .ask_with_timeout(42_i32, Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))));
 
   assert!(future.is_completed(), "an ask to deadLetters completes at once");
   assert!(is_ask_timed_out(&future.try_await_result(Duration::ZERO)));
@@ -125,7 +129,7 @@ fn return_broken_promises_on_0_timeout() {
     | Err(AskError::Failed(cause)) => assert_eq!(cause.to_string(), expected),
     | other => panic!("expected the illegal timeout to fail the ask, got {other:?}"),
   }
-  probe.expect_no_message(Duration::from_millis(100));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   spec.terminate();
 }
 
@@ -137,7 +141,8 @@ fn include_target_information_in_ask_timeout() {
 
   let future = silent.ask_with_timeout("noreply", half_second());
 
-  let message = ask_timed_out_message(future.try_await_result(Duration::from_secs(1)));
+  let message =
+    ask_timed_out_message(future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))));
   assert!(message.contains("/user/silent"), "{message}");
   spec.terminate();
 }
@@ -150,7 +155,8 @@ fn include_timeout_information_in_ask_timeout() {
 
   let future = silent.ask_with_timeout("noreply", half_second());
 
-  let message = ask_timed_out_message(future.try_await_result(Duration::from_secs(1)));
+  let message =
+    ask_timed_out_message(future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))));
   assert!(message.contains(&half_second().duration().as_millis().to_string()), "{message}");
   spec.terminate();
 }
@@ -163,7 +169,8 @@ fn include_message_class_information_in_ask_timeout() {
 
   let future = silent.ask_with_timeout(17_i32, half_second());
 
-  let message = ask_timed_out_message(future.try_await_result(Duration::from_secs(1)));
+  let message =
+    ask_timed_out_message(future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))));
   assert!(message.contains(&format!("[{}", type_name::<i32>())), "{message}");
   spec.terminate();
 }
@@ -250,9 +257,11 @@ fn work_when_reply_uses_actor_selection() {
 
   let future = echo.ask_with_timeout("hi", five_seconds());
 
-  let reply = future.try_await_result(Duration::from_secs(1)).expect("reply via actor selection");
+  let reply = future
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("reply via actor selection");
   assert_eq!(reply.downcast_ref::<&str>(), Some(&"hi"));
-  dead_listener.expect_no_message(Duration::from_millis(200));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   spec.terminate();
 }
 
@@ -269,7 +278,7 @@ fn throw_ask_timeout_exception_on_using_wildcard() {
 
   let future = echo.ask_with_timeout("hi", half_second());
 
-  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  assert!(is_ask_timed_out(&future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))));
   expect_dead_letter(&mut dead_listener);
   spec.terminate();
 }
@@ -287,7 +296,7 @@ fn throw_ask_timeout_exception_on_using_parent_dots() {
 
   let future = echo.ask_with_timeout("hi", half_second());
 
-  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  assert!(is_ask_timed_out(&future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))));
   expect_dead_letter(&mut dead_listener);
   spec.terminate();
 }
@@ -305,7 +314,7 @@ fn send_to_dead_letter_when_child_does_not_exist() {
 
   let future = echo.ask_with_timeout("hi", half_second());
 
-  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  assert!(is_ask_timed_out(&future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))));
   expect_dead_letter(&mut dead_listener);
   spec.terminate();
 }
@@ -323,7 +332,7 @@ fn send_dead_letter_when_answering_to_grandchild() {
 
   let future = echo.ask_with_timeout("hi", half_second());
 
-  assert!(is_ask_timed_out(&future.try_await_result(Duration::from_secs(1))));
+  assert!(is_ask_timed_out(&future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))));
   expect_dead_letter(&mut dead_listener);
   spec.terminate();
 }
@@ -335,7 +344,8 @@ fn allow_watching_the_promise_actor_and_send_terminated_when_completes() {
   let mut probe = TestProbe::new(spec.system_mut());
   let act = spec.system_mut().actor_of(report_sender_props(probe.ref_handle()));
 
-  let future = act.ask_with_timeout("ask", Timeout::new(Duration::from_millis(300)));
+  let future =
+    act.ask_with_timeout("ask", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(300))));
   let (promise_actor_ref, asked) = probe.expect_msg_type::<(ActorRef, String)>();
   assert_eq!(asked, "ask");
 
@@ -357,13 +367,14 @@ fn encode_target_name_in_temporary_actor_name() {
   let mut probe = TestProbe::new(spec.system_mut());
   let act = spec.system_mut().actor_of_named(report_sender_props(probe.ref_handle()), "myName").expect("spawn myName");
 
-  let _ask = act.ask_with_timeout("ask", Timeout::new(Duration::from_millis(300)));
+  let _ask = act.ask_with_timeout("ask", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(300))));
   let (promise_actor_ref, _) = probe.expect_msg_type::<(ActorRef, String)>();
   let name = promise_actor_ref.path().name().to_string();
   assert!(name.starts_with("myName"), "{name}");
 
   let selection = spec.system().actor_selection(&act.path());
-  let _selection_ask = selection.ask_with_timeout("ask", Timeout::new(Duration::from_millis(300)));
+  let _selection_ask =
+    selection.ask_with_timeout("ask", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(300))));
   let (promise_actor_ref_for_selection, _) = probe.expect_msg_type::<(ActorRef, String)>();
   let name = promise_actor_ref_for_selection.path().name().to_string();
   assert!(name.starts_with("_user_myName"), "{name}");
@@ -395,7 +406,8 @@ fn proper_path_when_promise_actor_terminated() {
     .actor_of_named(Props::new(move || CompleteAndReport { probe: reporter.clone() }), "pathPrefix")
     .expect("spawn pathPrefix");
 
-  let future = act.ask_with_timeout("ask", Timeout::new(Duration::from_millis(300)));
+  let future =
+    act.ask_with_timeout("ask", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(300))));
   let promise_actor_ref = probe.expect_msg_type::<ActorRef>();
 
   let completed = future.try_await_result(five_seconds().duration()).expect("the ask completes");

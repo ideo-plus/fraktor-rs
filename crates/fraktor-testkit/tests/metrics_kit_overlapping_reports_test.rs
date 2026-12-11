@@ -16,6 +16,7 @@
 
 // Rust regression tests for overlapping MetricsKit reports (#531).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   any::Any,
   io::{self, Write},
@@ -62,7 +63,7 @@ impl Writer {
     let (release, action) = mpsc::channel();
     let text = String::from_utf8(mem::take(&mut self.bytes)).expect("UTF-8 output");
     self.paused.send(Pause { text, release }).expect("observe the writer");
-    match action.recv_timeout(DEADLINE).expect("test releases the writer") {
+    match action.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("test releases the writer") {
       | PauseAction::Continue => (),
       | PauseAction::Panic => panic!("injected writer panic"),
     }
@@ -125,20 +126,26 @@ impl Reports {
   }
 
   fn next_pause(&self) -> Pause {
-    self.paused.recv_timeout(DEADLINE).expect("writer reached pause")
+    self.paused.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE)).expect("writer reached pause")
   }
 
   fn wait_until_taken(&self, key: &str) {
     let started = Instant::now();
     while self.kit.registered_metrics().contains_key(key) {
-      assert!(started.elapsed() < DEADLINE, "waiting for the second report to take {key}");
+      assert!(
+        started.elapsed() < TestTimeFactor::from_env().dilated(DEADLINE),
+        "waiting for the second report to take {key}"
+      );
       thread::yield_now();
     }
   }
 }
 
 fn finished(report: mpsc::Receiver<thread::Result<()>>) {
-  report.recv_timeout(DEADLINE).expect("report returned").expect("report did not panic");
+  report
+    .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+    .expect("report returned")
+    .expect("report did not panic");
 }
 
 fn panic_text(error: &(dyn Any + Send)) -> &str {
@@ -395,9 +402,15 @@ fn writer_unwind_and_waiting_report_poison_drop_their_lookups() {
   reports.wait_until_taken("waiting");
 
   first_pause.panic();
-  let writer_panic = first_done.recv_timeout(DEADLINE).expect("writer unwind").expect_err("writer panicked");
+  let writer_panic = first_done
+    .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+    .expect("writer unwind")
+    .expect_err("writer panicked");
   assert_eq!(panic_text(&*writer_panic), "injected writer panic");
-  let poison = waiting_done.recv_timeout(DEADLINE).expect("waiting report unwind").expect_err("output is poisoned");
+  let poison = waiting_done
+    .recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE))
+    .expect("waiting report unwind")
+    .expect_err("output is poisoned");
   assert!(panic_text(&*poison).contains("PoisonError"), "{}", panic_text(&*poison));
   assert!(reports.kit.registered_metrics().is_empty());
   assert!(reports.average("first").value().is_nan());

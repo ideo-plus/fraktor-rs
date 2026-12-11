@@ -30,7 +30,7 @@ use crate::kernel::actor::{Actor, ActorContext, Props, Status};
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, NonPositiveAskTimeoutError};
 use crate::kernel::routing::AskTimeoutException;
-use crate::kernel::tests::ChannelBoundary;
+use crate::kernel::tests::{dilated, ChannelBoundary};
 use crate::kernel::timing::timeout::Timeout;
 
 mod explicit_ask_mbt_test;
@@ -94,9 +94,10 @@ fn silent(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<usize>>) {
 fn the_reply_to_the_address_in_the_question_completes_the_ask() {
   let mut system = system();
   let (target, received) = echo(&mut system);
-  let future = target.ask_with_reply_to(|reply_to| Request { text: "hello", reply_to }, Timeout::new(POSITIVE));
+  let future =
+    target.ask_with_reply_to(|reply_to| Request { text: "hello", reply_to }, Timeout::new(dilated(POSITIVE)));
   system.run_until_idle();
-  let reply = future.try_await_result(POSITIVE).expect("the echo replies to the address in the request");
+  let reply = future.try_await_result(dilated(POSITIVE)).expect("the echo replies to the address in the request");
   assert_eq!(reply.downcast_ref::<&str>(), Some(&"hello"));
   assert_eq!(*received.lock().unwrap(), 1);
 }
@@ -106,9 +107,10 @@ fn a_selection_reply_to_the_address_in_the_question_completes_the_ask() {
   let mut system = system();
   let (target, _) = echo(&mut system);
   let selection = system.actor_selection(&target.path());
-  let future = selection.ask_with_reply_to(|reply_to| Request { text: "hello", reply_to }, Timeout::new(POSITIVE));
+  let future =
+    selection.ask_with_reply_to(|reply_to| Request { text: "hello", reply_to }, Timeout::new(dilated(POSITIVE)));
   system.run_until_idle();
-  let reply = future.try_await_result(POSITIVE).expect("the echo replies to the address in the request");
+  let reply = future.try_await_result(dilated(POSITIVE)).expect("the echo replies to the address in the request");
   assert_eq!(reply.downcast_ref::<&str>(), Some(&"hello"));
 }
 
@@ -123,7 +125,7 @@ fn the_factory_receives_a_temporary_address_and_not_the_recipient() {
       *recorded.lock().unwrap() = Some(reply_to.clone());
       Request { text: "hello", reply_to }
     },
-    Timeout::new(POSITIVE),
+    Timeout::new(dilated(POSITIVE)),
   );
   let reply_to = seen.lock().unwrap().clone().expect("the factory ran");
   assert_ne!(reply_to, system.dead_letters());
@@ -144,7 +146,7 @@ fn a_terminated_recipient_gets_the_question_built_for_dead_letters_and_fails_at_
       *recorded.lock().unwrap() = Some(reply_to.clone());
       Request { text: "hello", reply_to }
     },
-    Timeout::new(POSITIVE),
+    Timeout::new(dilated(POSITIVE)),
   );
   assert_eq!(seen.lock().unwrap().clone(), Some(system.dead_letters()));
   let expected = AskTimeoutException::recipient_terminated(&target, type_name::<Request>());
@@ -181,10 +183,10 @@ fn a_zero_timeout_builds_the_question_for_dead_letters_and_sends_nothing() {
 fn the_deadline_failure_names_the_built_question_type() {
   let mut system = system();
   let (target, _) = silent(&mut system);
-  let timeout = Duration::from_millis(50);
+  let timeout = dilated(Duration::from_millis(50));
   let future = target.ask_with_reply_to(|reply_to| Request { text: "hello", reply_to }, Timeout::new(timeout));
   let expected = AskTimeoutException::timed_out(&target, timeout, type_name::<Request>());
-  match future.try_await_result(POSITIVE) {
+  match future.try_await_result(dilated(POSITIVE)) {
     | Err(AskError::AskTimedOut(cause)) => assert_eq!(cause, expected),
     | other => panic!("unexpected result {other:?}"),
   }
@@ -201,11 +203,11 @@ fn a_status_failure_sent_to_the_address_fails_the_ask_with_its_cause() {
       *recorded.lock().unwrap() = Some(reply_to.clone());
       Request { text: "hello", reply_to }
     },
-    Timeout::new(POSITIVE),
+    Timeout::new(dilated(POSITIVE)),
   );
   let reply_to = seen.lock().unwrap().clone().expect("the factory ran");
   reply_to.tell(Status::failure(AskTimeoutException::new("refused")), target.clone());
-  match future.try_await_result(POSITIVE) {
+  match future.try_await_result(dilated(POSITIVE)) {
     | Err(AskError::Failed(cause)) => {
       assert_eq!(cause.downcast_ref::<AskTimeoutException>(), Some(&AskTimeoutException::new("refused")));
     },
@@ -222,7 +224,7 @@ fn a_reply_the_factory_sends_itself_completes_the_ask_and_the_question_is_still_
       reply_to.tell("from the factory", reply_to.clone());
       Request { text: "from the echo", reply_to }
     },
-    Timeout::new(POSITIVE),
+    Timeout::new(dilated(POSITIVE)),
   );
   assert!(future.is_completed(), "the reply sent from the factory completes the ask before the question is sent");
   system.run_until_idle();
@@ -243,7 +245,7 @@ fn a_panicking_factory_sends_nothing_and_leaves_no_temporary_address() {
         *recorded.lock().unwrap() = Some(reply_to.path());
         panic!("the factory fails")
       },
-      Timeout::new(POSITIVE),
+      Timeout::new(dilated(POSITIVE)),
     )
   }));
   assert!(result.is_err(), "the factory's panic reaches the caller, as Pekko's messageFactory throws");
@@ -268,9 +270,9 @@ fn a_panicking_factory_that_keeps_the_address_still_closes_it() {
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
       if asked_through_selection {
-        selection.ask_with_reply_to(factory, Timeout::new(POSITIVE))
+        selection.ask_with_reply_to(factory, Timeout::new(dilated(POSITIVE)))
       } else {
-        target.ask_with_reply_to(factory, Timeout::new(POSITIVE))
+        target.ask_with_reply_to(factory, Timeout::new(dilated(POSITIVE)))
       }
     }));
     assert!(result.is_err(), "the factory's panic reaches the caller");
@@ -295,7 +297,7 @@ fn a_recipient_that_panics_on_the_question_closes_the_kept_address() {
         *keeping.lock().unwrap() = Some(reply_to.clone());
         Request { text: "hello", reply_to }
       },
-      Timeout::new(POSITIVE),
+      Timeout::new(dilated(POSITIVE)),
     )
   }));
   assert!(result.is_err(), "the recipient's panic reaches the caller through tell");
@@ -310,7 +312,7 @@ fn a_recipient_that_panics_on_the_question_closes_the_kept_address() {
 fn a_question_built_after_the_deadline_times_out_unnamed() {
   let mut system = system();
   let (target, _) = silent(&mut system);
-  let timeout = Duration::from_millis(50);
+  let timeout = dilated(Duration::from_millis(50));
   let future = target.ask_with_reply_to(
     move |reply_to: ActorRef| {
       thread::sleep(timeout * 3);
@@ -319,7 +321,7 @@ fn a_question_built_after_the_deadline_times_out_unnamed() {
     Timeout::new(timeout),
   );
   let expected = AskTimeoutException::timed_out(&target, timeout, "unknown");
-  match future.try_await_result(POSITIVE) {
+  match future.try_await_result(dilated(POSITIVE)) {
     | Err(AskError::AskTimedOut(cause)) => assert_eq!(cause, expected),
     | other => panic!("unexpected result {other:?}"),
   }
@@ -336,7 +338,7 @@ fn a_pending_ask_keeps_its_temporary_address_registered_until_it_ends() {
       *recorded.lock().unwrap() = Some(reply_to.path());
       Request { text: "hello", reply_to }
     },
-    Timeout::new(POSITIVE),
+    Timeout::new(dilated(POSITIVE)),
   );
   let path = seen.lock().unwrap().clone().expect("the factory ran");
   let registered = |path: &ActorPath| target.actor_tree().and_then(|tree| tree.temp_actor(path.name())).is_some();
@@ -356,7 +358,7 @@ fn a_selection_through_a_terminated_system_does_not_call_the_factory() {
   let selection = system.actor_selection(&target.path());
   let terminated = system.terminate();
   system.run_until_idle();
-  assert!(terminated.try_await_result(POSITIVE).is_ok_and(|result| result.is_ok()));
+  assert!(terminated.try_await_result(dilated(POSITIVE)).is_ok_and(|result| result.is_ok()));
   let called = Arc::new(Mutex::new(false));
   let flag = called.clone();
   let future = selection.ask_with_reply_to(
@@ -364,7 +366,7 @@ fn a_selection_through_a_terminated_system_does_not_call_the_factory() {
       *flag.lock().unwrap() = true;
       Request { text: "hello", reply_to }
     },
-    Timeout::new(POSITIVE),
+    Timeout::new(dilated(POSITIVE)),
   );
   assert!(!*called.lock().unwrap(), "a refused deadline builds no question");
   assert!(matches!(future.try_await_result(Duration::ZERO), Err(AskError::Failed(_))));

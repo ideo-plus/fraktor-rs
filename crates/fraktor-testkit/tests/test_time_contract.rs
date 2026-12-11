@@ -91,15 +91,16 @@ fn a_finite_positive_time_factor_reaches_the_settings_and_the_probe() {
   assert_eq!(settings.dilated(one_second()), Duration::from_secs(2), "the settings must dilate by the factor");
 
   let settings = spec.test_kit_settings();
+  let factor = TestTimeFactor::from_env();
   let mut probe = TestProbe::with_settings(spec.system_mut(), settings);
   let start = Instant::now();
   let payload = expect_failure(AssertUnwindSafe(|| {
-    probe.await_cond(|| false, Duration::from_millis(250));
+    probe.await_cond(|| false, factor.dilated(Duration::from_millis(250)));
   }));
   let elapsed = start.elapsed();
   assert!(failure_message(payload.as_ref()).contains("timeout"), "a condition that never holds must time out");
   assert!(
-    elapsed >= Duration::from_millis(500),
+    elapsed >= factor.dilated(Duration::from_millis(500)),
     "the probe must dilate the timeout it shares with the spec, waited {elapsed:?}"
   );
 
@@ -136,7 +137,8 @@ fn invalid_time_factors_are_rejected() {
 #[test]
 fn await_assert_returns_the_successful_value() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let value = spec.await_assert(one_second(), Duration::from_millis(100), || "foo");
+  let interval = spec.test_kit_settings().dilated(Duration::from_millis(100));
+  let value = spec.await_assert(one_second(), interval, || "foo");
   assert_eq!(value, "foo");
   spec.terminate();
 }
@@ -160,7 +162,8 @@ fn await_cond_returns_at_once_when_the_condition_already_holds() {
   let elapsed = start.elapsed();
 
   assert_eq!(evaluations, 1, "the condition must be evaluated exactly once");
-  assert!(elapsed < Duration::from_millis(500), "an already true condition must not wait, waited {elapsed:?}");
+  let limit = spec.test_kit_settings().dilated(Duration::from_millis(500));
+  assert!(elapsed < limit, "an already true condition must not wait, waited {elapsed:?}");
 
   spec.terminate();
 }
@@ -190,6 +193,7 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
     move || Flip { done: Arc::clone(&done) }
   }));
   let mut probe = TestProbe::new(spec.system_mut());
+  let settings = spec.test_kit_settings();
 
   // The message is sent from another thread after a short delay, so the
   // condition is false when `await_cond` first evaluates it. It only becomes
@@ -197,7 +201,7 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
   let sender = {
     let actor = actor.clone();
     thread::spawn(move || {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(settings.dilated(Duration::from_millis(50)));
       actor.tell("flip", actor.clone());
     })
   };
@@ -210,7 +214,7 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
 
   assert!(*done.lock().unwrap(), "the condition only became true because the wait delivered the message");
   assert!(
-    elapsed < Duration::from_millis(500),
+    elapsed < settings.dilated(Duration::from_millis(500)),
     "await_cond must return as soon as the condition holds, waited {elapsed:?}"
   );
 
@@ -222,16 +226,16 @@ fn await_cond_returns_early_when_an_actor_message_delivered_during_the_wait_make
 #[test]
 fn within_does_not_dilate_the_minimum() {
   let mut spec = FraktorSpec::with_time_factor(SPEC_SYSTEM_NAME, TestTimeFactor::new(2.0));
+  let factor = TestTimeFactor::from_env();
+  let min = factor.dilated(Duration::from_millis(400));
+  let max = factor.dilated(Duration::from_millis(300));
 
   let payload = expect_failure(AssertUnwindSafe(|| {
-    spec.within_range(Duration::from_millis(400), Duration::from_millis(300), |_spec| {
-      // Runs far below the raw 400ms minimum; a diluted 400ms max (800ms) would
-      // let this pass, so only an undilated min check fails here.
-    });
+    spec.within_range(min, max, |_spec| ());
   }));
   let message = failure_message(payload.as_ref());
   assert!(
-    message.contains("took") && message.contains("400ms"),
+    message.contains("took") && message.contains(&format!("{min:?}")),
     "within must enforce the undilated minimum, was {message}"
   );
 
@@ -241,8 +245,9 @@ fn within_does_not_dilate_the_minimum() {
 #[test]
 fn within_accepts_a_body_between_the_raw_and_dilated_minimum_and_returns_its_value() {
   let mut spec = FraktorSpec::with_time_factor(SPEC_SYSTEM_NAME, TestTimeFactor::new(2.0));
-  let min = Duration::from_secs(1);
-  let max = Duration::from_secs(2);
+  let factor = TestTimeFactor::from_env();
+  let min = factor.dilated(Duration::from_secs(1));
+  let max = factor.dilated(Duration::from_secs(2));
   let expected = "within body value";
 
   let _ = expect_failure(AssertUnwindSafe(|| {
@@ -252,7 +257,7 @@ fn within_accepts_a_body_between_the_raw_and_dilated_minimum_and_returns_its_val
   let started = Instant::now();
   let (value, body_elapsed) = spec.within_range(min, max, |_spec| {
     let body_started = Instant::now();
-    thread::sleep(Duration::from_millis(1500));
+    thread::sleep(factor.dilated(Duration::from_millis(1500)));
     (expected, body_started.elapsed())
   });
   let elapsed = started.elapsed();
@@ -260,7 +265,7 @@ fn within_accepts_a_body_between_the_raw_and_dilated_minimum_and_returns_its_val
   eprintln!("within_range: body elapsed {body_elapsed:?}, call elapsed {elapsed:?}");
   assert_eq!(value, expected, "within must return the body value");
   assert!(body_elapsed >= min, "the body must meet the raw minimum, was {body_elapsed:?}");
-  assert!(elapsed < Duration::from_secs(2), "the call must finish below the dilated minimum, was {elapsed:?}");
+  assert!(elapsed < max, "the call must finish below the dilated minimum, was {elapsed:?}");
 
   spec.terminate();
 }
@@ -320,7 +325,8 @@ fn within_rejects_a_minimum_it_cannot_satisfy_before_running_the_body() {
   let payload = expect_failure(AssertUnwindSafe(|| {
     spec.within_range(Duration::ZERO, Duration::from_millis(150), |spec| {
       let ran = Arc::clone(&ran);
-      spec.within_range(Duration::from_secs(2), Duration::from_secs(2), move |_spec| {
+      let min = spec.test_kit_settings().dilated(Duration::from_secs(2));
+      spec.within_range(min, Duration::from_secs(2), move |_spec| {
         *ran.lock().unwrap() = true;
       });
     });
@@ -339,7 +345,8 @@ fn within_skips_the_upper_bound_after_a_no_message_check() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
 
   spec.within_range(Duration::ZERO, Duration::from_millis(100), |spec| {
-    spec.test_kit_mut().expect_no_message(Duration::from_millis(100));
+    let window = spec.test_kit_settings().dilated(Duration::from_millis(100));
+    spec.test_kit_mut().expect_no_message(window);
   });
 
   spec.terminate();

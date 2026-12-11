@@ -2,6 +2,7 @@
 //! lock a piped recipient may take, the deadline a pipe arms, and the wakers a
 //! wait leaves.
 
+use crate::kernel::tests::dilated;
 use core::time::Duration;
 use std::sync::Mutex;
 use std::vec::Vec;
@@ -200,7 +201,7 @@ fn waits_that_end_leave_no_wakers_behind() {
   for _ in 0..100 {
     assert!(matches!(future.try_await_result(Duration::ZERO), Err(AskFailure::WaitTimedOut)));
   }
-  assert!(matches!(future.try_await_result(Duration::from_millis(5)), Err(AskFailure::WaitTimedOut)));
+  assert!(matches!(future.try_await_result(dilated(Duration::from_millis(5))), Err(AskFailure::WaitTimedOut)));
 
   assert!(future.slot.with(|state| state.wakers.is_empty()), "every wait removed its waker when it ended");
 }

@@ -746,7 +746,8 @@ fn unstashing_must_signal_pre_restart_to_the_latest_unstashed_behavior_on_failur
 }
 
 fn backoff() -> SupervisorStrategy {
-  SupervisorStrategy::restart_with_backoff(Duration::from_millis(100), Duration::from_millis(100), 0.0).into()
+  let delay = TestKitSettings::new().dilated(Duration::from_millis(100));
+  SupervisorStrategy::restart_with_backoff(delay, delay, 0.0).into()
 }
 
 #[test]

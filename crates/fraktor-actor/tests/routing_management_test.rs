@@ -19,6 +19,7 @@
 //! `router_lifecycle.qnt` lifecycle invariants (refs #269).
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -186,7 +187,9 @@ fn group_router_does_not_watch_external_routees_and_survives_their_stop() {
 
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("group router still responds");
+  let reply = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("group router still responds");
   assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 1);
 }
 
@@ -206,7 +209,12 @@ fn group_router_stops_when_all_routees_removed_via_remove_routee() {
 
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let routees = ask.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  let routees = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .unwrap()
+    .downcast_ref::<Routees>()
+    .unwrap()
+    .clone();
   assert_eq!(routees.routees().len(), 1);
 
   router.tell(RemoveRoutee::new(routees.routees()[0].clone()), system.dead_letters());
@@ -233,7 +241,7 @@ fn group_router_ignores_adjust_pool_size_as_unhandled() {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
 
-  let reply = ask.try_await_result(Duration::from_secs(1)).unwrap();
+  let reply = ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).unwrap();
   assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 1);
   assert_eq!(unhandled.lock().unwrap().as_slice(), &[router]);
 }
@@ -285,7 +293,12 @@ fn remove_routee_stops_pool_child_but_not_external_actor_ref() {
   router.tell(AddRoutee::new(ext_routee.clone()), dead_letters.clone());
   let ask1 = router.ask(GetRoutees);
   system.run_until_idle();
-  let r1 = ask1.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  let r1 = ask1
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .unwrap()
+    .downcast_ref::<Routees>()
+    .unwrap()
+    .clone();
   // AddRoutee appends without deduplication: 2 children + 2 duplicates of external = 4.
   assert_eq!(r1.routees().len(), 4);
 
@@ -293,7 +306,12 @@ fn remove_routee_stops_pool_child_but_not_external_actor_ref() {
   router.tell(RemoveRoutee::new(ext_routee), dead_letters.clone());
   let ask2 = router.ask(GetRoutees);
   system.run_until_idle();
-  let r2 = ask2.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  let r2 = ask2
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .unwrap()
+    .downcast_ref::<Routees>()
+    .unwrap()
+    .clone();
   assert_eq!(r2.routees().len(), 2);
   assert!(stopped.lock().unwrap().is_empty(), "external routee must not be stopped");
 
@@ -532,7 +550,13 @@ fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
   let ask0 = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask0.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask0
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     0
   );
 
@@ -540,7 +564,13 @@ fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
   let ask_neg = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask_neg.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask_neg
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     0
   );
 
@@ -548,7 +578,13 @@ fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
   let ask_min = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask_min.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask_min
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     0
   );
 
@@ -556,7 +592,13 @@ fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
   let ask_grow = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask_grow.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask_grow
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     2
   );
 }
@@ -579,7 +621,12 @@ fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
 
   let ask_init = router.ask(GetRoutees);
   system.run_until_idle();
-  let initial = ask_init.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  let initial = ask_init
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .unwrap()
+    .downcast_ref::<Routees>()
+    .unwrap()
+    .clone();
   assert_eq!(initial.routees().len(), 1);
   let child = initial.routees()[0].clone();
 
@@ -588,7 +635,13 @@ fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
   let ask_dup = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask_dup.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask_dup
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     3
   );
 
@@ -597,7 +650,13 @@ fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
   let ask_after_one = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask_after_one.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask_after_one
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     2
   );
   assert!(stopped.lock().unwrap().is_empty(), "kept duplicate child must not be stopped");
@@ -607,7 +666,13 @@ fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
   let ask_clamped = router.ask(GetRoutees);
   system.run_until_idle();
   assert_eq!(
-    ask_clamped.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    ask_clamped
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .unwrap()
+      .downcast_ref::<Routees>()
+      .unwrap()
+      .routees()
+      .len(),
     1
   );
   assert!(stopped.lock().unwrap().is_empty(), "clamped remaining child must not be stopped");
@@ -640,7 +705,12 @@ fn routee_added_to_a_top_level_pool_takes_a_name_after_the_first_routees() {
   router.tell(AdjustPoolSize::new(1), system.dead_letters());
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let routees = ask.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  let routees = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .unwrap()
+    .downcast_ref::<Routees>()
+    .unwrap()
+    .clone();
   let mut paths: Vec<String> = routees
     .routees()
     .iter()

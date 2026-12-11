@@ -17,6 +17,7 @@
 //! Tests of [`ChannelBoundary`] that run an actor system on it.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 use std::sync::Barrier;
 use std::thread;
@@ -59,7 +60,7 @@ fn polling_within_finds_a_message_that_tell_posted() {
 
   recipient.tell(Message::new("hello"), recipient.clone());
 
-  assert!(boundary.poll_within(Duration::from_millis(10)).is_some());
+  assert!(boundary.poll_within(TestTimeFactor::from_env().dilated(Duration::from_millis(10))).is_some());
 }
 
 #[test]

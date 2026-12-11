@@ -17,6 +17,7 @@
 //! The coordinated shutdown's `actor-system-terminate` phase, which ends its
 //! system (#1261; `CoordinatedShutdown.scala:238-276`, `:745-747`).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::future::ready;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -229,7 +230,7 @@ fn coordinated_shutdown_waker_does_not_deadlock_when_woken_under_future_lock() {
       let _ = tx.send(());
     });
 
-    rx.recv_timeout(Duration::from_secs(1))
+    rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
       .expect("waking a CoordinatedShutdown task under its own lock timed out (deadlocked on waking thread)");
     system.run_until_idle();
     assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
@@ -238,7 +239,7 @@ fn coordinated_shutdown_waker_does_not_deadlock_when_woken_under_future_lock() {
     let _ = done_tx.send(());
   });
   done_rx
-    .recv_timeout(Duration::from_secs(5))
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
     .expect("waking a CoordinatedShutdown task under its own lock timed out (deadlocked)");
   worker.join().expect("worker thread panicked");
 }
@@ -345,13 +346,15 @@ fn coordinated_shutdown_waker_runs_continuation_on_pool_thread_without_deadlocki
     .unwrap();
 
     let result = co.run(UnknownReason);
-    polled_rx.recv_timeout(Duration::from_secs(5)).expect("first poll ran on the pool");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    polled_rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("first poll ran on the pool");
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(5));
     // Wait for the initial pool drive to finish so `wake()` must schedule a
     // fresh drive rather than appending to an in-flight drive.
     while active_tasks.load(Ordering::Acquire) > 0 {
       assert!(std::time::Instant::now() < deadline, "initial pool drive did not finish");
-      thread::sleep(Duration::from_millis(2));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(2)));
     }
     assert!(!result.is_completed(), "task must still be pending before wake");
 
@@ -367,21 +370,22 @@ fn coordinated_shutdown_waker_runs_continuation_on_pool_thread_without_deadlocki
       let _ = tx.send(notifier_thread);
     });
 
-    let notifier_thread =
-      rx.recv_timeout(Duration::from_secs(5)).expect("waking a CoordinatedShutdown task under its own lock timed out");
+    let notifier_thread = rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("waking a CoordinatedShutdown task under its own lock timed out");
 
     let polled_thread = loop {
       if let Some(id) = state.lock().unwrap().polled_on {
         break id;
       }
       assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not poll continuation after wake");
-      thread::sleep(Duration::from_millis(10));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
     };
     assert_ne!(polled_thread, notifier_thread, "continuation ran off the notifying thread");
     while !result.is_completed() || !system.when_terminated().is_completed() {
       assert!(std::time::Instant::now() < deadline, "pooled CoordinatedShutdown did not finish after wake");
       system.run_until_idle();
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     }
     assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
     assert!(system.when_terminated().is_completed());
@@ -389,7 +393,7 @@ fn coordinated_shutdown_waker_runs_continuation_on_pool_thread_without_deadlocki
     let _ = done_tx.send(());
   });
   done_rx
-    .recv_timeout(Duration::from_secs(10))
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
     .expect("pooled CoordinatedShutdown wake under lock timed out (deadlocked)");
   worker.join().expect("worker thread panicked");
 }
@@ -449,7 +453,7 @@ fn coordinated_shutdown_waker_does_not_deadlock_with_inline_bootstrap_execution_
       let _ = tx.send(());
     });
 
-    rx.recv_timeout(Duration::from_secs(1))
+    rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
       .expect("waking under future lock timed out with inline BootstrapSetup execution context");
     system.run_until_idle();
     assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
@@ -458,7 +462,7 @@ fn coordinated_shutdown_waker_does_not_deadlock_with_inline_bootstrap_execution_
     let _ = done_tx.send(());
   });
   done_rx
-    .recv_timeout(Duration::from_secs(5))
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
     .expect("waking under future lock timed out with inline BootstrapSetup execution context");
   worker.join().expect("worker thread panicked");
 }
@@ -490,7 +494,7 @@ fn coordinated_shutdown_task_calling_terminate_does_not_spin_on_itself() {
     weak.run_until_idle();
   });
 
-  rx.recv_timeout(Duration::from_secs(2))
+  rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
     .expect("calling ActorSystem::terminate() from inside a shutdown task spun on itself");
   handle.join().expect("drive thread returned");
   assert!(called_terminate.load(Ordering::SeqCst), "shutdown task called terminate()");
@@ -517,7 +521,8 @@ fn coordinated_shutdown_terminate_in_receive_does_not_deadlock_with_active_pool_
         let _ = tx.send(());
       }
       if let Some(rx) = self.task_stopped_rx.take() {
-        rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task ran stop on pool concurrently");
+        rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+          .expect("shutdown task ran stop on pool concurrently");
       }
       let sys = self.slot.lock().unwrap().take().expect("system is available inside receive");
       drop(sys.terminate());
@@ -576,20 +581,22 @@ fn coordinated_shutdown_terminate_in_receive_does_not_deadlock_with_active_pool_
     *slot.lock().unwrap() = Some(system);
 
     let result = co.run(UnknownReason);
-    task_started_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task started on pool");
+    task_started_rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("shutdown task started on pool");
 
     caller.tell("trigger-terminate", caller.clone());
     weak.run_until_idle();
 
     receive_done_rx
-      .recv_timeout(Duration::from_secs(5))
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
       .expect("calling terminate() inside receive deadlocked with active pool task");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(5));
     while !result.is_completed() || !when_terminated.is_completed() {
       assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after receive returned");
       weak.run_until_idle();
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     }
     let system = slot.lock().unwrap().take().expect("system returned to slot");
     assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
@@ -598,7 +605,7 @@ fn coordinated_shutdown_terminate_in_receive_does_not_deadlock_with_active_pool_
     let _ = done_tx.send(());
   });
   done_rx
-    .recv_timeout(Duration::from_secs(10))
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
     .expect("terminate() while holding permit deadlocked with active pool task");
   worker.join().expect("worker thread panicked");
 }
@@ -630,25 +637,29 @@ fn coordinated_shutdown_terminate_does_not_block_on_already_running_pool_task() 
     .unwrap();
 
     let result = co.run(UnknownReason);
-    started_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task started on pool");
+    started_rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("shutdown task started on pool");
 
     let terminated = system.terminate();
     assert!(!terminated.is_completed(), "shutdown task is still waiting for signal");
 
     let _ = release_tx.send(());
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(5));
     while !result.is_completed() || !terminated.is_completed() {
       assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after release");
       system.run_until_idle();
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     }
     assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
     assert!(terminated.is_completed());
     drop(system);
     let _ = done_tx.send(());
   });
-  done_rx.recv_timeout(Duration::from_secs(10)).expect("ActorSystem::terminate() blocked on already-running pool task");
+  done_rx
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("ActorSystem::terminate() blocked on already-running pool task");
   worker.join().expect("worker thread panicked");
 }
 
@@ -729,7 +740,7 @@ fn coordinated_shutdown_nested_tell_wake_does_not_deadlock_with_inline_bootstrap
     let _ = done_tx.send(());
   });
   done_rx
-    .recv_timeout(Duration::from_secs(5))
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
     .expect("nested tell -> wake under future lock deadlocked with inline BootstrapSetup execution context");
   worker.join().expect("worker thread panicked");
 }
@@ -832,7 +843,7 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
     .unwrap();
 
     let result = co.run(UnknownReason);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(5));
     let waker = loop {
       {
         let mut guard = state.lock().unwrap();
@@ -843,13 +854,13 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
       }
       assert!(std::time::Instant::now() < deadline, "first poll did not register a waker");
       system.run_until_idle();
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     };
     // Wait for the initial pool drive to return so `wake()` must schedule a
     // new drive through `PanickingExecutor::execute`.
     while active_tasks.load(Ordering::Acquire) > 0 {
       assert!(std::time::Instant::now() < deadline, "initial pool drive did not finish");
-      thread::sleep(Duration::from_millis(2));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(2)));
     }
     assert!(!result.is_completed(), "task must be pending before wake");
 
@@ -863,14 +874,16 @@ fn coordinated_shutdown_panicking_default_executor_falls_back_to_manual_drive() 
     while !result.is_completed() || !system.when_terminated().is_completed() {
       assert!(std::time::Instant::now() < deadline, "CoordinatedShutdown did not finish after manual fallback");
       system.run_until_idle();
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     }
     assert!(matches!(result.result(), Some(Ok(()))), "the run succeeds: {result:?}");
     assert!(system.when_terminated().is_completed());
     drop(system);
     let _ = done_tx.send(());
   });
-  done_rx.recv_timeout(Duration::from_secs(10)).expect("panicking default executor prevented manual fallback");
+  done_rx
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("panicking default executor prevented manual fallback");
   worker.join().expect("worker thread panicked");
 }
 
@@ -919,7 +932,9 @@ fn coordinated_shutdown_second_terminate_under_future_lock_does_not_poll_or_dead
     drop(system);
     let _ = done_tx.send(());
   });
-  done_rx.recv_timeout(Duration::from_secs(5)).expect("second terminate() under future lock deadlocked");
+  done_rx
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+    .expect("second terminate() under future lock deadlocked");
   worker.join().expect("worker thread panicked");
 }
 
@@ -951,7 +966,9 @@ fn coordinated_shutdown_drop_under_future_lock_does_not_wait_for_active_pool_tas
 
     let held = app_lock.lock().unwrap();
     let _run = co.run(UnknownReason);
-    started_rx.recv_timeout(Duration::from_secs(5)).expect("shutdown task started on pool");
+    started_rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("shutdown task started on pool");
     // Drop `system` while still holding `app_lock`; must not spin waiting for
     // the pool worker blocked on `app_lock`.
     drop(system);
@@ -959,7 +976,7 @@ fn coordinated_shutdown_drop_under_future_lock_does_not_wait_for_active_pool_tas
     let _ = done_tx.send(());
   });
   done_rx
-    .recv_timeout(Duration::from_secs(5))
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
     .expect("ActorSystem::drop() spun waiting for pooled shutdown task blocked on caller's mutex");
   worker.join().expect("worker thread panicked");
 }
@@ -1028,7 +1045,7 @@ fn coordinated_shutdown_waker_completes_without_manual_drive_with_async_bootstra
     .unwrap();
 
     let terminated = system.terminate();
-    polled_rx.recv_timeout(Duration::from_secs(5)).expect("first poll ran");
+    polled_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5))).expect("first poll ran");
     assert!(!terminated.is_completed(), "task must still be pending before wake");
 
     let waker = {
@@ -1042,25 +1059,27 @@ fn coordinated_shutdown_waker_completes_without_manual_drive_with_async_bootstra
     // `actor-system-terminate` without any manual `run_one()` or
     // `run_until_idle()` call.
     let phase_thread = terminate_phase_rx
-      .recv_timeout(Duration::from_secs(5))
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
       .expect("CoordinatedShutdown did not advance asynchronously with async BootstrapSetup execution context");
     assert_ne!(phase_thread, worker_thread, "continuation ran off the caller thread");
 
     // `final_terminate` only starts termination (#1964); driving the system
     // completes `TerminationFuture`.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(5));
     while !terminated.is_completed() {
       assert!(
         std::time::Instant::now() < deadline,
         "TerminationFuture did not complete after driving async BootstrapSetup termination"
       );
       system.run_until_idle();
-      thread::sleep(Duration::from_millis(5));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
     }
     assert!(system.when_terminated().is_completed());
     drop(system);
     let _ = done_tx.send(());
   });
-  done_rx.recv_timeout(Duration::from_secs(10)).expect("async BootstrapSetup CoordinatedShutdown did not complete");
+  done_rx
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("async BootstrapSetup CoordinatedShutdown did not complete");
   worker.join().expect("worker thread panicked");
 }

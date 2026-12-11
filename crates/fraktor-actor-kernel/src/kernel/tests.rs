@@ -37,3 +37,15 @@ pub(crate) use mbt_support_test::{
 pub(crate) use sender_thread_trampoline::SenderThreadTrampoline;
 pub(crate) use std_lock_factory::StdLockFactory;
 pub(crate) use unwind_catcher::UnwindCatcher;
+
+use core::time::Duration;
+use std::env;
+
+pub(crate) fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|value| value.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}

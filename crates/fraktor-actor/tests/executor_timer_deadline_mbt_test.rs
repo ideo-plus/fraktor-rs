@@ -41,6 +41,7 @@
 // The system must also reject every mutant trace in the fixture.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -130,7 +131,10 @@ impl Clock for ControlledClock {
     let pause = self.0.pause.lock().expect("lock clock pause").take();
     if let Some(pause) = pause {
       pause.captured.send(now).expect("capture the old clock reading");
-      pause.resume.recv_timeout(CLOCK_READ_TIMEOUT).expect("resume the sampled tick");
+      pause
+        .resume
+        .recv_timeout(TestTimeFactor::from_env().dilated(CLOCK_READ_TIMEOUT))
+        .expect("resume the sampled tick");
     }
     now
   }
@@ -312,7 +316,9 @@ impl World {
         system.advance_scheduler_tick()
       });
       assert_eq!(
-        reading.recv_timeout(CLOCK_READ_TIMEOUT).expect("the tick must sample the old clock"),
+        reading
+          .recv_timeout(TestTimeFactor::from_env().dilated(CLOCK_READ_TIMEOUT))
+          .expect("the tick must sample the old clock"),
         millis(self.now)
       );
       system.set_clock(Arc::new(replacement.clone()));

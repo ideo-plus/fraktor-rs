@@ -17,6 +17,7 @@
 //! Regression tests for `BroadcastGroup` (`BroadcastSpec.scala` port, refs #269).
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -102,7 +103,7 @@ fn broadcast_group_delivers_ask_messages_and_returns_reply() {
   let ask = router.ask("ping");
   system.run_until_idle();
 
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("ask succeeds");
+  let reply = ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("ask succeeds");
   assert_eq!(reply.downcast_ref::<&'static str>().copied(), Some("pong"));
 
   let entries = log.lock().unwrap();

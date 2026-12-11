@@ -21,6 +21,7 @@
 // functions and transition handlers (e.g. in the actor constructor before
 // `initialize()`, or even without calling `initialize()`).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,8 +56,9 @@ fn fsm_must_allow_starting_and_cancelling_named_timers_in_constructor_before_ini
       }
       None
     });
-    fsm.start_single_timer("T", Message::new("fired"), Duration::from_millis(20));
-    fsm.start_timer_with_fixed_delay("C", Message::new("cancelled"), Duration::from_millis(20));
+    let delay = TestTimeFactor::from_env().dilated(Duration::from_millis(20));
+    fsm.start_single_timer("T", Message::new("fired"), delay);
+    fsm.start_timer_with_fixed_delay("C", Message::new("cancelled"), delay);
     fsm.cancel_timer("C");
     assert!(fsm.is_timer_active("T"));
     assert!(!fsm.is_timer_active("C"));
@@ -65,13 +67,13 @@ fn fsm_must_allow_starting_and_cancelling_named_timers_in_constructor_before_ini
   });
 
   let _actor = system.actor_of(props);
-  let deadline = Instant::now() + Duration::from_secs(2);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(2));
   while Instant::now() < deadline {
     system.run_until_idle();
     if !received.lock().unwrap().is_empty() {
       break;
     }
-    system.await_envelope(Duration::from_millis(10));
+    system.await_envelope(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
 
   assert_eq!(*received.lock().unwrap(), vec!["fired"]);
@@ -96,19 +98,20 @@ fn fsm_must_allow_starting_named_timer_in_constructor_without_calling_initialize
       }
       None
     });
-    fsm.start_single_timer("T", Message::new("no-init"), Duration::from_millis(20));
+    let delay = TestTimeFactor::from_env().dilated(Duration::from_millis(20));
+    fsm.start_single_timer("T", Message::new("no-init"), delay);
     assert!(fsm.is_timer_active("T"));
     fsm
   });
 
   let _actor = system.actor_of(props);
-  let deadline = Instant::now() + Duration::from_secs(2);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(2));
   while Instant::now() < deadline {
     system.run_until_idle();
     if !received.lock().unwrap().is_empty() {
       break;
     }
-    system.await_envelope(Duration::from_millis(10));
+    system.await_envelope(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
 
   assert_eq!(*received.lock().unwrap(), vec!["no-init"]);
@@ -193,15 +196,16 @@ fn fsm_state_timeout_registered_after_initialize_must_not_arm_on_initial_transit
       None
     });
     fsm.initialize();
-    fsm.when_with_state_timeout(State::Idle, Some(Duration::from_millis(20)), |_ctx, _view, _message, ()| None);
+    let timeout = TestTimeFactor::from_env().dilated(Duration::from_millis(20));
+    fsm.when_with_state_timeout(State::Idle, Some(timeout), |_ctx, _view, _message, ()| None);
     fsm
   });
 
   let actor = system.actor_of(props);
-  let wait_until = Instant::now() + Duration::from_millis(80);
+  let wait_until = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_millis(80));
   while Instant::now() < wait_until {
     system.run_until_idle();
-    system.await_envelope(Duration::from_millis(10));
+    system.await_envelope(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
   system.run_until_idle();
   assert_eq!(
@@ -211,13 +215,13 @@ fn fsm_state_timeout_registered_after_initialize_must_not_arm_on_initial_transit
   );
 
   actor.tell("stay", system.dead_letters());
-  let deadline = Instant::now() + Duration::from_secs(2);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(2));
   while Instant::now() < deadline {
     system.run_until_idle();
     if *timeouts.lock().unwrap() > 0 {
       break;
     }
-    system.await_envelope(Duration::from_millis(10));
+    system.await_envelope(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
   assert!(
     *timeouts.lock().unwrap() >= 1,

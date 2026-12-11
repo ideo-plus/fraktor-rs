@@ -17,6 +17,7 @@
 // Ported from Pekko v2.0.0 (9fbd2283b1cf701c90a1223bf621942c191db61f),
 // actor-tests/src/test/scala/org/apache/pekko/actor/CoordinatedShutdownSpec.scala.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   collections::{BTreeMap, BTreeSet},
   error::Error,
@@ -937,7 +938,7 @@ fn coordinated_shutdown_must_support_actor_termination_tasks_without_a_stop_mess
     let mut actor_to_watch = TestProbe::new(system);
     co.add_actor_termination_task("before-actor-system-terminate", "a1", &actor_to_watch.ref_handle(), None).unwrap();
     let result = co.run(UnknownReason);
-    actor_to_watch.expect_no_message(NO_MESSAGE);
+    actor_to_watch.expect_no_message(TestTimeFactor::from_env().dilated(NO_MESSAGE));
     assert!(!result.is_completed());
     actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
     assert_eq!(future_value(system, &result), Some(Ok(())));
@@ -1004,7 +1005,7 @@ fn coordinated_shutdown_must_allow_watching_the_same_actor_twice_in_different_ph
     co.add_actor_termination_task("before-actor-system-terminate", "b1", &actor_to_watch.ref_handle(), None).unwrap();
     let result = co.run(UnknownReason);
     actor_to_watch.expect_msg(&"stopa");
-    actor_to_watch.expect_no_message(NO_MESSAGE);
+    actor_to_watch.expect_no_message(TestTimeFactor::from_env().dilated(NO_MESSAGE));
     actor_to_watch.ref_handle().tell(PoisonPill, system.dead_letters());
     assert_eq!(future_value(system, &result), Some(Ok(())));
   });

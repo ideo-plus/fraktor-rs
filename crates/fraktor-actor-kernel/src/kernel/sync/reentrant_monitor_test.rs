@@ -18,6 +18,7 @@
 //! thread: the holder enters again at once, another thread waits until the
 //! outermost section ends, and a section that unwinds leaves the monitor.
 
+use crate::kernel::tests::dilated;
 use std::{
   panic::{self, AssertUnwindSafe},
   sync::{mpsc, Arc},
@@ -42,7 +43,7 @@ fn the_holder_enters_again_and_the_monitor_is_free_after_the_outermost_section()
     let value = nested.enter(|| nested.enter(|| nested.enter(|| 3)));
     done_tx.send(value).expect("report the nested value");
   });
-  assert_eq!(done_rx.recv_timeout(PATIENCE), Ok(3), "entering again from the holder returned");
+  assert_eq!(done_rx.recv_timeout(dilated(PATIENCE)), Ok(3), "entering again from the holder returned");
   assert!(!monitor.is_held(), "the outermost section freed the monitor");
 }
 
@@ -60,14 +61,14 @@ fn another_thread_waits_until_the_outermost_section_ends() {
       release_rx.recv().expect("wait for the release signal");
     });
   });
-  inner_left_rx.recv_timeout(PATIENCE).expect("the holder left its inner section");
+  inner_left_rx.recv_timeout(dilated(PATIENCE)).expect("the holder left its inner section");
   let other = Arc::clone(&monitor);
   thread::spawn(move || other.enter(|| entered_tx.send(()).expect("report the entry")));
 
-  let early = entered_rx.recv_timeout(WINDOW).is_ok();
+  let early = entered_rx.recv_timeout(dilated(WINDOW)).is_ok();
   release_tx.send(()).expect("release the holder");
   assert!(!early, "another thread entered while the holder was still in its outer section");
-  entered_rx.recv_timeout(PATIENCE).expect("the other thread enters once the holder is out");
+  entered_rx.recv_timeout(dilated(PATIENCE)).expect("the other thread enters once the holder is out");
 }
 
 #[test]
@@ -81,10 +82,10 @@ fn a_section_that_unwinds_leaves_the_monitor() {
     }));
     unwound_tx.send(outcome.is_err()).expect("report the unwind");
   });
-  assert_eq!(unwound_rx.recv_timeout(PATIENCE), Ok(true), "the panic itself propagates");
+  assert_eq!(unwound_rx.recv_timeout(dilated(PATIENCE)), Ok(true), "the panic itself propagates");
   assert!(!monitor.is_held(), "both sections left the monitor while unwinding");
   let (done_tx, done_rx) = mpsc::channel();
   let other = Arc::clone(&monitor);
   thread::spawn(move || done_tx.send(other.enter(|| 1)).expect("report the entry"));
-  assert_eq!(done_rx.recv_timeout(PATIENCE), Ok(1), "another thread enters after the unwind");
+  assert_eq!(done_rx.recv_timeout(dilated(PATIENCE)), Ok(1), "another thread enters after the unwind");
 }

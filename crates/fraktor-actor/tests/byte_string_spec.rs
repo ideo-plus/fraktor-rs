@@ -2261,6 +2261,8 @@ mod fixed_cases {
     use std::thread;
     use std::{sync::mpsc, time::Duration};
 
+    use fraktor_testkit::test_kit_extension::TestTimeFactor;
+
     use super::{
       check_index_of, check_index_of_from, copy_of, hash_of, join, multi_byte_strings_sample,
       multi_byte_strings_with_empty_components, ranged, shared, sliced, whole, ByteString,
@@ -2864,7 +2866,10 @@ mod fixed_cases {
         }
         sender.send(()).ok();
       });
-      assert!(receiver.recv_timeout(LIMIT).is_ok(), "slice searches over 1 MiB did not end within {LIMIT:?}");
+      assert!(
+        receiver.recv_timeout(TestTimeFactor::from_env().dilated(LIMIT)).is_ok(),
+        "slice searches over 1 MiB did not end within {LIMIT:?}"
+      );
     }
 
     // "return same hashCode" (L1727). `hashCode` is the `Hash` value.

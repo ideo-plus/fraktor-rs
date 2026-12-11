@@ -22,6 +22,7 @@
 // `startDefaultLoggers` takes the logger off once the system has started, and
 // `stopDefaultLoggers` sets it up again while the system shuts down.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -255,7 +256,7 @@ fn actor_system_startup_must_start_default_logger_automatically() {
   let ask = selection.ask(Identify::new(1_u32));
   system.run_until_idle();
 
-  let response = ask.try_await_result(Duration::from_secs(1));
+  let response = ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   let started_logger =
     response.ok().and_then(|msg| msg.downcast_ref::<ActorIdentity>().and_then(|id| id.actor_ref().cloned()));
   assert!(

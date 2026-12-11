@@ -51,6 +51,7 @@ use core::task::Context;
 use core::task::Poll;
 use core::task::Waker;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::message::Message;
@@ -335,10 +336,11 @@ fn poll_ready<F: Future>(future: F) -> F::Output {
 fn ask_probe(reply: StatusReply) -> Result<Message, StatusAskError> {
   let mut spec = FraktorSpec::new("StatusReplySpec");
   let mut probe = TestProbe::new(spec.system_mut());
-  let result = probe.ref_handle().ask_with_status("request", Timeout::new(ASK_TIMEOUT));
+  let result =
+    probe.ref_handle().ask_with_status("request", Timeout::new(TestTimeFactor::from_env().dilated(ASK_TIMEOUT)));
   probe.expect_msg("request");
   probe.last_message().sender().tell(reply, spec.system().dead_letters());
-  let result = result.try_await_result(ASK_TIMEOUT);
+  let result = result.try_await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT));
   spec.terminate();
   result
 }

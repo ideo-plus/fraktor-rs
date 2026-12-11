@@ -54,6 +54,7 @@
 //     `terminate`, so all three events are still queued when the logger stops, which is the backlog
 //     the original's 500 ms sleep on "msg1" makes likely.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   sync::{Arc, Mutex},
   time::{Duration, SystemTime},
@@ -340,7 +341,7 @@ fn create_system_and_log_to_buffer(name: &str, level: LogLevel, should_log: bool
       message.downcast_ref::<String>().is_some_and(|text| text == "Danger! Danger!")
     });
   } else {
-    probe.expect_no_message(Duration::from_millis(500));
+    probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(500)));
   }
   spec.terminate();
   out

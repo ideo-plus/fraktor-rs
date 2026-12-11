@@ -16,6 +16,7 @@
 
 //! The contract of `WakeSignal`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -43,9 +44,9 @@ fn a_notify_before_the_wait_is_not_lost<S: WakeSignal>(new: impl Fn() -> S) {
   signal.notify();
 
   let started = Instant::now();
-  assert!(signal.wait(Duration::from_secs(5)));
-  assert!(started.elapsed() < Duration::from_secs(1));
-  assert!(!signal.wait(Duration::from_millis(1)), "a wait takes the flag down");
+  assert!(signal.wait(TestTimeFactor::from_env().dilated(Duration::from_secs(5))));
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
+  assert!(!signal.wait(TestTimeFactor::from_env().dilated(Duration::from_millis(1))), "a wait takes the flag down");
 }
 
 fn a_notify_from_another_thread_ends_the_wait<S: WakeSignal + 'static>(new: impl Fn() -> S) {
@@ -53,12 +54,15 @@ fn a_notify_from_another_thread_ends_the_wait<S: WakeSignal + 'static>(new: impl
   let notifier = Arc::clone(&signal);
   let started = Instant::now();
   let handle = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
     notifier.notify();
   });
 
-  assert!(signal.wait(Duration::from_secs(5)));
-  assert!(started.elapsed() < Duration::from_secs(2), "the wait slept past the notify");
+  assert!(signal.wait(TestTimeFactor::from_env().dilated(Duration::from_secs(5))));
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_secs(2)),
+    "the wait slept past the notify"
+  );
   handle.join().expect("the notifying thread does not panic");
 }
 
@@ -74,9 +78,12 @@ fn a_maximum_wait_ends_when_notified<S: WakeSignal + 'static>(new: impl Fn() -> 
     }
   });
 
-  let result_timeout = Duration::from_secs(5);
+  let result_timeout = TestTimeFactor::from_env().dilated(Duration::from_secs(5));
   assert_eq!(result_rx.recv_timeout(result_timeout), Ok(true));
-  assert_eq!(result_rx.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Timeout));
+  assert_eq!(
+    result_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_millis(50))),
+    Err(mpsc::RecvTimeoutError::Timeout)
+  );
   signal.notify();
   assert_eq!(result_rx.recv_timeout(result_timeout), Ok(true));
   handle.join().expect("the waiting thread does not panic");
@@ -86,6 +93,6 @@ fn a_wait_without_a_notify_times_out<S: WakeSignal>(new: impl Fn() -> S) {
   let signal = new();
   let started = Instant::now();
 
-  assert!(!signal.wait(Duration::from_millis(20)));
-  assert!(started.elapsed() >= Duration::from_millis(20));
+  assert!(!signal.wait(TestTimeFactor::from_env().dilated(Duration::from_millis(20))));
+  assert!(started.elapsed() >= TestTimeFactor::from_env().dilated(Duration::from_millis(20)));
 }

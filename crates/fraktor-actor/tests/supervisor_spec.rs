@@ -40,6 +40,7 @@
 
 use core::fmt;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::panic::panic_any;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -321,7 +322,7 @@ fn kill(spec: &mut FraktorSpec, ping_pong_actor: &ActorRef) {
 fn kill_expect_no_restart(spec: &mut FraktorSpec, ping_pong_actor: &ActorRef) {
   let timeout = dilated_timeout(spec);
   let result = ping_pong_actor.ask(DieReply);
-  spec.test_kit_mut().expect_no_message(Duration::from_millis(500));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(500)));
   expect_failed_with_runtime_exception(result.try_await_result(timeout));
 }
 
@@ -374,7 +375,7 @@ fn not_restart_child_more_times_than_permitted() {
 
   master.tell(Die, sender);
   spec.expect_msg_within(Duration::from_secs(3), &"terminated");
-  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   spec.terminate();
 }
 
@@ -559,7 +560,7 @@ fn restart_properly_when_same_instance_is_returned() {
   });
 
   // O6
-  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   spec.terminate();
 }
 
@@ -572,7 +573,7 @@ fn not_restart_temporary_actor() {
 
   expect_failed_with_runtime_exception(temporary_actor.ask(DieReply).try_await_result(timeout));
 
-  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   spec.terminate();
 }
 
@@ -582,7 +583,7 @@ fn start_server_for_nested_supervisor_hierarchy() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let (actor1, _, _, _) = nested_supervisors_all_for_one(&mut spec);
   ping(&mut spec, &actor1);
-  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   spec.terminate();
 }
 

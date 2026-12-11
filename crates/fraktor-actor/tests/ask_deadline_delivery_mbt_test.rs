@@ -27,6 +27,7 @@
 //! `function_ref` deliveries remain blocked.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   collections::VecDeque,
   sync::{mpsc, Arc, Mutex},
@@ -114,7 +115,7 @@ impl Drop for Replay {
   fn drop(&mut self) {
     while let Some(handle) = self.blocked_handles.pop_front() {
       let _sent = handle.release.send(());
-      let _exited = handle.exited.recv_timeout(DELIVERY_WAIT);
+      let _exited = handle.exited.recv_timeout(TestTimeFactor::from_env().dilated(DELIVERY_WAIT));
     }
   }
 }
@@ -157,11 +158,15 @@ impl Replay {
     let name = self.next_name(if as_pipe { "blocked-pipe" } else { "blocked-watcher" });
     let blocker = self.system.function_ref(&name, move |_: Option<&ActorRef>, _: Message| {
       let _sent = entered_tx.send(());
-      let _released = release_rx.lock().expect("release lock").recv_timeout(HANDLER_GUARD_TIMEOUT);
+      let _released = release_rx
+        .lock()
+        .expect("release lock")
+        .recv_timeout(TestTimeFactor::from_env().dilated(HANDLER_GUARD_TIMEOUT));
       let _done = exited_tx.send(());
     });
 
-    let future = self.responder.ask_with_timeout("blocked-ask", Timeout::new(ASK_TIMEOUT));
+    let future =
+      self.responder.ask_with_timeout("blocked-ask", Timeout::new(TestTimeFactor::from_env().dilated(ASK_TIMEOUT)));
     let replier = self.take_replier();
     if as_pipe {
       future.pipe_to(blocker);
@@ -170,7 +175,7 @@ impl Replay {
     }
     self.kept_futures.push(future);
 
-    if entered_rx.recv_timeout(DELIVERY_WAIT).is_ok() {
+    if entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(DELIVERY_WAIT)).is_ok() {
       self.obs.started_blocked += 1;
       self.blocked_handles.push_back(BlockedHandle { release: release_tx, exited: exited_rx });
     } else {
@@ -196,14 +201,15 @@ impl Replay {
       let _sent = pipe_tx.send(is_timeout_failure);
     });
 
-    let future = self.responder.ask_with_timeout("fast-ask", Timeout::new(ASK_TIMEOUT));
+    let future =
+      self.responder.ask_with_timeout("fast-ask", Timeout::new(TestTimeFactor::from_env().dilated(ASK_TIMEOUT)));
     let replier = self.take_replier();
     self.system.watch(&watcher, &replier);
     future.pipe_to(pipe_recipient);
     self.kept_futures.push(future);
 
-    let got_terminated = watch_rx.recv_timeout(DELIVERY_WAIT) == Ok(true);
-    let got_pipe_failure = pipe_rx.recv_timeout(DELIVERY_WAIT) == Ok(true);
+    let got_terminated = watch_rx.recv_timeout(TestTimeFactor::from_env().dilated(DELIVERY_WAIT)) == Ok(true);
+    let got_pipe_failure = pipe_rx.recv_timeout(TestTimeFactor::from_env().dilated(DELIVERY_WAIT)) == Ok(true);
     if got_terminated && got_pipe_failure {
       self.obs.delivered_fast += 1;
     }
@@ -212,7 +218,10 @@ impl Replay {
   fn release_blocked(&mut self) {
     let handle = self.blocked_handles.pop_front().expect("releaseBlocked requires an active blocked delivery");
     let _sent = handle.release.send(());
-    handle.exited.recv_timeout(DELIVERY_WAIT).expect("released handler should exit promptly");
+    handle
+      .exited
+      .recv_timeout(TestTimeFactor::from_env().dilated(DELIVERY_WAIT))
+      .expect("released handler should exit promptly");
     self.obs.finished_blocked += 1;
   }
 

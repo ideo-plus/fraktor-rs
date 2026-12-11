@@ -16,6 +16,7 @@
 
 //! Unit tests for blocking on a future until a deadline.
 
+use crate::tests::dilated;
 use std::{
   sync::Arc,
   thread,
@@ -30,7 +31,7 @@ mod tokio_wait_mbt_test;
 
 #[test]
 fn a_ready_future_returns_its_output_at_once() {
-  let deadline = Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + dilated(Duration::from_secs(5));
 
   assert_eq!(block_until(async { 7 }, Some(deadline)), Some(7));
 }
@@ -43,10 +44,11 @@ fn a_passed_deadline_returns_none_even_for_a_ready_future() {
 #[test]
 fn a_future_that_never_completes_returns_none_at_the_deadline() {
   let notify = Notify::new();
+  let max = dilated(Duration::from_millis(20));
   let started = Instant::now();
 
-  assert_eq!(block_until(notify.notified(), Some(started + Duration::from_millis(20))), None);
-  assert!(started.elapsed() >= Duration::from_millis(20));
+  assert_eq!(block_until(notify.notified(), Some(started + max)), None);
+  assert!(started.elapsed() >= max);
 }
 
 #[test]
@@ -55,12 +57,12 @@ fn a_wake_from_another_thread_ends_the_block_before_the_deadline() {
   let notifier = Arc::clone(&notify);
   let started = Instant::now();
   let handle = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(dilated(Duration::from_millis(50)));
     notifier.notify_one();
   });
 
-  assert_eq!(block_until(notify.notified(), Some(started + Duration::from_secs(5))), Some(()));
-  assert!(started.elapsed() < Duration::from_secs(2), "the block slept past the wake");
+  assert_eq!(block_until(notify.notified(), Some(started + dilated(Duration::from_secs(5)))), Some(()));
+  assert!(started.elapsed() < dilated(Duration::from_secs(2)), "the block slept past the wake");
   handle.join().expect("the notifying thread does not panic");
 }
 
@@ -69,7 +71,7 @@ fn without_a_deadline_a_wake_from_another_thread_ends_the_block() {
   let notify = Arc::new(Notify::new());
   let notifier = Arc::clone(&notify);
   let handle = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(dilated(Duration::from_millis(50)));
     notifier.notify_one();
   });
 

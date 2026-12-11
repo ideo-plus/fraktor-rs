@@ -39,6 +39,7 @@
 //   (the precedent of docs/goals/g0f-eventbus-and-eventstream.md:22).
 //   It is its own test so the other names keep their `&str` calls.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::sync::Weak;
@@ -171,7 +172,7 @@ fn does_not_retain_the_original_props_when_terminated() {
       released = true;
       break;
     }
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   }
   assert!(released, "the stopped actor still holds its original Props' value");
   spec.terminate();

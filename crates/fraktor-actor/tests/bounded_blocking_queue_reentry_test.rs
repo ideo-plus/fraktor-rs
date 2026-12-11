@@ -20,6 +20,7 @@
 // while it holds the lock). These run on the std host, which names each
 // thread through `ExecutionHost::context_id`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
@@ -110,7 +111,7 @@ struct HeldTarget {
 impl DrainTarget<&'static str> for HeldTarget {
   fn add(&mut self, element: &'static str) {
     self.entered.send(()).ok();
-    self.go_on.recv_timeout(PATIENCE).expect("the test lets the drain go on");
+    self.go_on.recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE)).expect("the test lets the drain go on");
     self.items.push(element);
   }
 
@@ -135,17 +136,23 @@ fn another_thread_waits_for_a_drain_to_end() {
     let mut target = HeldTarget { entered, go_on, items: Vec::new() };
     draining.drain_to(Some(&mut target))
   });
-  started.recv_timeout(PATIENCE).expect("the drain is inside its first add");
+  started.recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE)).expect("the drain is inside its first add");
   let (size_tx, size_rx) = mpsc::channel();
   let reading = Arc::clone(&source);
   let reader = thread::spawn(move || size_tx.send(reading.len()).expect("the test reads the size"));
-  assert!(size_rx.recv_timeout(WINDOW).is_err(), "the size read waits while the drain holds the queue");
+  assert!(
+    size_rx.recv_timeout(TestTimeFactor::from_env().dilated(WINDOW)).is_err(),
+    "the size read waits while the drain holds the queue"
+  );
   go_on_tx.send(()).expect("the drain goes on");
-  started.recv_timeout(PATIENCE).expect("the drain is inside its second add");
-  assert!(size_rx.recv_timeout(WINDOW).is_err(), "the size read still waits");
+  started.recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE)).expect("the drain is inside its second add");
+  assert!(size_rx.recv_timeout(TestTimeFactor::from_env().dilated(WINDOW)).is_err(), "the size read still waits");
   go_on_tx.send(()).expect("the drain goes on");
   assert_eq!(drainer.join().expect("the drain"), 2);
-  assert_eq!(size_rx.recv_timeout(PATIENCE).expect("the size read ends after the drain"), 0);
+  assert_eq!(
+    size_rx.recv_timeout(TestTimeFactor::from_env().dilated(PATIENCE)).expect("the size read ends after the drain"),
+    0
+  );
   reader.join().expect("the reader");
 }
 
