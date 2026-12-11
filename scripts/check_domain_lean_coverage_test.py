@@ -131,6 +131,20 @@ class DomainLeanCoverageTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("contains `sorry`", err)
 
+    def test_theorem_inside_lean_guillemet_identifier_is_not_a_theorem(self) -> None:
+        self.write(PROOFS, 'def «"\ntheorem fake» : Nat := 0\n')
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("states no theorem", err)
+
+    def test_guillemet_sorry_ax_fails_and_real_theorem_after_fake_counts(self) -> None:
+        self.write(PROOFS, "theorem t : False := «sorryAx» False\n")
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `sorryAx`", err)
+        self.write(PROOFS, 'def «"\ntheorem fake» : Nat := 0\ntheorem real : True := trivial\n')
+        self.assertEqual(self.run_main(self.root), (0, ""))
+
     def test_tests_rs_and_tests_suffix_files_are_not_checked(self) -> None:
         for rel in ("executor/tests.rs", "executor/pool_tests.rs"):
             with self.subTest(rel=rel):

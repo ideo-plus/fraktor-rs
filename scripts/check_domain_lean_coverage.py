@@ -127,7 +127,7 @@ def _scan(text: str, i: int, syntax: Syntax, out: list[str], in_hole: bool) -> i
             i = _skip_block_comment(text, i, syntax)
             out.append(" ")
         elif text[i] == "«" and (end := text.find("»", i + 1)) >= 0:
-            out.append(text[i : end + 1])
+            out.append(" ".join(text[i : end + 1].split()))
             i = end + 1
         elif text[i] == '"':
             if syntax.interpolation and i > 0 and text[i - 1] == "!":
