@@ -41,7 +41,6 @@ use fraktor_actor_kernel::kernel::actor::logging;
 use fraktor_actor_kernel::kernel::actor::logging::LoggersSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::LoggingSettings;
-use std::panic;
 const SYSTEM_NAME: &str = "UserGuardianHook";
 const HOOK_FAILED_CAUSE: &str = "IllegalStateException";
 const HOOK_FAILED_MESSAGE: &str = "handleChildTerminated failed";
@@ -1008,47 +1007,65 @@ fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
   );
 }
 
+/// What the direct-user run of scripts/guardian_delivery_traces.py records after each input.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectUserStep {
+  input: String,
+  child_stopped: bool,
+  hook_senders: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectUserTraces {
+  direct_user_test: Vec<DirectUserStep>,
+}
+
+#[derive(Debug)]
+struct DirectUserDivergence {
+  step: usize,
+  actual: DirectUserStep,
+  expected: DirectUserStep,
+}
+
+fn direct_user_steps(fixture: &str) -> Vec<DirectUserStep> {
+  itf::from_str::<DirectUserTraces>(fixture).expect("decode the guardian delivery traces").direct_user_test
+}
+
 #[test]
 fn guardian_delivery_replay_m1() {
-  replay_direct_user(include_str!("guardian_delivery_traces.json"));
+  let steps = direct_user_steps(include_str!("guardian_delivery_traces.json"));
+  replay_direct_user(&steps).unwrap_or_else(|divergence| panic!("{divergence:?}"));
 }
 
 // Negative control (#739): the direct-user run of a copy of the spec in which
 // the direct Kill does not stop /user, written by
-// scripts/guardian_delivery_traces.py. The real guardian must not replay it.
+// scripts/guardian_delivery_traces.py. The real guardian must part from it at
+// the first step where it departs from the spec, in the state of the spec.
 #[test]
 fn guardian_delivery_replay_m1_rejects_a_direct_kill_that_leaves_user_running() {
-  let replayed = panic::catch_unwind(|| replay_direct_user(include_str!("guardian_delivery_no_user_stop_traces.json")));
-  assert!(replayed.is_err(), "the guardian replays the mutant's direct-user run");
+  let model = direct_user_steps(include_str!("guardian_delivery_traces.json"));
+  let mutant = direct_user_steps(include_str!("guardian_delivery_no_user_stop_traces.json"));
+  let step = model.iter().zip(&mutant).position(|(model, mutant)| model != mutant).expect("the mutant departs");
+  let divergence = replay_direct_user(&mutant).expect_err("the guardian replays the mutant's direct-user run");
+  assert_eq!((divergence.step, divergence.actual.input.as_str()), (step, "drain"));
+  assert_eq!(divergence.actual, model[step], "the state of the spec");
+  assert_eq!(divergence.expected, mutant[step], "the state of the mutant");
+  assert_eq!(divergence.actual, DirectUserStep { child_stopped: true, ..mutant[step].clone() }, "the child stops");
 }
 
-/// Replays the direct-user run of `fixture` and fails at the first step whose
-/// state differs.
-fn replay_direct_user(fixture: &str) {
+/// Replays the direct-user run and returns the first step whose state differs.
+fn replay_direct_user(steps: &[DirectUserStep]) -> Result<(), Box<DirectUserDivergence>> {
   use fraktor_actor_kernel::kernel::actor::Kill;
 
-  #[derive(serde::Deserialize)]
-  #[serde(rename_all = "camelCase")]
-  struct Step {
-    input: String,
-    child_stopped: bool,
-    hook_senders: Vec<String>,
-  }
-  // Written by scripts/guardian_delivery_traces.py.
-  #[derive(serde::Deserialize)]
-  #[serde(rename_all = "camelCase")]
-  struct Traces {
-    direct_user_test: Vec<Step>,
-  }
-
-  let steps = itf::from_str::<Traces>(fixture).expect("decode the guardian delivery traces").direct_user_test;
   let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
   assert_eq!(inputs, ["ready", "kill_user_direct", "drain"]);
 
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let (mut system, user, a) = resumed_failure_system(&calls);
   let dead_letters = system.dead_letters();
-  for step in steps {
+  for (index, step) in steps.iter().enumerate() {
     match step.input.as_str() {
       | "ready" => {},
       | "kill_user_direct" => {
@@ -1058,17 +1075,26 @@ fn replay_direct_user(fixture: &str) {
       | "drain" => system.run_until_idle(),
       | input => panic!("unknown direct-user input {input}"),
     }
-    assert_eq!(system.is_actor_terminated(&a), step.child_stopped, "{}: child stopped", step.input);
-    let expected: Vec<_> = step
-      .hook_senders
+    let hook_senders = calls
+      .lock()
+      .unwrap()
       .iter()
-      .map(|sender| {
-        assert_eq!(sender, "deadLetters");
-        HookCall { self_ref: user.clone(), sender: dead_letters.clone(), child: a.clone(), siblings: Vec::new() }
+      .map(|call| {
+        assert_eq!((&call.self_ref, &call.child, call.siblings.as_slice()), (&user, &a, &[][..]), "{}", step.input);
+        if call.sender == dead_letters {
+          String::from("deadLetters")
+        } else {
+          call.sender.path().to_string()
+        }
       })
       .collect();
-    assert_eq!(calls.lock().unwrap().as_slice(), expected.as_slice(), "{}: termination hook", step.input);
+    let actual =
+      DirectUserStep { input: step.input.clone(), child_stopped: system.is_actor_terminated(&a), hook_senders };
+    if actual != *step {
+      return Err(Box::new(DirectUserDivergence { step: index, actual, expected: step.clone() }));
+    }
   }
+  Ok(())
 }
 
 #[test]

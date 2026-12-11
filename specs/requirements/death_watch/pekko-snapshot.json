@@ -183,6 +183,9 @@
     "actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala": {
       "lines": 1111
     },
+    "actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala": {
+      "lines": 679
+    },
     "actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala": {
       "lines": 266
     },

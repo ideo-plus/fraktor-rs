@@ -65,20 +65,24 @@ fn example_executable(message: &str) -> Option<PathBuf> {
   json_string(value).map(PathBuf::from)
 }
 
-fn build_examples(workspace_root: &Path) -> BTreeMap<String, PathBuf> {
+fn build_examples(workspace_root: &Path, all_features: bool) -> BTreeMap<String, PathBuf> {
+  let mut args = vec![
+    "build",
+    "--examples",
+    "--quiet",
+    "--locked",
+    "-p",
+    "fraktor-examples",
+    "--profile",
+    "test",
+    "--message-format=json-render-diagnostics",
+  ];
+  if all_features {
+    args.push("--all-features");
+  }
   let output = Command::new(env!("CARGO"))
     .current_dir(workspace_root)
-    .args([
-      "build",
-      "--examples",
-      "--quiet",
-      "--locked",
-      "-p",
-      "fraktor-examples",
-      "--profile",
-      "test",
-      "--message-format=json-render-diagnostics",
-    ])
+    .args(args)
     .output()
     .expect("failed to start Cargo to build the examples");
 
@@ -149,7 +153,7 @@ fn every_example_matches_its_expected_stdout() {
   assert!(!examples.is_empty(), "expected at least one runnable example under examples/examples/");
 
   let workspace_root = root.parent().expect("examples crate sits under workspace root");
-  let executables = build_examples(workspace_root);
+  let executables = build_examples(workspace_root, true);
   let expected_dir = &root.join("expected");
   thread::scope(|scope| {
     for example in &examples {
@@ -178,4 +182,23 @@ fn broken_expected_output_fails_verification() {
   let err = result.expect_err("corrupted expected output must fail verification");
   assert!(err.contains("hello, broken"), "error should include expected output: {err}");
   assert!(err.contains("hello, fraktor"), "error should include actual output: {err}");
+}
+
+#[test]
+fn typed_behavior_examples_are_deterministic_across_repeated_runs() {
+  let root = manifest_dir();
+  let workspace_root = root.parent().expect("examples crate sits under workspace root");
+  let executables = build_examples(workspace_root, true);
+  let examples = ["typed_fsm_buncher", "typed_stash_buffer", "typed_lifecycle_watch", "typed_behavior_interceptor"];
+
+  for example in examples {
+    let executable = executables.get(example).unwrap_or_else(|| panic!("Cargo did not build example `{example}`"));
+    let expected_path = root.join("expected").join(format!("{example}.out"));
+    let expected = fs::read_to_string(&expected_path)
+      .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
+    let first = run_example_binary(workspace_root, executable, example);
+    let second = run_example_binary(workspace_root, executable, example);
+    assert_eq!(first, second, "example `{example}` produced non-deterministic stdout across runs");
+    verify_output(example, &first, &expected).unwrap_or_else(|err| panic!("{err}"));
+  }
 }

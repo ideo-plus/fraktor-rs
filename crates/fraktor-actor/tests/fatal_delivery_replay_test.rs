@@ -63,6 +63,13 @@ struct Step {
   failure_returned: bool,
 }
 
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  actual: Step,
+  expected: Step,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Traces {
@@ -216,7 +223,7 @@ fn system_with_probe(name: &str, exit_on: bool) -> (ActorSystem, Arc<ExitRecordi
   (system, boundary, future)
 }
 
-fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) {
+fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) -> Result<(), Box<Divergence>> {
   let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
   assert_eq!(inputs.as_slice(), expected_inputs);
 
@@ -225,7 +232,7 @@ fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) {
   system.run_until_idle();
 
   let mut failure_returned = false;
-  for step in steps {
+  for (index, step) in steps.into_iter().enumerate() {
     let input = step.input.clone();
     match input.as_str() {
       | "ready" => {},
@@ -239,26 +246,39 @@ fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) {
       },
       | other => panic!("unknown fatal delivery input {other}"),
     }
-    assert_eq!(observe(&input, &boundary, &future, failure_returned), step, "{input}");
+    let actual = observe(&input, &boundary, &future, failure_returned);
+    if actual != step {
+      return Err(Box::new(Divergence { step: index, actual, expected: step }));
+    }
   }
+  Ok(())
 }
 
 #[test]
 fn fatal_delivery_replay_exit_on() {
-  replay(traces().exit_on_test, true, &["ready", "tell", "fatal"]);
+  replay(traces().exit_on_test, true, &["ready", "tell", "fatal"])
+    .unwrap_or_else(|divergence| panic!("{divergence:?}"));
 }
 
 #[test]
 fn fatal_delivery_replay_exit_off() {
-  replay(traces().exit_off_test, false, &["ready", "tell", "fatal", "late"]);
+  replay(traces().exit_off_test, false, &["ready", "tell", "fatal", "late"])
+    .unwrap_or_else(|divergence| panic!("{divergence:?}"));
 }
 
 #[test]
 fn fatal_delivery_replay_rejects_broken_exit_policy() {
-  let mismatched = panic::catch_unwind(AssertUnwindSafe(|| {
-    replay(traces().exit_on_test, false, &["ready", "tell", "fatal"]);
-  }));
-  assert!(mismatched.is_err(), "driving exit_on trace with exit_on=false must diverge at fatal");
+  // A system with exit off follows the exit-on run up to the fatal failure and then stays in the
+  // state the exit-off run of the spec reaches at the same step.
+  let Traces { exit_on_test, exit_off_test } = traces();
+  assert_eq!(exit_on_test[..2], exit_off_test[..2], "both runs agree before the fatal failure");
+  let exit_off_at_fatal = exit_off_test[2].clone();
+  let exit_on_at_fatal = exit_on_test[2].clone();
+  let divergence =
+    replay(exit_on_test, false, &["ready", "tell", "fatal"]).expect_err("exit off follows the exit-on run");
+  assert_eq!(divergence.step, 2);
+  assert_eq!(divergence.actual, exit_off_at_fatal, "the exit-off run of the spec");
+  assert_eq!(divergence.expected, exit_on_at_fatal, "the exit-on run of the spec");
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

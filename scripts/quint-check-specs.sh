@@ -65,7 +65,9 @@ check_spec() {
 check_job() {
   local spec=$1 dir=$2 status=0
   mkdir "$dir" || return 1
-  check_spec "$spec" "$dir" >"$dir/log" 2>&1 || status=$?
+  # Append only: quint's stderr and tee's stdout share this file, and uutils tee
+  # splice(2)s into a non-append file at an offset another writer may reuse.
+  check_spec "$spec" "$dir" >>"$dir/log" 2>&1 || status=$?
   printf '%s\n' "$status" >"$dir/status"
 }
 
