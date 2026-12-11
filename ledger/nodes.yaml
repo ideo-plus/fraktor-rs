@@ -5282,10 +5282,10 @@ nodes:
     module: actor-tests
     class: PrimitivesSerializationSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: 'W3 (#1759) で書かれた in の 23 件を 1 件 1 試験で移植。foreach で値ごとに生まれる 92 件は、その試験の中で原典と同じ値を同じ順に回す。ケースの数は台帳の検査（requirements-trace の pekko-snapshot）と同じく書かれた in で数える。設計の元帥裁定 msg_16314c89d028 を参照。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: ['random']
@@ -5293,14 +5293,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 23
+    ported: 23
+    passing: 23
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/primitives_serialization_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/PriorityDispatcherSpec.scala
   name: actor-tests:PriorityDispatcherSpec
   kind: test
@@ -6184,7 +6185,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 'W1 (#1759) で 193・254・260・273・298・401・416・448・462・507・598 行の 11 件を移植。元帥裁定 msg_16314c89d028 と元帥項目 3047 e57571 を参照。残りは W2・W3・W5 と JVM 固有差の記録を待つ。'
+    reason: 'W1 (#1759) で 193・254・260・273・298・401・416・448・462・507・598 行の 11 件、W3 (#1759) で 405・452・481 行の 3 件を移植。元帥裁定 msg_16314c89d028 と元帥項目 3047 e57571 を参照。残りは W2・W5 と JVM 固有差の記録を待つ。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'event-filter']
     premise_flags: ['java-serialization']
@@ -6193,8 +6194,8 @@ nodes:
     coverage: approx
   cases:
     total: 46
-    ported: 11
-    passing: 11
+    ported: 14
+    passing: 14
     excluded: []
     not_built:
       - name: 'Serialization: look for various constructors'
