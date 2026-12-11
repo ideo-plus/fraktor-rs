@@ -1312,6 +1312,15 @@
     ],
     "scope": "Typed の監督（Behaviors.supervise と onFailure の連ね書き）が、起動と稼働中の失敗、型の違うメッセージの失敗、再起動中の stash のあふれで捨てた入力の Dropped、持ち主のいない監督の signal をどう扱うかを、監督の再生と起動の上限の定理で照合する。"
   },
+  "typed-system-actor-supervision": {
+    "mbt": [
+      "system-actor-supervision"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/system_actor_supervision.qnt#invariant"
+    ],
+    "scope": "system_actor_of で生成した actor の失敗後に、PostStop、終了、停止監督のエラーログ1件、未処理と終了後のメッセージの dead letters を照合する。監督を付けない変異は失敗の段で退ける。"
+  },
   "typed-system-test-harness": {
     "exclude": "test-harness",
     "reason": "BehaviorTestKit の内部コンテキスト参照と ActorSystemStub 専用の補助情報。コンテキストから見たアドレスと終了状態はモデルの対応行に記録する。"

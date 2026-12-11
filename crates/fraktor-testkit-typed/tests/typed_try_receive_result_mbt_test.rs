@@ -33,7 +33,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
 };
 use fraktor_actor_typed::{
-  behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget},
+  behavior::{Behavior, BehaviorInterceptor, Behaviors, ReceiveTarget, Signal, SignalTarget, SupervisorStrategy},
   context::ActorContext,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, behavior_test_kit::BehaviorTestKit};
@@ -211,11 +211,12 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
             },
           ),
         );
-        let actor = if is_restart {
-          kit.system().system_actor_of(behavior, "restarting-mbt").expect("system actor")
+        let behavior = if is_restart {
+          Behaviors::supervise(behavior).on_failure_any(SupervisorStrategy::restart())
         } else {
-          kit.spawn(behavior)
+          behavior
         };
+        let actor = kit.spawn(behavior);
         let probe = kit.create_test_probe::<()>();
         actor.tell("trigger");
         let adapter_stopped_cleanly = if !is_restart {
