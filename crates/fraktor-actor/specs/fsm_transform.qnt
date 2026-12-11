@@ -14,11 +14,14 @@ module fsm_transform {
   var state: int
   var andThenCalls: int
   var fellThrough: int
+  // Whether the wrapped function handled "go", before "using" runs.
+  var handledGo: bool
 
   action init = all {
     state' = 0,
     andThenCalls' = 0,
     fellThrough' = 0,
+    handledGo' = false,
   }
 
   // `go`: in state 0, `func` answers `stay`, which `andThen` turns into
@@ -27,6 +30,7 @@ module fsm_transform {
     state' = if (state == 0) 1 else state,
     andThenCalls' = if (state == 0) andThenCalls + 1 else andThenCalls,
     fellThrough' = fellThrough,
+    handledGo' = (handledGo or state == 0),
   }
 
   // Any other event: in state 0, `func` does not handle it, so `andThen` is
@@ -35,6 +39,7 @@ module fsm_transform {
     state' = state,
     andThenCalls' = andThenCalls,
     fellThrough' = if (state == 0) fellThrough + 1 else fellThrough,
+    handledGo' = handledGo,
   }
 
   // Defects the replay must reject.
@@ -44,6 +49,7 @@ module fsm_transform {
     state' = if (state == 0) 1 else state,
     andThenCalls' = if (state == 0) andThenCalls + 1 else andThenCalls,
     fellThrough' = fellThrough,
+    handledGo' = handledGo,
   }
 
   // `using` drops `andThen` and keeps `func`'s answer.
@@ -51,6 +57,7 @@ module fsm_transform {
     state' = state,
     andThenCalls' = andThenCalls,
     fellThrough' = fellThrough,
+    handledGo' = (handledGo or state == 0),
   }
 
   action step = any {
@@ -59,8 +66,8 @@ module fsm_transform {
     sendOther,
   }
 
-  // `andThen` runs at most once, for the one answer that leaves state 0.
-  val andThenOnlyLeavesZero = andThenCalls <= 1 and (andThenCalls == 1 iff state == 1)
+  val andThenOnlyLeavesZero =
+    andThenCalls == (if (handledGo) 1 else 0) and (handledGo iff state == 1)
   val invariant = andThenOnlyLeavesZero
 
   run goIsTransformedTest =
@@ -70,8 +77,10 @@ module fsm_transform {
     init.then(sendOther).expect(state == 0 and andThenCalls == 0 and fellThrough == 1)
 
   run bugCallsAndThenTest =
-    init.then(sendOtherBugCallsAndThen).expect(state == 1 and fellThrough == 0)
+    init.then(sendOtherBugCallsAndThen)
+      .expect(state == 1 and fellThrough == 0 and not(andThenOnlyLeavesZero))
 
   run bugIgnoresAndThenTest =
-    init.then(sendGoBugIgnoresAndThen).expect(state == 0)
+    init.then(sendGoBugIgnoresAndThen)
+      .expect(state == 0 and not(andThenOnlyLeavesZero))
 }

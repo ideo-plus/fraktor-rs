@@ -741,8 +741,14 @@ module fsm_construction {
   // the handler held then.
   val failureHeardByEarlyHandler = calls.indices().forall(i =>
     (calls[i]._2 == FAILURE and failedAtInitialize) implies (calls[i]._1 == heardBy and heardBy > 0))
+  val preStartFailureReported =
+    (initInPreStart and ((phase == RUNNING and not(lateFailurePending)) or phase == STOPPED))
+      implies calls == (if (handler > 0) List((handler, FAILURE)) else List())
   // Nothing reaches the scheduler while the actor is built.
   val buildingRegistersNothing = phase == BUILDING implies registered == Set()
+  val runningRegistersConstructorTimers =
+    phase == RUNNING implies
+      registered == (if (initInPreStart and not(lateFailurePending)) Set() else table)
   // A stop with no recorded reason ends every timer.
   val stopWithoutFailureEndsTimers = (phase == STOPPED and not(failedAtInitialize)) implies registered == Set()
   // A failed start registered only timers the constructor started before
@@ -758,7 +764,9 @@ module fsm_construction {
 
   val invariant = atMostOneCall
     and failureHeardByEarlyHandler
+    and preStartFailureReported
     and buildingRegistersNothing
+    and runningRegistersConstructorTimers
     and stopWithoutFailureEndsTimers
     and failedStartKeepsEarlierTimers
     and initialTransitionUsesSnapshot
@@ -811,11 +819,11 @@ module fsm_construction {
 
   run bugLateHandlerTest =
     init.then(initMissing).then(register).then(startBugLateHandler)
-      .expect(calls == List((1, FAILURE)))
+      .expect(calls == List((1, FAILURE)) and not(failureHeardByEarlyHandler))
 
   run bugNeedsInitializeTest =
     init.then(startT).then(startBugNeedsInitialize)
-      .expect(registered == Set())
+      .expect(registered == Set() and not(runningRegistersConstructorTimers))
 
   run bugKeepsTimersTest =
     init.then(startT).then(initMissingBugKeepsTimers).then(start)
@@ -823,7 +831,7 @@ module fsm_construction {
 
   run bugLongDropsEarlierTest =
     init.then(startT).then(startLong).then(startBugLongDropsEarlier)
-      .expect(registered == Set())
+      .expect(registered == Set() and not(failedStartKeepsEarlierTimers))
 
   run bugStopEndsLaterTimersTest =
     init.then(initMissing).then(startU).then(start).then(stopBugEndsLaterTimers)
@@ -831,7 +839,7 @@ module fsm_construction {
 
   run bugLateInitializeUnreportedTest =
     init.then(register).then(initMissingInPreStart).then(start).then(messageBugLateInitializeUnreported)
-      .expect(calls == List())
+      .expect(calls == List() and not(preStartFailureReported))
 
   run bugLateTransHandlerTest =
     init.then(initPresent).then(addTransHandler).then(startBugLateTransHandler)
