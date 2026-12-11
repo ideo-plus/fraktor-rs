@@ -21,6 +21,13 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 open fraktor_actor_kernel_domain
 
+/-- [core::num::{i64}::unsigned_abs]:
+    Source: '/rustc/library/core/src/num/int_macros.rs', lines 2625:8-2625:53; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs', lines 462:4-481:5
+    Name pattern: [core::num::{i64}::unsigned_abs]
+    Visibility: public -/
+@[rust_fun "core::num::{i64}::unsigned_abs"]
+axiom core.num.I64.unsigned_abs : Std.I64 → Result Std.U64
+
 /-- [core::option::{impl core::cmp::PartialEq<core::option::Option<T>> for core::option::Option<T>}::eq]:
     Source: '/rustc/library/core/src/option.rs', lines 2441:4-2441:38
     Name pattern: [core::option::{core::cmp::PartialEq<core::option::Option<@T>, core::option::Option<@T>>}::eq]
@@ -49,6 +56,27 @@ axiom core.time.Duration.Insts.CoreCmpPartialEqDuration.eq
 axiom core.time.Duration.Insts.CoreCmpPartialOrdDuration.partial_cmp
   : core.time.Duration → core.time.Duration → Result (Option Ordering)
 
+/-- [core::time::{core::time::Duration}::from_secs]:
+    Source: '/rustc/library/core/src/time.rs', lines 306:4-306:49
+    Name pattern: [core::time::{core::time::Duration}::from_secs]
+    Visibility: public -/
+@[rust_fun "core::time::{core::time::Duration}::from_secs"]
+axiom core.time.Duration.from_secs : Std.U64 → Result core.time.Duration
+
+/-- [core::time::{core::time::Duration}::from_nanos]:
+    Source: '/rustc/library/core/src/time.rs', lines 383:4-383:51
+    Name pattern: [core::time::{core::time::Duration}::from_nanos]
+    Visibility: public -/
+@[rust_fun "core::time::{core::time::Duration}::from_nanos"]
+axiom core.time.Duration.from_nanos : Std.U64 → Result core.time.Duration
+
+/-- [core::time::{core::time::Duration}::is_zero]:
+    Source: '/rustc/library/core/src/time.rs', lines 568:4-568:39
+    Name pattern: [core::time::{core::time::Duration}::is_zero]
+    Visibility: public -/
+@[rust_fun "core::time::{core::time::Duration}::is_zero"]
+axiom core.time.Duration.is_zero : core.time.Duration → Result Bool
+
 /-- [core::time::{core::time::Duration}::saturating_sub]:
     Source: '/rustc/library/core/src/time.rs', lines 849:4-849:64
     Name pattern: [core::time::{core::time::Duration}::saturating_sub]
@@ -56,4 +84,14 @@ axiom core.time.Duration.Insts.CoreCmpPartialOrdDuration.partial_cmp
 @[rust_fun "core::time::{core::time::Duration}::saturating_sub"]
 axiom core.time.Duration.saturating_sub
   : core.time.Duration → core.time.Duration → Result core.time.Duration
+
+/-- [core::time::{impl core::fmt::Debug for core::time::Duration}::fmt]:
+    Source: '/rustc/library/core/src/time.rs', lines 1700:4-1700:60
+    Name pattern: [core::time::{core::fmt::Debug<core::time::Duration>}::fmt]
+    Visibility: public -/
+@[rust_fun "core::time::{core::fmt::Debug<core::time::Duration>}::fmt"]
+axiom core.time.Duration.Insts.CoreFmtDebug.fmt
+  :
+  core.time.Duration → core.fmt.Formatter → Result ((core.result.Result
+    Unit core.fmt.Error) × core.fmt.Formatter)
 
