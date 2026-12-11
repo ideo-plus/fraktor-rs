@@ -17,10 +17,11 @@
 //! A type-erased message sent to an actor.
 
 use alloc::boxed::Box;
-use alloc::string::ToString;
-use core::any::Any;
-use core::any::TypeId;
+use alloc::format;
+use alloc::string::{String, ToString};
+use core::any::{self, Any, TypeId};
 use core::fmt;
+use core::marker::PhantomData;
 
 use crate::kernel::routing::{ConsistentHashKey, ConsistentHashable};
 use crate::kernel::sync::Arc;
@@ -29,23 +30,13 @@ use crate::kernel::sync::Arc;
 #[path = "message_value_test.rs"]
 mod tests;
 
-/// The payload of a message, with the name of its type attached.
-///
-/// `dyn Any` cannot answer `core::any::type_name` for the value it hides,
-/// but a log line — the dead letter listener's, above all — names the type
-/// of the message it reports. The payload therefore travels behind this
-/// private trait, whose one implementation records the name when the value
-/// is wrapped, so no field is added to each message.
-///
-/// The trait is implemented only by the two private wrappers below, so
-/// the accessors on [`Message`] call through the trait object and answer
-/// for the payload the wrapper holds.
-use alloc::format;
-use alloc::string::String;
-use core::any;
+/// A type-erased payload that retains its Rust type name for diagnostics.
 trait Payload: Any + Send + Sync {
   fn payload_type_id(&self) -> TypeId;
   fn type_name(&self) -> &'static str;
+  fn unwrapped_type_name(&self) -> &'static str {
+    self.type_name()
+  }
   fn as_any(&self) -> Option<&dyn Any>;
   fn take_into(&mut self, slot: &mut dyn Any);
   fn fmt_display(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result>;
@@ -55,17 +46,21 @@ trait Payload: Any + Send + Sync {
   }
 }
 
-/// The plain wrapper [`Message::new`] uses: it carries no `Display`
-/// text of its own.
-struct PlainPayload<M>(Option<M>);
+/// A payload without `Display` text. `T` names the type meant for logs
+/// when `M` is a transport envelope.
+struct PlainPayload<M, T>(Option<M>, PhantomData<fn() -> T>);
 
-impl<M: Any + Send + Sync> Payload for PlainPayload<M> {
+impl<M: Any + Send + Sync, T: 'static> Payload for PlainPayload<M, T> {
   fn payload_type_id(&self) -> TypeId {
     TypeId::of::<M>()
   }
 
   fn type_name(&self) -> &'static str {
     any::type_name::<M>()
+  }
+
+  fn unwrapped_type_name(&self) -> &'static str {
+    any::type_name::<T>()
   }
 
   fn as_any(&self) -> Option<&dyn Any> {
@@ -191,11 +186,19 @@ impl Message {
   /// A `Message` given to this function is returned unchanged, so forwarding a
   /// message keeps the payload a recipient can compare against.
   pub fn new<M: Any + Send + Sync>(payload: M) -> Self {
-    let boxed: Box<dyn Payload> = Box::new(PlainPayload(Some(payload)));
-    match (*boxed).as_any().and_then(|any| any.downcast_ref::<Message>()) {
+    match (&payload as &dyn Any).downcast_ref::<Self>() {
       | Some(inner) => inner.clone(),
-      | None => Self { payload: Arc::new(boxed) },
+      | None => Self::with_unwrapped_type::<M, M>(payload),
     }
+  }
+
+  /// Wraps `payload` and records the type `T` it encloses for dead letter logs.
+  ///
+  /// The payload itself stays available as `M` for routing and downcasting.
+  #[doc(hidden)]
+  pub fn with_unwrapped_type<M: Any + Send + Sync, T: 'static>(payload: M) -> Self {
+    let boxed: Box<dyn Payload> = Box::new(PlainPayload::<M, T>(Some(payload), PhantomData));
+    Self { payload: Arc::new(boxed) }
   }
 
   /// Wraps a value as a message, keeping its `Display` text.
@@ -333,10 +336,14 @@ impl Message {
 
   /// Returns the name of the type of the payload it carries.
   ///
-  /// Mirrors the `getClass.getName` a Pekko log line prints for a message:
-  /// the dead letter listener names the message it reports this way.
+  /// This is the type a receiver can downcast the message to.
   pub fn payload_type_name(&self) -> &'static str {
     (**self.payload).type_name()
+  }
+
+  /// Returns the payload type name to use in dead letter logs.
+  pub(crate) fn unwrapped_type_name(&self) -> &'static str {
+    (**self.payload).unwrapped_type_name()
   }
 
   /// Returns whether the payload has the given type.

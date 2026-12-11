@@ -16,6 +16,9 @@
 
 //! The envelope a typed message travels in through the kernel.
 
+use core::ptr;
+
+use fraktor_actor_kernel::kernel::message::Message;
 use spin::Mutex;
 
 use crate::internal::adapter::LentMessage;
@@ -31,9 +34,15 @@ mod tests;
 /// and asks only `Send` of them. The actor that receives the envelope takes
 /// the message out; every other holder of the envelope, such as the dead
 /// letters of an actor that has stopped, finds the message still inside.
-use core::ptr;
 pub(crate) struct CarriedMessage<T> {
   message: Mutex<Option<T>>,
+}
+
+impl<T: Send + 'static> CarriedMessage<T> {
+  /// Gives the kernel the envelope with the enclosed type for dead letter logs.
+  pub(crate) fn into_message(self) -> Message {
+    Message::with_unwrapped_type::<_, T>(self)
+  }
 }
 
 impl<T> CarriedMessage<T> {

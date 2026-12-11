@@ -57,7 +57,7 @@ use crate::{
 
 use crate::internal::context::ErasedContextView;
 fn tell_erased(target: &ClassicActorRef, message: Box<dyn Any + Send>, no_sender: ClassicActorRef) {
-  target.tell(CarriedMessage::new(message), no_sender);
+  target.tell(CarriedMessage::new(message).into_message(), no_sender);
 }
 
 /// The typed context a behavior sees while its actor handles one input.
@@ -185,12 +185,12 @@ impl<T: Send + 'static> ActorContext<T> for ActorContextAdapter<'_, '_, T> {
   }
 
   fn on_unhandled(&mut self, message: T) {
-    self.classic.unhandled(CarriedMessage::new(message));
+    self.classic.unhandled(CarriedMessage::new(message).into_message());
   }
 
   fn send_to_dead_letters(&mut self, message: T) {
     let own = self.classic.self_ref();
-    let letter = DeadLetter::new(CarriedMessage::new(message), own.clone(), own.clone());
+    let letter = DeadLetter::from_message(CarriedMessage::new(message).into_message(), own.clone(), own.clone());
     self.classic.dead_letters().tell(letter, own);
   }
 
@@ -463,12 +463,12 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
   }
 
   fn on_unhandled(&mut self, message: Box<dyn Any + Send>) {
-    self.classic.unhandled(CarriedMessage::new(message));
+    self.classic.unhandled(CarriedMessage::new(message).into_message());
   }
 
   fn send_to_dead_letters(&mut self, message: Box<dyn Any + Send>) {
     let own = self.classic.self_ref();
-    let letter = DeadLetter::new(CarriedMessage::new(message), own.clone(), own.clone());
+    let letter = DeadLetter::from_message(CarriedMessage::new(message).into_message(), own.clone(), own.clone());
     self.classic.dead_letters().tell(letter, own);
   }
 
@@ -659,7 +659,7 @@ impl<T: Send + 'static> ErasedActorContext for ActorContextAdapter<'_, '_, T> {
           self_for_reply
             .tell(AdaptMessage::completing_ask(move || mapper(Ok(payload)), completion.reply), no_sender_reply.clone());
         },
-        | _ => no_sender_reply.tell(CarriedMessage::new(payload), no_sender_reply.clone()),
+        | _ => no_sender_reply.tell(CarriedMessage::new(payload).into_message(), no_sender_reply.clone()),
       }
     });
     slot.lock().set_reply(reply_func.clone());
