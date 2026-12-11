@@ -63,11 +63,11 @@ impl Sink {
     mem::take(&mut self.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
   }
 
-  /// Takes what arrived once something has, or nothing after `max`, without
-  /// touching any ask: a wait on the ask would expire it on the waiting
-  /// thread and hide whether its own deadline sends anything.
+  /// Takes what arrived once something has, or nothing after the dilated
+  /// `max`, without touching any ask: a wait on the ask would expire it on the
+  /// waiting thread and hide whether its own deadline sends anything.
   fn take_within(&self, max: Duration) -> Vec<Message> {
-    let until = Instant::now() + max;
+    let until = Instant::now() + TestTimeFactor::from_env().dilated(max);
     loop {
       let received = self.take();
       if !received.is_empty() || Instant::now() >= until {
