@@ -17,7 +17,7 @@ from trace_refs import _pekko_refs, source_case_files
 from trace_rules import PEKKO_REF, Context
 from trace_model import REQUIREMENTS
 
-CASE = re.compile(r'^[ \t]*s?"((?:[^"\\\n]|\\.)*)"[ \t]+(?:taggedAs\b[^{};\n]*(?:\n[^{};\n]*)?[ \t]+)?in'
+CASE = re.compile(r'^[ \t]*s?"((?:[^"\\\n]|\\.)*)"[ \t]+(?:taggedAs\b[^{};]*?\s)?in'
                   r'(?:[ \t]+EventFilter\b[^{\n]*?\.intercept)?[ \t]*\{', re.M)
 ABSTRACT_CLASS = re.compile(r"^\s*abstract\s+class\s+(\w+)\b")
 SUBCLASS = re.compile(r'^\s*class\s+(\w+)\b[^\{]*\bextends\s+(\w+)\s*\(\s*"([^"]+)"')

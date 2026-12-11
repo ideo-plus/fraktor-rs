@@ -85,7 +85,7 @@ requirements:
   - id: EARS-RT-011
     parent: SRS-RT-006
     pattern: unwanted
-    text: もし preStart で 0 遅延の受信タイムアウトを設定したアクターへ起動前から PoisonPill が積まれていた場合、アクターセルは PoisonPill 処理前後の 2 回の 0 遅延タイムアウト送信をいずれも配信せず deadLetters へ破棄しなければならない。
+    text: もし preStart で 0 遅延の受信タイムアウトを設定したアクターへ起動前から PoisonPill が積まれていてそれが最初に処理されるメッセージである場合、アクターセルは PoisonPill 処理前後の 2 回の 0 遅延タイムアウト送信をいずれも配信せず deadLetters へ破棄しなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585

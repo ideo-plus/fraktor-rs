@@ -526,6 +526,9 @@ class SnapshotTests(unittest.TestCase):
     def test_cases_with_multiline_tagged_as_are_read(self):
         spec = 'class S {\n  "wrapped case" taggedAs\n  TimingTest in {\n  }\n}\n'
         self.assertEqual(trace_snapshot.spec_cases(spec), [{"line": 2, "name": "wrapped case"}])
+        three_lines = 'class S {\n  "split case" taggedAs(\n    TimingTest\n  ) in {\n  }\n  "next" in {\n  }\n}\n'
+        self.assertEqual(trace_snapshot.spec_cases(three_lines),
+                         [{"line": 2, "name": "split case"}, {"line": 6, "name": "next"}])
 
 
 class ChangedTests(unittest.TestCase):
