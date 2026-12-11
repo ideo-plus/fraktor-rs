@@ -2,7 +2,9 @@
 
 Every fixture step pairs an action from the run's `.then(...)` chain with
 the ITF state it produced. Mutants get their own fixtures and omit the run's
-expectations and any steps they cannot take.
+expectations and any steps they cannot take. A mutant that names the
+invariant term it breaks is also simulated: the spec's `invariant` must fail
+on it right after the named action, and hold on the spec itself.
 
 Run `python3 scripts/quint_run_fixtures.py` to write the fixtures with the
 pinned Quint CLI. Add `--check` to compare them or a fixture name to select one.
@@ -11,8 +13,10 @@ The fixtures are the modules of scripts/quint_fixtures, one per spec (#1103).
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import importlib
 import json
+import os
 from pathlib import Path
 import pkgutil
 import re
@@ -75,13 +79,21 @@ def links(source: str, step: str) -> list[str]:
     return [link for part in chain(source[start:end], step) for link in links(source, part)]
 
 
-def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str | None) -> str:
+@contextmanager
+def spec_copy(fixture: Fixture, source: str):
+    """`source` as the fixture's spec in a temporary directory, beside links to the specs it may import."""
     with tempfile.TemporaryDirectory() as out:
         spec = Path(out, Path(fixture.spec).name)
         spec.write_text(source)
         for sibling in (ROOT / fixture.spec).parent.glob("*.qnt"):
             if sibling.name != spec.name:
                 Path(out, sibling.name).symlink_to(sibling)
+        yield spec
+
+
+def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str | None) -> str:
+    with spec_copy(fixture, source) as spec:
+        out = spec.parent
         main_arg = [f"--main={fixture.main}"] if fixture.main else []
         subprocess.run(
             [str(ROOT / "node_modules/.bin/quint"), "test", f"--seed={SEED}", f"--out-itf={out}/{{test}}.itf.json",
@@ -110,6 +122,46 @@ def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str |
     return "{\n" + ",\n".join(lines) + "\n}\n"
 
 
+def failing_action(fixture: Fixture, spec: Path, invariant: str) -> str | None:
+    """The action after which `invariant` first fails in a seeded simulation of `spec`, or None if it holds."""
+    itf = spec.parent / "violation.itf.json"
+    main_arg = [f"--main={fixture.main}"] if fixture.main else []
+    env = {key: value for key, value in os.environ.items() if key != "FORCE_COLOR"}
+    env["NO_COLOR"] = "1"
+    result = subprocess.run(
+        [str(ROOT / "node_modules/.bin/quint"), "run", f"--invariant={invariant}", "--max-steps=20",
+         "--max-samples=10000", f"--seed={SEED}", "--mbt", f"--out-itf={itf}", *main_arg, str(spec)],
+        cwd=ROOT, capture_output=True, text=True, env=env,
+    )
+    output = result.stdout + result.stderr
+    if "[violation]" in output:
+        return json.loads(itf.read_text())["states"][-1]["mbt::actionTaken"]
+    if result.returncode == 0 and "[ok]" in output:
+        return None
+    raise SystemExit(f"quint run --invariant={invariant} on {fixture.spec} gave no result:\n{output}")
+
+
+def violation_errors(fixture: Fixture) -> list[str]:
+    """How the fixture's spec and its mutants that name a broken term depart from what `violates` says."""
+    mutants = [mutant for mutant in fixture.mutants if mutant.violates]
+    if not mutants:
+        return []
+    source = (ROOT / fixture.spec).read_text()
+    errors = []
+    with spec_copy(fixture, source) as spec:
+        if (found := failing_action(fixture, spec, "invariant")) is not None:
+            errors.append(f"{fixture.spec}: invariant must hold, but fails after {found}")
+    for mutant in mutants:
+        term, action = mutant.violates
+        with spec_copy(fixture, mutant.apply(fixture.spec, source)) as spec:
+            for invariant in ("invariant", term):
+                found = failing_action(fixture, spec, invariant)
+                if found != action:
+                    outcome = "holds" if found is None else f"fails after {found}"
+                    errors.append(f"mutant {mutant.name} of {fixture.spec}: {invariant} must fail after {action}, but {outcome}")
+    return errors
+
+
 def main(argv: list[str]) -> int:
     fixtures = load_fixtures()
     check = "--check" in argv
@@ -130,6 +182,9 @@ def main(argv: list[str]) -> int:
                     failed = True
             else:
                 path.write_text(text)
+        for error in violation_errors(fixture):
+            print(error, file=sys.stderr)
+            failed = True
     return 1 if failed else 0
 
 

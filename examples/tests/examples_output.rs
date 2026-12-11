@@ -183,3 +183,22 @@ fn broken_expected_output_fails_verification() {
   assert!(err.contains("hello, broken"), "error should include expected output: {err}");
   assert!(err.contains("hello, fraktor"), "error should include actual output: {err}");
 }
+
+#[test]
+fn typed_behavior_examples_are_deterministic_across_repeated_runs() {
+  let root = manifest_dir();
+  let workspace_root = root.parent().expect("examples crate sits under workspace root");
+  let executables = build_examples(workspace_root, true);
+  let examples = ["typed_fsm_buncher", "typed_stash_buffer", "typed_lifecycle_watch", "typed_behavior_interceptor"];
+
+  for example in examples {
+    let executable = executables.get(example).unwrap_or_else(|| panic!("Cargo did not build example `{example}`"));
+    let expected_path = root.join("expected").join(format!("{example}.out"));
+    let expected = fs::read_to_string(&expected_path)
+      .unwrap_or_else(|err| panic!("failed to read {}: {err}", expected_path.display()));
+    let first = run_example_binary(workspace_root, executable, example);
+    let second = run_example_binary(workspace_root, executable, example);
+    assert_eq!(first, second, "example `{example}` produced non-deterministic stdout across runs");
+    verify_output(example, &first, &expected).unwrap_or_else(|err| panic!("{err}"));
+  }
+}
