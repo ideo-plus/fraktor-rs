@@ -124,13 +124,31 @@ class TraceRulesOnSyntheticRepo(unittest.TestCase):
                 text = "use quint_connect::{Driver, quint_run};\n" + no_trace.replace("fn sample_rejects_mutant() {", "fn sample_rejects_mutant() {\n  " + mention)
                 write_text(self.root, SAMPLE_SOURCE, text)
                 self.assert_trace_failure("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json")
-        for reader in ("use quint_connect::runner::run_test;\n", "#[quint_connect::quint_test(spec = \"s.qnt\")]\nfn generated() {}\n"):
-            with self.subTest(reader=reader):
-                call = "run_test(driver(), config());" if reader.startswith("use") else ""
-                text = reader + no_trace.replace("fn sample_rejects_mutant() {", "fn sample_rejects_mutant() {\n  " + call)
+        test_fn = "#[test]\nfn sample_rejects_mutant() {"
+        for reader, attribute, reads in (
+            ("use quint_connect::runner::run_test;\n", "", True),
+            ("", '#[quint_connect::quint_test(spec = "s.qnt")]\n', True),
+            ("use quint_connect::quint_test as qt;\n", '#[qt(spec = "s.qnt", test = "happyPathTest")]\n', True),
+            ('#[quint_connect::quint_test(spec = "s.qnt")]\nfn generated() {}\n', "", False),
+        ):
+            with self.subTest(reader=reader, attribute=attribute):
+                call = "\n  run_test(driver(), config());" if reader.startswith("use quint_connect::runner") else ""
+                text = reader + no_trace.replace(test_fn, attribute + test_fn + call)
                 write_text(self.root, SAMPLE_SOURCE, text)
                 violations, _ = check_trace_rules(self.root, gate.load_replays(self.root, []))
-                self.assertNotIn(("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json"), [(v.code, v.path) for v in violations])
+                found = ("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json") in [(v.code, v.path) for v in violations]
+                self.assertEqual(found, not reads)
+
+    def test_an_unresolved_registered_test_is_not_rescued_by_another_function(self) -> None:
+        data = json.loads((self.root / "mbt-replays/sample-mutants.json").read_text(encoding="utf-8"))
+        for key in ("fixture", "generator"):
+            del data[key]
+        write_json(self.root, "mbt-replays/sample-mutants.json", {**data, "mode": "quint-connect"})
+        generated = 'macro_rules! hidden { () => { #[test] fn sample_rejects_mutant() {} }; }\nhidden!();\n'
+        unrelated = '#[quint_connect::quint_test(spec = "s.qnt")]\nfn unrelated() {}\n'
+        write_text(self.root, SAMPLE_SOURCE, generated + unrelated)
+        violations, _ = check_trace_rules(self.root, gate.load_replays(self.root, []))
+        self.assertIn(("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json"), [(v.code, v.path) for v in violations])
 
     def test_removing_the_negative_control_fails(self) -> None:
         (self.root / "mbt-replays/sample-mutants.json").unlink()

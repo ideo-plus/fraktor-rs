@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 from check_direct_spin_mutex import _git_show_text, detect_base_ref
-from bug_pr_mbt_routes import rust_identifier, rust_tokens
+from bug_pr_mbt_routes import rust_identifier, rust_module_items, rust_tokens
 from check_mbt_gate_negative import ReplaySource, RustPath, fixture_paths, fixture_references, read_paths
 from check_mbt_gate_scan import ReplayEntry, Violation, fail, iter_repo_files, strip_comments, TEST_ATTR_RE
 
@@ -29,6 +29,7 @@ TRACE_CODES = ("TRACE_NOT_LOADED", "MBT_FILE_WITHOUT_TRACE", "SPEC_WITHOUT_NEGAT
 BASELINE_CEILING = 151
 BASELINE_ISSUES = frozenset({"#1889", "#1891", "#1893", "#1895", "#1896", "#1898", "#1900", "#1901", "#2175"})
 QUINT_ATTRIBUTES = frozenset({"quint_run", "quint_test"})
+ITEM_MODIFIERS = frozenset({"pub", "(", ")", "crate", "super", "self", "in", "async", "unsafe", "const", "extern"})
 ISSUE_RE = re.compile(r"^#[1-9][0-9]*$")
 
 
@@ -37,57 +38,82 @@ class TraceSource:
 
     def __init__(self, text: str) -> None:
         self.parsed = ReplaySource.parse(text)
-        self.has_quint_attribute = has_quint_attribute(list(rust_tokens(text)))
+        self.quint_tests = quint_attributed_functions(self.parsed, list(rust_tokens(text)))
 
     def all_items(self) -> dict[RustPath, list[str]]:
         return {**self.parsed.constants, **{path: function.body for path, function in self.parsed.functions.items()}}
 
     def reads_trace(self, bodies: dict[RustPath, list[str]], calls_quint: bool) -> bool:
-        """A `#[quint_run]`/`#[quint_test]` test, a quint-connect runner call, or a `.json` read in `bodies`."""
+        """A `#[quint_run]`/`#[quint_test]` function, a quint-connect runner call, or a `.json` read in `bodies`."""
         reads = (value for path, body in bodies.items() for value, _ in read_paths(self.parsed, path[:-1], body))
-        return self.has_quint_attribute or calls_quint or any(value.suffix == ".json" for value in reads)
+        return bool(self.quint_tests & bodies.keys()) or calls_quint or any(value.suffix == ".json" for value in reads)
 
     def reads_any_trace(self) -> bool:
         calls_quint = any(self.parsed.reachable(path)[1] for path in self.parsed.functions)
         return self.reads_trace(self.all_items(), calls_quint)
 
-    def test_reads_trace(self, entry: ReplayEntry) -> bool:
-        """The registered test (or the whole file when it is unresolved) reads a trace."""
+    def registered_test(self, entry: ReplayEntry) -> RustPath | None:
         test = entry.data.get("test")
-        path = self.parsed.test_path(test) if isinstance(test, str) and test else None
-        return self.reads_trace(*self.parsed.reachable(path)) if path else self.reads_any_trace()
+        return self.parsed.test_path(test) if isinstance(test, str) and test else None
 
-    def unread_fixtures(self, entry: ReplayEntry) -> list[str]:
-        """Registered fixtures that the registered test (or the whole file when it is unresolved) never reads."""
-        test = entry.data.get("test")
-        path = self.parsed.test_path(test) if isinstance(test, str) and test else None
-        bodies = self.parsed.reachable(path)[0] if path else self.all_items()
+    def test_reads_trace(self, test: RustPath) -> bool:
+        return self.reads_trace(*self.parsed.reachable(test))
+
+    def unread_fixtures(self, entry: ReplayEntry, test: RustPath) -> list[str]:
+        """Registered fixtures that the registered test and the helpers it calls never read."""
+        bodies = self.parsed.reachable(test)[0]
         return sorted(str(missing) for missing in fixture_paths(entry) - fixture_references(entry, self.parsed, bodies))
 
 
-def has_quint_attribute(tokens: list[str]) -> bool:
-    """A `#[quint_run(...)]` or `#[quint_test(...)]` attribute, possibly path-qualified; string tokens never match."""
-    for index in range(len(tokens) - 2):
-        if tokens[index:index + 2] == ["#", "["]:
-            end = next((i for i in range(index + 2, len(tokens)) if tokens[i] in {"(", "]"}), len(tokens))
-            if end > index + 2 and rust_identifier(tokens[end - 1]) in QUINT_ATTRIBUTES:
-                return True
-    return False
+def attributes_before(tokens: list[str], index: int) -> list[list[str]]:
+    """The outer attributes `#[...]` right before the item at `index`, each as its tokens inside the brackets."""
+    attributes: list[list[str]] = []
+    end = index
+    while end > 0 and tokens[end - 1] in ITEM_MODIFIERS:
+        end -= 1
+    while end > 0 and tokens[end - 1] == "]":
+        depth, start = 0, end - 1
+        while start >= 0:
+            depth += {"]": 1, "[": -1}.get(tokens[start], 0)
+            if depth == 0:
+                break
+            start -= 1
+        if start < 1 or tokens[start - 1] != "#":
+            break
+        attributes.append(tokens[start + 1:end - 1])
+        end = start - 1
+    return attributes
+
+
+def quint_attributed_functions(parsed: ReplaySource, tokens: list[str]) -> set[RustPath]:
+    """Functions carrying a `quint_run`/`quint_test` attribute, with `use ... as` aliases resolved; strings never match."""
+    found: set[RustPath] = set()
+    for scope, index in rust_module_items(tokens, {"fn"}):
+        scope = tuple(map(rust_identifier, scope))
+        for attribute in attributes_before(tokens, index):
+            end = next((i for i, token in enumerate(attribute) if token in {"(", "=", "]"}), len(attribute))
+            path = tuple(rust_identifier(token) for token in attribute[:end] if token != ":")
+            if path and parsed.resolve(scope, path)[-1] in QUINT_ATTRIBUTES:
+                found.add((*scope, rust_identifier(tokens[index + 1])))
+    return found
 
 
 def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evidence: dict[str, TraceSource], violations: list[Violation]) -> None:
-    """A replay reads each registered fixture, or reads a trace through quint-connect when it has none."""
+    """The registered test reads each registered fixture, or reads a trace through quint-connect when it has none."""
     for entry in replays.values():
         source = entry.data.get("source")
         if not isinstance(source, str) or not source or not (root / source).is_file():
             fail(violations, "TRACE_NOT_LOADED", entry.path, "replay has no MBT source that reads a Quint trace")
             continue
         found = evidence[source]
-        if fixture_paths(entry):
-            missing = found.unread_fixtures(entry)
+        test = found.registered_test(entry)
+        if test is None:
+            fail(violations, "TRACE_NOT_LOADED", entry.path, f"registered test `{entry.data.get('test')}` is not a function of `{source}`")
+        elif fixture_paths(entry):
+            missing = found.unread_fixtures(entry, test)
             if missing:
                 fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` does not load registered fixture(s) {missing}")
-        elif not found.test_reads_trace(entry):
+        elif not found.test_reads_trace(test):
             fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` reads neither a trace fixture nor quint-connect traces")
 
 
