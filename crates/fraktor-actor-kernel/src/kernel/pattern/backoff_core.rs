@@ -20,6 +20,8 @@ use alloc::string::String;
 use core::time::Duration;
 
 use crate::kernel::actor::actor_ref::ActorRef;
+use crate::kernel::actor::scheduler::ScheduleError;
+use crate::kernel::actor::supervision::ActorError;
 use crate::kernel::actor::{ActorContext, Props};
 use crate::kernel::message::Message;
 use crate::kernel::pattern::{
@@ -104,8 +106,14 @@ impl BackoffCore {
   }
 
   /// Schedules `StartChild` to this supervisor after the current back-off delay.
-  pub(crate) fn schedule_start_child(&self, context: &ActorContext<'_>) {
-    schedule_once_to_self(context, self.next_delay(), Message::new(StartChild));
+  ///
+  /// # Errors
+  ///
+  /// Returns the scheduler's refusal, as Pekko's `scheduleOnce` throws when
+  /// it cannot take the delay, so the caller neither counts a restart nor
+  /// waits for a child that will never be started.
+  pub(crate) fn schedule_start_child(&self, context: &ActorContext<'_>) -> Result<(), ScheduleError> {
+    schedule_once_to_self(context, self.next_delay(), Message::new(StartChild))
   }
 
   pub(crate) fn handle_stopped_message(&self, context: &mut ActorContext<'_>, message: Message) {
@@ -124,9 +132,18 @@ impl BackoffCore {
 
   /// Handles the common backoff messages (`StartChild`, `Reset`,
   /// `ResetRestartCount`, `GetRestartCount`, `GetCurrentChild`, and messages
-  /// from the child). Returns `Err(message)` when the message is an ordinary
-  /// user message for the child.
-  pub(crate) fn handle_backoff(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), Message> {
+  /// from the child). Returns `Ok(Some(message))` when the message is an
+  /// ordinary user message for the child.
+  ///
+  /// # Errors
+  ///
+  /// Returns the scheduler's refusal of the automatic reset, which fails the
+  /// supervisor as the exception of Pekko's `scheduleOnce` does.
+  pub(crate) fn handle_backoff(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    message: Message,
+  ) -> Result<Option<Message>, ActorError> {
     if message.is::<StartChild>() {
       self.start_child(context);
       if let BackoffResetPolicy::Auto(reset_backoff) = self.reset {
@@ -135,10 +152,10 @@ impl BackoffCore {
             context,
             reset_backoff,
             Message::new(ResetRestartCount { current: self.restart_count }),
-          );
+          )?;
         }
       }
-      return Ok(());
+      return Ok(None);
     }
 
     if message.is::<Reset>() {
@@ -146,40 +163,40 @@ impl BackoffCore {
         | BackoffResetPolicy::Manual => self.restart_count = 0,
         | BackoffResetPolicy::Auto(_) => context.unhandled(Reset),
       }
-      return Ok(());
+      return Ok(None);
     }
 
     if let Some(reset_count) = message.downcast_ref::<ResetRestartCount>() {
       if reset_count.current == self.restart_count && self.restart_count > 0 {
         self.restart_count = 0;
       }
-      return Ok(());
+      return Ok(None);
     }
 
     if message.is::<GetRestartCount>() {
       context.sender().tell(RestartCount::new(self.restart_count), context.self_ref());
-      return Ok(());
+      return Ok(None);
     }
 
     if message.is::<GetCurrentChild>() {
       context.sender().tell(CurrentChild::new(self.child.clone()), context.self_ref());
-      return Ok(());
+      return Ok(None);
     }
 
     if self.child.as_ref().is_some_and(|child| child == &context.sender()) {
       context.parent().send_message(message, context.self_ref());
-      return Ok(());
+      return Ok(None);
     }
 
-    Err(message)
+    Ok(Some(message))
   }
 }
 
-fn schedule_once_to_self(context: &ActorContext<'_>, delay: Duration, message: Message) {
+fn schedule_once_to_self(context: &ActorContext<'_>, delay: Duration, message: Message) -> Result<(), ScheduleError> {
   let system = context.system();
   let scheduler = system.scheduler();
   let executor = system.default_task_executor();
   let self_ref = context.self_ref();
   let dead_letters = context.dead_letters();
-  drop(scheduler.schedule_once_message(delay, self_ref, message, dead_letters, executor));
+  scheduler.schedule_once_message(delay, self_ref, message, dead_letters, executor).map(drop)
 }

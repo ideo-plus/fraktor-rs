@@ -28,6 +28,18 @@ mod tests;
 
 static DELAY_RNG_STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 
+/// Seeds the random source that [`calculate_delay`] draws its jitter from.
+///
+/// Pekko draws the jitter from `ThreadLocalRandom`, which every process seeds
+/// on its own, so processes that fail together still retry at different
+/// times. The kernel has no source of entropy in `no_std`, so a runtime that
+/// has one seeds the jitter through this call; `fraktor-actor`'s standard
+/// library boundary seeds it once per process. The same seed gives the same
+/// sequence of delays, and a `random_factor` of `0.0` never reads the source.
+pub fn seed_calculate_delay(seed: u64) {
+  DELAY_RNG_STATE.store(seed, Ordering::Relaxed);
+}
+
 fn next_unit_f64() -> f64 {
   let prev = DELAY_RNG_STATE.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
   let mut z = prev.wrapping_add(0x9E37_79B9_7F4A_7C15);

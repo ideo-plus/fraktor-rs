@@ -1843,6 +1843,13 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/backoff_on_restart_supervisor_spec.rs
+    tests_not_counted:
+    - test: parent_is_the_creator_when_two_function_refs_share_a_path
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、ActorContext::parent が同じパスの関数参照でなく作成元を返すことの回帰試験（ActorCell.parent）。原典のケースではない。"
+    - test: the_backoff_strategy_keeps_the_log_filter_and_the_child_terminated_hook
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、BackoffOnRestartSupervisor が包む戦略にログのフィルタと子の終了のフックを引き継ぐことの回帰試験（BackoffOnRestartSupervisor.scala の loggingEnabled の引き継ぎ）。原典のケースではない。"
   goal: null
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/BackoffSupervisorSpec.scala
@@ -1870,6 +1877,16 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/backoff_supervisor_spec.rs
+    tests_not_counted:
+    - test: a_retry_limit_keeps_stopping_a_killed_child_when_using_backoff_on_failure
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、withMaxNrOfRetries が既定の decider を保つことの回帰試験（BackoffOptions.scala:424-425）。原典のケースではない。"
+    - test: a_back_off_the_scheduler_refuses_fails_the_supervisor
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、予約できない back-off が supervisor の失敗になることの回帰試験（BackoffOnStopSupervisor.scala:86 の scheduleOnce の例外）。原典のケースではない。"
+    - test: a_start_child_after_the_supervisor_stopped_is_a_suppressed_dead_letter
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、StartChild が抑制された死んだ手紙になることの回帰試験（BackoffSupervisor.scala:92）。原典のケースではない。"
   goal: null
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/BalancingDispatcherSpec.scala

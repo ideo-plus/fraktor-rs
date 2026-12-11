@@ -34,10 +34,10 @@ impl BackoffOnRestartSupervisor {
     Self { core, strategy, bridge: Arc::new(BackoffRestartBridge::new()) }
   }
 
-  fn handle_terminated(&mut self, context: &mut ActorContext<'_>, terminated: &Terminated) {
+  fn handle_terminated(&mut self, context: &mut ActorContext<'_>, terminated: &Terminated) -> Result<(), ActorError> {
     if self.bridge.take_waiting_if_matches(terminated.target()) {
       self.core.clear_child();
-      self.core.schedule_start_child(context);
+      self.core.schedule_start_child(context)?;
       let next_count = self.core.restart_count().saturating_add(1);
       self.core.set_restart_count(next_count);
       self.bridge.set_restart_count(next_count);
@@ -45,6 +45,7 @@ impl BackoffOnRestartSupervisor {
       let self_ref = context.self_ref();
       context.stop(&self_ref);
     }
+    Ok(())
   }
 
   fn handle_message_to_child(&self, context: &mut ActorContext<'_>, message: Message) {
@@ -68,10 +69,9 @@ impl Actor for BackoffOnRestartSupervisor {
     let bridge = Arc::clone(&self.bridge);
     let max_nr_of_retries = inner.max_nr_of_retries();
     let within_time_range = inner.within_time_range();
-    let logging_enabled = inner.is_logging_enabled();
 
     SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
-      .with_logging_enabled(logging_enabled)
+      .with_observers_of(&inner)
       .with_decider(move |child_ref, cause| match inner.decide_for_child(child_ref, cause) {
         | Directive::Restart => {
           let schedule_reset = bridge.on_restart_decision(child_ref, max_nr_of_retries, within_time_range.is_some());
@@ -79,13 +79,20 @@ impl Actor for BackoffOnRestartSupervisor {
             let scheduler = system.scheduler();
             let executor = system.default_task_executor();
             let dead_letters = system.dead_letters();
-            drop(scheduler.schedule_once_message(
+            let scheduled = scheduler.schedule_once_message(
               window,
               self_ref,
               Message::new(ResetRestartCount { current: seen_count }),
               dead_letters,
               executor,
-            ));
+            );
+            // Pekko's `scheduleOnce` throws out of the decider here, which
+            // fails this supervisor; escalating hands the failure to its
+            // parent the same way instead of counting against a window that
+            // never reopens.
+            if scheduled.is_err() {
+              return Directive::Escalate;
+            }
           }
           Directive::Stop
         },
@@ -95,8 +102,7 @@ impl Actor for BackoffOnRestartSupervisor {
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      self.handle_terminated(context, terminated);
-      return Ok(());
+      return self.handle_terminated(context, terminated);
     }
 
     if message.is::<StartChild>() && self.bridge.is_waiting_for_child() {
@@ -109,7 +115,7 @@ impl Actor for BackoffOnRestartSupervisor {
     if after_count != before_count {
       self.bridge.set_restart_count(after_count);
     }
-    if let Err(remaining) = result {
+    if let Some(remaining) = result? {
       self.handle_message_to_child(context, remaining);
     }
     Ok(())

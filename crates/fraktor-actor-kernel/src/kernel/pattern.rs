@@ -107,7 +107,7 @@ pub(crate) use reply_outcome::ReplyOutcome;
 pub(crate) use reply_sink::ReplySink;
 pub use reset::Reset;
 pub use restart_count::RestartCount;
-pub use retry::{calculate_delay, retry, retry_with};
+pub use retry::{calculate_delay, retry, retry_with, seed_calculate_delay};
 #[cfg(feature = "blocking-api")]
 pub use status_ask_error::StatusAskError;
 #[cfg(feature = "blocking-api")]

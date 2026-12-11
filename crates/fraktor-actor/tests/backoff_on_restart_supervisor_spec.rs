@@ -17,7 +17,7 @@
 //! Ports all 8 cases of Pekko v2.0.0
 //! `actor-tests/src/test/scala/org/apache/pekko/pattern/BackoffOnRestartSupervisorSpec.scala`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,14 +25,16 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::UnwindCatcher;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::{
   ActorError, Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{
-  BackoffOpts, BackoffSupervisor, CurrentChild, GetCurrentChild, GetRestartCount,
+  BackoffOpts, BackoffSupervisor, CurrentChild, GetCurrentChild, GetRestartCount, RestartCount,
 };
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
@@ -371,11 +373,21 @@ fn accept_commands_while_child_is_terminating() {
   // supervisor still answers GetCurrentChild with Some(child) and GetRestartCount with 0.
   let mid_child = supervisor.ask(GetCurrentChild);
   let mid_count = supervisor.ask(GetRestartCount);
+  while !(mid_child.is_completed() && mid_count.is_completed()) {
+    assert!(system.run_one());
+  }
+  // The asks are ahead of the child's `Terminated` in the supervisor's
+  // mailbox, so the supervisor answers them while it still waits for the
+  // child to terminate, as Pekko's latch in `postStop` holds it there.
+  let answered_child = mid_child.await_result(Duration::from_secs(1));
+  let answered_child = answered_child.downcast_ref::<CurrentChild>().expect("CurrentChild");
+  assert_eq!(answered_child.actor_ref(), Some(&child), "the terminating child is still the current one");
+  let answered_count = mid_count.await_result(Duration::from_secs(1));
+  assert_eq!(answered_count.downcast_ref::<RestartCount>().expect("RestartCount").count(), 0);
+
+  // The child's termination completes and the restart is scheduled; advance the clock to start the new child.
   system.run_until_idle();
   assert!(system.is_actor_terminated(&child));
-  // After idle, child has terminated and restart is scheduled; advance clock to start new child.
-  assert!(mid_child.is_completed());
-  assert!(mid_count.is_completed());
 
   advance(&mut system, &clock, Duration::from_millis(20));
   let new_child_fut = supervisor.ask(GetCurrentChild);
@@ -510,4 +522,77 @@ fn keep_restarting_when_failures_happen_outside_of_within_time_range() {
   supervisor.tell(TestCmd::Other("PING"), system.dead_letters());
   system.run_until_idle();
   assert_eq!(take_messages(&log), vec!["PING"]);
+}
+
+struct ParentGreeter;
+
+impl Actor for ParentGreeter {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+    context.parent().tell("HELLO_PARENT", context.self_ref());
+    Ok(())
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
+}
+
+// Regression (#2401): `ActorContext::parent` answers the actor that created
+// this one (`ActorCell.parent`), even when an earlier function reference has
+// the same path.
+#[test]
+fn parent_is_the_creator_when_two_function_refs_share_a_path() {
+  let (mut system, _clock) = new_system();
+  let (first, first_log) = make_probe(&mut system, "p");
+  let (second, second_log) = make_probe(&mut system, "p");
+  assert_eq!(first.path(), second.path(), "both function references share the path");
+
+  system
+    .downgrade()
+    .try_spawn_child(&second, Props::new(|| ParentGreeter), Some("child"), SupervisorStrategy::default_strategy())
+    .expect("the child spawns under the second function reference");
+  system.run_until_idle();
+
+  assert_eq!(take_messages(&second_log), vec!["HELLO_PARENT"]);
+  assert!(take_messages(&first_log).is_empty(), "the earlier function reference is not the parent");
+}
+
+// Regression (#2401): the strategy the back-off supervisor builds around the
+// given one keeps its logging (`BackoffOnRestartSupervisor.scala`, which
+// passes `strategy.loggingEnabled` on) and also the log filter and the
+// child-terminated hook a fraktor strategy carries.
+#[test]
+fn the_backoff_strategy_keeps_the_log_filter_and_the_child_terminated_hook() {
+  let (mut system, _clock) = new_system();
+  let (probe, _log) = make_probe(&mut system, "probe");
+  let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+  let sink = Arc::clone(&errors);
+  let listener = system.function_ref("errors", move |_, message: Message| {
+    if let Some(error) = message.downcast_ref::<LogError>() {
+      sink.lock().unwrap().push(error.message().to_string());
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<LogError>()));
+  let terminated = Arc::new(AtomicUsize::new(0));
+  let seen = Arc::clone(&terminated);
+  let strategy = SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded)
+    .with_log_filter(|_| false)
+    .with_child_terminated(move |_, _, _| {
+      seen.fetch_add(1, Ordering::SeqCst);
+    });
+  let supervisor = system.actor_of(BackoffSupervisor::props(
+    BackoffOpts::on_failure(TestActor::props(probe), "child", Duration::from_millis(200), Duration::from_secs(10), 0.0)
+      .with_supervisor_strategy(strategy),
+  ));
+  system.run_until_idle();
+
+  supervisor.tell(TestCmd::Throw, system.dead_letters());
+  system.run_until_idle();
+
+  assert_eq!(terminated.load(Ordering::SeqCst), 1, "the hook runs once the failed child has stopped");
+  let logged = errors.lock().unwrap().clone();
+  assert!(
+    logged.iter().all(|message| !message.contains("normal exception")),
+    "the filter keeps the failure out: {logged:?}"
+  );
 }

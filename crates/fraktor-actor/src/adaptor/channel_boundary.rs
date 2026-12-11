@@ -1,7 +1,9 @@
 //! The standard shard boundary of the actor system.
 
 use core::time::Duration;
-use std::sync::Arc;
+use std::hash::{BuildHasher, RandomState};
+use std::process;
+use std::sync::{Arc, Once};
 
 use fraktor_actor_port::Transport;
 
@@ -10,6 +12,7 @@ use fraktor_actor_adaptor_std::{
 };
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
+use fraktor_actor_kernel::kernel::pattern::seed_calculate_delay;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::{DispatcherExecutorFactory, ThreadFactory, WakeSignal};
 
@@ -28,7 +31,14 @@ pub struct ChannelBoundary {
 
 impl ChannelBoundary {
   /// Creates a boundary whose two ends are held by this one object.
+  ///
+  /// The first boundary of a process seeds the back-off jitter of
+  /// [`calculate_delay`](fraktor_actor_kernel::kernel::pattern::calculate_delay)
+  /// from the standard library's per-process random keys, as Pekko's
+  /// `ThreadLocalRandom` differs between processes.
   pub fn new() -> Self {
+    static SEED_JITTER: Once = Once::new();
+    SEED_JITTER.call_once(|| seed_calculate_delay(RandomState::new().hash_one(process::id())));
     Self { transport: StdChannelBoundary::new() }
   }
 }

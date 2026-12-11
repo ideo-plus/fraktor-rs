@@ -40,28 +40,29 @@ impl BackoffOnStopSupervisor {
     Self { core, strategy, final_stop_message }
   }
 
-  fn handle_terminated(&mut self, context: &mut ActorContext<'_>, terminated: &Terminated) -> bool {
+  /// Returns whether `terminated` was the child's.
+  fn handle_terminated(&mut self, context: &mut ActorContext<'_>, terminated: &Terminated) -> Result<bool, ActorError> {
     if self.core.child() != Some(terminated.target()) {
-      return false;
+      return Ok(false);
     }
     self.core.clear_child();
     if self.core.final_stop_message_received() {
       let self_ref = context.self_ref();
       context.stop(&self_ref);
-      return true;
+      return Ok(true);
     }
 
     let max_nr_of_retries = self.strategy.max_nr_of_retries();
     let next_restart_count = self.core.restart_count().saturating_add(1);
     let within_limit = max_nr_of_retries.is_none_or(|max| next_restart_count <= max);
     if within_limit {
-      self.core.schedule_start_child(context);
+      self.core.schedule_start_child(context)?;
       self.core.set_restart_count(next_restart_count);
     } else {
       let self_ref = context.self_ref();
       context.stop(&self_ref);
     }
-    true
+    Ok(true)
   }
 
   fn handle_message_to_child(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -97,12 +98,12 @@ impl Actor for BackoffOnStopSupervisor {
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      if self.handle_terminated(context, terminated) {
+      if self.handle_terminated(context, terminated)? {
         return Ok(());
       }
     }
 
-    if let Err(remaining) = self.core.handle_backoff(context, message) {
+    if let Some(remaining) = self.core.handle_backoff(context, message)? {
       self.handle_message_to_child(context, remaining);
     }
     Ok(())

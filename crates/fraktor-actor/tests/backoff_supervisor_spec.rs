@@ -29,7 +29,9 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::{
   ActorError, Directive, RestartLimit, RestartWindow, SupervisorStrategy,
 };
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, PoisonPill, Props, SchedulerSettings};
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, DeadLetter, Kill, PoisonPill, Props, SchedulerSettings, SuppressedDeadLetter,
+};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{
@@ -518,4 +520,80 @@ fn supervisor_must_not_stop_when_final_stop_message_has_not_been_received() {
   supervisor.tell("stop", system.dead_letters());
   system.run_until_idle();
   assert!(system.is_actor_terminated(&supervisor), "supervisor must terminate on final stop message while stopped");
+}
+
+// Regression (#2401): `withMaxNrOfRetries` copies the default strategy with
+// its decider (`BackoffOptions.scala:424-425`, `FaultHandling.scala`), so a
+// killed child is still stopped and is not started again after the back-off.
+#[test]
+fn a_retry_limit_keeps_stopping_a_killed_child_when_using_backoff_on_failure() {
+  let (mut system, clock) = new_system();
+  let (probe, _) = make_probe(&mut system, "probe");
+  let supervisor = system.actor_of(BackoffSupervisor::props(on_failure_options(Child::props(probe), 2)));
+  let c1 = current_child(&mut system, &supervisor).expect("initial child");
+
+  c1.tell(Kill, system.dead_letters());
+  advance(&mut system, &clock, Duration::from_secs(4));
+
+  assert!(system.is_actor_terminated(&c1));
+  assert!(system.is_actor_terminated(&supervisor), "the supervisor stops with its stopped child");
+}
+
+// Regression (#2401): Pekko's `scheduleOnce` throws when it cannot take the
+// back-off delay, which fails the supervisor instead of leaving it counting a
+// restart for a child that is never started. The user guardian restarts the
+// failed supervisor, which starts its child again with no restart counted.
+#[test]
+fn a_back_off_the_scheduler_refuses_fails_the_supervisor() {
+  let (mut system, _clock) = new_system();
+  let (probe, _) = make_probe(&mut system, "probe");
+  let year = Duration::from_secs(365 * 24 * 60 * 60);
+  let supervisor =
+    system.actor_of(BackoffSupervisor::props(BackoffOpts::on_stop(Child::props(probe), "c1", year, year, 0.0)));
+  let c1 = current_child(&mut system, &supervisor).expect("initial child");
+
+  c1.tell(PoisonPill, system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&c1));
+  let c2 = current_child(&mut system, &supervisor).expect("the restarted supervisor starts its child");
+  assert_ne!(c2, c1);
+  assert_eq!(restart_count(&mut system, &supervisor), 0);
+}
+
+// Regression (#2401): `StartChild` mixes in `DeadLetterSuppression`
+// (`BackoffSupervisor.scala:92`), so the timer that fires after its
+// supervisor has stopped publishes a suppressed dead letter, not a plain one.
+#[test]
+fn a_start_child_after_the_supervisor_stopped_is_a_suppressed_dead_letter() {
+  let (mut system, clock) = new_system();
+  let (probe, _) = make_probe(&mut system, "probe");
+  let supervisor = system.actor_of(BackoffSupervisor::props(on_stop_options(Child::props(probe), -1)));
+  let c1 = current_child(&mut system, &supervisor).expect("initial child");
+  c1.tell(PoisonPill, system.dead_letters());
+  system.run_until_idle();
+  supervisor.tell(PoisonPill, system.dead_letters());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&supervisor));
+
+  let plain = Arc::new(Mutex::new(0usize));
+  let suppressed = Arc::new(Mutex::new(0usize));
+  let (plain_sink, suppressed_sink) = (Arc::clone(&plain), Arc::clone(&suppressed));
+  let plain_listener = system.function_ref("plain", move |_, message: Message| {
+    if message.downcast_ref::<DeadLetter>().is_some() {
+      *plain_sink.lock().unwrap() += 1;
+    }
+  });
+  let suppressed_listener = system.function_ref("suppressed", move |_, message: Message| {
+    if message.downcast_ref::<SuppressedDeadLetter>().is_some() {
+      *suppressed_sink.lock().unwrap() += 1;
+    }
+  });
+  system.event_stream().subscribe(Some(plain_listener), EventClass::of::<DeadLetter>());
+  system.event_stream().subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>());
+
+  advance(&mut system, &clock, Duration::from_secs(1));
+
+  assert_eq!(*plain.lock().unwrap(), 0, "the timer's StartChild is not a plain dead letter");
+  assert_eq!(*suppressed.lock().unwrap(), 1, "the timer's StartChild is a suppressed dead letter");
 }
