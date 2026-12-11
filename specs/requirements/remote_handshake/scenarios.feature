@@ -32,11 +32,11 @@
     もし 待機期限に到達するか、保留中のレーンが停止する
     ならば タイムアウトは失敗になり、両方とも保留状態と再送を残さない
 
-  @SCN-RHS-006 @EARS-RHS-007 @status:reverse-draft
+  @SCN-RHS-006 @EARS-RHS-007 @EARS-RHS-013 @status:reverse-draft
   シナリオ: 確定済みの新 UID を旧応答で置き換えない
     前提 古い相手の UID を隔離し、新 UID とハンドシェイクを完了した
-    もし 旧 UID の遅延 HandshakeRsp と通常メッセージが届く
-    ならば 確定済みの新 UID を保持し、旧 UID の通常メッセージは破棄する
+    もし 旧 UID か自分の UID を名乗る遅延 HandshakeRsp と通常メッセージが届く
+    ならば 応答の UID を確かめる前に最終利用時刻を更新し、確定済みの新 UID を保持して旧 UID の通常メッセージを破棄する
 
   @SCN-RHS-007 @EARS-RHS-009 @status:reverse-draft
   シナリオ: 定期 HandshakeReq の後で保留メッセージを送る
@@ -55,3 +55,9 @@
     前提 最初の pull より前に受信側で相手の UID が登録された
     もし 送信レーンが最初の pull を処理する前か、処理した後に開始時の期限に達する
     ならば pull 前のレーンはタイムアウトし、pull で完了したレーンは期限と再送のタイマを解除している
+
+  @SCN-RHS-010 @EARS-RHS-012 @status:reverse-draft
+  シナリオ: 要求で相手の世代が変わったときに利用時刻を更新する
+    前提 相手の UID が未登録か隔離済みで、生存確認の間隔が経過している
+    もし 初回、同じ UID、別の UID の順に自分宛の HandshakeReq を完了するか、隔離の後に新しい UID の HandshakeReq を完了する
+    ならば 初回と同じ UID では最終利用時刻を保ち、別の UID か隔離した UID の後の UID を登録したときに更新する

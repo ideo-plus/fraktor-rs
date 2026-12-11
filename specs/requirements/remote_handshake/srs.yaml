@@ -24,16 +24,17 @@ requirements:
 - id: SRS-RHS-002
   parent: SRS-RHS-000
   title: 受信側の照合と応答
-  description: リクエストの宛先と association の接続先を照合し、相手の UID を記録してから自分の UniqueAddress を返す。
+  description: リクエストの宛先と association の接続先を照合し、相手の UID を記録してから自分の UniqueAddress を返す。制御レーンで応答を受け取ったときと既存 UID を置き換えたときに最終利用時刻を更新する。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:246-315
   - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:774-799
   - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-328
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:203-209
 - id: SRS-RHS-003
   parent: SRS-RHS-000
   title: 完了後の通信と停止
-  description: 制御フレームの挿入と生存確認を扱い、相手の世代が変わってから届いた旧 UID の応答や通常メッセージを通さない。
+  description: 制御フレームの挿入と生存確認を扱い、世代交代後の旧 UID を登録に使わず、旧 UID の通常メッセージを破棄する。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:111-144

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 module remote_envelope {
   // EnvelopeBufferPool.scala:94-116,421-579 and ArteryControlFormats.proto:24-57,75-91.
+  // A rejected envelope is dropped and the next one is read (Codecs.scala:420-425,560-564).
   // The fixed header retains every byte. The payload projection keeps Protobuf wire keys
   // and nested required fields. Varint values, text bytes, and metadata bodies are opaque.
   type Header = {
@@ -10,7 +11,7 @@ module remote_envelope {
   type Fields = { outer: Set[int], from: Set[int], fromAddress: Set[int], to: Set[int] }
   type Payload = Opaque | Proto(Fields)
   type Wire = {
-    fixed: List[int], available: int, metadataWidth: int, literalWidth: int,
+    fixed: List[int], available: int, metadataWidth: int, literalWidth: int, longestLiteral: int,
     manifest: str, payload: Payload,
   }
   type Phase = Idle | Decoding | Publishing | Stopped
@@ -24,6 +25,8 @@ module remote_envelope {
   pure val highestVersion = 0
   pure val arterySerializer = 17
   pure val wordRange = 4294967296
+  // EnvelopeBufferPool.scala:528-536 reads a literal length with the signed getShort.
+  pure val longestReadableLiteral = 32767
 
   pure def word32(bits: int): List[int] =
     List(bits % 256, (bits / 256) % 256, (bits / 65536) % 256, (bits / 16777216) % 256)
@@ -83,7 +86,7 @@ module remote_envelope {
     sender: compressedTag(7), recipient: 28, manifest: 33,
   }
   pure val exampleWire = {
-    fixed: encodeFixed(exampleHeader), available: 39, metadataWidth: 0, literalWidth: 8,
+    fixed: encodeFixed(exampleHeader), available: 39, metadataWidth: 0, literalWidth: 8, longestLiteral: 3,
     manifest: "app", payload: Opaque,
   }
   pure val controlHeader = {
@@ -94,7 +97,7 @@ module remote_envelope {
     outer: Set(10, 18), from: Set(10, 16), fromAddress: Set(10, 18, 26, 32), to: Set(10, 18, 26, 32),
   }
   pure def controlWire(manifest: str, wireKeys: Fields): Wire = {
-    fixed: encodeFixed(controlHeader), available: 100, metadataWidth: 0, literalWidth: 7,
+    fixed: encodeFixed(controlHeader), available: 100, metadataWidth: 0, literalWidth: 7, longestLiteral: 1,
     manifest: manifest, payload: Proto(wireKeys),
   }
   pure val shortWire = { ...exampleWire, available: 27 }
@@ -104,11 +107,18 @@ module remote_envelope {
     available: 46, metadataWidth: 3,
   }
   pure val invalidRequest = controlWire("d", { ...request, outer: Set(10, 16) })
+  pure val longLiteralWire = {
+    ...exampleWire, fixed: encodeFixed({ ...exampleHeader, manifest: compressedTag(1) }),
+    available: 32801, literalWidth: 32770, longestLiteral: 32768,
+  }
+  pure val maxLiteralWire = { ...longLiteralWire, available: 32800, literalWidth: 32769, longestLiteral: 32767 }
 
   pure def readableFixed(wire: Wire): bool =
     wire.available >= fixedWidth and signedByte(wire.fixed.nth(0)) <= highestVersion
 
-  pure def readableBody(wire: Wire): bool = payloadOffset(wire) <= wire.available
+  pure def readableLiterals(wire: Wire): bool = wire.longestLiteral <= longestReadableLiteral
+
+  pure def readableBody(wire: Wire): bool = payloadOffset(wire) <= wire.available and readableLiterals(wire)
 
   pure def copyBuffer(source: BufferView): BufferView =
     { bytes: source.bytes.slice(0, source.bytes.length()), cursor: source.cursor }
@@ -122,7 +132,7 @@ module remote_envelope {
     decoder' = { ...decoder, phase: Decoding, ownsBuffer: true, wire: wire, result: Unread },
   }
 
-  action decodeWith(checkFixed: bool, checkPayload: bool, preserveUid: bool): bool = {
+  action decodeWithLiterals(checkFixed: bool, checkPayload: bool, preserveUid: bool, checkLiterals: bool): bool = {
     val wire = decoder.wire
     val header = readFixed(wire.fixed)
     val decoded = if (preserveUid) header else { ...header, originUid: read32(wire.fixed, 4) }
@@ -130,11 +140,15 @@ module remote_envelope {
       decoder.phase == Decoding,
       decoder' =
         if (checkFixed and not(readableFixed(wire)) or
-            checkPayload and (not(readableBody(wire)) or not(validPayload(header, wire))))
+            checkPayload and (payloadOffset(wire) > wire.available or not(validPayload(header, wire))) or
+            checkPayload and checkLiterals and not(readableLiterals(wire)))
           { ...decoder, phase: Idle, ownsBuffer: false, result: Rejected }
         else { ...decoder, phase: Publishing, inCallback: true, result: Decoded(decoded) },
     }
   }
+
+  action decodeWith(checkFixed: bool, checkPayload: bool, preserveUid: bool): bool =
+    decodeWithLiterals(checkFixed, checkPayload, preserveUid, true)
 
   action decode = decodeWith(true, true, true)
 
@@ -201,6 +215,10 @@ module remote_envelope {
   action mutantPayloadStep = any { step, decodeWith(true, false, true) }
   action mutantCloseStep = any { step, closeWith(false) }
   action mutantReentryStep = any { step, callbackInputWith(false, controlWire("d", request)) }
+  // Not in `step`: the signed literal length bound is checked by this mutant only (#2505).
+  action mutantNegativeLiteralStep = any {
+    step, acquire(longLiteralWire), decodeWithLiterals(true, true, true, false),
+  }
 
   run fixedOffsetsAndMixedTagsTest =
     init.then(acquire(exampleWire)).then(decode).expect(and {
@@ -259,6 +277,12 @@ module remote_envelope {
       .then(acquire(controlWire("?", request))).then(decode).expect(decoder.result == Rejected)
       .then(acquire({ ...metadataWire, available: 34 })).then(decode).expect(decoder.result == Rejected)
 
+  run rejectNegativeLiteralLengthTest =
+    init.then(acquire(maxLiteralWire)).then(decode)
+      .expect(decoder.result == Decoded(readFixed(maxLiteralWire.fixed)))
+      .then(finishDelivery).then(acquire(longLiteralWire)).then(decode)
+      .expect(decoder.result == Rejected and not(decoder.ownsBuffer))
+
   run closeInFlightTest =
     init.then(acquire(exampleWire)).then(closeDecoder)
       .expect(decoder.phase == Stopped and stoppedBufferReleased and decoder.result == Unread)
@@ -273,6 +297,9 @@ module remote_envelope {
 
   run bugDecodeWrongWireTypeTest =
     init.then(acquire(invalidRequest)).then(decodeWith(true, false, true)).expect(not(payloadAdmitted))
+
+  run bugAcceptNegativeLiteralLengthTest =
+    init.then(acquire(longLiteralWire)).then(decodeWithLiterals(true, true, true, false)).expect(not(payloadAdmitted))
 
   run bugKeepDecodeBufferTest =
     init.then(acquire(exampleWire)).then(closeWith(false)).expect(not(stoppedBufferReleased))

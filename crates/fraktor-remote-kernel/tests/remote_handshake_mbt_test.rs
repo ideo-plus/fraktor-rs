@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! 1:1 MBT replay of `crates/fraktor-remote-kernel/specs/remote_handshake.qnt` against
+//! `ArteryAssociation` (#2404). The fake outlet, timers, and clock record the effects the
+//! association has on its ports.
+
+mod support {
+  mod remote_mbt;
+
+  pub(super) use remote_mbt::{call, load, mismatch};
+}
+
+use std::{
+  cell::{Cell, RefCell},
+  collections::BTreeSet,
+  rc::Rc,
+  time::Duration,
+};
+
+use fraktor_actor_kernel::kernel::actor::address::Address;
+use fraktor_remote_kernel::kernel::{
+  control::{HandshakeReq, HandshakeRsp, UniqueAddress},
+  handshake::{
+    ArteryAssociation, AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeSettings, OutboundItem,
+  },
+};
+use fraktor_remote_kernel_domain::handshake::HandshakePhase;
+use fraktor_remote_port::{RemoteClockPort, RemoteTimerPort, TimerKey};
+use serde_json::{json, Value};
+use support::{call, load, mismatch};
+
+#[derive(Default)]
+struct Recorded {
+  requests: u64,
+  users: u64,
+  output: Value,
+  replies: u64,
+  reply: Value,
+}
+
+#[derive(Clone, Default)]
+struct Outlet(Rc<RefCell<Recorded>>);
+
+impl HandshakeOutlet<u32> for Outlet {
+  fn push(&mut self, item: OutboundItem<u32>) {
+    let mut recorded = self.0.borrow_mut();
+    match item {
+      | OutboundItem::HandshakeReq(request) => {
+        recorded.requests += 1;
+        recorded.output = tagged("RequestSent", json!({ "from": peer(request.from()), "to": name(request.to()) }));
+      },
+      | OutboundItem::User(_) => {
+        recorded.users += 1;
+        recorded.output = unit("UserSent");
+      },
+    }
+  }
+
+  fn reply(&mut self, response: HandshakeRsp) {
+    let mut recorded = self.0.borrow_mut();
+    recorded.replies += 1;
+    recorded.reply = peer(response.from());
+  }
+}
+
+#[derive(Clone, Default)]
+struct Timers(Rc<RefCell<BTreeSet<TimerKey>>>);
+
+impl RemoteTimerPort for Timers {
+  fn schedule_once(&mut self, key: TimerKey, _delay: Duration) {
+    self.0.borrow_mut().insert(key);
+  }
+
+  fn schedule_with_fixed_delay(&mut self, key: TimerKey, _interval: Duration) {
+    self.0.borrow_mut().insert(key);
+  }
+
+  fn cancel(&mut self, key: TimerKey) {
+    self.0.borrow_mut().remove(&key);
+  }
+}
+
+#[derive(Clone, Default)]
+struct Clock(Rc<Cell<u64>>);
+
+impl RemoteClockPort for Clock {
+  fn now_nanos(&self) -> u64 {
+    self.0.get()
+  }
+}
+
+type Association = ArteryAssociation<u32, Outlet, Timers, Clock>;
+
+const LOCAL_UID: u64 = 11;
+const REMOTE_UID: u64 = 21;
+const REPLACEMENT_UID: u64 = 22;
+
+fn address(system: &str) -> Address {
+  Address::with_host_port("akka", system, "host", 2552)
+}
+
+fn name(address: &Address) -> String {
+  address.system().to_owned()
+}
+
+fn peer(unique: &UniqueAddress) -> Value {
+  json!({ "address": name(unique.address()), "uid": unique.uid() })
+}
+
+fn unit(tag: &str) -> Value {
+  json!({ "tag": tag, "value": { "#tup": [] } })
+}
+
+fn tagged(tag: &str, value: Value) -> Value {
+  json!({ "tag": tag, "value": value })
+}
+
+fn handshake(arg: &str) -> HandshakeMessage {
+  let remote = UniqueAddress::new(address("remote"), REMOTE_UID);
+  match arg {
+    | "ResponseFrom(remote)" => HandshakeMessage::Response(HandshakeRsp::new(remote)),
+    | "ResponseFrom({ ...remote, uid: local.uid })" => {
+      HandshakeMessage::Response(HandshakeRsp::new(UniqueAddress::new(address("remote"), LOCAL_UID)))
+    },
+    | "ResponseFrom(replacement)" => {
+      HandshakeMessage::Response(HandshakeRsp::new(UniqueAddress::new(address("remote"), REPLACEMENT_UID)))
+    },
+    | "RequestFrom(inboundRequest)" => HandshakeMessage::Request(HandshakeReq::new(remote, address("local"))),
+    | "RequestFrom({ ...inboundRequest, from: replacement })" => HandshakeMessage::Request(HandshakeReq::new(
+      UniqueAddress::new(address("remote"), REPLACEMENT_UID),
+      address("local"),
+    )),
+    | "RequestFrom({ ...inboundRequest, to: \"wrong\" })" => {
+      HandshakeMessage::Request(HandshakeReq::new(remote, address("wrong")))
+    },
+    | "RequestFrom({ from: local, to: local.address })" => {
+      HandshakeMessage::Request(HandshakeReq::new(UniqueAddress::new(address("local"), LOCAL_UID), address("local")))
+    },
+    | other => panic!("unexpected handshake message: {other}"),
+  }
+}
+
+fn uid(arg: &str) -> u64 {
+  match arg {
+    | "remote.uid" => REMOTE_UID,
+    | "replacement.uid" => REPLACEMENT_UID,
+    | literal => literal.parse().expect("a UID"),
+  }
+}
+
+fn message_value(message: &HandshakeMessage) -> Value {
+  match message {
+    | HandshakeMessage::Request(request) => {
+      tagged("RequestFrom", json!({ "from": peer(request.from()), "to": name(request.to()) }))
+    },
+    | HandshakeMessage::Response(response) => tagged("ResponseFrom", peer(response.from())),
+  }
+}
+
+struct Harness {
+  association: Association,
+  outlet: Outlet,
+  timers: Timers,
+  clock: Clock,
+  incoming: Value,
+  requests_at_callback: u64,
+  idle_at_callback: bool,
+  peer_at_callback: u64,
+  responded_since_idle: bool,
+}
+
+impl Harness {
+  fn new(state: AssociationState) -> Self {
+    let (outlet, timers, clock) = (Outlet::default(), Timers::default(), Clock::default());
+    let association = Association::new(
+      UniqueAddress::new(address("local"), LOCAL_UID),
+      address("remote"),
+      HandshakeSettings::DEFAULT,
+      state,
+      outlet.clone(),
+      timers.clone(),
+      clock.clone(),
+    );
+    let mut harness = Self {
+      association,
+      outlet,
+      timers,
+      clock,
+      incoming: Value::Null,
+      requests_at_callback: 0,
+      idle_at_callback: false,
+      peer_at_callback: 0,
+      responded_since_idle: false,
+    };
+    harness.fresh_lane();
+    harness
+  }
+
+  /// The model counts the output of the current lane only.
+  fn fresh_lane(&mut self) {
+    *self.outlet.0.borrow_mut() =
+      Recorded { output: unit("NothingSent"), reply: json!({ "address": "", "uid": 0 }), ..Recorded::default() };
+    self.incoming = unit("NoIncoming");
+    self.requests_at_callback = 0;
+    self.idle_at_callback = false;
+    self.peer_at_callback = 0;
+    self.responded_since_idle = false;
+  }
+
+  fn apply(&mut self, action: &str) -> Value {
+    let (name, args) = call(action);
+    match name {
+      | "init" => *self = Self::new(AssociationState::new()),
+      | "initKnown" => *self = Self::new(AssociationState::with_peer(REMOTE_UID)),
+      | "firstPull" | "nextPull" | "reentrantPull" => self.association.pull(),
+      | "retryTick" => self.association.on_timer(TimerKey::HandshakeRetry),
+      | "offerUser" => self.association.offer(7).expect("the lane takes the offer"),
+      | "sendUser" => self.association.push_next(),
+      | "injectTick" => self.association.on_timer(TimerKey::InjectHandshake),
+      | "idleElapsed" => {
+        let interval = HandshakeSettings::DEFAULT.liveness_probe_interval.as_nanos();
+        self.clock.0.set(self.clock.0.get() + u64::try_from(interval).expect("interval"));
+        self.responded_since_idle = false;
+      },
+      | "livenessTick" => self.association.on_timer(TimerKey::LivenessProbe),
+      | "receiveHandshake" => {
+        let message = handshake(args[0]);
+        let control = args[1] == "true";
+        let responded = control
+          && matches!(&message, HandshakeMessage::Response(response) if response.from().address() == &address("remote"));
+        let _admission_is_observed_in_deferred = self.association.receive_handshake(message, control);
+        self.responded_since_idle |= responded;
+      },
+      | "completeHandshake" => {
+        self.requests_at_callback = self.outlet.0.borrow().requests;
+        self.idle_at_callback = self.association.idle_long_enough();
+        self.peer_at_callback = self.association.state().peer_uid().unwrap_or(0);
+        self.association.complete_handshake();
+      },
+      | "finishCallback" => self.association.finish_callback(),
+      | "receiveUser" => {
+        let origin = uid(args[0]);
+        self.incoming =
+          if self.association.admit_user(origin) { tagged("Delivered", json!(origin)) } else { unit("Dropped") };
+      },
+      | "timeout" => self.association.on_timer(TimerKey::HandshakeTimeout),
+      | "cancelLane" => self.association.cancel(),
+      | "restartLane" => {
+        self.association.restart_lane();
+        self.fresh_lane();
+      },
+      | "retirePeer" => {
+        self.association.quarantine_peer();
+        self.fresh_lane();
+      },
+      | other => panic!("unexpected Quint action: {other}"),
+    }
+    self.observe()
+  }
+
+  fn observe(&self) -> Value {
+    let association = &self.association;
+    let recorded = self.outlet.0.borrow();
+    let timers = self.timers.0.borrow();
+    let phase = match association.phase() {
+      | HandshakePhase::Start => "Start",
+      | HandshakePhase::Waiting => "Waiting",
+      | HandshakePhase::Completed => "Completed",
+      | HandshakePhase::TimedOut => "TimedOut",
+      | HandshakePhase::Stopped => "Stopped",
+    };
+    let deferred = association
+      .deferred()
+      .map_or_else(|| unit("NoCompletion"), |message| tagged("Completing", message_value(message)));
+    let retired: Vec<u64> = association.state().retired().iter().copied().collect();
+    json!({
+      "association": {
+        "phase": unit(phase),
+        "peerUid": association.state().peer_uid().unwrap_or(0),
+        "retired": { "#set": retired },
+        "timeoutArmed": timers.contains(&TimerKey::HandshakeTimeout),
+        "retryArmed": timers.contains(&TimerKey::HandshakeRetry),
+        "demand": association.has_demand(),
+        "offer": association.has_offer(),
+        "pending": association.has_pending(),
+        "injectionDue": association.injection_due(),
+        "idleLongEnough": association.idle_long_enough(),
+        "requests": recorded.requests,
+        "users": recorded.users,
+        "output": recorded.output,
+        "deferred": deferred,
+        "inCallback": association.in_callback(),
+        "requestsAtCallback": self.requests_at_callback,
+        "replies": recorded.replies,
+        "reply": recorded.reply,
+        "incoming": self.incoming,
+        "idleAtCallback": self.idle_at_callback,
+        "peerAtCallback": self.peer_at_callback,
+        "respondedSinceIdle": self.responded_since_idle,
+      }
+    })
+  }
+}
+
+#[test]
+fn remote_handshake_runs_replay() {
+  for (run, rows) in load::<Value>(include_str!("remote_handshake_traces.json")) {
+    let mut harness = Harness::new(AssociationState::new());
+    let diff = mismatch(&rows, |action| harness.apply(action));
+    assert!(diff.is_none(), "{run}: {diff:#?}");
+  }
+}
+
+fn divergence(fixture: &str, run: &str) -> (usize, String, Value, Value) {
+  let traces = load::<Value>(fixture);
+  let mut harness = Harness::new(AssociationState::new());
+  let diff = mismatch(&traces[run], |action| harness.apply(action)).expect("the mutant diverges");
+  (diff.step, diff.action, diff.actual["association"].clone(), diff.expected["association"].clone())
+}
+
+fn with(actual: &Value, changes: Value) -> Value {
+  let mut expected = actual.clone();
+  for (key, value) in changes.as_object().expect("changes") {
+    expected[key] = value.clone();
+  }
+  expected
+}
+
+#[test]
+fn remote_handshake_rejects_each_mutant() {
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_skip_known_peer_request_traces.json"), "firstPullSendsRequestTest");
+  assert_eq!((step, action.as_str()), (3, "firstPull"));
+  assert_eq!(expected, with(&actual, json!({ "requests": 0, "output": unit("NothingSent") })));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_restore_retired_uid_traces.json"), "lateResponseCannotRestoreOldUidTest");
+  assert_eq!((step, action.as_str(), actual["peerUid"].clone()), (8, "completeHandshake", json!(REPLACEMENT_UID)));
+  assert_eq!(expected, with(&actual, json!({ "peerUid": REMOTE_UID })));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_keep_deadline_traces.json"), "waitAndRetryTest");
+  assert_eq!((step, action.as_str(), actual["timeoutArmed"].clone()), (6, "completeHandshake", json!(false)));
+  assert_eq!(expected, with(&actual, json!({ "timeoutArmed": true })));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_keep_deferred_at_timeout_traces.json"), "timeoutAndCancellationTest");
+  assert_eq!((step, action.as_str()), (4, "timeout"));
+  assert_eq!(expected["phase"], unit("TimedOut"));
+  assert_eq!(actual["timeoutArmed"], json!(false));
+  assert_eq!(expected["timeoutArmed"], json!(true));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_renew_every_registration_traces.json"), "requestTimestampsTest");
+  assert_eq!((step, action.as_str(), actual["idleLongEnough"].clone()), (3, "completeHandshake", json!(true)));
+  assert_eq!(expected, with(&actual, json!({ "idleLongEnough": false })));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_skip_response_touch_traces.json"), "lateResponseCannotRestoreOldUidTest");
+  assert_eq!(
+    (step, action.as_str(), actual["idleLongEnough"].clone()),
+    (7, "receiveHandshake(ResponseFrom(remote), true)", json!(false))
+  );
+  assert_eq!(expected, with(&actual, json!({ "idleLongEnough": true })));
+}

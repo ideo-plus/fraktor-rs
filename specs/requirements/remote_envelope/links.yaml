@@ -24,9 +24,10 @@ scenarios:
     quint_actions:
     - acquire
     - decode
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:102-116
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:421-484
@@ -41,9 +42,11 @@ scenarios:
     quint_actions:
     - acquire
     - decode
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
+    - crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs::be_able_to_encode_and_decode_headers_with_mixed_literals
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:493-559
     - remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala:77-224
@@ -55,9 +58,10 @@ scenarios:
     - fixedHeaderAdmitted
     quint_actions:
     - decode
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:468-491
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:1023-1024
@@ -70,9 +74,10 @@ scenarios:
     quint_actions:
     - acquire
     - decode
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     pekko_sources:
     - remote/src/main/protobuf/ArteryControlFormats.proto:24-57
     - remote/src/main/protobuf/ArteryControlFormats.proto:78-91
@@ -82,9 +87,11 @@ scenarios:
     - bufferCopyTest
     quint_invariants: []
     quint_actions: []
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
+    - crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs::produce_an_identical_copy
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:571-579
     - remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala:226-245
@@ -95,9 +102,10 @@ scenarios:
     - stoppedBufferReleased
     quint_actions:
     - closeDecoder
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:36-54
     - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:126-177
@@ -109,20 +117,65 @@ scenarios:
     quint_actions:
     - callbackInput
     - finishDelivery
-    mbt_replays: []
-    rust_tests: []
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:486-491
     - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:512-538
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
+  SCN-REN-008:
+    quint_runs:
+    - rejectNegativeLiteralLengthTest
+    quint_invariants:
+    - payloadAdmitted
+    quint_actions:
+    - acquire
+    - decode
+    - finishDelivery
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    - mbt-replays/remote-envelope-mutants.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_rejects_each_mutant
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::literal_lengths_are_read_as_signed_shorts
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:528-536
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:547-560
+  SCN-REN-009:
+    quint_runs:
+    - rejectShortOrFutureHeaderTest
+    quint_actions:
+    - acquire
+    - decode
+    mbt_replays:
+    - mbt-replays/remote-envelope.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::an_undecodable_envelope_is_dropped_and_the_next_frame_is_read
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:420-425
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:560-564
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:671-711
 negative_control_runs:
+  bugAcceptNegativeLiteralLengthTest:
+    ears_ids:
+    - EARS-REN-009
+    breaks:
+    - payloadAdmitted
+    mbt_replays:
+    - mbt-replays/remote-envelope-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:528-536
   bugDecodeShortHeaderTest:
     ears_ids:
     - EARS-REN-002
     breaks:
     - fixedHeaderAdmitted
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope-mutants.json
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:468-491
   bugTruncateOriginUidTest:
@@ -130,7 +183,8 @@ negative_control_runs:
     - EARS-REN-001
     breaks:
     - fixedHeaderPreserved
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope-mutants.json
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:107-112
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:481-484
@@ -139,7 +193,8 @@ negative_control_runs:
     - EARS-REN-005
     breaks:
     - payloadAdmitted
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope-mutants.json
     pekko_sources:
     - remote/src/main/protobuf/ArteryControlFormats.proto:24-36
   bugKeepDecodeBufferTest:
@@ -147,7 +202,8 @@ negative_control_runs:
     - EARS-REN-007
     breaks:
     - stoppedBufferReleased
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope-mutants.json
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:36-54
     - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:175-177
@@ -156,7 +212,8 @@ negative_control_runs:
     - EARS-REN-008
     breaks:
     - callbackIsExclusive
-    mbt_excluded_reason: GAP-REN-001 で製品の実経路 MBT を追跡する（#179）。
+    mbt_replays:
+    - mbt-replays/remote-envelope-mutants.json
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:421-428
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
@@ -166,45 +223,39 @@ source_cases:
   scenarios:
   - SCN-REN-001
   - SCN-REN-002
-  gaps:
-  - GAP-REN-001
 - node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
   case: be able to encode and decode headers with uncompressed literals
   scenarios:
   - SCN-REN-001
   - SCN-REN-002
-  gaps:
-  - GAP-REN-001
 - node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
   case: be able to encode and decode headers with mixed literals
   scenarios:
   - SCN-REN-001
   - SCN-REN-002
-  gaps:
-  - GAP-REN-001
 - node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
   case: be able to encode and decode headers with mixed literals and payload
   scenarios:
   - SCN-REN-002
-  gaps:
-  - GAP-REN-001
 - node: remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala
   case: produce an identical copy
   scenarios:
   - SCN-REN-005
-  gaps:
-  - GAP-REN-001
 gaps:
 - id: GAP-REN-001
   issue: '#179'
-  reason: 段 1B で EnvelopeBufferSpec（#179 の項目342）を移植する。固定部のバイト一致、独立したバッファの所有権、Protobuf の値・varint・文字列、Pekko JVM との往復を実経路 MBT
-    とバイト列試験に接続する。envelope_header と Protobuf codec の純粋判定を Lean 4 で証明する。
+  reason: EnvelopeBufferSpec は段 1B（#2404）で移植し、実経路 MBT と変異の負の対照を mbt-replays/remote-envelope*.json に登録した。これらの EARS を破る Quint の負の対照 run は段 1A の仕様に無く、追加と Pekko JVM との往復の確認を #179 で追跡する。
   ears_ids:
-  - EARS-REN-001
-  - EARS-REN-002
   - EARS-REN-003
   - EARS-REN-004
-  - EARS-REN-005
   - EARS-REN-006
-  - EARS-REN-007
-  - EARS-REN-008
+- id: GAP-REN-002
+  issue: '#2505'
+  reason: 接続の段（InboundConnection）がデコードの失敗した 1 通だけを捨てて読み続けることは、remote_framing.qnt（フレームの切り出し）にも remote_envelope.qnt（デコーダの段。拒否の後に次を取ることは rejectShortOrFutureHeaderTest が持つ）にも状態が無い。前の版（失敗で接続を切る）で落ちる Rust の試験 artery_minimal_connection_test.rs::an_undecodable_envelope_is_dropped_and_the_next_frame_is_read を負の対照とし、接続の段の Quint を #2505 で追跡する。
+  ears_ids:
+  - EARS-REN-010
+- id: GAP-REN-003
+  issue: '#2505'
+  reason: 長さ 0x8000 以上のリテラルを持つ入力（longLiteralWire）は、CI の Quint Verify が invariant を調べる step に入れていない。この PR は、main の版に対して Apalache が探索する入力を増やさない形で出すため。拒否は run rejectNegativeLiteralLengthTest と fixture の再生（変異 accept_negative_literal を含む）が受け、負の対照は step に乗らない変異 mutantNegativeLiteralStep が Apalache で payloadAdmitted を破ることで示す。step への取り込みを #2505 で追跡する。
+  ears_ids:
+  - EARS-REN-009

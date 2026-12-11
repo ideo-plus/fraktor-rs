@@ -457,6 +457,291 @@
     "exclude": "pending-issue:#2442",
     "reason": "from_duration・is_immediate と定数 ZERO・INFINITE を縛る定理が無い。零と正の Duration の写し方、Immediate の判定、定数の値は、from_signed_nanos と resolve の定理では縛られない。"
   },
+  "remote-compression-bucket": {
+    "pbt": [
+      "crates/fraktor-remote-kernel-domain/src/compression_table_test.rs#indices_and_buckets_stay_in_range"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#bucket_within_width"
+    ],
+    "scope": "Count-Min のハッシュ値を指定した幅内のバケット添字に変換する。"
+  },
+  "remote-compression-inbound-versions": {
+    "mbt": [
+      "remote-compression"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_compression.qnt#tableWindow",
+      "crates/fraktor-remote-kernel/specs/remote_compression.qnt#lookupMatchesTable"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#promote_keeps_window",
+      "tools/lean/RemoteDomain/Proofs.lean#select_matches_version"
+    ],
+    "scope": "受信表の版を広告から有効化し、古い 3 版を保持する。受信した版を選び、再送を続けてよいかを判定する。"
+  },
+  "remote-compression-invert": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/compression_table_spec.rs#should_invert",
+      "crates/fraktor-remote-kernel/tests/compression_table_spec.rs#should_not_allow_having_gaps_in_compression_ids"
+    ],
+    "scope": "圧縮 ID を添字として逆引きできるように並べ、欠番や重複、範囲外の添字を拒む。"
+  },
+  "remote-compression-runtime": {
+    "mbt": [
+      "remote-compression"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_compression.qnt#currentUidOnly",
+      "crates/fraktor-remote-kernel/specs/remote_compression.qnt#outboundSnapshot",
+      "crates/fraktor-remote-kernel/specs/remote_compression.qnt#ackAfterInstall"
+    ],
+    "scope": "ピア UID ごとに受信表を広告して版を選ぶ。送信は設置を終えた版と辞書を使い、ピア交代で表を初期化する。"
+  },
+  "remote-compression-version-cycle": {
+    "mbt": [
+      "remote-compression"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_compression.qnt#cyclicVersions"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#next_version_cyclic"
+    ],
+    "scope": "圧縮表の版を順に進め、127 の次を 0 とする。"
+  },
+  "remote-compression-version-input": {
+    "pbt": [
+      "crates/fraktor-remote-kernel-domain/src/compression_table_test.rs#versions_wrap_after_127"
+    ],
+    "scope": "すべての 1 バイトの入力について、圧縮表の版 0〜127 を受け付け、無効値を拒む。"
+  },
+  "remote-connection-close": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#outbound_closes_on_an_unencodable_manifest"
+    ],
+    "scope": "マニフェストをエンコードできなければ、フレームを一切書かずにトランスポートを閉じる。"
+  },
+  "remote-connection-transfer": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#two_systems_complete_the_handshake_over_bytes",
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#dispatches_the_complete_frame_before_rejecting_the_next_length",
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#an_undecodable_envelope_is_dropped_and_the_next_frame_is_read"
+    ],
+    "scope": "制御ストリームのフレームで両端のハンドシェイクを完了し、実際に届いたシリアライザ ID とマニフェストに従って利用者メッセージを復元する。後続フレームの長さを拒む場合も、先に完成したフレームを処理する。デコードできない 1 通を捨てて dropped に渡し、後続を読む。"
+  },
+  "remote-control-manifest": {
+    "pbt": [
+      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#fields_and_required_keys"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#control_manifest_round_trip"
+    ],
+    "scope": "Artery 制御メッセージのマニフェストを 1 バイトで往復する。"
+  },
+  "remote-control-wire-write": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#control_messages_match_pekko_wire",
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#control_messages_require_remote_endpoints"
+    ],
+    "scope": "Pekko v2.0.0 の HandshakeReq と HandshakeRsp を、原典のフィールド番号とワイヤ型に対応するバイト列で書く。ホストまたはポートを欠くアドレスを拒む。"
+  },
+  "remote-envelope-control-fields": {
+    "mbt": [
+      "remote-envelope"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#payloadAdmitted"
+    ],
+    "scope": "制御メッセージの必須フィールドを外側とネストしたアドレスで照合する。不足したフィールドや不正な配置を拒む。"
+  },
+  "remote-envelope-decoder": {
+    "mbt": [
+      "remote-envelope"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#callbackIsExclusive",
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#stoppedBufferReleased"
+    ],
+    "scope": "入力バッファをデコードから配送の完了まで保持し、終了や拒否で解放する。配送中は次の入力を保留する。"
+  },
+  "remote-envelope-fixed": {
+    "mbt": [
+      "remote-envelope"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#fixedHeaderAdmitted",
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#fixedHeaderPreserved"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#fixed_header_round_trip",
+      "tools/lean/RemoteDomain/Proofs.lean#fixed_header_rejects_short",
+      "tools/lean/RemoteDomain/Proofs.lean#fixed_header_rejects_newer_version"
+    ],
+    "scope": "固定ヘッダの 28 バイトを往復し、短い入力と未対応の新しい版を拒む。"
+  },
+  "remote-envelope-literals": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs#be_able_to_encode_and_decode_headers_with_mixed_literals_and_payload"
+    ],
+    "scope": "圧縮タグとリテラルが混在するヘッダを往復し、メタデータの有無に応じてペイロードの開始位置を返す。"
+  },
+  "remote-envelope-tags": {
+    "mbt": [
+      "remote-envelope"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#compressed_tag_round_trip"
+    ],
+    "scope": "圧縮タグを識別し、付けた圧縮インデックスを復元する。"
+  },
+  "remote-envelope-words": {
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#le_word_round_trip"
+    ],
+    "scope": "32 ビットの語をリトルエンディアンの 4 バイトで往復する。"
+  },
+  "remote-framing-connection-header": {
+    "pbt": [
+      "crates/fraktor-remote-kernel-domain/src/framing_test.rs#connection_header_is_magic_then_stream"
+    ],
+    "scope": "PEKK と AKKA の接続ヘッダに、指定のストリームを示す 1 バイトを続けて書く。"
+  },
+  "remote-framing-decoder": {
+    "mbt": [
+      "remote-framing"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#completeFramesOnly",
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#emissionIsExclusive",
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#closedInputReleased"
+    ],
+    "scope": "TCP 接続のチャンクを読み、完全なフレームを順に渡す。配送中は入力を保留し、入力終了とキャンセルで保持中のバッファを解放する。"
+  },
+  "remote-framing-length": {
+    "mbt": [
+      "remote-framing"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#boundedFrame"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#frame_length_decode_spec"
+    ],
+    "scope": "4 バイトの符号付きリトルエンディアン長を読み、負の値と設定上限を超える値を拒む。"
+  },
+  "remote-framing-length-wire": {
+    "pbt": [
+      "crates/fraktor-remote-kernel-domain/src/framing_test.rs#frame_header_round_trips"
+    ],
+    "scope": "フレーム長を 4 バイトのリトルエンディアンで書き、符号付き長の上限まで往復する。"
+  },
+  "remote-framing-magic": {
+    "mbt": [
+      "remote-framing"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#acceptedConnectionMagic"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#magic_accepted_is_configured"
+    ],
+    "scope": "接続ヘッダには設定した magic だけを受理する。"
+  },
+  "remote-framing-sink": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/tcp_framing_spec.rs#parse_frames_from_random_chunks"
+    ],
+    "scope": "分割された TCP 入力を処理し、各フレームのストリーム識別子とバイト列を FrameSinkPort に渡す。"
+  },
+  "remote-framing-stream-id": {
+    "mbt": [
+      "remote-framing"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#recognizedStream"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#stream_id_round_trip",
+      "tools/lean/RemoteDomain/Proofs.lean#unknown_stream_rejected"
+    ],
+    "scope": "3 種のストリーム識別子を所定のバイトで往復し、未定義値を拒む。"
+  },
+  "remote-framing-stream-limit": {
+    "mbt": [
+      "remote-framing"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#large_limit_only_for_large_stream"
+    ],
+    "scope": "大メッセージ用の上限を Large ストリームにだけ適用する。"
+  },
+  "remote-handshake-admission": {
+    "mbt": [
+      "remote-handshake"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#canonicalDestination",
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#retiredUidNotCompleted"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#completion_requires_peer_and_destination",
+      "tools/lean/RemoteDomain/Proofs.lean#retired_uid_never_registered",
+      "tools/lean/RemoteDomain/Proofs.lean#retired_uid_never_delivered"
+    ],
+    "scope": "受信した要求の宛先と送信元を確認する。応答は制御ストリームで受け付け、退役 UID の登録と利用者メッセージの配送を拒む。"
+  },
+  "remote-handshake-phase": {
+    "mbt": [
+      "remote-handshake"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#timers_follow_phase",
+      "tools/lean/RemoteDomain/Proofs.lean#first_pull_from_start_only",
+      "tools/lean/RemoteDomain/Proofs.lean#peer_known_completes_waiting_lane",
+      "tools/lean/RemoteDomain/Proofs.lean#deadline_only_while_armed",
+      "tools/lean/RemoteDomain/Proofs.lean#stopped_lane_ends"
+    ],
+    "scope": "開始時と待機時だけ期限を設定し、待機時に再送する。初回 pull、ピアの登録、期限、停止で段階を更新する。"
+  },
+  "remote-handshake-runtime": {
+    "mbt": [
+      "remote-handshake"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#invariant"
+    ],
+    "scope": "初回要求、既知のピアへの応答、遅延完了、再入、タイマーの設定と解除、古い UID の拒否を関連付けの実経路で照合する。"
+  },
+  "remote-inbound-deserialization-pending": {
+    "exclude": "pending-issue:#179",
+    "reason": "段 1B は受信した封筒を呼び出し側へ渡す。製品経路での利用者メッセージの逆シリアル化は、受信の実システム接続で照合する。"
+  },
+  "remote-protobuf-key-read": {
+    "mbt": [
+      "remote-envelope"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#proto_key_decode_spec"
+    ],
+    "scope": "読み取った Protobuf キーから、範囲内のフィールド番号とワイヤ型を取り出す。"
+  },
+  "remote-protobuf-varint": {
+    "pbt": [
+      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varints_round_trip_and_reject_malformed_input"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#varint_decode_progress"
+    ],
+    "scope": "境界値の varint を往復する。入力が短い場合と 64 ビットを超える場合は拒み、成功時は次の位置が入力内で前に進む。"
+  },
+  "remote-protobuf-wire-type": {
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#wire_type_round_trip",
+      "tools/lean/RemoteDomain/Proofs.lean#wire_type_from_bits_total"
+    ],
+    "scope": "Protobuf が対応するワイヤ型をビット表現に変換し、ビット表現から復元する。"
+  },
   "resizer-variant-view": {
     "exclude": "pure-dto-accessor",
     "reason": "既存の resizer の種別を調べ、保持する実体への参照か上下限を返す。ルータの状態更新は別の操作で扱う。"

@@ -62,7 +62,7 @@ requirements:
 - id: EARS-RHS-007
   parent: SRS-RHS-003
   pattern: unwanted
-  text: もし既知の旧 UID の応答や通常メッセージが相手の世代交代後に届く場合、受信側は確定済みの UID を更新せず、古い応答とメッセージを破棄しなければならない。
+  text: もし既知の旧 UID の応答や通常メッセージが相手の世代交代後に届く場合、受信側は旧 UID を応答から登録せず、旧 UID の通常メッセージを破棄しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:165-219
@@ -105,3 +105,20 @@ requirements:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-95
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:146-164
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-204
+- id: EARS-RHS-012
+  parent: SRS-RHS-002
+  pattern: event_driven
+  text: ハンドシェイクの登録を完了したとき、受信側は以前に登録した別の UID（隔離した UID を含む）を置き換えた場合にだけ最終利用時刻を更新しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:282-288
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-326
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:203-209
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:211-221
+- id: EARS-RHS-013
+  parent: SRS-RHS-002
+  pattern: event_driven
+  text: 制御レーンで相手のアドレスから HandshakeRsp を受け取ったとき、受信側は応答の UID を確かめる前に、ハンドシェイクを完了する処理より先に最終利用時刻を更新しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:253-263
