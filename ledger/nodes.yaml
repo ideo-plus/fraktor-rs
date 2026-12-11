@@ -5050,10 +5050,10 @@ nodes:
     module: actor-tests
     class: PatternsTest
     test_cases_approx: 34
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を patterns_test.rs へ移植・通過済み、#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。残る18件は未移植のまま red を維持する。'
+    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を、#2544 で残る18件を patterns_test.rs へ移植・通過済み。#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。'
   needs:
     testkit:
     - pekko-spec
@@ -5067,8 +5067,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 6
-    passing: 6
+    ported: 24
+    passing: 24
     excluded:
     - name: testCSAsk
       reason: v2.0.0 PatternsTest.java:104-112。目的：ActorRef への ask が返信値を返すこと（Java CompletionStage オーバーロード）。Rust
@@ -5141,6 +5141,7 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/patterns_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/PekkoExceptionSpec.scala
   name: actor-tests:PekkoExceptionSpec
   kind: test
