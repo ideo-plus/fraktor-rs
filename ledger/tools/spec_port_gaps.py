@@ -78,7 +78,7 @@ KNOWN_MISSES = (
 # Spec の件数の突き合わせでは見つからない既知の漏れと、その理由。
 UNCATCHABLE = (
     ("#1230", "親の停止と開始の再試行で子に Terminate を送る順（原典は名前の順）",
-     "原典の Spec に子の順を観測するケースが無い（SupervisorHierarchySpec の未移植の 2 件も順を見ない）"),
+     "原典の Spec に子の順を観測するケースが無い"),
     ("#1222", "既定の pre_restart・Suspend・Resume・生き残りの Recreate の子の順",
      "原典の Spec に子の順を観測するケースが無い"),
     ("#1211", "scheduler の close で TaskRunOnClose が失敗したときの log",
