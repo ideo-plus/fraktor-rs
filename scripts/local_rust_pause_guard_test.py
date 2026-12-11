@@ -226,7 +226,11 @@ class EntryPointTest(unittest.TestCase):
         scripts.mkdir(parents=True)
         (scripts / "check_fast_gates.sh").write_text(
             script.replace(guard_line + select_line, select_line + guard_line), encoding="utf-8")
-        for name in ("select_fast_gates.py", "local_rust_pause_guard.py"):
+        for name in (
+            "select_fast_gates.py", "select_fast_gates_inputs.py",
+            "select_fast_gates_git.py", "select_fast_gates_ledger.py",
+            "local_rust_pause_guard.py",
+        ):
             (scripts / name).symlink_to(SCRIPTS_DIR / name)
         result = self.run_entry(["bash", str(scripts / "check_fast_gates.sh")], active=True)
         self.assertIn("停止中", result.stderr)
