@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lean_verify_ci  # noqa: E402
 from check_mbt_gate_scan import lex_rust  # noqa: E402
-from lean_proof_source import read_lean_proofs  # noqa: E402
+from lean_proof_source import AMBIGUOUS_INTERPOLATION, read_lean_proofs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_SRC = Path("crates/fraktor-actor-kernel-domain/src")
@@ -104,15 +104,17 @@ def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
             f"  fix: write {proofs} with theorems about {rust_path} and import it from "
             f"tools/lean/{target.name}.lean"
         ]
-    lean = read_lean_proofs(path, root / lean_verify_ci.LEAN_DIR)
+    lean = read_lean_proofs(path)
     errors: list[str] = []
     if not lean.theorems:
         errors.append(f"{where}: {proofs} states no theorem\n  fix: prove at least one theorem about {rust_path}")
     for word in lean.forbidden:
-        errors.append(
-            f"{where}: {proofs} contains `{word}`\n"
-            f"  fix: finish the proof; `sorry`, `sorryAx`, `admit` and `axiom` are not accepted without owner approval"
+        fix = (
+            "use a supported Lean interpolation or a raw string for literal braces"
+            if word == AMBIGUOUS_INTERPOLATION
+            else "finish the proof without `sorry`, `sorryAx`, `admit` or custom axioms"
         )
+        errors.append(f"{where}: {proofs} contains `{word}`\n  fix: {fix}")
     return errors
 
 

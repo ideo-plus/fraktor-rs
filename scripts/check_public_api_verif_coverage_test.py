@@ -154,7 +154,7 @@ def sorry₂ : Nat := 0
 def «axiom» : Nat := 0
 def «quote"» : Nat := 0
 
-theorem count_eq_zero : «admit» + admit' + (0 : Nat).admit + sorry₂ + «axiom» + «quote"» = 0 := by
+theorem count_eq_zero : «admit» + admit' + Nat.admit (0 : Nat) + sorry₂ + «axiom» + «quote"» = 0 := by
   let _text := "-- axiom; /- sorry; \\"admit\\""
   let _raw := r#"sorry "admit" axiom"#
   let _message := s! "sorry admit axiom {«admit»}"
@@ -171,6 +171,11 @@ theorem count_eq_zero : «admit» + admit' + (0 : Nat).admit + sorry₂ + «axio
             ("", "by .admit", "admit"),
             ("", "sorry", "sorry"),
             ("", 'by\n  let _message := s! "{(by sorry : Nat)}"\n  rfl', "sorry"),
+            (
+                'import Lean\nmacro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n',
+                'by\n  let _message := describe! "{(by sorry : Nat)}"\n  rfl',
+                "ambiguous string interpolation",
+            ),
             ("", "_root_.«sorryAx» _ true", "sorryAx"),
             ("private axiom «zero proof» : (0 : Nat) = 0\n", "«zero proof»", "axiom"),
         )

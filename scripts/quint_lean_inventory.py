@@ -88,7 +88,7 @@ def scan_inventory(root: Path) -> Inventory:
     lean_dir = root / "tools/lean"
     if lean_dir.is_dir():
         for lf in sorted(lean_dir.rglob("*.lean")):
-            thms = read_lean_proofs(lf, lean_dir).theorems
+            thms = read_lean_proofs(lf).theorems
             if thms:
                 lean_theorems[lf.relative_to(root).as_posix()] = thms
     return Inventory(all_qnt=all_qnt, qv_specs=tuple(sorted(qv_specs)), lean_theorems=lean_theorems)
@@ -157,7 +157,7 @@ def _validate_lean_ref(
     if not full.is_file():
         return [f"line {line_no}: Lean file not found: {lean_path}"]
     if lean_path not in lean_cache:
-        lean_cache[lean_path] = read_lean_proofs(full, root / "tools/lean")
+        lean_cache[lean_path] = read_lean_proofs(full)
     proofs = lean_cache[lean_path]
     if theorem not in proofs.theorems:
         return [f"line {line_no}: Lean theorem not found: {lean_path}::{theorem}"]

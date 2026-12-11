@@ -158,167 +158,84 @@ class DomainLeanCoverageTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("contains `sorry", err)
 
-    def test_sorry_inside_a_custom_lean_interpolation_fails(self) -> None:
-        for separator in ("", " ", " /- separator -/ ", " -- separator\n    "):
-            with self.subTest(separator=separator):
-                self.write(
-                    PROOFS,
-                    'import Lean\n'
-                    'macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
-                    'theorem drains_idle : True := by\n'
-                    f'  let _ := describe!{separator}"{{(by sorry : Nat)}}"\n'
-                    '  trivial\n',
-                )
-                code, err = self.run_main(self.root)
-                self.assertEqual(code, 1)
-                self.assertIn("contains `sorry`", err)
-
-    def test_bang_suffixed_function_can_take_a_plain_string_with_braces(self) -> None:
-        self.write(
-            PROOFS,
-            '-- macro "describe!" s:interpolatedStr(term) : term\n'
-            'def describe! (s : String) : String := s\n'
-            'theorem drains_idle : True := by\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
-            '  trivial\n',
-        )
-        self.assertEqual(self.run_main(self.root), (0, ""))
-
-    def test_sorry_inside_a_commented_interpolation_declaration_fails(self) -> None:
-        self.write(
-            PROOFS,
-            'import Lean\n'
-            'macro /- prefix -/ "describe!" /- /- nested -/ separator -/ '
-            's:/- parser -/interpolatedStr(term) : term => `(s! $s)\n'
-            'theorem drains_idle : True := by\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
-            '  trivial\n',
-        )
+    def assert_ambiguous_interpolation(self, source: str) -> None:
+        self.write(PROOFS, source)
         code, err = self.run_main(self.root)
         self.assertEqual(code, 1)
-        self.assertIn("contains `sorry`", err)
+        self.assertIn("ambiguous string interpolation", err)
 
-    def test_sorry_inside_an_imported_interpolation_fails(self) -> None:
-        self.write(
-            "tools/lean/Proof/Notation.lean",
-            'import Lean\n'
+    def test_custom_interpolation_fails_closed(self) -> None:
+        declarations = (
             'macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n',
+            'macro /- prefix -/ "describe!" /- /- nested -/ separator -/ '
+            's:/- parser -/interpolatedStr(term) : term => `(s! $s)\n',
         )
-        self.write("tools/lean/Proof.lean", "import /- re-export -/ Proof.Notation\n")
-        self.write(
-            PROOFS,
-            'import Proof\n'
-            'theorem drains_idle : True := by\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
-            '  trivial\n',
-        )
-        code, err = self.run_main(self.root)
-        self.assertEqual(code, 1)
-        self.assertIn("contains `sorry`", err)
+        for declaration in declarations:
+            for separator in ("", " ", " /- separator -/ ", " -- separator\n    "):
+                with self.subTest(declaration=declaration, separator=separator):
+                    self.assert_ambiguous_interpolation(
+                        f"import Lean\n{declaration}theorem drains_idle : True := by\n"
+                        f'  let _ := describe!{separator}"{{(by sorry : Nat)}}"\n'
+                        "  trivial\n"
+                    )
 
-    def test_local_interpolation_does_not_change_literals_in_importing_files(self) -> None:
+    def test_scoped_interpolation_fails_closed_across_imports_and_open(self) -> None:
         self.write(
             "tools/lean/Proof/Notation.lean",
-            'import Lean\n'
-            'local macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n',
-        )
-        self.write(
-            PROOFS,
-            'import Proof.Notation\n'
-            'def describe! (message : String) : String := message\n'
-            'theorem drains_idle : True := by\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
-            '  trivial\n',
-        )
-        self.assertEqual(self.run_main(self.root), (0, ""))
-
-    def test_scoped_interpolation_is_enabled_by_open_scoped(self) -> None:
-        self.write(
-            "tools/lean/Proof/Notation.lean",
-            'import Lean\n'
-            'namespace Proof.Notation\n'
+            'import Lean\nnamespace Proof.Notation\n'
             'scoped macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
             'end Proof.Notation\n',
         )
-        body = (
-            'theorem drains_idle : True := by\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
-            '  trivial\n'
-        )
-        for opened in (
-            "open scoped Proof.Notation\n",
-            "open Proof.Notation\n",
-            "open Proof\nopen scoped Notation\n",
-            "open scoped Proof.Notation in\nprivate ",
+        self.write("tools/lean/Proof.lean", "import Proof.Notation\n")
+        call = 'describe! "{(by sorry : Nat)}"'
+        for command, term in (
+            ("open scoped Proof.Notation\n", call),
+            ("open Proof\nopen scoped Notation\n", call),
+            ("open Proof Notation\n", call),
+            ("", f"open scoped Proof.Notation in {call}"),
+            ("", f'open scoped Proof.Notation in ∀ n : Nat, {call} = ""'),
         ):
-            with self.subTest(opened=opened):
-                self.write(PROOFS, f"import Proof.Notation\n{opened}{body}")
-                code, err = self.run_main(self.root)
-                self.assertEqual(code, 1)
-                self.assertIn("contains `sorry`", err)
-        for opened in (
-            "section UseNotation\nopen scoped Proof.Notation\nend UseNotation\n",
-            "open scoped Proof.Notation in\ntheorem earlier : True := trivial\n",
-            "namespace Proof.Notation\nend Proof.Notation\n",
-        ):
-            with self.subTest(opened=opened):
-                self.write(PROOFS, f"import Proof.Notation\n{opened}def describe! (s : String) : String := s\n{body}")
-                self.assertEqual(self.run_main(self.root), (0, ""))
-
-        for invocation in (
-            'open scoped Proof.Notation in describe! "{(by sorry : Nat)}"',
-            '(open scoped Proof.Notation in describe! "{(by sorry : Nat)}")',
-            'open Proof in open scoped Notation in describe! "{(by sorry : Nat)}"',
-            'open scoped Proof.Notation in by let _ := 0; exact describe! "{(by sorry : Nat)}"',
-        ):
-            with self.subTest(invocation=invocation):
-                self.write(
-                    PROOFS,
-                    f"import Proof.Notation\ntheorem drains_idle : True := by\n  let _ : String := {invocation}\n  trivial\n",
+            with self.subTest(command=command, term=term):
+                self.assert_ambiguous_interpolation(
+                    f"import Proof\n{command}theorem drains_idle : True := by\n  let _ := {term}\n  trivial\n"
                 )
-                code, err = self.run_main(self.root)
-                self.assertEqual(code, 1)
-                self.assertIn("contains `sorry`", err)
 
+    def test_local_interpolation_after_mutual_fails_closed(self) -> None:
+        self.assert_ambiguous_interpolation(
+            'import Lean\nsection\nlocal macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+            'mutual\n  def first := 0\n  def second := 1\nend\n'
+            'theorem drains_idle : True := by\n  let _ := describe! "{(by sorry : Nat)}"\n  trivial\nend\n'
+        )
+
+    def test_ambiguous_braces_in_literals_fail_closed(self) -> None:
+        prelude = (
+            'import Lean\nsection\nlocal macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+            'end\ndef describe! (s : String) : String := s\n'
+            'theorem drains_idle : True := by\n'
+        )
+        self.assert_ambiguous_interpolation(prelude + '  let _ := describe! "{(by sorry : Nat)}"\n  trivial\n')
+        self.assert_ambiguous_interpolation('theorem drains_idle : True := trivial\ndef marker := "{"\n')
         self.write(
             PROOFS,
-            'import Proof.Notation\n'
-            'def describe! (s : String) : String := s\n'
-            'theorem drains_idle : True := by\n'
-            '  let _ := (open scoped Proof.Notation in describe! "{0}", describe! "{(by sorry : Nat)}")\n'
-            '  let _ := open scoped Proof.Notation in describe! "{0}"; let _ := describe! "{(by sorry : Nat)}"\n'
-            '  let _ := open scoped Proof.Notation in describe! "{0}"\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
-            '  trivial\n',
+            prelude + '  let _ := describe! r"{(by sorry : Nat)}"\n  let _ := "literal {value}"\n  trivial\n',
         )
         self.assertEqual(self.run_main(self.root), (0, ""))
 
-    def test_local_interpolation_ends_with_its_scope(self) -> None:
-        macro = '  local macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
-        body = (
+    def test_unknown_interpolation_with_nested_quotes_fails_closed(self) -> None:
+        self.assert_ambiguous_interpolation(
+            'import Lean\nmacro "describe" s:interpolatedStr(term) : term => `(s! $s)\n'
             'theorem drains_idle : True := by\n'
-            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  let _ := describe "{if "x" = "y" then (by sorry : Nat) else 0}"\n'
             '  trivial\n'
         )
-        for label in ("", " Example"):
-            with self.subTest(label=label):
-                declaration = f"import Lean\nsection{label}\n{macro}mutual\n  def first := 0\n  def second := 1\nend\n"
-                self.write(PROOFS, f"{declaration}{body}end{label}\n")
+
+    def test_admit_projection_with_expression_receiver_fails_closed(self) -> None:
+        for claim in ("(show Nat → Nat from (·.admit)) 0 = 0", "(0 : Nat).admit = 0"):
+            with self.subTest(claim=claim):
+                self.write(PROOFS, f"def Nat.admit (n : Nat) : Nat := n\ntheorem drains_idle : {claim} := rfl\n")
                 code, err = self.run_main(self.root)
                 self.assertEqual(code, 1)
-                self.assertIn("contains `sorry`", err)
-                self.write(PROOFS, f"{declaration}end{label}\ndef describe! (s : String) : String := s\n{body}")
-                self.assertEqual(self.run_main(self.root), (0, ""))
-
-    def test_anonymous_receiver_in_qualified_admit_passes(self) -> None:
-        for proof in (
-            "(show Nat → Nat from (·.admit)) 0 = 0 := rfl",
-            "(show Nat → Nat from (Nat.succ ·.admit)) 0 = 1 := rfl",
-            "True := by\n  let f : Nat → Nat := (·.admit)\n  trivial",
-        ):
-            with self.subTest(proof=proof):
-                self.write(PROOFS, f"def Nat.admit (n : Nat) : Nat := n\ntheorem drains_idle : {proof}\n")
-                self.assertEqual(self.run_main(self.root), (0, ""))
+                self.assertIn("contains `admit`", err)
 
     def test_adjacent_tactic_bullets_with_admit_fail(self) -> None:
         for proof in ("by .admit", "by ·.admit", "by (·.admit)", "(by ·.admit)", "by exact (by ·.admit)"):
