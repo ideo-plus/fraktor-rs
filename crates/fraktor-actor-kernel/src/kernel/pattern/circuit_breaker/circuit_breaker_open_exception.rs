@@ -48,8 +48,15 @@ impl CircuitBreakerOpenException {
     Self { remaining_duration, message: message.into() }
   }
 
-  /// Returns the time left before the breaker lets a probe through. A
-  /// half-open breaker reports zero.
+  /// Returns the time left before the breaker lets a probe through, as
+  /// Pekko's `remainingDuration` computes it. A half-open breaker reports zero.
+  ///
+  /// It is not the time to the scheduled reset once the reset timeout backs
+  /// off. Entering the open state schedules the reset with the current
+  /// timeout and then moves the current timeout to the backed-off one, and
+  /// the time left is read from the moved one (`CircuitBreaker.scala:1025-1030`,
+  /// `:1052-1065`): a reset scheduled for 10 s whose next timeout is 20 s
+  /// reports 17 s after 3 s, though the reset comes 7 s later.
   #[must_use]
   pub const fn remaining_duration(&self) -> Duration {
     self.remaining_duration

@@ -28,6 +28,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::SystemClock;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::pattern::circuit_breaker::{
   CircuitBreaker, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings,
@@ -41,6 +42,7 @@ fn breaker(system: &ActorSystem) -> CircuitBreaker {
     system.scheduler(),
     system.execution_context(),
     CircuitBreakerSettings::new(1, FIVE_SECONDS, FIVE_HUNDRED_MILLIS),
+    Arc::new(SystemClock::new()),
   )
 }
 

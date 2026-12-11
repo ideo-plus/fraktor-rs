@@ -25,7 +25,7 @@ use fraktor_actor_kernel::kernel::actor::scheduler::{
 };
 use fraktor_actor_port::Clock;
 
-struct Flag(AtomicBool);
+pub(super) struct Flag(AtomicBool);
 
 impl Cancellable for Flag {
   fn cancel(&self) -> bool {
@@ -37,73 +37,34 @@ impl Cancellable for Flag {
   }
 }
 
-struct Entry {
-  id: usize,
+pub(super) struct Entry {
+  pub(super) id: usize,
   delay: Duration,
-  deadline: Duration,
-  task: Arc<dyn SchedulerTask>,
-  cancel: Arc<Flag>,
-  fired: bool,
+  pub(super) deadline: Duration,
+  pub(super) task: Arc<dyn SchedulerTask>,
+  pub(super) cancel: Arc<Flag>,
+  pub(super) fired: bool,
 }
 
 #[derive(Default)]
-struct State {
-  now: Duration,
-  entries: Vec<Entry>,
+pub(super) struct State {
+  pub(super) now: Duration,
+  pub(super) entries: Vec<Entry>,
 }
+
+pub(super) type Refusal = Box<dyn Fn(Duration) -> bool + Send + Sync>;
 
 /// A one-shot scheduler and clock for tests: `advance` moves the clock and
 /// runs the tasks that came due, in deadline order, outside its lock.
 #[derive(Default)]
 pub struct SteppedScheduler {
-  state: Mutex<State>,
+  pub(super) state: Mutex<State>,
+  pub(super) refusal: Mutex<Option<Refusal>>,
 }
 
 impl SteppedScheduler {
   pub fn new() -> Arc<Self> {
     Arc::new(Self::default())
-  }
-
-  /// Moves the clock by `amount` and runs every task that comes due.
-  pub fn advance(&self, amount: Duration) {
-    let target = self.state.lock().unwrap().now + amount;
-    loop {
-      let next = {
-        let mut state = self.state.lock().unwrap();
-        let due = state
-          .entries
-          .iter_mut()
-          .filter(|entry| !entry.fired && !entry.cancel.is_cancelled() && entry.deadline <= target)
-          .min_by_key(|entry| (entry.deadline, entry.id));
-        match due {
-          | Some(entry) => {
-            entry.fired = true;
-            let deadline = entry.deadline;
-            let task = Arc::clone(&entry.task);
-            state.now = state.now.max(deadline);
-            Some(task)
-          },
-          | None => {
-            state.now = target;
-            None
-          },
-        }
-      };
-      match next {
-        | Some(task) => task.run(),
-        | None => return,
-      }
-    }
-  }
-
-  /// Moves the clock to the deadline of task `id`, running every task due by then.
-  pub fn advance_to(&self, id: usize) {
-    let wait = {
-      let state = self.state.lock().unwrap();
-      let entry = state.entries.iter().find(|entry| entry.id == id).expect("a scheduled task");
-      entry.deadline.saturating_sub(state.now)
-    };
-    self.advance(wait);
   }
 
   /// The ids and delays of the tasks scheduled so far, in order.
@@ -131,6 +92,9 @@ impl Scheduler for SteppedScheduler {
     task: Arc<dyn SchedulerTask>,
     _executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    if self.refusal.lock().unwrap().as_ref().is_some_and(|refuses| refuses(delay)) {
+      return Err(ScheduleError::DelayTooLong(format!("{delay:?} is refused")));
+    }
     let mut state = self.state.lock().unwrap();
     let cancel = Arc::new(Flag(AtomicBool::new(false)));
     let id = state.entries.len();

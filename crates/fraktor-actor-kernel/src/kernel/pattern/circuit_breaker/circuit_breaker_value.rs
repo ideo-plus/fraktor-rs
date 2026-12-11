@@ -49,23 +49,20 @@ pub struct CircuitBreaker {
 }
 
 impl CircuitBreaker {
-  /// Creates a closed breaker with `settings`, timing calls on the execution
-  /// host's wait clock.
+  /// Creates a closed breaker with `settings` that times its calls and its
+  /// open state on `clock`, where Pekko reads `System.nanoTime`.
+  ///
+  /// The clock is required: the elapsed time each call listener receives and
+  /// the time left that a refusal reports are read from it, and a host
+  /// without a clock has no time to read them from.
   #[must_use]
-  pub fn new(scheduler: Arc<dyn Scheduler>, executor: Arc<dyn TaskExecutor>, settings: CircuitBreakerSettings) -> Self {
-    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, None)) }
-  }
-
-  /// Creates a closed breaker with `settings` that times calls and the open
-  /// state on `clock`.
-  #[must_use]
-  pub fn with_clock(
+  pub fn new(
     scheduler: Arc<dyn Scheduler>,
     executor: Arc<dyn TaskExecutor>,
     settings: CircuitBreakerSettings,
     clock: Arc<dyn Clock>,
   ) -> Self {
-    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, Some(clock))) }
+    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, clock)) }
   }
 
   /// Returns the settings of the breaker.
@@ -120,6 +117,13 @@ impl CircuitBreaker {
   /// with `defineFailureFn`). With a call timeout, `define_failure` also
   /// judges the timeout; with a zero call timeout, the body's own success or
   /// failure decides, as in Pekko.
+  ///
+  /// When the scheduler refuses the call timer, the call ends with
+  /// [`CircuitBreakerError::Unscheduled`] and `body` is never called, as
+  /// Pekko's `scheduleOnce` throws before the body is evaluated
+  /// (`CircuitBreaker.scala:837-843`). The breaker is left as the refused
+  /// call found it: a half-open probe stays taken, as in Pekko, until
+  /// [`succeed`](Self::succeed) or [`fail`](Self::fail) moves the breaker on.
   pub fn call_with_circuit_breaker_defining_failure<T, E, F>(
     &self,
     body: impl FnOnce() -> F,
@@ -142,12 +146,19 @@ impl CircuitBreaker {
   }
 
   /// Runs `body` on the calling thread through the breaker (Pekko's
-  /// `withSyncCircuitBreaker`). A body that returns after the call timeout
-  /// ends with [`CircuitBreakerError::Timeout`].
+  /// `withSyncCircuitBreaker`).
+  ///
+  /// The call ends with [`CircuitBreakerError::Timeout`] only when its call
+  /// timer runs before `body` returns: the body and the timer race for the
+  /// one completion, as Pekko's `Promise` does. Taking longer than the call
+  /// timeout is not enough on its own, since a scheduler fires the timer on
+  /// its own tick, which may come after the body returned (a scheduler with a
+  /// 10 ms tick fires a 1 ms call timer only on its next tick).
   ///
   /// # Errors
   ///
-  /// Returns the refusal of the breaker, the call timeout, or the body's failure.
+  /// Returns the refusal of the breaker, the call timeout, the scheduler's
+  /// refusal of the call timer, or the body's failure.
   pub fn call_with_sync_circuit_breaker<T, E>(
     &self,
     body: impl FnOnce() -> Result<T, E>,
@@ -160,11 +171,16 @@ impl CircuitBreaker {
   }
 
   /// Runs `body` on the calling thread through the breaker, counting the
-  /// outcomes for which `define_failure` answers `true` as failures.
+  /// outcomes for which `define_failure` answers `true` as failures. With a
+  /// call timeout, `define_failure` also judges the timeout; with a zero call
+  /// timeout it is never called and the body's own success or failure
+  /// decides, as in Pekko. The call timer races `body` as in
+  /// [`call_with_sync_circuit_breaker`](Self::call_with_sync_circuit_breaker).
   ///
   /// # Errors
   ///
-  /// Returns the refusal of the breaker, the call timeout, or the body's failure.
+  /// Returns the refusal of the breaker, the call timeout, the scheduler's
+  /// refusal of the call timer, or the body's failure.
   pub fn call_with_sync_circuit_breaker_defining_failure<T, E>(
     &self,
     body: impl FnOnce() -> Result<T, E>,

@@ -17,13 +17,18 @@
 //! Replays the runs of `crates/fraktor-actor/specs/circuit_breaker.qnt`
 //! (#1775) against the public `CircuitBreaker`: each action of a run is taken
 //! on a real breaker whose timers run on a stepped scheduler, and the breaker
-//! observed after it is compared with the model's state. The transition
-//! listeners run inline and read the breaker back, so each transition is also
-//! a re-entry into the breaker after it released its lock. The spec's bug
-//! modes are the negative controls: the replay rejects each of their runs.
+//! observed after it is compared with the model's state. Every observed value
+//! is read from the breaker, its scheduler, its executor, its listeners, the
+//! failure judgment it calls and the outcomes its calls return. The
+//! transition listeners run inline and read the breaker back, so each
+//! transition is also a re-entry into the breaker after it released its lock;
+//! a success listener may also fail the breaker inline. The spec's bug modes
+//! are the negative controls: the replay rejects each of their runs at the
+//! step where their state first differs, on the field that differs.
 
 mod support {
   mod stepped_scheduler;
+  mod stepped_scheduler_faults;
 
   pub(super) use stepped_scheduler::SteppedScheduler;
 }
@@ -80,6 +85,8 @@ struct ModelBreaker {
   success_notes: usize,
   failure_notes: usize,
   timeout_notes: usize,
+  unscheduled_calls: usize,
+  reset_refusals: usize,
 }
 
 /// The part of the model's state the breaker shows through its public API.
@@ -87,7 +94,7 @@ struct ModelBreaker {
 struct Observed {
   phase: Phase,
   failure_count: u32,
-  reset_timer_armed: bool,
+  pending_reset_timers: usize,
   scheduled_reset_timeout: u64,
   calls: Vec<ModelCall>,
   opens: usize,
@@ -97,6 +104,8 @@ struct Observed {
   success_notes: usize,
   failure_notes: usize,
   timeout_notes: usize,
+  unscheduled_calls: usize,
+  reset_refusals: usize,
 }
 
 impl From<&ModelBreaker> for Observed {
@@ -104,7 +113,7 @@ impl From<&ModelBreaker> for Observed {
     Self {
       phase: model.phase,
       failure_count: model.failure_count,
-      reset_timer_armed: model.reset_timer_armed,
+      pending_reset_timers: usize::from(model.reset_timer_armed),
       scheduled_reset_timeout: model.scheduled_reset_timeout,
       calls: model.calls.clone(),
       opens: model.opens,
@@ -114,7 +123,32 @@ impl From<&ModelBreaker> for Observed {
       success_notes: model.success_notes,
       failure_notes: model.failure_notes,
       timeout_notes: model.timeout_notes,
+      unscheduled_calls: model.unscheduled_calls,
+      reset_refusals: model.reset_refusals,
     }
+  }
+}
+
+impl Observed {
+  /// Names the fields that differ from `other`.
+  fn differing_fields(&self, other: &Self) -> Vec<&'static str> {
+    let fields = [
+      ("phase", self.phase != other.phase),
+      ("failure_count", self.failure_count != other.failure_count),
+      ("pending_reset_timers", self.pending_reset_timers != other.pending_reset_timers),
+      ("scheduled_reset_timeout", self.scheduled_reset_timeout != other.scheduled_reset_timeout),
+      ("calls", self.calls != other.calls),
+      ("opens", self.opens != other.opens),
+      ("half_opens", self.half_opens != other.half_opens),
+      ("closes", self.closes != other.closes),
+      ("breaker_open_notes", self.breaker_open_notes != other.breaker_open_notes),
+      ("success_notes", self.success_notes != other.success_notes),
+      ("failure_notes", self.failure_notes != other.failure_notes),
+      ("timeout_notes", self.timeout_notes != other.timeout_notes),
+      ("unscheduled_calls", self.unscheduled_calls != other.unscheduled_calls),
+      ("reset_refusals", self.reset_refusals != other.reset_refusals),
+    ];
+    fields.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name).collect()
   }
 }
 
@@ -134,17 +168,58 @@ struct Notes {
   success: AtomicUsize,
   failure: AtomicUsize,
   timeout: AtomicUsize,
+  reports: AtomicUsize,
+  /// Set for one success notification, whose listener then fails the breaker inline.
+  fail_on_success: AtomicBool,
+}
+
+/// Runs the breaker's listeners inline and counts the failures it reports.
+struct ReportingExecutor {
+  inline: InlineTaskExecutor,
+  notes: Arc<Notes>,
+}
+
+impl TaskExecutor for ReportingExecutor {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    self.inline.execute(task);
+  }
+
+  fn report_failure(&self, _message: Option<&str>) {
+    self.notes.reports.fetch_add(1, Ordering::SeqCst);
+  }
 }
 
 type Outcome = Result<(), ()>;
+type CallResult = Result<(), CircuitBreakerError<()>>;
+
+/// What the body does when the call polls it next.
+#[derive(Default)]
+struct BodyScript {
+  outcome: Option<Outcome>,
+  /// The call timer to run inside the poll, before the body returns its outcome.
+  race_timer: Option<usize>,
+}
 
 struct DriverCall {
   origin: Phase,
   future: Option<Pin<Box<CircuitBreakerCall<(), ()>>>>,
-  outcome: Arc<Mutex<Option<Outcome>>>,
+  ended: bool,
+  script: Arc<Mutex<BodyScript>>,
   defined: Arc<AtomicBool>,
+  /// How many times the breaker called the call's failure judgment.
+  judged: Arc<AtomicUsize>,
   timer: Option<usize>,
-  settles: u32,
+  /// Whether the call returned the body's own outcome (a call without a timer).
+  body_returned: bool,
+}
+
+impl DriverCall {
+  /// How many times the call settled, as the breaker shows it: each judgment
+  /// of a timed call, or the outcome an untimed call returned.
+  fn settles(&self) -> u32 {
+    let settles = if self.timer.is_some() { self.judged.load(Ordering::SeqCst) } else { usize::from(self.body_returned) };
+    u32::try_from(settles).unwrap()
+  }
 }
 
 struct Driver {
@@ -155,6 +230,7 @@ struct Driver {
   slot: Arc<Mutex<Option<CircuitBreaker>>>,
   notes: Arc<Notes>,
   calls: Vec<DriverCall>,
+  unscheduled_calls: usize,
 }
 
 impl Drop for Driver {
@@ -172,7 +248,7 @@ fn phase_of(breaker: &CircuitBreaker) -> Phase {
   }
 }
 
-fn poll_once(future: Pin<&mut CircuitBreakerCall<(), ()>>) -> Poll<Result<(), CircuitBreakerError<()>>> {
+fn poll_once(future: Pin<&mut CircuitBreakerCall<(), ()>>) -> Poll<CallResult> {
   future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
@@ -186,20 +262,30 @@ impl Driver {
     let args = args(action);
     let max_failures: u32 = args[0].parse().unwrap();
     let call_timeout = if args[1] == "true" { CALL_TIMEOUT } else { Duration::ZERO };
-    let factor: f64 = args[2].parse().unwrap();
+    let refuses_call_timer = args[2] == "true";
+    let refuses_reset = args[3] == "true";
+    let factor: f64 = args[4].parse().unwrap();
     let settings = CircuitBreakerSettings::new(max_failures, call_timeout, RESET_UNIT)
       .with_max_reset_timeout(RESET_UNIT * 5)
       .with_exponential_backoff_factor(factor)
       .unwrap();
     let scheduler = SteppedScheduler::new();
-    let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
-    let breaker = CircuitBreaker::with_clock(
+    scheduler.refuse_when(move |delay| {
+      if delay == CALL_TIMEOUT {
+        refuses_call_timer
+      } else {
+        refuses_reset
+      }
+    });
+    let notes = Arc::new(Notes::default());
+    let executor: Arc<dyn TaskExecutor> =
+      Arc::new(ReportingExecutor { inline: InlineTaskExecutor::new(), notes: Arc::clone(&notes) });
+    let breaker = CircuitBreaker::new(
       Arc::clone(&scheduler) as Arc<dyn Scheduler>,
       executor,
       settings,
       Arc::clone(&scheduler) as Arc<dyn Clock>,
     );
-    let notes = Arc::new(Notes::default());
     let slot: Arc<Mutex<Option<CircuitBreaker>>> = Arc::new(Mutex::new(Some(breaker.clone())));
     let counter = |pick: fn(&Notes) -> &AtomicUsize| {
       let notes = Arc::clone(&notes);
@@ -224,15 +310,28 @@ impl Driver {
         pick(&notes).fetch_add(1, Ordering::SeqCst);
       }
     };
+    let succeeded = {
+      let notes = Arc::clone(&notes);
+      let slot = Arc::clone(&slot);
+      move |_: Duration| {
+        notes.success.fetch_add(1, Ordering::SeqCst);
+        if notes.fail_on_success.swap(false, Ordering::SeqCst) {
+          let breaker = slot.lock().unwrap().clone();
+          if let Some(breaker) = breaker {
+            breaker.fail();
+          }
+        }
+      }
+    };
     breaker
       .on_open(entered(Phase::Open, |notes| &notes.opens))
       .on_half_open(entered(Phase::HalfOpen, |notes| &notes.half_opens))
       .on_close(entered(Phase::Closed, |notes| &notes.closes))
       .on_call_breaker_open(counter(|notes| &notes.breaker_open))
-      .on_call_success(timed(|notes| &notes.success))
+      .on_call_success(succeeded)
       .on_call_failure(timed(|notes| &notes.failure))
       .on_call_timeout(timed(|notes| &notes.timeout));
-    Self { scheduler, breaker, slot, notes, calls: Vec::new() }
+    Self { scheduler, breaker, slot, notes, calls: Vec::new(), unscheduled_calls: 0 }
   }
 
   fn phase(&self) -> Phase {
@@ -243,67 +342,134 @@ impl Driver {
     self.scheduler.scheduled().into_iter().filter(|(_, delay)| *delay != CALL_TIMEOUT).collect()
   }
 
-  fn invoke(&mut self) {
+  fn invoke(&mut self) -> Result<(), String> {
     let origin = self.phase();
-    let outcome: Arc<Mutex<Option<Outcome>>> = Arc::default();
+    let script: Arc<Mutex<BodyScript>> = Arc::default();
     let defined = Arc::new(AtomicBool::new(false));
+    let judged = Arc::new(AtomicUsize::new(0));
     let before = self.scheduler.scheduled().len();
     let body = {
-      let outcome = Arc::clone(&outcome);
-      move || poll_fn(move |_| outcome.lock().unwrap().take().map_or(Poll::Pending, Poll::Ready))
+      let script = Arc::clone(&script);
+      let scheduler = Arc::clone(&self.scheduler);
+      move || {
+        poll_fn(move |_| {
+          let (outcome, race_timer) = {
+            let mut script = script.lock().unwrap();
+            (script.outcome.take(), script.race_timer.take())
+          };
+          if let Some(timer) = race_timer {
+            scheduler.fire(timer);
+          }
+          outcome.map_or(Poll::Pending, Poll::Ready)
+        })
+      }
     };
     let verdict = {
       let defined = Arc::clone(&defined);
-      move |_: &Result<(), CircuitBreakerError<()>>| defined.load(Ordering::SeqCst)
+      let judged = Arc::clone(&judged);
+      move |_: &CallResult| {
+        judged.fetch_add(1, Ordering::SeqCst);
+        defined.load(Ordering::SeqCst)
+      }
     };
     let mut future = Box::pin(self.breaker.call_with_circuit_breaker_defining_failure(body, verdict));
-    match poll_once(future.as_mut()) {
-      | Poll::Ready(Err(CircuitBreakerError::Open(_))) => {},
-      | Poll::Ready(other) => panic!("an admitted call whose body waits ended with {other:?}"),
-      | Poll::Pending => {
-        let timer = self.scheduler.scheduled().get(before).map(|(id, _)| *id);
-        self.calls.push(DriverCall { origin, future: Some(future), outcome, defined, timer, settles: 0 });
+    let (future, ended) = match poll_once(future.as_mut()) {
+      | Poll::Ready(Err(CircuitBreakerError::Open(_))) => return Ok(()),
+      | Poll::Ready(Err(CircuitBreakerError::Unscheduled(_))) => {
+        self.unscheduled_calls += 1;
+        (None, true)
       },
+      | Poll::Ready(other) => return Err(format!("an admitted call whose body waits ended with {other:?}")),
+      | Poll::Pending => (Some(future), false),
+    };
+    let timer = if ended { None } else { self.scheduler.scheduled().get(before).map(|(id, _)| *id) };
+    self.calls.push(DriverCall { origin, future, ended, script, defined, judged, timer, body_returned: false });
+    Ok(())
+  }
+
+  /// Completes the body of call `index` with `outcome` and checks what the
+  /// call returns: the body's own outcome, or the timeout of a call whose
+  /// timer settled it first.
+  fn complete(&mut self, index: usize, outcome: Outcome, defined: bool) -> Result<(), String> {
+    let call = &mut self.calls[index];
+    call.defined.store(defined, Ordering::SeqCst);
+    if call.ended {
+      // The call already returned its outcome; a body cannot complete it again.
+      return Ok(());
+    }
+    call.script.lock().unwrap().outcome = Some(outcome);
+    let future = call.future.as_mut().ok_or("a live call")?;
+    let returned = poll_once(future.as_mut());
+    call.ended = true;
+    call.body_returned = call.timer.is_none();
+    let expected = outcome.map_err(CircuitBreakerError::Failed);
+    match returned {
+      | Poll::Ready(result) if result == expected => Ok(()),
+      | other => Err(format!("call {index} returned {other:?}, not the body's {expected:?}")),
     }
   }
 
-  fn complete(&mut self, index: usize, is_err: bool, defined: bool) {
-    let timed_out = self.calls[index].settles > 0;
+  /// Runs the call timer of call `index`. A live call races it: the timer
+  /// runs inside the poll that completes the body, so the call's own guard
+  /// must keep the body from settling the call a second time.
+  fn time_out(&mut self, index: usize, defined: bool) -> Result<(), String> {
     let call = &mut self.calls[index];
     call.defined.store(defined, Ordering::SeqCst);
-    *call.outcome.lock().unwrap() = Some(if is_err { Err(()) } else { Ok(()) });
-    let future = call.future.as_mut().expect("a live call");
-    assert!(poll_once(future.as_mut()).is_ready(), "a completed body ends its call");
-    if !timed_out {
-      call.settles += 1;
+    let timer = call.timer.ok_or("a call with a call timer")?;
+    if !self.scheduler.is_pending(timer) {
+      return Err(format!("the call timer of call {index} no longer waits"));
+    }
+    let future = match call.future.as_mut() {
+      | Some(future) if !call.ended => future,
+      | _ => {
+        self.scheduler.fire(timer);
+        return Ok(());
+      },
+    };
+    *call.script.lock().unwrap() = BodyScript { outcome: Some(Ok(())), race_timer: Some(timer) };
+    let returned = poll_once(future.as_mut());
+    call.ended = true;
+    match returned {
+      | Poll::Ready(Err(error)) if error.is_timeout() => Ok(()),
+      | other => Err(format!("call {index} returned {other:?}, not the call timeout")),
     }
   }
 
-  fn time_out(&mut self, index: usize, defined: bool) {
-    let call = &mut self.calls[index];
-    call.defined.store(defined, Ordering::SeqCst);
-    let timer = call.timer.expect("a call with a call timer");
-    assert!(self.scheduler.is_pending(timer), "the call timer still waits");
-    self.scheduler.advance_to(timer);
-    self.calls[index].settles += 1;
-  }
-
-  fn apply(&mut self, action: &str) {
+  fn apply(&mut self, action: &str) -> Result<(), String> {
     let name = action.split_once('(').map_or(action, |(name, _)| name);
     let args = args(action);
+    let outcome = |is_err: &str| if is_err == "true" { Err(()) } else { Ok(()) };
     match name {
       | "invoke" => self.invoke(),
-      | "complete" => self.complete(args[0].parse().unwrap(), args[1] == "true", args[2] == "true"),
-      | "timeout" => self.time_out(args[0].parse().unwrap(), args[1] == "true"),
-      | "dropCall" => self.calls[args[0].parse::<usize>().unwrap()].future = None,
-      | "resetTimerFires" => {
-        let pending = self.reset_timers().into_iter().find(|(id, _)| self.scheduler.is_pending(*id));
-        let (id, _) = pending.expect("a pending reset timer");
-        self.scheduler.advance_to(id);
-        assert!(!self.scheduler.is_pending(id), "the reset timer ran when its time came");
+      | "complete" => self.complete(args[0].parse().unwrap(), outcome(args[1]), args[2] == "true"),
+      | "completeReentrant" => {
+        self.notes.fail_on_success.store(true, Ordering::SeqCst);
+        let completed = self.complete(args[0].parse().unwrap(), Ok(()), args[1] == "true");
+        self.notes.fail_on_success.store(false, Ordering::SeqCst);
+        completed
       },
-      | "manualSucceed" => self.breaker.succeed(),
-      | "manualFail" => self.breaker.fail(),
+      | "timeout" => self.time_out(args[0].parse().unwrap(), args[1] == "true"),
+      | "dropCall" => {
+        self.calls[args[0].parse::<usize>().unwrap()].future = None;
+        Ok(())
+      },
+      | "resetTimerFires" => {
+        let pending: Vec<usize> =
+          self.reset_timers().into_iter().map(|(id, _)| id).filter(|id| self.scheduler.is_pending(*id)).collect();
+        let [id] = pending[..] else {
+          return Err(format!("{} reset timers wait, not one", pending.len()));
+        };
+        self.scheduler.fire(id);
+        Ok(())
+      },
+      | "manualSucceed" => {
+        self.breaker.succeed();
+        Ok(())
+      },
+      | "manualFail" => {
+        self.breaker.fail();
+        Ok(())
+      },
       | other => panic!("unknown action {other}"),
     }
   }
@@ -313,14 +479,14 @@ impl Driver {
     Observed {
       phase: self.phase(),
       failure_count: self.breaker.current_failure_count(),
-      reset_timer_armed: reset_timers.iter().any(|(id, _)| self.scheduler.is_pending(*id)),
+      pending_reset_timers: reset_timers.iter().filter(|(id, _)| self.scheduler.is_pending(*id)).count(),
       scheduled_reset_timeout: reset_timers.last().map_or(0, |(_, delay)| delay.as_secs()),
       calls: self
         .calls
         .iter()
         .map(|call| ModelCall {
           origin: call.origin,
-          settles: call.settles,
+          settles: call.settles(),
           alive: call.future.is_some(),
           timer_armed: call.timer.is_some_and(|id| self.scheduler.is_pending(id)),
         })
@@ -332,24 +498,43 @@ impl Driver {
       success_notes: self.notes.success.load(Ordering::SeqCst),
       failure_notes: self.notes.failure.load(Ordering::SeqCst),
       timeout_notes: self.notes.timeout.load(Ordering::SeqCst),
+      unscheduled_calls: self.unscheduled_calls,
+      reset_refusals: self.notes.reports.load(Ordering::SeqCst),
     }
   }
 }
 
-fn replay(steps: &[Step]) -> Result<(), String> {
-  let first = steps.first().ok_or("an empty run")?;
+/// Where a replay first parts from the model: the step, its action, and the
+/// fields that differ (none when the breaker failed the action itself).
+#[derive(Debug, PartialEq, Eq)]
+struct Divergence {
+  step: usize,
+  action: String,
+  fields: Vec<&'static str>,
+  detail: String,
+}
+
+fn replay(steps: &[Step]) -> Result<(), Divergence> {
+  let first = steps.first().expect("a run with steps");
   let mut driver = Driver::new(&first.action);
   for (index, step) in steps.iter().enumerate() {
+    let diverged = |fields: Vec<&'static str>, detail: String| Divergence {
+      step: index,
+      action: step.action.clone(),
+      fields,
+      detail,
+    };
     if !step.action.starts_with("initWith") {
-      driver.apply(&step.action);
+      driver.apply(&step.action).map_err(|detail| diverged(Vec::new(), detail))?;
     }
     if driver.notes.misread.load(Ordering::SeqCst) > 0 {
-      return Err(format!("step {index} ({}): a transition listener read another state back", step.action));
+      return Err(diverged(Vec::new(), "a transition listener read another state back".into()));
     }
     let expected = Observed::from(&step.cb);
     let observed = driver.observe();
     if observed != expected {
-      return Err(format!("step {index} ({}): model {expected:?}, breaker {observed:?}", step.action));
+      let fields = observed.differing_fields(&expected);
+      return Err(diverged(fields, format!("model {expected:?}, breaker {observed:?}")));
     }
   }
   Ok(())
@@ -369,10 +554,15 @@ struct Traces {
   dropped_probe_times_out_test: Vec<Step>,
   stale_probe_closes_later_epoch_test: Vec<Step>,
   backoff_grows_below_max_test: Vec<Step>,
+  reentrant_fail_before_success_test: Vec<Step>,
+  reentrant_fail_in_closed_test: Vec<Step>,
+  refused_call_timer_skips_body_test: Vec<Step>,
+  refused_reset_stays_open_test: Vec<Step>,
   bug_probe_twice_test: Vec<Step>,
   bug_keep_count_on_close_test: Vec<Step>,
   bug_double_settle_test: Vec<Step>,
   bug_drop_cancels_timer_test: Vec<Step>,
+  bug_arms_refused_reset_test: Vec<Step>,
 }
 
 fn load(text: &str) -> Traces {
@@ -394,41 +584,72 @@ fn circuit_breaker_matches_quint_spec() {
     ("droppedProbeTimesOutTest", &traces.dropped_probe_times_out_test),
     ("staleProbeClosesLaterEpochTest", &traces.stale_probe_closes_later_epoch_test),
     ("backoffGrowsBelowMaxTest", &traces.backoff_grows_below_max_test),
+    ("reentrantFailBeforeSuccessTest", &traces.reentrant_fail_before_success_test),
+    ("reentrantFailInClosedTest", &traces.reentrant_fail_in_closed_test),
+    ("refusedCallTimerSkipsBodyTest", &traces.refused_call_timer_skips_body_test),
+    ("refusedResetStaysOpenTest", &traces.refused_reset_stays_open_test),
   ];
   for (name, steps) in runs {
     assert!(!steps.is_empty(), "{name} has steps");
-    replay(steps).unwrap_or_else(|error| panic!("{name}: {error}"));
+    replay(steps).unwrap_or_else(|divergence| panic!("{name}: {divergence:?}"));
   }
 }
 
+/// A negative control: its name, the step and action where it first parts
+/// from the breaker, the fields that differ there, and its run.
+type Mutant = (&'static str, usize, &'static str, &'static [&'static str], Vec<Step>);
+
 #[test]
 fn circuit_breaker_rejects_broken_mutants() {
-  let mutants = [
+  // Each mutant parts from the breaker at the step and on the fields its bug
+  // changes: the second probe is admitted, the count survives closing, the
+  // body settles a timed-out call again and trips the breaker, the dropped probe loses its timer,
+  // a refused reset is taken as armed.
+  let mutants: [Mutant; 5] = [
     (
       "probe_twice",
-      "step 4 (invoke)",
+      4,
+      "invoke",
+      &["calls", "breaker_open_notes"],
       load(include_str!("circuit_breaker_probe_twice_traces.json")).bug_probe_twice_test,
     ),
     (
       "keep_count_on_close",
-      "step 4 (complete(0, false, false))",
+      4,
+      "complete(0, false, false)",
+      &["failure_count"],
       load(include_str!("circuit_breaker_keep_count_on_close_traces.json")).bug_keep_count_on_close_test,
     ),
     (
       "double_settle",
-      "step 3 (complete(0, true, true))",
+      3,
+      "complete(0, true, true)",
+      &["phase", "failure_count", "pending_reset_timers", "scheduled_reset_timeout", "calls", "opens", "failure_notes"],
       load(include_str!("circuit_breaker_double_settle_traces.json")).bug_double_settle_test,
     ),
     (
       "drop_cancels_timer",
-      "step 4 (dropCall(0))",
+      4,
+      "dropCall(0)",
+      &["calls"],
       load(include_str!("circuit_breaker_drop_cancels_timer_traces.json")).bug_drop_cancels_timer_test,
     ),
+    (
+      "arms_refused_reset",
+      1,
+      "manualFail",
+      &["pending_reset_timers"],
+      load(include_str!("circuit_breaker_arms_refused_reset_traces.json")).bug_arms_refused_reset_test,
+    ),
   ];
-  for (name, expected_step, steps) in mutants {
+  for (name, step, action, fields, steps) in mutants {
     assert!(!steps.is_empty(), "{name} has steps");
-    let difference = replay(&steps).expect_err("the breaker must reject the mutant");
-    let (step, _) = difference.split_once(": model ").unwrap_or_else(|| panic!("{name}: {difference}"));
-    assert_eq!(step, expected_step, "{name}: {difference}");
+    let divergence = replay(&steps).expect_err("the breaker must reject the mutant");
+    assert_eq!(
+      (divergence.step, divergence.action.as_str(), divergence.fields.as_slice()),
+      (step, action, fields),
+      "{name}: {}",
+      divergence.detail
+    );
   }
 }

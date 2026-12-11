@@ -22,6 +22,7 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 
+use fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff;
 use fraktor_actor_port::Clock;
 use portable_atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -53,13 +54,19 @@ struct Recorded {
   cancel: Arc<Flag>,
 }
 
-/// Keeps every one-shot task until the test runs or drops it.
+/// Keeps every one-shot task until the test runs or drops it, or refuses
+/// every task once told to.
 #[derive(Default)]
 struct RecordingScheduler {
   tasks: Mutex<Vec<Recorded>>,
+  refuses: AtomicBool,
 }
 
 impl RecordingScheduler {
+  fn refuse(&self) {
+    self.refuses.store(true, Ordering::SeqCst);
+  }
+
   fn delays(&self) -> Vec<Duration> {
     self.tasks.lock().iter().map(|recorded| recorded.delay).collect()
   }
@@ -86,6 +93,9 @@ impl Scheduler for RecordingScheduler {
     task: Arc<dyn SchedulerTask>,
     _executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    if self.refuses.load(Ordering::SeqCst) {
+      return Err(ScheduleError::DelayTooLong(String::from("refused")));
+    }
     let cancel = Arc::new(Flag(AtomicBool::new(false)));
     self.tasks.lock().push(Recorded { delay, task, cancel: Arc::clone(&cancel) });
     Ok(cancel)
@@ -141,7 +151,7 @@ fn fixture(settings: CircuitBreakerSettings) -> Fixture {
   let scheduler = Arc::new(RecordingScheduler::default());
   let clock = Arc::new(ManualClock::default());
   let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
-  let breaker = CircuitBreaker::with_clock(
+  let breaker = CircuitBreaker::new(
     Arc::clone(&scheduler) as Arc<dyn Scheduler>,
     executor,
     settings,
@@ -332,4 +342,92 @@ fn backed_off_breakers_are_fresh_breakers_without_listeners() {
   backed_off.fail();
   assert_eq!(opened.load(Ordering::SeqCst), 1, "the new breaker does not share the listeners");
   assert!(breaker.with_random_factor(2.0).is_err());
+}
+
+#[test]
+fn a_refused_call_timer_ends_the_call_before_its_body_runs() {
+  let Fixture { scheduler, breaker, .. } = fixture(timed(1));
+  breaker.fail();
+  scheduler.run(0);
+  scheduler.refuse();
+  let ran = Arc::new(AtomicBool::new(false));
+
+  let mut call = pin!(breaker.call_with_circuit_breaker({
+    let ran = Arc::clone(&ran);
+    move || {
+      ran.store(true, Ordering::SeqCst);
+      pending::<Result<(), ()>>()
+    }
+  }));
+  match call.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    | Poll::Ready(Err(CircuitBreakerError::Unscheduled(ScheduleError::DelayTooLong(_)))) => {},
+    | other => panic!("expected the scheduler's refusal, got {other:?}"),
+  }
+  let sync = breaker.call_with_sync_circuit_breaker(|| {
+    ran.store(true, Ordering::SeqCst);
+    Ok::<_, ()>(())
+  });
+
+  assert!(!ran.load(Ordering::SeqCst), "neither body runs without its call timer");
+  assert!(sync.unwrap_err().as_open().is_some(), "the refused probe stays taken, as in Pekko");
+  breaker.succeed();
+  assert!(breaker.is_closed(), "succeed() moves the breaker on");
+  let closed = breaker.call_with_sync_circuit_breaker(|| Ok::<_, ()>(()));
+  assert!(matches!(closed, Err(CircuitBreakerError::Unscheduled(_))));
+  assert_eq!(breaker.current_failure_count(), 0, "a refused call is not counted");
+}
+
+#[test]
+fn a_call_timer_that_fires_while_the_body_completes_wins_the_one_completion() {
+  let Fixture { scheduler, breaker, .. } = fixture(timed(2));
+  let judged = Arc::new(AtomicUsize::new(0));
+  let successes = Arc::new(AtomicUsize::new(0));
+  breaker.on_call_success({
+    let successes = Arc::clone(&successes);
+    move |_| {
+      successes.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  let body = {
+    let scheduler = Arc::clone(&scheduler);
+    move || {
+      core::future::poll_fn(move |_| {
+        scheduler.run(0);
+        Poll::Ready(Ok::<(), ()>(()))
+      })
+    }
+  };
+  let verdict = {
+    let judged = Arc::clone(&judged);
+    move |result: &Result<(), CircuitBreakerError<()>>| {
+      judged.fetch_add(1, Ordering::SeqCst);
+      result.is_err()
+    }
+  };
+
+  let mut call = pin!(breaker.call_with_circuit_breaker_defining_failure(body, verdict));
+  match call.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    | Poll::Ready(Err(error)) => assert!(error.is_timeout(), "the timer settled the call first"),
+    | other => panic!("expected the call timeout, got {other:?}"),
+  }
+  assert_eq!(judged.load(Ordering::SeqCst), 1, "only the timer's outcome is judged");
+  assert_eq!(breaker.current_failure_count(), 1, "the call counts once");
+  assert_eq!(successes.load(Ordering::SeqCst), 0, "the body's success is not reported");
+}
+
+#[test]
+fn the_backoff_rounds_each_multiplication_to_whole_nanoseconds() {
+  let settings = untimed(1).with_exponential_backoff_factor(1.5).unwrap().with_random_factor(1.0).unwrap();
+  let one = Duration::from_nanos(1);
+  assert_eq!(settings.backoff_candidate(one, 0.5), Duration::from_nanos(3), "1ns * 1.5 is 2ns, 2ns * 1.5 is 3ns");
+  assert_eq!(settings.backoff_candidate(one, 0.0), Duration::from_nanos(2), "1ns * 1.5 is 2ns, 2ns * 1.0 is 2ns");
+
+  let mut backoff = ResetTimeoutBackoff::new(one, Duration::from_nanos(3));
+  backoff.advance(settings.backoff_candidate(one, 0.5));
+  assert_eq!(backoff.current(), one, "a 3ns candidate is not below a 3ns maximum");
+  assert_eq!(
+    settings.backoff_candidate(Duration::MAX, 0.0),
+    Duration::MAX,
+    "a product beyond a Pekko duration keeps the current timeout"
+  );
 }

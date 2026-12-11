@@ -44,6 +44,11 @@ impl CircuitBreakerSettings {
   /// Creates the settings of a breaker that opens after `max_failures`
   /// failures, fails a call that takes longer than `call_timeout` (zero for
   /// no timeout) and waits `reset_timeout` before it lets a probe through.
+  ///
+  /// The breaker opens when its failure count reaches `max_failures`
+  /// exactly, so a `max_failures` of 0 never opens it, as in Pekko, whose
+  /// constructor accepts any `maxFailures` and trips on
+  /// `incrementAndGet() == maxFailures` (`CircuitBreaker.scala:145-146`, `:935`).
   #[must_use]
   pub const fn new(max_failures: u32, call_timeout: Duration, reset_timeout: Duration) -> Self {
     Self {
@@ -144,9 +149,28 @@ impl CircuitBreakerSettings {
   /// `current * exponentialBackoffFactor * rnd`, or `current` when the product
   /// is not a finite duration (`CircuitBreaker.scala:1058-1062`). `draw` is a
   /// number from 0 (inclusive) to 1 (exclusive).
+  ///
+  /// Each multiplication rounds to whole nanoseconds, as Scala's
+  /// `FiniteDuration * Double` does (`fromNanos(toNanos * factor)`, which
+  /// rounds with `Math.round`): `1ns * 1.5 * 1.5` is `2ns * 1.5`, so `3ns`.
   #[must_use]
   pub fn backoff_candidate(&self, current: Duration, draw: f64) -> Duration {
     let rnd = 1.0 + draw * self.random_factor;
-    Duration::try_from_secs_f64(current.as_secs_f64() * self.exponential_backoff_factor * rnd).unwrap_or(current)
+    Self::scale_nanos(current.as_nanos(), self.exponential_backoff_factor)
+      .and_then(|scaled| Self::scale_nanos(scaled, rnd))
+      .and_then(|nanos| u64::try_from(nanos).ok())
+      .map_or(current, Duration::from_nanos)
+  }
+
+  /// `fromNanos(nanos * factor)`: the product rounded half up to whole
+  /// nanoseconds, or `None` when it does not fit a Pekko duration (a `Long`
+  /// of nanoseconds).
+  fn scale_nanos(nanos: u128, factor: f64) -> Option<u128> {
+    let product = nanos as f64 * factor;
+    if product.is_finite() && product < i64::MAX as f64 {
+      Some((product + 0.5) as u128)
+    } else {
+      None
+    }
   }
 }

@@ -25,6 +25,7 @@
 
 mod support {
   mod stepped_scheduler;
+  mod stepped_scheduler_advance;
 
   pub(super) use stepped_scheduler::SteppedScheduler;
 }
@@ -103,7 +104,7 @@ impl Breaker {
   fn new(settings: CircuitBreakerSettings) -> Self {
     let scheduler = SteppedScheduler::new();
     let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
-    let instance = CircuitBreaker::with_clock(
+    let instance = CircuitBreaker::new(
       Arc::clone(&scheduler) as Arc<dyn Scheduler>,
       executor,
       settings,

@@ -26,7 +26,9 @@ use core::time::Duration;
 use fraktor_actor_kernel_domain::pattern::CircuitBreakerPhase;
 
 use super::{CallSettlement, CircuitBreakerError, CircuitBreakerOpenException, CircuitBreakerShared};
-use crate::kernel::actor::scheduler::{Cancellable, FnSchedulerTask, InlineTaskExecutor, SchedulerTask, TaskExecutor};
+use crate::kernel::actor::scheduler::{
+  Cancellable, FnSchedulerTask, InlineTaskExecutor, ScheduleError, SchedulerTask, TaskExecutor,
+};
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::sync::Arc;
 
@@ -46,7 +48,7 @@ fn call_timeout_exception() -> TimeoutException {
 
 struct CallTimer<T, E> {
   settlement: Arc<CallSettlement>,
-  cancellable: Option<Arc<dyn Cancellable>>,
+  cancellable: Arc<dyn Cancellable>,
   define_failure: DefineFailure<T, E>,
 }
 
@@ -66,6 +68,7 @@ struct RunningCall<T, E> {
 
 enum CallState<T, E> {
   Refused(CircuitBreakerOpenException),
+  Unscheduled(ScheduleError),
   Running(RunningCall<T, E>),
   Finished,
 }
@@ -80,7 +83,9 @@ enum CallState<T, E> {
 /// leaves its call timer armed, so the breaker still counts the call as timed
 /// out. With a zero call timeout there is no timer, and a dropped call is
 /// never counted: a dropped half-open probe keeps the probe taken, as a Pekko
-/// future that never completes does.
+/// future that never completes does. When the scheduler refuses the call
+/// timer, the body is never created and the call ends with
+/// [`CircuitBreakerError::Unscheduled`].
 #[must_use = "a call does nothing unless polled, and its outcome is lost when dropped"]
 pub struct CircuitBreakerCall<T, E> {
   state: CallState<T, E>,
@@ -106,9 +111,13 @@ where
   where
     F: Future<Output = Result<T, E>> + Send + 'static,
   {
-    let attempt = Attempt::begin(breaker, origin, define_failure);
-    let body: Body<T, E> = Box::pin(body());
-    Self { state: CallState::Running(RunningCall { attempt, body }) }
+    match Attempt::begin(breaker, origin, define_failure) {
+      | Ok(attempt) => {
+        let body: Body<T, E> = Box::pin(body());
+        Self { state: CallState::Running(RunningCall { attempt, body }) }
+      },
+      | Err(error) => Self { state: CallState::Unscheduled(error) },
+    }
   }
 }
 
@@ -125,7 +134,7 @@ where
   T: 'static,
   E: 'static,
 {
-  let attempt = Attempt::begin(breaker, origin, define_failure);
+  let attempt = Attempt::begin(breaker, origin, define_failure).map_err(CircuitBreakerError::Unscheduled)?;
   attempt.complete(body())
 }
 
@@ -134,14 +143,14 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
     breaker: &Arc<CircuitBreakerShared>,
     origin: CircuitBreakerPhase,
     define_failure: DefineFailure<T, E>,
-  ) -> Self {
+  ) -> Result<Self, ScheduleError> {
     let start = breaker.now();
     let timer = if breaker.settings().call_timeout().is_zero() {
       None
     } else {
-      Some(Self::arm_timer(breaker, origin, start, define_failure))
+      Some(Self::arm_timer(breaker, origin, start, define_failure)?)
     };
-    Self { breaker: Arc::clone(breaker), origin, start, timer }
+    Ok(Self { breaker: Arc::clone(breaker), origin, start, timer })
   }
 
   fn arm_timer(
@@ -149,7 +158,7 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
     origin: CircuitBreakerPhase,
     start: Duration,
     define_failure: DefineFailure<T, E>,
-  ) -> CallTimer<T, E> {
+  ) -> Result<CallTimer<T, E>, ScheduleError> {
     let settlement = Arc::new(CallSettlement::new());
     let task = FnSchedulerTask::new({
       let settlement = Arc::clone(&settlement);
@@ -173,8 +182,8 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
       }
     });
     let parasitic: Arc<dyn TaskExecutor> = Arc::from(Box::new(InlineTaskExecutor::new()) as Box<dyn TaskExecutor>);
-    let cancellable = breaker.schedule_call_timeout(Box::new(task) as Box<dyn SchedulerTask>, parasitic);
-    CallTimer { settlement, cancellable, define_failure }
+    let cancellable = breaker.schedule_call_timeout(Box::new(task) as Box<dyn SchedulerTask>, parasitic)?;
+    Ok(CallTimer { settlement, cancellable, define_failure })
   }
 }
 
@@ -204,9 +213,7 @@ impl<T, E> Attempt<T, E> {
     if !timer.settlement.settle_by_body() {
       return Err(CircuitBreakerError::Timeout(call_timeout_exception()));
     }
-    if let Some(cancellable) = timer.cancellable.as_ref() {
-      cancellable.cancel();
-    }
+    timer.cancellable.cancel();
     if (timer.define_failure)(&result) {
       self.breaker.call_failed(self.origin);
     } else {
@@ -240,6 +247,7 @@ impl<T, E> Future for CircuitBreakerCall<T, E> {
     let this = self.get_mut();
     match mem::replace(&mut this.state, CallState::Finished) {
       | CallState::Refused(open) => Poll::Ready(Err(CircuitBreakerError::Open(open))),
+      | CallState::Unscheduled(error) => Poll::Ready(Err(CircuitBreakerError::Unscheduled(error))),
       | CallState::Running(mut call) => {
         let poll = call.poll(context);
         if poll.is_pending() {

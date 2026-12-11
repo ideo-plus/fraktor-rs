@@ -31,7 +31,7 @@ use super::{
 use crate::kernel::actor::scheduler::{
   Cancellable, FnSchedulerTask, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
-use crate::kernel::execution_host::{random_u64, wait_time};
+use crate::kernel::execution_host::random_u64;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 
 struct BreakerState {
@@ -48,6 +48,14 @@ enum Step {
   SucceedCurrent,
   FailCurrent,
   ResetTimeoutElapsed,
+}
+
+impl Step {
+  /// Whether the step can enter the open state, the only state whose entry
+  /// draws the random part of the backoff.
+  const fn can_open(self) -> bool {
+    matches!(self, Self::Failed(_) | Self::FailCurrent)
+  }
 }
 
 /// What a transition leaves to do once the state lock is released.
@@ -67,7 +75,7 @@ pub(crate) struct CircuitBreakerShared {
   settings: CircuitBreakerSettings,
   scheduler: Arc<dyn Scheduler>,
   executor: Arc<dyn TaskExecutor>,
-  clock: Option<Arc<dyn Clock>>,
+  clock: Arc<dyn Clock>,
   state: LockCell<BreakerState>,
   listeners: LockCell<CircuitBreakerListeners>,
 }
@@ -77,7 +85,7 @@ impl CircuitBreakerShared {
     settings: CircuitBreakerSettings,
     scheduler: Arc<dyn Scheduler>,
     executor: Arc<dyn TaskExecutor>,
-    clock: Option<Arc<dyn Clock>>,
+    clock: Arc<dyn Clock>,
   ) -> Self {
     let state = BreakerState {
       machine: CircuitBreakerMachine::new(settings.max_failures()),
@@ -110,17 +118,13 @@ impl CircuitBreakerShared {
     Arc::clone(&self.executor)
   }
 
-  pub(crate) fn clock(&self) -> Option<Arc<dyn Clock>> {
-    self.clock.clone()
+  pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+    Arc::clone(&self.clock)
   }
 
-  /// Reads the breaker's clock, the execution host's wait clock when none is
-  /// installed (Pekko's `System.nanoTime`).
+  /// Reads the breaker's clock (Pekko's `System.nanoTime`).
   pub(crate) fn now(&self) -> Duration {
-    match self.clock.as_ref() {
-      | Some(clock) => clock.monotonic(),
-      | None => wait_time().unwrap_or(Duration::ZERO),
-    }
+    self.clock.monotonic()
   }
 
   pub(crate) fn phase(&self) -> CircuitBreakerPhase {
@@ -178,7 +182,7 @@ impl CircuitBreakerShared {
 
   fn apply(self: &Arc<Self>, step: Step) {
     let now = self.now();
-    let draw = self.backoff_draw();
+    let draw = if step.can_open() { self.backoff_draw() } else { 0.0 };
     let settings = self.settings;
     let entered = self.state.with(|state| {
       let phase = match step {
@@ -223,6 +227,11 @@ impl CircuitBreakerShared {
     (random_u64() >> (64 - MANTISSA)) as f64 / (1_u64 << MANTISSA) as f64
   }
 
+  /// Schedules the reset of the open state. A refusal leaves the breaker
+  /// open, as Pekko's `Open._enter` does when its `scheduleOnce` throws
+  /// (`CircuitBreaker.scala:1052-1057`): both refusals (a delay beyond the
+  /// scheduler's range, a scheduler that has shut down) are permanent. The
+  /// refusal is reported to the executor.
   fn schedule_reset(self: &Arc<Self>, delay: Duration) {
     let breaker = Arc::downgrade(self);
     let task = FnSchedulerTask::new(move || {
@@ -233,28 +242,22 @@ impl CircuitBreakerShared {
     let scheduled =
       self.scheduler.schedule_once(delay, Arc::from(Box::new(task) as Box<dyn SchedulerTask>), self.executor());
     if let Err(error) = scheduled {
-      self.report_unscheduled("reset", &error);
+      self.executor.report_failure(Some(&format!("circuit breaker could not schedule its reset timer: {error:?}")));
     }
   }
 
   /// Schedules `task` on the scheduler for the call timeout, running it on
   /// the scheduler's own thread as Pekko's `parasitic` context does.
+  ///
+  /// # Errors
+  ///
+  /// Returns the scheduler's refusal, which the call ends with.
   pub(crate) fn schedule_call_timeout(
     &self,
     task: Box<dyn SchedulerTask>,
     executor: Arc<dyn TaskExecutor>,
-  ) -> Option<Arc<dyn Cancellable>> {
-    match self.scheduler.schedule_once(self.settings.call_timeout(), Arc::from(task), executor) {
-      | Ok(cancellable) => Some(cancellable),
-      | Err(error) => {
-        self.report_unscheduled("call timeout", &error);
-        None
-      },
-    }
-  }
-
-  fn report_unscheduled(&self, timer: &str, error: &ScheduleError) {
-    self.executor.report_failure(Some(&format!("circuit breaker could not schedule its {timer} timer: {error:?}")));
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    self.scheduler.schedule_once(self.settings.call_timeout(), Arc::from(task), executor)
   }
 
   pub(crate) fn add_transition_listener(&self, phase: CircuitBreakerPhase, listener: TransitionListener) {
