@@ -22,7 +22,7 @@ mod event_filter_value;
 mod event_sink_registry;
 
 pub use cause_hierarchy::CauseHierarchy;
-pub(crate) use event_filter_listener::install_listener;
+pub(crate) use event_filter_listener::{install_listener, EventFilterListenerScope};
 pub use event_filter_value::EventFilter;
 pub use event_sink_registry::EventSinkRegistry;
 
@@ -65,7 +65,7 @@ impl EventFilter {
   /// events after the body differs from a finite filter's occurrences.
   pub fn intercept<R>(&self, system: &mut ActorSystem, body: impl FnOnce() -> R) -> R {
     let registry = registry_of(system).expect("the actor system has no event sink to intercept");
-    install_listener(system, &registry);
+    let _listener = EventFilterListenerScope::enter(system, &registry);
     registry.with_filters(slice::from_ref(self), system.uid(), || {
       let outcome = body();
       system.run_until_idle();

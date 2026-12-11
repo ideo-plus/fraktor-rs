@@ -341,6 +341,41 @@ fn event_filter_intercept_any_disarms_when_its_body_panics() {
   });
 }
 
+fn intercept_while_replacing_sink(abort: bool) {
+  let mut harness = SpecHarness::new("InterceptSinkReplacement");
+  let outer = EventFilter::warning().with_message("outer warning").with_occurrences(1);
+  let inner = EventFilter::warning().with_message("inner warning").with_occurrences(1);
+  harness.spec.intercept(&outer, |spec| {
+    let original = spec.system().event_sink().expect("the spec has a sink");
+    let stream = spec.system().event_stream();
+    spec.system().set_event_sink(Arc::new(EventSinkRegistry::new()));
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+      inner.intercept(spec.system_mut(), || {
+        stream.publish(Warning::new("replacement sink".into(), 0, "inner warning"));
+        assert!(!abort, "inner intercept aborted");
+      });
+    }));
+    spec.system().set_event_sink(original);
+    if abort {
+      let panic = outcome.expect_err("the inner intercept propagates the body panic");
+      assert_eq!(panic.downcast_ref::<&str>(), Some(&"inner intercept aborted"));
+    } else {
+      outcome.expect("the inner intercept counts its warning");
+    }
+    stream.publish(Warning::new("restored sink".into(), 0, "outer warning"));
+  });
+}
+
+#[test]
+fn outer_intercept_counts_after_the_sink_is_restored() {
+  intercept_while_replacing_sink(false);
+}
+
+#[test]
+fn outer_intercept_counts_after_the_sink_is_restored_on_unwind() {
+  intercept_while_replacing_sink(true);
+}
+
 #[test]
 fn explicit_occurrences_one_requires_exact_match() {
   let filter = EventFilter::warning().with_occurrences(1);

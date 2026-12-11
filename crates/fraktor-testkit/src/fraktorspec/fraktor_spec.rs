@@ -32,7 +32,7 @@ use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor_kernel::kernel::message::Message;
 
-use crate::event_filter::{install_listener, EventFilter, EventSinkRegistry};
+use crate::event_filter::{install_listener, EventFilter, EventFilterListenerScope, EventSinkRegistry};
 use crate::fraktorspec::fraktor_spec_hooks::FraktorSpecHooks;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use crate::test_kit::expected_messages::ClassOf;
@@ -379,7 +379,7 @@ impl FraktorSpec {
   pub fn filter_events<R>(&mut self, filters: &[EventFilter], body: impl FnOnce(&mut Self) -> R) -> R {
     let registry = self.event_registry();
     let system = self.system_mut();
-    install_listener(system, &registry);
+    let _listener = EventFilterListenerScope::enter(system, &registry);
     registry.with_filters(filters, system.uid(), || {
       let outcome = body(self);
       self.system_mut().run_until_idle();

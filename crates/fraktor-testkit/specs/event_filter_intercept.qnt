@@ -33,8 +33,9 @@ module event_filter_intercept {
   // LoggerMailbox.scala:52-70 drains directly to StandardOutLogger.
   action flushLoggerMailbox = observe("flushed", 0)
 
-  // The inner scope consumes its own publication, unwinds, and releases its
-  // filter. The next publication reaches the outer scope.
+  // The inner scope uses a replacement registry for its publication.
+  // Leaving it restores the outer registry even when the body unwinds.
+  action returnInner = all { capture.armed, observe("return", 1) }
   action abortInner = all { capture.armed, observe("abort", 1) }
 
   // Rust: dropping a log's payload can publish again on the same stream.
@@ -42,11 +43,11 @@ module event_filter_intercept {
 
   action step = any {
     mute, unmute, publishPublisher, publishDirect, publishExecutor,
-    publishUnmatched, flushLoggerMailbox, abortInner, publishOnDrop,
+    publishUnmatched, flushLoggerMailbox, returnInner, abortInner, publishOnDrop,
   }
 
   val invariant = {
-    val matchingLog = Set("publisher", "direct", "executor", "abort", "drop").contains(capture.last)
+    val matchingLog = Set("publisher", "direct", "executor", "return", "abort", "drop").contains(capture.last)
     capture.matched == capture.before + (if (capture.armed and matchingLog) 1 else 0)
   }
 
@@ -57,6 +58,7 @@ module event_filter_intercept {
   val executorObserved = capture.last == "executor" and capture.armed
   val unmatchedObserved = capture.last == "unmatched" and capture.armed
   val mailboxFlushed = capture.last == "flushed" and capture.armed
+  val returned = capture.last == "return"
   val unwound = capture.last == "abort"
   val reentered = capture.last == "drop" and capture.armed
 
@@ -65,6 +67,6 @@ module event_filter_intercept {
     .then(unmute).then(publishPublisher).expect(capture.matched == 0)
 
   run eachMatchingPublicationCountsOnceTest = init.then(mute).then(publishDirect).then(publishExecutor)
-    .then(publishUnmatched).then(flushLoggerMailbox).then(abortInner).then(publishOnDrop)
-    .expect(invariant and capture.matched == 4)
+    .then(publishUnmatched).then(flushLoggerMailbox).then(returnInner).then(abortInner).then(publishOnDrop)
+    .expect(invariant and capture.matched == 5)
 }

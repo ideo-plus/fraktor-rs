@@ -14,9 +14,9 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use std::io;
 use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
 use std::sync::Arc;
+use std::{fs, io, path::Path, process::Command};
 
 use fraktor_actor_kernel::kernel::actor::logging::{Debug, LogClass, LogLevel, LogPublisher, Mdc, MdcValue, Warning};
 use fraktor_actor_kernel::kernel::actor::supervision::SupervisorStrategy;
@@ -24,11 +24,13 @@ use fraktor_actor_kernel::kernel::actor::{Kill, Props};
 use fraktor_actor_kernel::kernel::event::EventStream;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::super::FraktorSpec;
 use crate::event_filter::{EventFilter, EventSinkRegistry};
-use crate::tests::{assert_rejects_mutants, run_mbt, MbtMutant};
+use crate::tests::{assert_rejects_mutants, run_mbt, MbtMutant, Mutant};
 
+const SPEC: &str = "specs/event_filter_intercept.qnt";
 const SEED: &str = "0x2528";
 const SAMPLES: usize = 32;
 const STEPS: usize = 9;
@@ -102,15 +104,24 @@ impl World {
     self.last = "unmute";
   }
 
-  fn abort_inner(&mut self, stream: &EventStream) -> Result {
+  fn replace_for_inner(&mut self, stream: &EventStream, abort: bool) -> Result {
+    let original = self.spec.system().event_sink().expect("the spec has a sink");
+    self.spec.system().set_event_sink(Arc::new(EventSinkRegistry::new()));
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-      self.spec.intercept(&warning_filter(), |_| {
+      warning_filter().with_occurrences(1).intercept(self.spec.system_mut(), || {
         publish_warning(stream, TEXT);
-        panic_any(BodyAborted);
+        if abort {
+          panic_any(BodyAborted);
+        }
       });
     }));
-    if !outcome.is_err_and(|panic| panic.is::<BodyAborted>()) {
-      return Err(io::Error::other("the inner intercept must propagate the body panic").into());
+    self.spec.system().set_event_sink(original);
+    let expected = match outcome {
+      | Ok(()) => !abort,
+      | Err(panic) => abort && panic.is::<BodyAborted>(),
+    };
+    if !expected {
+      return Err(io::Error::other("the inner intercept did not finish as specified").into());
     }
     publish_warning(stream, TEXT);
     Ok(())
@@ -156,8 +167,12 @@ impl World {
         self.flush_logger_mailbox()?;
         "flushed"
       },
+      | "returnInner" => {
+        self.replace_for_inner(&stream, false)?;
+        "return"
+      },
       | "abortInner" => {
-        self.abort_inner(&stream)?;
+        self.replace_for_inner(&stream, true)?;
         "abort"
       },
       | "publishOnDrop" => {
@@ -217,41 +232,71 @@ impl Driver for CaptureDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn event_filter_intercept_matches_quint_spec() {
-  run_mbt("event_filter_intercept", "specs/event_filter_intercept.qnt", SEED, SAMPLES, STEPS, CaptureDriver::default())
+  run_mbt("event_filter_intercept", SPEC, SEED, SAMPLES, STEPS, CaptureDriver::default())
     .expect("the spec counts each matching publication while the filter is armed");
+}
+
+fn assert_invariant_rejects(mutant: &MbtMutant<CaptureState>) {
+  let model = Mutant::new(mutant.name, SPEC, mutant.from, mutant.to);
+  let trace = Path::new(model.spec()).with_extension("itf.json");
+  let output = Command::new("quint")
+    .args(["run", model.spec(), "--invariant=invariant", "--mbt", "--seed", SEED, "--max-samples=200"])
+    .arg(format!("--max-steps={STEPS}"))
+    .arg("--out-itf")
+    .arg(&trace)
+    .env("NO_COLOR", "1")
+    .env_remove("FORCE_COLOR")
+    .output()
+    .expect("run Quint against the mutant");
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(
+    output.status.code() == Some(1) && (stdout.contains("[violation]") || stderr.contains("[violation]")),
+    "{} must violate the invariant:\n{stdout}\n{stderr}",
+    mutant.name
+  );
+  let trace: Value =
+    serde_json::from_slice(&fs::read(trace).expect("read the counterexample")).expect("decode the counterexample");
+  let action =
+    trace["states"].as_array().and_then(|states| states.last()).and_then(|state| state["mbt::actionTaken"].as_str());
+  assert_eq!(action, Some(mutant.at), "{} must violate the invariant at the mutated action", mutant.name);
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn event_filter_intercept_rejects_wrong_publication_counts() {
-  let assert_rejects_mutants = assert_rejects_mutants::<CaptureDriver>;
-  assert_rejects_mutants(
-    "specs/event_filter_intercept.qnt",
-    SEED,
-    SAMPLES,
-    STEPS,
-    &[
-      MbtMutant {
-        name: "event_filter_counts_sink_only",
-        from: r#"publishPublisher = observe("publisher", 1)"#,
-        to: r#"publishPublisher = observe("publisher", 0)"#,
-        at: "publishPublisher",
-        differs: |model, rust| model.capture.matched + 1 == rust.capture.matched,
-      },
-      MbtMutant {
-        name: "event_filter_counts_executor_copy_twice",
-        from: r#"publishExecutor = observe("executor", 1)"#,
-        to: r#"publishExecutor = observe("executor", 2)"#,
-        at: "publishExecutor",
-        differs: |model, rust| model.capture.matched == rust.capture.matched + 1,
-      },
-      MbtMutant {
-        name: "event_filter_counts_logger_mailbox_flush",
-        from: r#"flushLoggerMailbox = observe("flushed", 0)"#,
-        to: r#"flushLoggerMailbox = observe("flushed", 1)"#,
-        at: "flushLoggerMailbox",
-        differs: |model, rust| model.capture.matched == rust.capture.matched + 1,
-      },
-    ],
-  );
+  let mutants: [MbtMutant<CaptureState>; 4] = [
+    MbtMutant {
+      name: "event_filter_counts_sink_only",
+      from: r#"publishPublisher = observe("publisher", 1)"#,
+      to: r#"publishPublisher = observe("publisher", 0)"#,
+      at: "publishPublisher",
+      differs: |model, rust| model.capture.matched + 1 == rust.capture.matched,
+    },
+    MbtMutant {
+      name: "event_filter_counts_executor_copy_twice",
+      from: r#"publishExecutor = observe("executor", 1)"#,
+      to: r#"publishExecutor = observe("executor", 2)"#,
+      at: "publishExecutor",
+      differs: |model, rust| model.capture.matched == rust.capture.matched + 1,
+    },
+    MbtMutant {
+      name: "event_filter_counts_logger_mailbox_flush",
+      from: r#"flushLoggerMailbox = observe("flushed", 0)"#,
+      to: r#"flushLoggerMailbox = observe("flushed", 1)"#,
+      at: "flushLoggerMailbox",
+      differs: |model, rust| model.capture.matched == rust.capture.matched + 1,
+    },
+    MbtMutant {
+      name: "event_filter_keeps_the_replacement_registry",
+      from: r#"abortInner = all { capture.armed, observe("abort", 1) }"#,
+      to: r#"abortInner = all { capture.armed, observe("abort", 0) }"#,
+      at: "abortInner",
+      differs: |model, rust| model.capture.matched + 1 == rust.capture.matched,
+    },
+  ];
+  assert_rejects_mutants::<CaptureDriver>(SPEC, SEED, SAMPLES, STEPS, &mutants);
+  for mutant in &mutants {
+    assert_invariant_rejects(mutant);
+  }
 }
