@@ -39,7 +39,7 @@ fn suspended_routee_is_deprioritized_below_non_suspended_routees_with_queued_mes
 
   // Suspend the first actor's mailbox directly; leave the second active with queued messages.
   assert!(suspended.mailbox_endpoint().expect("mailbox endpoint").suspend());
-  assert!(suspended.is_mailbox_suspended());
+  assert!(suspended.mailbox_is_suspended());
 
   let dead_letters = system.dead_letters();
   for _ in 0..5 {
