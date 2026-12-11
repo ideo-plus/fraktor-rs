@@ -116,6 +116,18 @@
     ],
     "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
   },
+  "fsm-transition": {
+    "lean": [
+      "tools/lean/FsmTransition/Proofs.lean#termination_decision_refines",
+      "tools/lean/FsmTransition/Proofs.lean#transition_decision_refines",
+      "tools/lean/FsmTransition/Proofs.lean#init_refines",
+      "tools/lean/FsmTransition/Proofs.lean#terminate_refines",
+      "tools/lean/FsmTransition/Proofs.lean#make_transition_refines",
+      "tools/lean/FsmTransition/Proofs.lean#transition_preserves_invariant",
+      "tools/lean/FsmTransition/Proofs.lean#terminate_preserves_invariant"
+    ],
+    "scope": "FSM の遷移と停止の判定、状態の更新が、仕様の遷移関係を満たし、不変条件を保つ。"
+  },
   "gap-actor-config": {
     "exclude": "baseline-gap",
     "priority": 2,
@@ -228,6 +240,18 @@
     ],
     "scope": "別の終了メッセージで登録したとき、失敗文に利用者が指定する表現を出す。"
   },
+  "message-adaption-failure": {
+    "mbt": [
+      "message-adaption-failure"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#deliverFailure",
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#failAdapting",
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#failThenTell",
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#failThroughDroppedRef"
+    ],
+    "scope": "メッセージ変換の失敗を MessageAdaptionFailure の signal として behavior の監督へ渡し、既定では停止、扱う behavior では動き続ける。"
+  },
   "namespace": {
     "exclude": "reexport-facade",
     "reason": "モジュール名や再公開の宣言はパスを定める。配下で実行される公開操作は個別の台帳行で扱う。"
@@ -325,6 +349,17 @@
       "crates/fraktor-actor/tests/pretty_duration_property_test.rs#pretty_duration_displayed_value_round_trips_within_rounding"
     ],
     "scope": "生成した時間値の表示単位と、丸めを考慮した往復誤差を調べる。"
+  },
+  "push-timeout": {
+    "lean": [
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#negative_nanos_is_infinite",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#zero_nanos_is_immediate",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#positive_nanos_is_finite",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#bounded_capacity_id_always_immediate",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#explicit_setting_wins",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#unset_falls_back_to_default"
+    ],
+    "scope": "負・零・正のナノ秒を無期限・即時・有限に写し、明示の設定・既定・有界容量の優先順で待ち時間を決める。"
   },
   "resizer-variant-view": {
     "exclude": "pure-dto-accessor",

@@ -164,6 +164,10 @@ pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict::res
 pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict::verify(dispatcher: DispatcherRef, is_registered_custom: bool) -> Self	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherSelection::resolve_for_actor(has_deploy: bool, deploy: DispatcherRef, props: DispatcherRef) -> Self	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherSelection::resolve_for_user_guardian(props: DispatcherRef) -> Self	gap-actor-domain
+pub const fn fraktor_actor_kernel_domain::dispatch::PushTimeout::from_duration(duration: Duration) -> Self	push-timeout
+pub const fn fraktor_actor_kernel_domain::dispatch::PushTimeout::from_signed_nanos(nanos: i64) -> Self	push-timeout
+pub const fn fraktor_actor_kernel_domain::dispatch::PushTimeout::is_immediate(self) -> bool	push-timeout
+pub const fn fraktor_actor_kernel_domain::dispatch::PushTimeout::resolve(explicit: Option<Self>, default_mailbox: Option<Self>, is_bounded_capacity_id: bool) -> Self	push-timeout
 pub const fn fraktor_actor_kernel_domain::event::LoggerInitVerdict::decide(reply: LoggerInitReply) -> Self	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::event::LoggerInitVerdict::should_start(self) -> bool	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::event::LoggerInitVerdict::should_warn(self) -> bool	gap-actor-domain
@@ -224,6 +228,8 @@ pub const fn fraktor_actor_typed::behavior::BackoffSupervisorStrategy::with_max_
 pub const fn fraktor_actor_typed::behavior::BackoffSupervisorStrategy::with_stash_capacity(mut self, capacity: usize) -> Self	gap-typed-runtime
 pub const fn fraktor_actor_typed::behavior::BackoffSupervisorStrategy::with_stop_children(mut self, enabled: bool) -> Self	gap-typed-runtime
 pub const fn fraktor_actor_typed::behavior::Behaviors::supervise<T: Send + 'static>(wrapped: Behavior<T>) -> Supervise<T>	gap-typed-runtime
+pub const fn fraktor_actor_typed::behavior::MessageAdaptionFailure::exception(&self) -> &ActorError	message-adaption-failure
+pub const fn fraktor_actor_typed::behavior::MessageAdaptionFailure::new(exception: ActorError) -> Self	message-adaption-failure
 pub const fn fraktor_actor_typed::behavior::RestartSupervisorStrategy::log_level(&self) -> LogLevel	gap-typed-runtime
 pub const fn fraktor_actor_typed::behavior::RestartSupervisorStrategy::logging_enabled(&self) -> bool	gap-typed-runtime
 pub const fn fraktor_actor_typed::behavior::RestartSupervisorStrategy::max_restarts(&self) -> Option<u32>	gap-typed-runtime
@@ -645,6 +651,9 @@ pub const fraktor_actor_kernel::kernel::io::dns::RecordType::SRV: Self	gap-host-
 pub const fraktor_actor_kernel::kernel::io::dns::RecordType::TXT: Self	gap-host-sync
 pub const fraktor_actor_kernel::kernel::io::dns::RecordType::WILDCARD: Self	gap-host-sync
 pub const fraktor_actor_kernel::kernel::io::dns::RecordType::WKS: Self	gap-host-sync
+pub const fraktor_actor_kernel_domain::dispatch::PushTimeout::DEFAULT: Self	push-timeout
+pub const fraktor_actor_kernel_domain::dispatch::PushTimeout::INFINITE: Self	push-timeout
+pub const fraktor_actor_kernel_domain::dispatch::PushTimeout::ZERO: Self	push-timeout
 pub const fraktor_actor_kernel_domain::routing::ConsistentHashRing::DEFAULT_VIRTUAL_NODES_FACTOR: u32	gap-actor-domain
 pub const fraktor_actor_typed::actor_system::Settings::DEFAULT_RESTART_STASH_CAPACITY: usize	gap-typed-runtime
 pub const fraktor_actor_typed::props::DispatcherSelector::DEFAULT_BLOCKING_IO_DISPATCHER: &'static str	data-value
@@ -725,6 +734,7 @@ pub enum fraktor_actor_kernel_domain::dispatch::DispatcherKindTag	gap-actor-doma
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherRef	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherSelection	gap-actor-domain
+pub enum fraktor_actor_kernel_domain::dispatch::PushTimeout	push-timeout
 pub enum fraktor_actor_kernel_domain::event::LoggerInitReply	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::event::LoggerInitVerdict	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::executor::CallingThreadLockDecision	gap-actor-domain
@@ -732,6 +742,7 @@ pub enum fraktor_actor_kernel_domain::executor::FatalDeliveryState	gap-actor-dom
 pub enum fraktor_actor_kernel_domain::executor::PermitAcquireDecision	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::executor::PoolDrainDecision	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::executor::TerminationSettleDecision	gap-actor-domain
+pub enum fraktor_actor_kernel_domain::fsm::FsmStopKind	fsm-transition
 pub enum fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutTask	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::routing::OptimalResizerAction	data-value
@@ -2117,6 +2128,11 @@ pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::init(&mu
 pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::nanos_between_tokens(&self) -> i64	stored-value
 pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::new(capacity: i64, nanos_between_tokens: i64, clock: C) -> Result<Self, TokenBucketError>	token-bucket-init
 pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::offer(&mut self, cost: i64) -> Result<i64, TokenBucketError>	token-bucket-offer
+pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::make_transition(&mut self, target: Option<u32>, data: Option<u32>, target_exists: bool) -> FsmTransitionDecision	fsm-transition
+pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::new(initial_state: u32, initial_data: u32) -> Self	fsm-transition
+pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::terminate(&mut self, reason: FsmStopKind, target: Option<u32>, data: Option<u32>, keeps_running: bool) -> FsmTerminationDecision	fsm-transition
+pub fn fraktor_actor_kernel_domain::fsm::FsmTerminationDecision::decide(stop_reason_recorded: bool, has_current: bool, has_target: bool, has_data: bool) -> Self	fsm-transition
+pub fn fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::decide(has_current: bool, is_goto: bool, target_exists: bool, state_changed: bool) -> Self	fsm-transition
 pub fn fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState::cancel_task(&mut self)	timeout-cancel-task
 pub fn fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState::check(&mut self, reschedule: bool, deadline: Option<Duration>)	timeout-check
 pub fn fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState::check_zero_timeout(&mut self, reschedule: bool) -> bool	timeout-check-zero-timeout
@@ -4033,6 +4049,9 @@ pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::FromDeploy	gap-a
 pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::FromParent	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::FromProps	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::UseDefault	gap-actor-domain
+pub fraktor_actor_kernel_domain::dispatch::PushTimeout::Finite(Duration)	push-timeout
+pub fraktor_actor_kernel_domain::dispatch::PushTimeout::Immediate	push-timeout
+pub fraktor_actor_kernel_domain::dispatch::PushTimeout::Infinite	push-timeout
 pub fraktor_actor_kernel_domain::event::LoggerInitReply::AskFailed	gap-actor-domain
 pub fraktor_actor_kernel_domain::event::LoggerInitReply::LoggerInitialized	gap-actor-domain
 pub fraktor_actor_kernel_domain::event::LoggerInitReply::TimedOut	gap-actor-domain
@@ -4070,6 +4089,36 @@ pub fraktor_actor_kernel_domain::executor::TerminationSettleInput::finish_ready:
 pub fraktor_actor_kernel_domain::executor::TerminationSettleInput::is_terminating: bool	gap-actor-domain
 pub fraktor_actor_kernel_domain::executor::TerminationSettleInput::manual_empty: bool	gap-actor-domain
 pub fraktor_actor_kernel_domain::executor::TerminationSettleInput::reserved: bool	gap-actor-domain
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::alive: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::data: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::handler_calls: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_from: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_handler_data: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_handler_reason: Option<FsmStopKind>	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_handler_state: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_stop_arg_data: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_stop_arg_reason: Option<FsmStopKind>	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_stop_arg_state: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::last_to: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::next_state_data: Option<u32>	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::notified_on_last_step: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::since_clear: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::state: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::stayed_on_last_step: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::stop_reason: Option<FsmStopKind>	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::transition_next_data: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmMachineState::transition_prev_data: u32	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmStopKind::Failure	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmStopKind::Normal	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmStopKind::Shutdown	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTerminationDecision::invoke_handler: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTerminationDecision::proceed: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTerminationDecision::use_new_data: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTerminationDecision::use_target_state: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::clears_next_state_data: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::clears_stop_reason: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::moved: bool	fsm-transition
+pub fraktor_actor_kernel_domain::fsm::FsmTransitionDecision::reported: bool	fsm-transition
 pub fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting::Finite(Duration)	gap-actor-domain
 pub fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting::Infinite	gap-actor-domain
 pub fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutSetting::Undefined	gap-actor-domain
@@ -4101,6 +4150,7 @@ pub fraktor_actor_port::scheduler::TickOutcome::Stopped	gap-ports
 pub fraktor_actor_port::supervision::RunOutcome::Completed	gap-ports
 pub fraktor_actor_port::supervision::RunOutcome::Failed { message: Option<String>, cause_type: &'static str, payload: Option<Box<dyn Any + Send>> }	gap-ports
 pub fraktor_actor_typed::behavior::Signal::ChildFailed(ChildFailed)	gap-typed-runtime
+pub fraktor_actor_typed::behavior::Signal::MessageAdaptionFailure(MessageAdaptionFailure)	message-adaption-failure
 pub fraktor_actor_typed::behavior::Signal::PostStop	gap-typed-runtime
 pub fraktor_actor_typed::behavior::Signal::PreRestart	gap-typed-runtime
 pub fraktor_actor_typed::behavior::Signal::Terminated(Terminated)	gap-typed-runtime
@@ -4522,6 +4572,7 @@ pub mod fraktor_actor_kernel::kernel::timing::token_bucket	namespace
 pub mod fraktor_actor_kernel_domain::dispatch	namespace
 pub mod fraktor_actor_kernel_domain::event	namespace
 pub mod fraktor_actor_kernel_domain::executor	namespace
+pub mod fraktor_actor_kernel_domain::fsm	namespace
 pub mod fraktor_actor_kernel_domain::receive_timeout	namespace
 pub mod fraktor_actor_kernel_domain::routing	namespace
 pub mod fraktor_actor_kernel_domain::supervision	namespace
@@ -4873,6 +4924,9 @@ pub struct fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket<C>	ga
 pub struct fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::event::UtcTimeOfDay	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::executor::TerminationSettleInput	gap-actor-domain
+pub struct fraktor_actor_kernel_domain::fsm::FsmMachineState	fsm-transition
+pub struct fraktor_actor_kernel_domain::fsm::FsmTerminationDecision	fsm-transition
+pub struct fraktor_actor_kernel_domain::fsm::FsmTransitionDecision	fsm-transition
 pub struct fraktor_actor_kernel_domain::receive_timeout::ReceiveTimeoutState	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::routing::ConsistentHashRing	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::routing::OptimalResizerPolicy	data-value
@@ -4895,6 +4949,7 @@ pub struct fraktor_actor_typed::behavior::Behavior<T: 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::behavior::Behaviors	gap-typed-runtime
 pub struct fraktor_actor_typed::behavior::ChildFailed	gap-typed-runtime
 pub struct fraktor_actor_typed::behavior::DeathPactException	gap-typed-runtime
+pub struct fraktor_actor_typed::behavior::MessageAdaptionFailure	message-adaption-failure
 pub struct fraktor_actor_typed::behavior::MessageTransformer<O: 'static, I: 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::behavior::PreStartTarget<'a, T: Send + 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::behavior::ReceiveTarget<'a, T: Send + 'static>	gap-typed-runtime
