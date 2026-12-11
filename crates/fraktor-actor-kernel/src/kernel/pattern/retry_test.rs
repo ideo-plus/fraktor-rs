@@ -14,4 +14,26 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use core::time::Duration;
+
+use super::{calculate_delay, seed_calculate_delay};
+
 mod retry_mbt_test;
+
+fn jittered() -> Duration {
+  calculate_delay(0, Duration::from_millis(100), Duration::from_secs(1), 1.0)
+}
+
+// Regression (#2401): the jitter follows the seed a runtime gives, so
+// processes seeded apart retry apart, as `ThreadLocalRandom` makes them in
+// Pekko's `RetrySupport.calculateDelay`.
+#[test]
+fn the_jitter_follows_the_seed() {
+  seed_calculate_delay(7);
+  let first = jittered();
+  seed_calculate_delay(7);
+  assert_eq!(jittered(), first, "the same seed gives the same delay");
+  seed_calculate_delay(8);
+  assert_ne!(jittered(), first, "another seed gives another delay");
+  assert_eq!(calculate_delay(2, Duration::from_millis(100), Duration::from_secs(1), 0.0), Duration::from_millis(400));
+}

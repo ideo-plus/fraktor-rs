@@ -65,20 +65,24 @@ fn example_executable(message: &str) -> Option<PathBuf> {
   json_string(value).map(PathBuf::from)
 }
 
-fn build_examples(workspace_root: &Path) -> BTreeMap<String, PathBuf> {
+fn build_examples(workspace_root: &Path, all_features: bool) -> BTreeMap<String, PathBuf> {
+  let mut args = vec![
+    "build",
+    "--examples",
+    "--quiet",
+    "--locked",
+    "-p",
+    "fraktor-examples",
+    "--profile",
+    "test",
+    "--message-format=json-render-diagnostics",
+  ];
+  if all_features {
+    args.push("--all-features");
+  }
   let output = Command::new(env!("CARGO"))
     .current_dir(workspace_root)
-    .args([
-      "build",
-      "--examples",
-      "--quiet",
-      "--locked",
-      "-p",
-      "fraktor-examples",
-      "--profile",
-      "test",
-      "--message-format=json-render-diagnostics",
-    ])
+    .args(args)
     .output()
     .expect("failed to start Cargo to build the examples");
 
@@ -149,7 +153,7 @@ fn every_example_matches_its_expected_stdout() {
   assert!(!examples.is_empty(), "expected at least one runnable example under examples/examples/");
 
   let workspace_root = root.parent().expect("examples crate sits under workspace root");
-  let executables = build_examples(workspace_root);
+  let executables = build_examples(workspace_root, true);
   let expected_dir = &root.join("expected");
   thread::scope(|scope| {
     for example in &examples {
