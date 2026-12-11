@@ -20,6 +20,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::CarriedMessage;
 
+mod event_message_lending_mbt_test;
+
 /// A message whose equality panics, as a user's `PartialEq` may.
 #[derive(Debug)]
 struct PanickingEq(u32);

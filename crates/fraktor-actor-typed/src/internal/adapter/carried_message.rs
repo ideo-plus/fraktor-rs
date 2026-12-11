@@ -16,12 +16,16 @@
 
 //! The envelope a typed message travels in through the kernel.
 
-use core::ptr;
+use alloc::boxed::Box;
+use core::{
+  any::{Any, TypeId},
+  hint, mem, ptr,
+};
 
 use fraktor_actor_kernel::kernel::message::Message;
 use spin::Mutex;
 
-use crate::internal::adapter::LentMessage;
+use crate::internal::adapter::{CarriedSlot, LentMessage};
 
 #[cfg(test)]
 #[path = "carried_message_test.rs"]
@@ -34,8 +38,21 @@ mod tests;
 /// and asks only `Send` of them. The actor that receives the envelope takes
 /// the message out; every other holder of the envelope, such as the dead
 /// letters of an actor that has stopped, finds the message still inside.
+///
+/// A reader takes the message out to read it with no lock held and puts it
+/// back, as two threads cannot share `&T` when `T` is only `Send`. Whoever
+/// finds the message lent out, a second reader of the same event or the
+/// actor taking it, waits with no lock held until it is back, so every reader
+/// reads it, as every subscriber of Pekko's `DeadLetter` reads its message.
+/// A reader that reads the same envelope again from inside its own reading
+/// waits for itself and never returns.
+///
+/// The envelope knows the type of its message without lending it, so a
+/// reader that asks for another type reads nothing at once, even while the
+/// message is lent out.
 pub(crate) struct CarriedMessage<T> {
-  message: Mutex<Option<T>>,
+  slot: Mutex<CarriedSlot<T>>,
+  message_type: TypeId,
 }
 
 impl<T: Send + 'static> CarriedMessage<T> {
@@ -45,10 +62,11 @@ impl<T: Send + 'static> CarriedMessage<T> {
   }
 }
 
-impl<T> CarriedMessage<T> {
+impl<T: 'static> CarriedMessage<T> {
   /// Puts `message` in an envelope.
-  pub(crate) const fn new(message: T) -> Self {
-    Self { message: Mutex::new(Some(message)) }
+  pub(crate) fn new(message: T) -> Self {
+    let message_type = Self::type_of(&message);
+    Self { slot: Mutex::new(CarriedSlot::Inside(message)), message_type }
   }
 
   /// Returns an envelope whose message has already been taken.
@@ -56,21 +74,64 @@ impl<T> CarriedMessage<T> {
   /// A behavior takes its message by value, so once it has answered
   /// `unhandled` the actor no longer holds the message: the
   /// `UnhandledMessage` it publishes carries this envelope.
-  pub(crate) const fn empty() -> Self {
-    Self { message: Mutex::new(None) }
+  pub(crate) fn empty() -> Self {
+    Self { slot: Mutex::new(CarriedSlot::Empty), message_type: TypeId::of::<T>() }
   }
 
-  /// Takes the message out, leaving the envelope empty.
+  /// Whether the message is a `U`: the boxed value's type for a boxed
+  /// message, `T` otherwise.
+  pub(crate) fn carries<U: 'static>(&self) -> bool {
+    self.message_type == TypeId::of::<U>()
+  }
+
+  fn type_of(message: &T) -> TypeId {
+    match (message as &dyn Any).downcast_ref::<Box<dyn Any + Send>>() {
+      | Some(boxed) => (**boxed).type_id(),
+      | None => TypeId::of::<T>(),
+    }
+  }
+}
+
+impl<T> CarriedMessage<T> {
+  /// Takes the message out for good, leaving the envelope empty, once no
+  /// reader has it out.
   pub(crate) fn take(&self) -> Option<T> {
-    self.message.lock().take()
+    self.take_out(false)
   }
 
-  /// Puts a message taken out with [`take`](Self::take) back into the
-  /// envelope, which is empty since then.
-  pub(crate) fn put_back(&self, message: Option<T>) {
-    let mut slot = self.message.lock();
-    debug_assert!(slot.is_none(), "the envelope was refilled while its message was out");
-    *slot = message;
+  /// Takes the message out until [`put_back`](Self::put_back), once no
+  /// other reader has it out.
+  pub(crate) fn lend_out(&self) -> Option<T> {
+    self.take_out(true)
+  }
+
+  fn take_out(&self, lend: bool) -> Option<T> {
+    loop {
+      {
+        let mut slot = self.slot.lock();
+        match mem::replace(&mut *slot, CarriedSlot::Lent) {
+          | CarriedSlot::Inside(message) => {
+            if !lend {
+              *slot = CarriedSlot::Empty;
+            }
+            return Some(message);
+          },
+          | CarriedSlot::Empty => {
+            *slot = CarriedSlot::Empty;
+            return None;
+          },
+          | CarriedSlot::Lent => {},
+        }
+      }
+      hint::spin_loop();
+    }
+  }
+
+  /// Puts a message lent out with [`lend_out`](Self::lend_out) back.
+  pub(crate) fn put_back(&self, message: T) {
+    let mut slot = self.slot.lock();
+    debug_assert!(matches!(*slot, CarriedSlot::Lent), "only a lent message goes back into its envelope");
+    *slot = CarriedSlot::Inside(message);
   }
 }
 
@@ -80,19 +141,17 @@ impl<T> CarriedMessage<T> {
 /// compares a second registration with the first one by this equality, as
 /// Pekko's `checkWatchingSame` compares the messages with `!=`.
 ///
-/// The messages are taken out of their envelopes, compared with no lock held,
-/// and put back when the lent messages are dropped, even if `T::eq` panics,
-/// so `T::eq` never runs inside a lock. The two envelopes are
-/// the watcher's registered notice and the one it is registering now; only
-/// the watching actor reaches them while it runs `watch_with`, so no one
-/// sees them empty in between.
+/// The messages are lent out of their envelopes, the one at the lower address
+/// first, compared with no lock held, and put back when the lent messages are
+/// dropped, even if `T::eq` panics, so `T::eq` never runs inside a lock and
+/// two threads comparing the same two envelopes the other way round do not
+/// wait for each other.
 impl<T: PartialEq> PartialEq for CarriedMessage<T> {
   fn eq(&self, other: &Self) -> bool {
     if ptr::eq(self, other) {
       return true;
     }
-    let mine = LentMessage::lend(self);
-    let theirs = LentMessage::lend(other);
+    let (mine, theirs) = LentMessage::lend_both(self, other);
     mine.message() == theirs.message()
   }
 }
