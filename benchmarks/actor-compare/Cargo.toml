@@ -8,13 +8,8 @@ autobenches = false
 
 [workspace]
 
-[features]
-axiom-mpsc = []
-
 [dev-dependencies]
 actix = { version = "0.13.6", default-features = false }
-axiom = "0.2.1"
-bastion = { version = "0.4.5", features = ["tokio-runtime"] }
 criterion = { version = "0.5.1", default-features = false }
 fraktor-actor = { path = "../../crates/fraktor-actor" }
 fraktor-actor-adaptor-std = { path = "../../crates/fraktor-actor-adaptor-std" }
@@ -22,11 +17,9 @@ fraktor-actor-adaptor-tokio = { path = "../../crates/fraktor-actor-adaptor-tokio
 fraktor-actor-kernel = { path = "../../crates/fraktor-actor-kernel" }
 fraktor-actor-port = { path = "../../crates/fraktor-actor-port" }
 fraktor-actor-typed = { path = "../../crates/fraktor-actor-typed" }
-futures = { version = "0.3", features = ["thread-pool"] }
+futures = "0.3"
 kameo = { version = "0.22.2", default-features = false }
 ractor = { version = "0.16.6", default-features = false, features = ["tokio_runtime"] }
-riker = "0.4.2"
-slog = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 xtra = { version = "0.6.0", features = ["tokio"] }
 

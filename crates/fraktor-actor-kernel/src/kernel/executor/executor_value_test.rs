@@ -100,7 +100,7 @@ impl Executor {
 impl SharedTables {
   pub(crate) fn set_failure_catcher(&self, catcher: Arc<dyn FailureCatcher>) {
     self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
-    let previous = self.inner.with(|s| s.catcher.replace(catcher));
+    let previous = self.catcher.with(|slot| slot.replace(catcher));
     drop(previous);
   }
 }
@@ -549,6 +549,30 @@ fn an_expired_gather_reply_address_releases_the_request() {
   *clock.0.lock().unwrap() = Duration::from_secs(15);
   executor.fire_due_timers();
   assert!(executor.earliest_timer_deadline().is_none(), "the deadline ran");
+  assert!(pending.upgrade().is_none(), "the expired reply address no longer holds the request");
+  drop(replier);
+}
+
+// A clock switch moves a gather deadline earlier; the look for due timers
+// still finds it at its rebased deadline (#2322).
+#[test]
+fn a_gather_deadline_moved_earlier_by_a_clock_switch_still_expires() {
+  use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(100)))));
+  let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
+  let pending = Arc::downgrade(&request);
+  let replier =
+    ScatterGatherReply::start(&executor.shared_arc(), &request, Duration::from_secs(5), String::from("worker"), "work")
+      .unwrap();
+  drop(request);
+
+  let switched = Arc::new(ControlledClock(Mutex::new(Duration::ZERO)));
+  executor.set_clock(switched.clone());
+  *switched.0.lock().unwrap() = Duration::from_secs(6);
+  executor.fire_due_timers();
+  assert!(executor.earliest_timer_deadline().is_none(), "the rebased deadline ran");
   assert!(pending.upgrade().is_none(), "the expired reply address no longer holds the request");
   drop(replier);
 }
@@ -8020,7 +8044,7 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
   }
   let survivor = executor.inner.with(|s| *s.fsm_timer_index.keys().next_back().unwrap());
   assert_eq!(survivor.0, Duration::from_millis(200));
-  assert!(executor.fire_one_fsm_timer(Duration::from_millis(50)));
+  assert!(executor.fire_one_fsm_timer(Duration::from_millis(50), executor.clock_sample().1));
   executor.cancel_fsm_state_timer(target);
   assert_eq!(executor.inner.with(|s| s.fsm_timer_index.keys().copied().collect::<Vec<_>>()), [survivor]);
 }
@@ -9901,8 +9925,8 @@ mod stage4c2_tests {
       panic!("actor B did not enter receive before timeout: {error}");
     }
 
-    // The running set holds the key of each actor whose frame is open.
-    let is_running = |actor: &ActorRef| shared.inner.with(|s| s.running.contains(&actor.key()));
+    // An actor runs a frame while its delivery is open.
+    let is_running = |actor: &ActorRef| shared.inner.with(|s| s.runs_frame(actor.key()));
 
     // Actor A exits first while Actor B is still running.
     a_release_tx.send(()).expect("actor A must be waiting for release");
@@ -11026,4 +11050,102 @@ mod active_runs_termination_c7_tests {
       "fatal shutdown request must be consumed when settled"
     );
   }
+}
+
+/// Regression (review of PR #2405): a time read before the clock is
+/// replaced is not compared with the deadlines the replacement moved, so a
+/// single FSM timer does not fire before its moved deadline.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_time_read_before_a_clock_switch_does_not_fire_a_moved_fsm_timer() {
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_millis(100)))));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+  executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(10), 1).unwrap();
+  let (stale_now, stale_generation) = executor.now_with_generation().unwrap();
+
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
+
+  let moved = executor.inner.with(|s| s.fsm_timer_index.keys().next().unwrap().0);
+  assert!(moved <= stale_now, "the switch moves the deadline below the stale time");
+  assert!(!executor.fire_one_fsm_timer(stale_now, stale_generation));
+  executor.fire_due_timers();
+  assert_eq!(executor.inner.with(|s| s.fsm_timer_index.len()), 1);
+}
+
+/// Regression (review of PR #2405): the actor reads as running while it
+/// answers `retains_message_during_receive`, before its `receive`.
+#[test]
+fn an_actor_reads_as_running_while_it_answers_whether_to_retain_the_message() {
+  struct AsksBeforeReceive {
+    executor: Weak<SharedTables>,
+    target: Arc<Mutex<Option<ActorRef>>>,
+    observed: Arc<Mutex<Vec<bool>>>,
+  }
+
+  impl Actor for AsksBeforeReceive {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+      Ok(())
+    }
+
+    fn retains_message_during_receive(&self) -> bool {
+      let target = self.target.lock().unwrap().clone();
+      if let (Some(executor), Some(target)) = (self.executor.upgrade(), target) {
+        self.observed.lock().unwrap().push(executor.is_actor_terminated(&target));
+      }
+      true
+    }
+  }
+
+  let executor = death_watch_executor();
+  let target = Arc::new(Mutex::new(None));
+  let observed = Arc::new(Mutex::new(Vec::new()));
+  let (weak, slot, trace) = (executor.self_shared(), target.clone(), observed.clone());
+  let actor = executor
+    .try_spawn_user(
+      Props::new(move || AsksBeforeReceive { executor: weak.clone(), target: slot.clone(), observed: trace.clone() }),
+      None,
+    )
+    .unwrap();
+  executor.run_until_idle();
+  *target.lock().unwrap() = Some(actor.clone());
+
+  actor.tell("ask", actor.clone());
+  executor.run_until_idle();
+
+  let observed = observed.lock().unwrap();
+  assert!(!observed.is_empty());
+  assert!(observed.iter().all(|terminated| !terminated), "{observed:?}");
+}
+
+/// Regression (review of PR #2405): the receive timeout twin of
+/// `a_time_read_before_a_clock_switch_does_not_fire_a_moved_fsm_timer`.
+#[test]
+fn a_time_read_before_a_clock_switch_does_not_fire_a_moved_receive_timeout() {
+  struct SetsTimeout;
+
+  impl Actor for SetsTimeout {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+      Ok(())
+    }
+
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+      context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_millis(10)));
+      Ok(())
+    }
+  }
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_millis(100)))));
+  executor.try_spawn_user(Props::new(|| SetsTimeout), None).unwrap();
+  executor.run_until_idle();
+  let (stale_now, stale_generation) = executor.now_with_generation().unwrap();
+
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
+
+  let moved = executor.inner.with(|s| s.receive_timeout_index.keys().next().unwrap().0);
+  assert!(moved <= stale_now, "the switch moves the deadline below the stale time");
+  assert!(!executor.fire_one_receive_timeout(stale_now, stale_generation));
+  executor.fire_due_timers();
+  assert_eq!(executor.inner.with(|s| s.receive_timeout_index.len()), 1);
 }

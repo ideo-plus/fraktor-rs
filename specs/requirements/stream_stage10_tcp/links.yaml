@@ -265,6 +265,11 @@ source_cases:
   - GAP-STC-001
   - GAP-STC-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/TcpSpec.scala
+  case: bind and unbind correctly
+  gaps:
+  - GAP-STC-001
+  - GAP-STC-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/TcpSpec.scala
   case: not shut down connections after the connection stream cancelled
   scenarios:
   - SCN-STC-001
@@ -289,6 +294,11 @@ source_cases:
   case: not thrown on unbind after system has been shut down
   scenarios:
   - SCN-STC-001
+  gaps:
+  - GAP-STC-001
+  - GAP-STC-002
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/io/TcpSpec.scala
+  case: show host and port in bind exception message
   gaps:
   - GAP-STC-001
   - GAP-STC-002

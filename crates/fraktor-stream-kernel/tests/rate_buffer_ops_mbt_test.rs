@@ -38,7 +38,6 @@ extern crate fraktor_actor;
 use std::{
   collections::BTreeMap,
   fmt,
-  panic::{catch_unwind, AssertUnwindSafe},
   sync::{Arc, Mutex},
 };
 
@@ -462,27 +461,26 @@ fn check_batch_budget(previous: &TraceRow, row: &TraceRow, cost: i64) {
   assert_eq!(next.left, row.batch_left, "BatchBudget::try_consume({cost}).left");
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Observed,
+  expected: Observed,
+}
+
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
   let mut harness: Option<Harness> = None;
   for (idx, row) in rows.iter().enumerate() {
     let previous = if idx == 0 { row } else { &rows[idx - 1] };
     match row.action.as_str() {
       | "all" | "init" => harness = Some(Harness::new(row)),
-      | "bufPushDirect" => harness.as_mut().expect("initialized").push(i64::try_from(idx).unwrap()),
-      | "bufEnqueue" => {
-        check_overflow_policy(previous, row);
-        harness.as_mut().expect("initialized").push(i64::try_from(idx).unwrap());
-      },
+      | "bufPushDirect" | "bufEnqueue" => harness.as_mut().expect("initialized").push(i64::try_from(idx).unwrap()),
       | "batchPushAggregate" => {
         // The weight is the model's `nondet cost`, read back from how much `batchLeft` dropped.
-        let cost = previous.batch_left - row.batch_left;
-        check_batch_budget(previous, row, cost);
-        harness.as_mut().expect("initialized").push(cost);
+        harness.as_mut().expect("initialized").push(previous.batch_left - row.batch_left);
       },
-      | "batchPushDeferPending" => {
-        check_batch_budget(previous, row, row.pending_cost);
-        harness.as_mut().expect("initialized").push(row.pending_cost);
-      },
+      | "batchPushDeferPending" => harness.as_mut().expect("initialized").push(row.pending_cost),
       | "conflatePush" | "expandPush" => harness.as_mut().expect("initialized").push(0),
       | "bufPull" | "batchPullFlush" | "conflatePull" | "expandPullFromIter" => {
         harness.as_mut().expect("initialized").pull()
@@ -491,12 +489,32 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       | "idle" => assert_ne!(previous.phase, 0, "{run_name} step {idx}: idle only after termination"),
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
-    let observed = harness.as_ref().expect("initialized").observe();
-    assert_eq!(observed, row.expected(), "{run_name} step {idx} ({})", row.action);
+    let actual = harness.as_ref().expect("initialized").observe();
+    let expected = row.expected();
+    if actual != expected {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected }));
+    }
+    // The pure decisions of the domain crate agree with the model on the step the stage followed.
+    if row.action == "bufEnqueue" {
+      check_overflow_policy(previous, row);
+    } else if row.action == "batchPushAggregate" {
+      check_batch_budget(previous, row, previous.batch_left - row.batch_left);
+    } else if row.action == "batchPushDeferPending" {
+      check_batch_budget(previous, row, row.pending_cost);
+    }
   }
   if let (Some(harness), Some(last)) = (harness.as_mut(), rows.last()) {
     harness.drain_and_check(last);
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.expected() != mutant.expected())
+    .expect("the mutant run departs from the original model")
 }
 
 fn load(json: &str, name: &str) -> BTreeMap<String, Vec<TraceRow>> {
@@ -511,13 +529,17 @@ fn rate_buffer_ops_runs_replay() {
   let traces = load(include_str!("rate_buffer_ops_traces.json"), "rate_buffer_ops_traces.json");
   assert_eq!(traces.len(), 5, "the witness runs of every operator mode");
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
 struct Mutant {
   name: &'static str,
   json: &'static str,
+  /// The action at which the mutant first departs from the original model.
+  departs_at: &'static str,
 }
 
 impl fmt::Display for Mutant {
@@ -528,25 +550,37 @@ impl fmt::Display for Mutant {
 
 #[test]
 fn rate_buffer_ops_rejects_mutants() {
+  let original = load(include_str!("rate_buffer_ops_traces.json"), "rate_buffer_ops_traces.json");
   let mutants = [
     Mutant {
       name: "backpressure_pulls_when_full",
       json: include_str!("rate_buffer_ops_backpressure_pulls_when_full_traces.json"),
+      departs_at: "bufEnqueue",
     },
     Mutant {
       name: "batch_drops_pending_on_flush",
       json: include_str!("rate_buffer_ops_batch_drops_pending_on_flush_traces.json"),
+      departs_at: "batchPullFlush",
     },
     Mutant {
       name: "conflate_pull_keeps_demand",
       json: include_str!("rate_buffer_ops_conflate_pull_keeps_demand_traces.json"),
+      departs_at: "conflatePull",
     },
-    Mutant { name: "expand_stays_running", json: include_str!("rate_buffer_ops_expand_stays_running_traces.json") },
+    Mutant {
+      name: "expand_stays_running",
+      json: include_str!("rate_buffer_ops_expand_stays_running_traces.json"),
+      departs_at: "expandUpstreamComplete",
+    },
   ];
   for mutant in &mutants {
     for (run_name, rows) in &load(mutant.json, mutant.name) {
-      let replay = catch_unwind(AssertUnwindSafe(|| replay_run(run_name, rows)));
-      assert!(replay.is_err(), "{mutant}: the replay must reject {run_name}");
+      let model = &original[run_name];
+      let step = first_divergence(model, rows);
+      let divergence = replay_run(run_name, rows).expect_err("the stage follows the mutant");
+      assert_eq!((divergence.step, divergence.action.as_str()), (step, mutant.departs_at), "{mutant}: {run_name}");
+      assert_eq!(divergence.actual, model[step].expected(), "{mutant}: {run_name}: state of the original model");
+      assert_eq!(divergence.expected, rows[step].expected(), "{mutant}: {run_name}: state of the mutant");
     }
   }
 }

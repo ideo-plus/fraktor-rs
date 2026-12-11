@@ -39,6 +39,7 @@ use crate::kernel::actor::Terminated;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::message::Message;
+use crate::kernel::pattern::{ResetRestartCount, StartChild};
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 use fraktor_actor_port::sync::LockFactory;
 use fraktor_actor_port::DeadLetterTrampoline;
@@ -79,13 +80,18 @@ impl DeadLettersShared {
   /// the dead letter events themselves are never counted as fresh dead
   /// letters. `Kill` has no place here: Pekko's `Kill` does not mix in
   /// `DeadLetterSuppression` (`Actor.scala:61`), so an undeliverable `Kill`
-  /// is published as a plain `DeadLetter`.
+  /// is published as a plain `DeadLetter`. The back-off supervisor's own
+  /// timer messages, `StartChild` and `ResetRestartCount`, mix it in
+  /// (`BackoffSupervisor.scala:92, 98`) and are only `pub(crate)`, so the
+  /// kernel registers them here before any of them is scheduled.
   pub(crate) fn new() -> Self {
     let mut suppression = BTreeSet::new();
     suppression.insert(TypeId::of::<Terminated>());
     suppression.insert(TypeId::of::<PoisonPill>());
     suppression.insert(TypeId::of::<DeadLetter>());
     suppression.insert(TypeId::of::<SuppressedDeadLetter>());
+    suppression.insert(TypeId::of::<StartChild>());
+    suppression.insert(TypeId::of::<ResetRestartCount>());
     Self {
       bus: spin::Once::new(),
       suppression: LockCell::new(SpinLockFactory.new_lock(), "DeadLettersShared::suppression", suppression),

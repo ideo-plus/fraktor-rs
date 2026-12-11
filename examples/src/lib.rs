@@ -2,6 +2,8 @@
 
 //! Shared helpers for runnable `fraktor-examples` binaries and output verification.
 
+pub mod adaptor_greeter;
+
 use std::io::{self, Write};
 
 /// Runs an example entry point against locked standard output without using `println!`.
