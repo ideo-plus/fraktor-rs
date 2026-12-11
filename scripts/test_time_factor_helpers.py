@@ -8,136 +8,44 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass
 
+from test_time_factor_bindings import (
+    FileHelpers,
+    LocalFn,
+    collect_bindings,
+    find_at_depth,
+    find_top_level,
+    resolve_expr_type,
+    split_top_level,
+    unwrap_type,
+)
+
 KEYWORD_RE = re.compile(r"\b(?:struct|impl|trait|mod|fn)\b")
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 ALL_CALL_RE = re.compile(r"\b(?P<name>[A-Za-z_]\w*)\s*(?:::\s*<[^;(){}]*>)?\s*\(")
-INSTANT_NOW_RE = re.compile(r"\bInstant\s*::\s*now\s*\(")
 ELAPSED_CALL_RE = re.compile(r"\.\s*elapsed\s*\(")
-LET_RE = re.compile(r"\blet\s+(?:mut\s+)?(?P<var>[A-Za-z_]\w*)\s*(?::\s*(?P<ann>[^=;]+))?\s*=\s*")
-TURBOFISH_RE = re.compile(r"::\s*<[^;(){}]*>\s*$")
-REF_PREFIX_RE = re.compile(r"^(?:&\s*(?:'[A-Za-z_]\w*\s*)?(?:mut\s+)?|\*(?:const|mut)\s+)")
-
-WRAPPER_TYPES = frozenset({"Arc", "Box", "Cell", "Mutex", "Option", "Pin", "Rc", "RefCell", "Result", "RwLock"})
-PASSTHROUGH_METHODS = frozenset({
-    "as_mut", "as_ref", "borrow", "borrow_mut", "clone", "deref", "deref_mut", "expect", "lock", "unwrap",
-})
+USE_STMT_RE = re.compile(r"\buse\b([^;]+);")
+USE_ALIAS_RE = re.compile(r"\b([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\b")
 
 
 @dataclass(frozen=True)
 class _Scope:
     start: int
     end: int
+    mod_span: tuple[int, int]
     owner: str | None = None
     in_trait: bool = False
-
-
-@dataclass(frozen=True)
-class LocalFn:
-    name: str
-    owner: str | None
-    params: tuple[int, int]
-    body: tuple[int, int]
-    scope: tuple[int, int]
-    return_type: str | None
-
-
-@dataclass(frozen=True)
-class FileHelpers:
-    methods: dict[tuple[str, str], list[LocalFn]]
-    free_fns: dict[str, list[LocalFn]]
-    struct_fields: dict[tuple[str, str], str]
-    known_types: frozenset[str]
-    wall_clock: frozenset[LocalFn]
-    all_fns: tuple[LocalFn, ...]
-    open_for_close: dict[int, int]
-
-
-def _split_top_level(text: str, sep: str = ",") -> list[str]:
-    parts, depth, start = [], 0, 0
-    for idx, ch in enumerate(text):
-        if ch in "([{<":
-            depth += 1
-        elif ch in ")]}>" and depth > 0:
-            depth -= 1
-        elif ch == sep and depth == 0:
-            parts.append(text[start:idx])
-            start = idx + 1
-    parts.append(text[start:])
-    return parts
-
-
-def _find_top_level(text: str, needle: str, reverse: bool = False) -> int:
-    depth = 0
-    indices = range(len(text) - 1, -1, -1) if reverse else range(len(text))
-    openers, closers = (")]}>", "([{<") if reverse else ("([{<", ")]}>")
-    for idx in indices:
-        ch = text[idx]
-        if ch in openers:
-            depth += 1
-        elif ch in closers and depth > 0:
-            depth -= 1
-        elif depth == 0 and text.startswith(needle, idx):
-            return idx
-    return -1
-
-
-def _matching_open(text: str, open_ch: str, close_ch: str) -> int:
-    depth = 0
-    for idx in range(len(text) - 1, -1, -1):
-        if text[idx] == close_ch:
-            depth += 1
-        elif text[idx] == open_ch:
-            depth -= 1
-            if depth == 0:
-                return idx
-    return -1
-
-
-def _strip_parens(expr: str) -> str:
-    expr = expr.strip()
-    while expr.startswith("(") and expr.endswith(")") and _matching_open(expr, "(", ")") == 0:
-        expr = expr[1:-1].strip()
-    return expr
-
-
-def unwrap_type(raw: str, self_type: str | None = None) -> str | None:
-    text = raw.strip()
-    while (updated := REF_PREFIX_RE.sub("", text).strip()) != text:
-        text = updated
-    if not text or text.startswith("("):
-        return None
-    angle = _find_top_level(text, "<")
-    base = (text[:angle] if angle >= 0 else text).strip().split("::")[-1].strip()
-    if base == "Self":
-        return self_type
-    if base in WRAPPER_TYPES and angle >= 0 and text.endswith(">"):
-        for arg in _split_top_level(text[angle + 1:-1]):
-            candidate = arg.strip()
-            if candidate and not candidate.startswith("'"):
-                return unwrap_type(candidate, self_type)
-        return None
-    return base if base.isidentifier() and base not in {"dyn", "impl"} else None
-
-
-def _find_at_depth(code: str, close: dict[int, int], span: tuple[int, int], targets: str) -> int:
-    pos, end = span
-    while pos < end:
-        if code[pos] in targets:
-            return pos
-        pos = close.get(pos, pos) + 1 if code[pos] in "([{" else pos + 1
-    return -1
 
 
 def _parse_impl_target(header: str) -> str | None:
     cleaned = re.sub(r"\s+", " ", re.split(r"\bwhere\b", header, maxsplit=1)[0]).strip()
     if cleaned.startswith("<"):
-        depth, pos = 0, 0
+        depth = 0
         for pos, ch in enumerate(cleaned):
             depth += (ch == "<") - (ch == ">")
             if depth == 0:
                 cleaned = cleaned[pos + 1:].strip()
                 break
-    for_idx = _find_top_level(cleaned, " for ")
+    for_idx = find_top_level(cleaned, " for ")
     return unwrap_type(cleaned[for_idx + 5:] if for_idx >= 0 else cleaned)
 
 
@@ -145,11 +53,12 @@ class _ScopeCollector:
     def __init__(self, code: str, close: dict[int, int]) -> None:
         self.code = code
         self.close = close
-        self.methods: dict[tuple[str, str], list[LocalFn]] = {}
-        self.free_fns: dict[str, list[LocalFn]] = {}
-        self.struct_fields: dict[tuple[str, str], str] = {}
-        self.known_types: set[str] = set()
+        self.methods: dict[tuple[tuple[int, int], str, str], list[LocalFn]] = {}
+        self.free_fns: dict[tuple[tuple[int, int], str], list[LocalFn]] = {}
+        self.struct_fields: dict[tuple[tuple[int, int], str, str], str] = {}
+        self.known_types: set[tuple[tuple[int, int], str]] = set()
         self.all_fns: list[LocalFn] = []
+        self.mod_spans: list[tuple[int, int]] = [(0, len(code))]
 
     def walk(self, scope: _Scope) -> None:
         cursor = scope.start
@@ -165,54 +74,64 @@ class _ScopeCollector:
             if keyword == "fn":
                 cursor = self._handle_fn(pos, scope)
             elif keyword == "struct":
-                cursor = self._handle_struct(pos, scope.end)
+                cursor = self._handle_struct(pos, scope)
             else:
-                cursor = self._handle_container(keyword, pos, scope.end)
+                cursor = self._handle_container(keyword, pos, scope)
 
-    def _handle_struct(self, pos: int, end: int) -> int:
-        name_match = IDENT_RE.search(self.code, pos, end)
+    def _handle_struct(self, pos: int, scope: _Scope) -> int:
+        name_match = IDENT_RE.search(self.code, pos, scope.end)
         if not name_match:
             return pos
-        self.known_types.add(name_match[0])
-        brace = _find_at_depth(self.code, self.close, (name_match.end(), end), "{;")
+        self.known_types.add((scope.mod_span, name_match[0]))
+        brace = find_at_depth(self.code, self.close, (name_match.end(), scope.end), "{;")
         if brace < 0 or self.code[brace] != "{" or brace not in self.close:
-            return brace + 1 if brace >= 0 else end
-        for entry in _split_top_level(self.code[brace + 1:self.close[brace]]):
-            colon = _find_top_level(entry, ":")
+            return brace + 1 if brace >= 0 else scope.end
+        for entry in split_top_level(self.code[brace + 1:self.close[brace]]):
+            colon = find_top_level(entry, ":")
             if colon >= 0 and (field := re.search(r"([A-Za-z_]\w*)\s*$", entry[:colon].strip())):
                 if field_type := unwrap_type(entry[colon + 1:]):
-                    self.struct_fields[(name_match[0], field[1])] = field_type
+                    self.struct_fields[(scope.mod_span, name_match[0], field[1])] = field_type
         return self.close[brace] + 1
 
-    def _handle_container(self, keyword: str, pos: int, end: int) -> int:
-        brace = _find_at_depth(self.code, self.close, (pos, end), "{;")
+    def _handle_container(self, keyword: str, pos: int, scope: _Scope) -> int:
+        brace = find_at_depth(self.code, self.close, (pos, scope.end), "{;")
         if brace < 0 or self.code[brace] != "{" or brace not in self.close:
-            return brace + 1 if brace >= 0 else end
+            return brace + 1 if brace >= 0 else scope.end
+        child_span = (brace + 1, self.close[brace])
+        mod_span = child_span if keyword == "mod" else scope.mod_span
+        if keyword == "mod":
+            self.mod_spans.append(mod_span)
         owner = _parse_impl_target(self.code[pos:brace]) if keyword == "impl" else None
         if owner:
-            self.known_types.add(owner)
-        self.walk(_Scope(brace + 1, self.close[brace], owner=owner, in_trait=(keyword == "trait")))
+            self.known_types.add((mod_span, owner))
+        self.walk(_Scope(child_span[0], child_span[1], mod_span, owner=owner, in_trait=(keyword == "trait")))
         return self.close[brace] + 1
 
     def _handle_fn(self, pos: int, scope: _Scope) -> int:
         name_match = IDENT_RE.search(self.code, pos, scope.end)
         if not name_match:
             return pos
-        paren = _find_at_depth(self.code, self.close, (name_match.end(), scope.end), "(;{")
+        paren = find_at_depth(self.code, self.close, (name_match.end(), scope.end), "(;{")
         if paren < 0 or self.code[paren] != "(" or paren not in self.close:
             return paren + 1 if paren >= 0 else scope.end
         params_end = self.close[paren]
-        brace = _find_at_depth(self.code, self.close, (params_end + 1, scope.end), "{;")
+        brace = find_at_depth(self.code, self.close, (params_end + 1, scope.end), "{;")
         if brace < 0 or self.code[brace] != "{" or brace not in self.close:
             return brace + 1 if brace >= 0 else scope.end
         header = self.code[params_end + 1:brace]
-        arrow = _find_top_level(header, "->")
+        arrow = find_top_level(header, "->")
         ret_type = unwrap_type(re.split(r"\bwhere\b", header[arrow + 2:], maxsplit=1)[0], scope.owner) if arrow >= 0 else None
-        fn = LocalFn(name_match[0], scope.owner, (paren + 1, params_end), (brace + 1, self.close[brace]), (scope.start, scope.end), ret_type)
+        fn = LocalFn(
+            name_match[0], scope.owner, (paren + 1, params_end),
+            (brace + 1, self.close[brace]), (scope.start, scope.end), scope.mod_span, ret_type,
+        )
         self.all_fns.append(fn)
         if not scope.in_trait:
-            (self.methods.setdefault((scope.owner, fn.name), []) if scope.owner else self.free_fns.setdefault(fn.name, [])).append(fn)
-        self.walk(_Scope(brace + 1, self.close[brace]))
+            if scope.owner:
+                self.methods.setdefault((scope.mod_span, scope.owner, fn.name), []).append(fn)
+            else:
+                self.free_fns.setdefault((scope.mod_span, fn.name), []).append(fn)
+        self.walk(_Scope(brace + 1, self.close[brace], scope.mod_span))
         return self.close[brace] + 1
 
 
@@ -257,121 +176,90 @@ def _extract_path_prefix(code: str, colon_pos: int) -> str:
     return re.sub(r"\s+", "", code[pos + 1:end])
 
 
-def _unique_return(fns: list[LocalFn]) -> str | None:
-    types = {fn.return_type for fn in fns if fn.return_type}
-    return next(iter(types)) if len(types) == 1 else None
+def _innermost_mod(mod_spans: tuple[tuple[int, int], ...], pos: int) -> tuple[int, int]:
+    best = mod_spans[0]
+    for span in mod_spans:
+        if span[0] <= pos < span[1] and (span[1] - span[0]) < (best[1] - best[0]):
+            best = span
+    return best
 
 
-def resolve_expr_type(expr: str, bindings: dict[str, str], self_type: str | None, helpers: FileHelpers) -> str | None:
-    text = _strip_parens(expr).rstrip("?").strip()
-    text = _strip_parens(re.sub(r"^(?:&\s*(?:mut\s+)?|\*+)", "", text).strip())
-    if not text:
-        return None
-    if text == "self":
-        return self_type
-    if text.isidentifier():
-        return bindings.get(text) or (text if text in helpers.known_types else None)
-    if text.endswith("}"):
-        brace = _matching_open(text, "{", "}")
-        return unwrap_type(text[:brace], self_type) if brace > 0 else None
-    if text.endswith(")"):
-        return _resolve_call_expr_type(text, bindings, self_type, helpers)
-    dot = _find_top_level(text, ".", reverse=True)
-    if dot > 0 and (recv_type := resolve_expr_type(text[:dot], bindings, self_type, helpers)):
-        return helpers.struct_fields.get((recv_type, text[dot + 1:].strip()))
-    return None
-
-
-def _resolve_call_expr_type(text: str, bindings: dict[str, str], self_type: str | None, helpers: FileHelpers) -> str | None:
-    paren = _matching_open(text, "(", ")")
-    if paren <= 0:
-        return None
-    prefix = TURBOFISH_RE.sub("", text[:paren].rstrip()).strip()
-    dot = _find_top_level(prefix, ".", reverse=True)
-    if dot > 0:
-        recv_type = resolve_expr_type(prefix[:dot], bindings, self_type, helpers)
-        method = prefix[dot + 1:].strip()
-        if method in PASSTHROUGH_METHODS:
-            return recv_type
-        return _unique_return(helpers.methods[(recv_type, method)]) if recv_type and (recv_type, method) in helpers.methods else None
-    if "::" in prefix:
-        if prefix.endswith(("Arc::clone", "Rc::clone")):
-            return resolve_expr_type(text[paren + 1:-1].strip(), bindings, self_type, helpers)
-        owner_raw, func = prefix.rsplit("::", 1)
-        owner = unwrap_type(owner_raw, self_type)
-        return _unique_return(helpers.methods[(owner, func.strip())]) if owner and (owner, func.strip()) in helpers.methods else None
-    if prefix in helpers.free_fns:
-        return _unique_return(helpers.free_fns[prefix])
-    return prefix if prefix in helpers.known_types else None
-
-
-def _collect_bindings(code: str, close: dict[int, int], fn: LocalFn, pos: int, helpers: FileHelpers) -> dict[str, str]:
-    bindings: dict[str, str] = {}
-    for param in _split_top_level(code[fn.params[0]:fn.params[1]]):
-        colon = _find_top_level(param, ":")
-        if colon >= 0 and (name := re.search(r"([A-Za-z_]\w*)\s*$", param[:colon].strip())):
-            if param_type := unwrap_type(param[colon + 1:], fn.owner):
-                bindings[name[1]] = param_type
-    cursor = fn.body[0]
-    while cursor < pos:
-        if code[cursor] == "{" and cursor in close and close[cursor] < pos:
-            cursor = close[cursor] + 1
-            continue
-        match = LET_RE.match(code, cursor)
-        if not match or (cursor > 0 and (code[cursor - 1].isalnum() or code[cursor - 1] == "_")):
-            cursor += 1
-            continue
-        if match["ann"]:
-            if ann_type := unwrap_type(match["ann"], fn.owner):
-                bindings[match["var"]] = ann_type
-            cursor = match.end()
-            continue
-        semi = _find_at_depth(code, close, (match.end(), pos), ";")
-        if semi < 0:
-            cursor = match.end()
-            continue
-        if rhs_type := resolve_expr_type(code[match.end():semi], bindings, fn.owner, helpers):
-            bindings[match["var"]] = rhs_type
-        cursor = semi + 1
-    return bindings
+def _collect_import_aliases(code: str, wait_names: Collection[str]) -> tuple[frozenset[str], re.Pattern[str]]:
+    effective_waits = set(wait_names)
+    instant_names = {"Instant"}
+    for stmt in USE_STMT_RE.finditer(code):
+        for orig, alias in USE_ALIAS_RE.findall(stmt[1]):
+            if orig in wait_names:
+                effective_waits.add(alias)
+            if orig == "Instant":
+                instant_names.add(alias)
+    instant_re = re.compile(rf"\b(?:{'|'.join(sorted(instant_names))})\s*::\s*now\s*\(")
+    return frozenset(effective_waits), instant_re
 
 
 def _resolve_call_targets(
     code: str, close: dict[int, int], call: re.Match[str], fn: LocalFn | None, helpers: FileHelpers,
 ) -> list[LocalFn]:
     name, before = call["name"], call.start() - 1
+    mod_span = fn.mod_span if fn else _innermost_mod(helpers.mod_spans, call.start())
     while before >= 0 and code[before].isspace():
         before -= 1
     if before >= 0 and code[before] == ".":
         if fn is None:
             return []
         recv = _extract_receiver(code, helpers.open_for_close, before)
-        recv_type = resolve_expr_type(recv, _collect_bindings(code, close, fn, call.start(), helpers), fn.owner, helpers)
-        return helpers.methods.get((recv_type, name), []) if recv_type else []
+        bindings, _ = collect_bindings(code, close, fn, call.start(), helpers)
+        recv_type = resolve_expr_type(recv, bindings, fn, helpers)
+        return helpers.methods.get((mod_span, recv_type, name), []) if recv_type else []
     if before >= 1 and code[before - 1:before + 1] == "::":
         segments = [seg for seg in _extract_path_prefix(code, before).split("::") if seg]
-        if len(segments) == 1 or (len(segments) == 2 and segments[0] in {"self", "super"}):
+        if len(segments) == 1 or (len(segments) == 2 and segments[0] == "self"):
             owner = fn.owner if (segments[-1] == "Self" and fn) else segments[-1]
-            return helpers.methods.get((owner, name), []) if owner else []
+            return helpers.methods.get((mod_span, owner, name), []) if owner else []
         return []
-    return [c for c in helpers.free_fns.get(name, ()) if c.scope[0] <= call.start() < c.scope[1]]
+    if fn is not None:
+        _, local_names = collect_bindings(code, close, fn, call.start(), helpers)
+        if name in local_names or "*" in local_names:
+            return []
+    return [c for c in helpers.free_fns.get((mod_span, name), ()) if c.scope[0] <= call.start() < c.scope[1]]
+
+
+def _has_wait_fn_value(
+    code: str, fn: LocalFn, effective_waits: frozenset[str], helpers: FileHelpers,
+) -> bool:
+    wait_path_re = re.compile(rf"::\s*(?P<name>{'|'.join(sorted(effective_waits))})\b(?!\s*(?:::\s*<[^;(){{}}]*>)?\s*\()")
+    for match in wait_path_re.finditer(code, fn.body[0], fn.body[1]):
+        if re.search(r"\buse\b[^;]*$", code[max(fn.body[0], match.start() - 80):match.start()]):
+            continue
+        prefix = _extract_path_prefix(code, match.start() + 1)
+        segments = [seg for seg in prefix.split("::") if seg]
+        if len(segments) == 1 or (len(segments) == 2 and segments[0] == "self"):
+            owner = fn.owner if segments[-1] == "Self" else segments[-1]
+            if owner and (fn.mod_span, owner, match["name"]) in helpers.methods:
+                continue
+        return True
+    return False
 
 
 def analyze_helpers(code: str, close: dict[int, int], wait_names: Collection[str]) -> FileHelpers | None:
     collector = _ScopeCollector(code, close)
-    collector.walk(_Scope(0, len(code)))
-    if not (any(n in wait_names for _, n in collector.methods) or any(n in wait_names for n in collector.free_fns)):
+    collector.walk(_Scope(0, len(code), (0, len(code))))
+    if not (
+        any(name in wait_names for _, _, name in collector.methods)
+        or any(name in wait_names for _, name in collector.free_fns)
+    ):
         return None
+    effective_waits, instant_re = _collect_import_aliases(code, wait_names)
     open_for_close = {right: left for left, right in close.items()}
     prelim = FileHelpers(
-        collector.methods, collector.free_fns, collector.struct_fields,
-        frozenset(collector.known_types), frozenset(), tuple(collector.all_fns), open_for_close,
+        collector.methods, collector.free_fns, collector.struct_fields, frozenset(collector.known_types),
+        frozenset(), tuple(collector.all_fns), tuple(collector.mod_spans), open_for_close,
     )
     wall_clock: set[LocalFn] = set()
     edges: dict[LocalFn, list[LocalFn]] = {}
     for fn in prelim.all_fns:
         body = code[fn.body[0]:fn.body[1]]
-        if INSTANT_NOW_RE.search(body) or ELAPSED_CALL_RE.search(body):
+        if instant_re.search(body) or ELAPSED_CALL_RE.search(body) or _has_wait_fn_value(code, fn, effective_waits, prelim):
             wall_clock.add(fn)
             continue
         targets: list[LocalFn] = []
@@ -380,7 +268,7 @@ def analyze_helpers(code: str, close: dict[int, int], wait_names: Collection[str
                 continue
             if resolved := _resolve_call_targets(code, close, call, fn, prelim):
                 targets.extend(resolved)
-            elif call["name"] in wait_names:
+            elif call["name"] in effective_waits:
                 wall_clock.add(fn)
                 break
         edges[fn] = targets
@@ -392,8 +280,8 @@ def analyze_helpers(code: str, close: dict[int, int], wait_names: Collection[str
                 wall_clock.add(fn)
                 changed = True
     return FileHelpers(
-        collector.methods, collector.free_fns, collector.struct_fields,
-        frozenset(collector.known_types), frozenset(wall_clock), tuple(collector.all_fns), open_for_close,
+        collector.methods, collector.free_fns, collector.struct_fields, frozenset(collector.known_types),
+        frozenset(wall_clock), tuple(collector.all_fns), tuple(collector.mod_spans), open_for_close,
     )
 
 

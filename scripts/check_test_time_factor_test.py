@@ -176,6 +176,10 @@ fn advance(breaker: &Breaker) {
   breaker.sleep(Duration::from_millis(30));
 }
 
+fn advance_arc(breaker: &Arc<Breaker>) {
+  breaker.sleep(Duration::from_millis(35));
+}
+
 #[test]
 fn sync_closed_throws_timeout_exception_on_call_timeout() {
   let breaker = short_call_timeout_cb();
@@ -305,6 +309,98 @@ fn free_wrapper() {
         self.assertNotIn("Duration::from_millis(10)", result.stderr)
         self.assertIn("wait(Duration::from_millis(20))", result.stderr)
         self.assertIn("sleep(Duration::from_millis(30))", result.stderr)
+
+    def test_shadowing_patterns_and_aliased_waits_still_fail(self) -> None:
+        self.write("crates/actor/tests/shadowing.rs", """
+use std::thread::sleep as real_pause;
+struct FakeClock;
+impl FakeClock { fn sleep(&self, _d: Duration) {} }
+struct AliasedWaiter;
+impl AliasedWaiter { fn sleep(&self, d: Duration) { real_pause(d); } }
+fn wait(_d: Duration) { advance_clock(); }
+#[test]
+fn cases(items: Vec<RealWaiter>, opt: Option<RealWaiter>) {
+  let x = FakeClock;
+  let x = unknown_waiter();
+  x.sleep(Duration::from_millis(11));
+  let y = FakeClock;
+  for y in items { y.sleep(Duration::from_millis(12)); }
+  if let Some(y) = opt { y.sleep(Duration::from_millis(13)); }
+  let _ = |y| { y.sleep(Duration::from_millis(14)); };
+  match opt { Some(y) => y.sleep(Duration::from_millis(15)), None => {} }
+  let wait = |d| std::thread::sleep(d);
+  wait(Duration::from_millis(16));
+  let a = AliasedWaiter;
+  a.sleep(Duration::from_millis(17));
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 7, result.stderr)
+        for ms in (11, 12, 13, 14, 15, 16, 17):
+            self.assertIn(f"Duration::from_millis({ms})", result.stderr)
+
+    def test_module_boundaries_and_qualified_types_do_not_leak_helpers(self) -> None:
+        self.write("crates/actor/tests/modules.rs", """
+struct Clock;
+impl Clock { fn sleep(&self, _d: Duration) {} }
+fn wait(_d: Duration) { advance_clock(); }
+#[test]
+fn qualified_external_type(ext: external::Clock) {
+  let c = Clock;
+  c.sleep(Duration::from_millis(10));
+  ext.sleep(Duration::from_millis(21));
+  let e = external::Clock::new();
+  e.sleep(Duration::from_millis(22));
+}
+mod child {
+  use other::wait;
+  #[test]
+  fn child_wait(c: Clock) {
+    wait(Duration::from_millis(23));
+    c.sleep(Duration::from_millis(24));
+  }
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 4, result.stderr)
+        self.assertNotIn("Duration::from_millis(10)", result.stderr)
+        for ms in (21, 22, 23, 24):
+            self.assertIn(f"Duration::from_millis({ms})", result.stderr)
+
+    def test_in_scope_use_and_function_value_aliases_still_fail(self) -> None:
+        self.write("crates/actor/tests/use_and_fn_val.rs", """
+fn sleep(_d: Duration) {}
+fn indirect_sleep(amount: Duration) {
+  let delay = std::thread::sleep;
+  delay(amount);
+}
+#[test]
+fn in_scope_use() {
+  use std::thread::sleep;
+  sleep(Duration::from_millis(31));
+}
+#[test]
+fn fn_value_wrapper() {
+  indirect_sleep(Duration::from_millis(32));
+}
+""")
+        self.write("crates/actor/tests/fn_val_named.rs", """
+fn sleep(amount: Duration) {
+  let delay = std::thread::sleep;
+  delay(amount);
+}
+#[test]
+fn fn_value_same_name() {
+  sleep(Duration::from_millis(33));
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 2, result.stderr)
+        self.assertIn("Duration::from_millis(31)", result.stderr)
+        self.assertIn("Duration::from_millis(33)", result.stderr)
 
 
 if __name__ == "__main__":
