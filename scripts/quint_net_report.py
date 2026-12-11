@@ -229,41 +229,40 @@ def legacy_results(text: str) -> set[JobResult]:
             if line.startswith("- ") and line.endswith(NET_PARTS)}
 
 
-def open_quint_issues(repo: str) -> dict[JobResult, dict]:
+def open_quint_issues(repo: str) -> Iterator[tuple[dict, set[JobResult]]]:
     creator = quote("github-actions[bot]", safe="")
     query = f"state=open&creator={creator}&per_page=100&sort=created&direction=asc"
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/issues?{query}"))
-    tracked: dict[JobResult, dict] = {}
     for issue in chain.from_iterable(pages):
         if "pull_request" in issue or not actions_authored(issue):
             continue
         text = issue.get("body") or ""
         jobs = {job for _, job in reported_attempts(text)} or legacy_results(text)
-        for job in jobs:
-            # Keep the oldest open report when a job already has duplicates.
-            tracked.setdefault(job, issue)
-    return tracked
+        if jobs:
+            yield issue, jobs
 
 
-def already_reported(repo: str, issue: dict, run_url: str, job: JobResult) -> bool:
-    text = issue["body"]
-    occurrence = (run_url, job)
-    if occurrence in reported_attempts(text):
+def reported_in_body(text: str, run_url: str, job: JobResult) -> bool:
+    if (run_url, job) in reported_attempts(text):
         return True
     # Before receipts, the issue body linked to the run's first attempt.
     base_url = run_url.removesuffix("/attempts/1")
-    if base_url != run_url and f"CI（{base_url}）で" in text and job in legacy_results(text):
-        return True
+    return base_url != run_url and f"CI（{base_url}）で" in text and job in legacy_results(text)
+
+
+def reported_in_comments(repo: str, issue: dict, run_url: str, job: JobResult) -> bool:
     pages = json.loads(gh("api", "--paginate", "--slurp",
                           f"repos/{repo}/issues/{issue['number']}/comments?per_page=100"))
-    return any(actions_authored(comment) and occurrence in reported_attempts(comment["body"])
+    return any(actions_authored(comment) and (run_url, job) in reported_attempts(comment["body"])
                for comment in chain.from_iterable(pages))
 
 
+def already_reported(repo: str, candidates: list[dict], run_url: str, job: JobResult) -> bool:
+    return (any(reported_in_body(issue["body"], run_url, job) for issue in candidates)
+            or any(reported_in_comments(repo, issue, run_url, job) for issue in candidates))
+
+
 def comment_report(repo: str, issue: dict, sha: str, run_url: str, job: JobResult, line: int | None) -> None:
-    if already_reported(repo, issue, run_url, job):
-        print(f"Issue #{issue['number']} already reports the results of {run_url}.")
-        return
     name, result = job
     _, run_id, _, attempt = run_url.rsplit("/", 3)
     comment = (
@@ -286,18 +285,31 @@ def create_issues(repo: str, sha: str, run_url: str, jobs: list[JobResult], line
         print(gh(*args).strip())
 
 
-def publish_results(repo: str, sha: str, run_url: str, results: set[JobResult]) -> None:
-    tracked = open_quint_issues(repo)
+def publish_results(repo: str, sha: str, run_url: str, results: set[JobResult]) -> bool:
+    tracked = list(open_quint_issues(repo))
     line = switch_line((ROOT / SWITCH_FILE).read_text(encoding="utf-8"))
+    # Before #2556, the issue for this commit could have comments about other jobs.
+    commit_line = f"1. コミット {sha} を取り出す。"
+    commit_reports = [issue for issue, _ in tracked if commit_line in issue["body"].splitlines()]
+    complete = True
     new_jobs = []
     for job in sorted({(quint_part(name), result) for name, result in results}):
-        issue = tracked.get(job)
-        if issue is None:
-            new_jobs.append(job)
-        else:
-            comment_report(repo, issue, sha, run_url, job, line)
+        name, reason = job
+        matching = [issue for issue, jobs in tracked if job in jobs]
+        candidates = matching + [issue for issue in commit_reports if issue not in matching]
+        try:
+            if already_reported(repo, candidates, run_url, job):
+                print(f"Already reported {name} ({reason}) for {run_url}.")
+            elif matching:
+                comment_report(repo, matching[0], sha, run_url, job, line)
+            else:
+                new_jobs.append(job)
+        except (subprocess.SubprocessError, json.JSONDecodeError):
+            print(f"Cannot check or publish {name} ({reason}) for {run_url}.", file=sys.stderr)
+            complete = False
     if new_jobs:
         create_issues(repo, sha, run_url, new_jobs, line)
+    return complete
 
 
 def main() -> int:
@@ -312,7 +324,7 @@ def main() -> int:
     results = {(name, "failure") for name in failed_parts(jobs)} | timeouts
     if results:
         attempt_url = f"{run_url.split('/attempts/', 1)[0].rstrip('/')}/attempts/{attempt}"
-        publish_results(repo, sha, attempt_url, results)
+        complete = publish_results(repo, sha, attempt_url, results) and complete
     elif complete:
         print("No Quint failure or timeout to report.")
     return 0 if complete else 1

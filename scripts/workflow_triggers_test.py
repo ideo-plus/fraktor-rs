@@ -1168,6 +1168,8 @@ class QuintNetReport(unittest.TestCase):
                                     if "state=open" not in query or issue["state"] == "open"]])
             if "/issues/" in endpoint and endpoint.endswith("/comments"):
                 issue = issues[int(endpoint.split("/")[-2])]
+                if issue.get("comments_error"):
+                    raise subprocess.CalledProcessError(1, "gh api")
                 own = [{"body": comment, "user": self.actions_user} for comment in issue.get("comments", [])]
                 return json.dumps([own + issue.get("other_comments", [])])
             response = responses[endpoint]
@@ -1296,6 +1298,49 @@ class QuintNetReport(unittest.TestCase):
         issues[1]["state"] = "closed"
         self.assertEqual(len(self.report_run(2, [failure], {}, issues=issues)), 1)
         self.assertEqual(issues[1]["comments"], [])
+
+    def test_a_receipt_on_any_matching_open_issue_suppresses_replay(self):
+        failure = {"name": "quint (specs)", "conclusion": "failure"}
+        oldest, duplicate = {}, {}
+        self.report_run(1, [failure], {}, issues=oldest)
+        self.report_run(2, [failure], {}, issues=duplicate)
+        self.report_run(2, [failure], {}, issues=duplicate, attempt=2)
+        issues = {1: oldest[1], 2: duplicate[1]}
+
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(self.report_run(2, [failure], {}, issues=issues, attempt=attempt), [])
+                self.assertEqual(issues[1]["comments"], [])
+        self.report_run(3, [failure], {}, issues=issues)
+        self.assertEqual(len(issues[1]["comments"]), 1)
+        self.assertEqual(len(issues[2]["comments"]), 1)
+
+    def test_a_legacy_comment_on_the_same_commit_suppresses_replay(self):
+        issues = {}
+        specs = {"name": "quint (specs)", "conclusion": "failure"}
+        fixtures = {"name": "quint (fixtures)", "conclusion": "failure"}
+        self.report_run(1, [specs], {}, issues=issues)
+        marker = "<!-- quint-net https://github.com/ideo-plus/fraktor-rs/actions/runs/1/attempts/2 failure quint%20%28fixtures%29 -->"
+        issues[1]["comments"].append(marker)
+
+        self.assertEqual(self.report_run(1, [fixtures], {}, issues=issues, attempt=2), [])
+        self.assertEqual(issues[1]["comments"], [marker])
+        new_report, = self.report_run(1, [fixtures], {}, issues=issues, attempt=3)
+        self.assertIn("- quint (fixtures)\n", new_report)
+
+    def test_an_unreadable_issue_does_not_stop_reporting_a_different_part(self):
+        issues = {}
+        specs = {"name": "quint (specs)", "conclusion": "failure"}
+        fixtures = {"name": "quint (fixtures)", "conclusion": "failure"}
+        self.report_run(1, [specs], {}, issues=issues)
+        issues[1]["comments_error"] = True
+
+        new_report, = self.report_run(2, [specs, fixtures], {}, issues=issues, sha="b" * 40, status=1)
+        self.assertIn("- quint (fixtures)\n", new_report)
+        self.assertEqual(issues[1]["comments"], [])
+        del issues[1]["comments_error"]
+        self.assertEqual(self.report_run(2, [specs, fixtures], {}, issues=issues, sha="b" * 40), [])
+        self.assertEqual(len(issues[1]["comments"]), 1)
 
     def test_annotation_error_reports_known_results_and_retries_the_missing_result(self):
         issues = {}
