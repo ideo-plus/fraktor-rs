@@ -28,7 +28,7 @@ use fraktor_stream_kernel::kernel::{
   attributes::Attributes,
   error::StreamError,
   interpreter::{Connection, GraphInterpreter},
-  operators::{FlowStage, SinkStage},
+  operators::{FlowStage, SinkStage, SourceStage},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
 };
@@ -152,6 +152,27 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     Self::scripted(elements.into_iter().map(Ok).collect(), operators, &Attributes::none())
   }
 
+  /// `source ~> operators ~> TestSink.probe`: the upstream is a real source stage.
+  #[must_use]
+  pub fn from_source_stage(
+    source: Box<dyn SourceStage>,
+    operators: Vec<Box<dyn FlowStage>>,
+    attributes: &Attributes,
+  ) -> Self {
+    Self::build_with_source(Some(source), None, operators, None, attributes)
+  }
+
+  /// `source ~> operators ~> sink`: both ends are real stages; the island runs at once.
+  #[must_use]
+  pub fn from_source_stage_to_sink(
+    source: Box<dyn SourceStage>,
+    operators: Vec<Box<dyn FlowStage>>,
+    sink: Box<dyn SinkStage>,
+    attributes: &Attributes,
+  ) -> Self {
+    Self::build_with_source(Some(source), None, operators, Some(sink), attributes)
+  }
+
   /// `TestSource.probe ~> operators ~> sink`: the downstream is a real sink stage.
   #[must_use]
   pub fn manual_to_sink(operators: Vec<Box<dyn FlowStage>>, sink: Box<dyn SinkStage>, attributes: &Attributes) -> Self {
@@ -175,6 +196,16 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     sink: Option<Box<dyn SinkStage>>,
     attributes: &Attributes,
   ) -> Self {
+    Self::build_with_source(None, script, operators, sink, attributes)
+  }
+
+  fn build_with_source(
+    source_stage: Option<Box<dyn SourceStage>>,
+    script: Option<VecDeque<Result<S, StreamError>>>,
+    operators: Vec<Box<dyn FlowStage>>,
+    sink: Option<Box<dyn SinkStage>>,
+    attributes: &Attributes,
+  ) -> Self {
     let upstream_log = Arc::new(Mutex::new(VecDeque::new()));
     let upstream_cancelled = Arc::new(Mutex::new(false));
     let signals = Arc::new(Mutex::new(VecDeque::new()));
@@ -182,31 +213,36 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     let mut stages = Vec::with_capacity(operators.len() + 2);
     let mut connections = Vec::with_capacity(operators.len() + 1);
 
-    let mut script = script;
-    let mut source = StageLogic::new(vec![], vec![0]);
-    source.set_label("upstream");
-    // `Source.empty` and `Source.failed` terminate in `preStart`, before any demand.
-    match script.as_mut().map(|items| (items.is_empty(), items.front().is_some_and(Result::is_err))) {
-      | Some((true, _)) => source.set_pre_start(|cx| {
-        cx.complete(OutletId::new(0));
-        Ok(())
-      }),
-      | Some((false, true)) => {
-        if let Some(Err(error)) = script.as_mut().and_then(VecDeque::pop_front) {
-          source.set_pre_start(move |cx| {
-            cx.fail(OutletId::new(0), error);
+    match source_stage {
+      | Some(stage) => stages.push(stage.create_logic(0, attributes)),
+      | None => {
+        let mut script = script;
+        let mut source = StageLogic::new(vec![], vec![0]);
+        source.set_label("upstream");
+        // `Source.empty` and `Source.failed` terminate in `preStart`, before any demand.
+        match script.as_mut().map(|items| (items.is_empty(), items.front().is_some_and(Result::is_err))) {
+          | Some((true, _)) => source.set_pre_start(|cx| {
+            cx.complete(OutletId::new(0));
             Ok(())
-          });
+          }),
+          | Some((false, true)) => {
+            if let Some(Err(error)) = script.as_mut().and_then(VecDeque::pop_front) {
+              source.set_pre_start(move |cx| {
+                cx.fail(OutletId::new(0), error);
+                Ok(())
+              });
+            }
+          },
+          | _ => {},
         }
+        source.set_cancellation_strategy(attributes.effective_cancellation_strategy());
+        source.set_out_handler(
+          0,
+          Box::new(UpstreamOutHandler { script, log: upstream_log.clone(), cancelled: upstream_cancelled.clone() }),
+        );
+        stages.push(source);
       },
-      | _ => {},
     }
-    source.set_cancellation_strategy(attributes.effective_cancellation_strategy());
-    source.set_out_handler(
-      0,
-      Box::new(UpstreamOutHandler { script, log: upstream_log.clone(), cancelled: upstream_cancelled.clone() }),
-    );
-    stages.push(source);
 
     for (index, operator) in operators.into_iter().enumerate() {
       let stage_id = index + 1;
@@ -409,6 +445,14 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     }
     self.interpreter.execute(EVENT_LIMIT);
     fired
+  }
+
+  /// Runs queued events until the island suspends or finishes, for graphs that end in a sink stage.
+  pub fn run_until_idle(&mut self) -> &mut Self {
+    while !self.interpreter.is_finished() && self.interpreter.is_suspended() {
+      self.interpreter.execute(EVENT_LIMIT);
+    }
+    self
   }
 
   /// Stops the island abruptly (materializer shutdown), finalizing every stage.

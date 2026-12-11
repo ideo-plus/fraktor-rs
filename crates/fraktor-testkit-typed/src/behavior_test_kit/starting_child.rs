@@ -23,7 +23,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{actor::actor_path::ActorPath, actor::scheduler::Cancellable};
+use fraktor_actor_kernel::kernel::actor::{actor_path::ActorPath, scheduler::Cancellable};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystemView,
@@ -31,6 +31,7 @@ use fraktor_actor_typed::{
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{context::ErasedActorContext, timer::TimerSchedulerImpl},
   logging::ActorLogger,
+  props::Props,
 };
 
 use crate::behavior_test_kit::{
@@ -131,8 +132,13 @@ impl ErasedActorContext for StartingChild {
     ActorContext::child(&self.context, name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    ActorContext::spawn_child(&mut self.context, behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    ActorContext::spawn_child(&mut self.context, behavior, name, props)
   }
 
   fn stop_child(&mut self, child: &ActorRef<Infallible>) {

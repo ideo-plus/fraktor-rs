@@ -8,7 +8,6 @@
   "package": "fraktor-stream-kernel",
   "target": "io_file_mbt_test",
   "test": "io_file_rejects_negative_controls",
-  "job": "quint",
-  "step": "quint-connect MBT",
-  "selection_tracking_issue": 1900
+  "job": "check",
+  "step": "cargo test"
 }

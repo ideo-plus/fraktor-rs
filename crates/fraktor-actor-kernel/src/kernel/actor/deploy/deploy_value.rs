@@ -16,11 +16,11 @@
 
 //! The deployment of one actor path, as a value.
 
-use alloc::format;
-use alloc::string::String;
+use alloc::{format, string::String};
 
 use fraktor_actor_kernel_domain::dispatch::{DispatcherRef, DispatcherSelection};
 
+use super::deployed_resizer::DeployedResizer;
 use super::deployed_router::DeployedRouter;
 use super::deployment_section::DeploymentSection;
 use super::scope::Scope;
@@ -137,7 +137,10 @@ impl Deploy {
         let mut section = RouterConfig::new(kind.clone(), usize::try_from(*nr_of_instances).unwrap_or(0))
           .with_pool_dispatcher(*use_pool_dispatcher);
         if let Some(resizer) = resizer {
-          section = section.with_resizer(resizer.clone());
+          section = match resizer {
+            | DeployedResizer::Default(resizer) => section.with_resizer(resizer.clone()),
+            | DeployedResizer::OptimalSizeExploring(resizer) => section.with_resizer(resizer.fresh_copy()),
+          };
         }
         let routed = if let Some(pool) = props.router() {
           let mut merged = section.override_unset_config(pool);

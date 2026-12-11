@@ -21,6 +21,7 @@ use core::{
   any::{Any, TypeId},
   convert::Infallible,
   error::Error,
+  fmt,
   time::Duration,
 };
 
@@ -43,6 +44,7 @@ use crate::{
   },
   logging::ActorLogger,
   pattern::StatusReply,
+  props::Props,
   timer::TimerScheduler,
 };
 
@@ -110,19 +112,23 @@ pub trait ActorContext<T: 'static> {
   /// Mirrors `ActorContext.child`.
   fn child(&self, name: &str) -> Option<ActorRef<Infallible>>;
 
-  /// Spawns a child actor that runs `behavior`, named `name` or, without a
-  /// name, under a name the context generates, and returns its reference.
+  /// Spawns a child actor that runs `behavior` with `props`, named `name` or,
+  /// without a name, under a name the context generates, and returns its
+  /// reference.
   ///
-  /// Behaviors call [`spawn`](#method.spawn) or
-  /// [`spawn_anonymous`](#method.spawn_anonymous), which erase the child's
-  /// message type and give its reference back typed.
+  /// Behaviors call [`spawn`](#method.spawn),
+  /// [`spawn_with_props`](#method.spawn_with_props),
+  /// [`spawn_anonymous`](#method.spawn_anonymous), or
+  /// [`spawn_anonymous_with_props`](#method.spawn_anonymous_with_props), which
+  /// erase the child's message type and give its reference back typed.
   ///
   /// # Panics
   ///
   /// Panics when `name` is the name of another child, as Pekko throws
   /// `InvalidActorNameException`. The returned reference panics when it is
   /// told a message that is not of the child's message type.
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>, props: Props)
+    -> ActorRef<Box<dyn Any + Send>>;
 
   /// Starts a classic child of this actor that `props` describe, under
   /// `name` or under a name the kernel generates, or answers `None` when no
@@ -179,6 +185,19 @@ pub trait ActorContext<T: 'static> {
   fn watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: T)
   where
     T: PartialEq;
+
+  /// Watches `other` as [`watch_ref_with`](Self::watch_ref_with) does,
+  /// rendering `message` by its `Debug` value when a second registration
+  /// fails.
+  ///
+  /// Behaviors call [`watch_with_debug`](#method.watch_with_debug). A context
+  /// that renders no failure text watches as `watch_ref_with` does.
+  fn watch_ref_with_debug(&mut self, other: &ActorRef<Infallible>, message: T)
+  where
+    T: PartialEq + fmt::Debug,
+  {
+    self.watch_ref_with(other, message);
+  }
 
   /// Returns the actor-specific logger.
   ///
@@ -312,7 +331,24 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Panics when `name` is the name of another child.
   pub fn spawn<U: Send + 'static>(&mut self, behavior: Behavior<U>, name: &str) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed_child()
+    self.spawn_with_props(behavior, name, Props::empty())
+  }
+
+  /// Spawns a child actor named `name` that runs `behavior` configured with
+  /// `props`.
+  ///
+  /// Mirrors `ActorContext.spawn(behavior, name, props)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is the name of another child.
+  pub fn spawn_with_props<U: Send + 'static>(
+    &mut self,
+    behavior: Behavior<U>,
+    name: &str,
+    props: impl Into<Props>,
+  ) -> ActorRef<U> {
+    self.spawn_child(ChildBehavior::new(behavior), Some(name), props.into()).typed_child()
   }
 
   /// Spawns a child actor that runs `behavior`, under a name the context
@@ -320,7 +356,19 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Mirrors `ActorContext.spawnAnonymous`.
   pub fn spawn_anonymous<U: Send + 'static>(&mut self, behavior: Behavior<U>) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), None).typed_child()
+    self.spawn_anonymous_with_props(behavior, Props::empty())
+  }
+
+  /// Spawns a child actor that runs `behavior` configured with `props`, under
+  /// a name the context generates.
+  ///
+  /// Mirrors `ActorContext.spawnAnonymous(behavior, props)`.
+  pub fn spawn_anonymous_with_props<U: Send + 'static>(
+    &mut self,
+    behavior: Behavior<U>,
+    props: impl Into<Props>,
+  ) -> ActorRef<U> {
+    self.spawn_child(ChildBehavior::new(behavior), None, props.into()).typed_child()
   }
 
   /// Stops `child`, a child of this actor.
@@ -359,6 +407,24 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
     T: PartialEq,
   {
     self.watch_ref_with(&other.to_nothing(), message);
+  }
+
+  /// Watches `other` as [`watch_with`](#method.watch_with) does, and renders
+  /// `message` by its `Debug` value in the failure of a second registration.
+  ///
+  /// Pekko's `checkWatchingSame` puts the `toString` of the registered and
+  /// the new message in the text of its `IllegalStateException`. A message
+  /// of `watch_with` is rendered by the name of `T`, which asks nothing of
+  /// `T`; this method asks `T: Debug` to render the value.
+  ///
+  /// # Panics
+  ///
+  /// Fails the actor as `watch_with` does.
+  pub fn watch_with_debug<U: 'static>(&mut self, other: &ActorRef<U>, message: T)
+  where
+    T: PartialEq + fmt::Debug,
+  {
+    self.watch_ref_with_debug(&other.to_nothing(), message);
   }
 
   /// Schedules `message` to be sent to `target` after `delay` and returns a

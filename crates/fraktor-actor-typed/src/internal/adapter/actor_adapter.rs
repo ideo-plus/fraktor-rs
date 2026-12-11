@@ -25,6 +25,7 @@ use core::{
 
 use fraktor_actor_kernel::kernel::{
   actor::{
+    deploy::DISPATCHER_SAME_AS_PARENT,
     dispatch_settings::DispatchSettings,
     supervision::{ActorError, FailureCause, SupervisorStrategy},
     Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated,
@@ -44,7 +45,7 @@ use crate::{
     supervision::{SupervisorSignal, TypedActorFailedError},
     timer::{ActorTimersHandle, TimerMsg},
   },
-  props::{MailboxSelector, Props as TypedProps},
+  props::{DispatcherSelector, MailboxSelector, Props as TypedProps},
 };
 
 /// A kernel actor that lets a typed behavior handle its messages and
@@ -118,26 +119,33 @@ impl<T: Send + 'static> ActorAdapter<T> {
   where
     T: Clone + Sync,
   {
-    Self::with_mailbox(Self::props_from(behavior, Some(classic_message::<T>), false), props)
+    Self::apply_typed_props(Self::props_from(behavior, Some(classic_message::<T>), false), props)
   }
 
   /// Returns the kernel recipe of an actor that runs `behavior` as `props`
   /// choose.
   ///
-  /// Mirrors `PropsAdapter.apply` (`PropsAdapter.scala:34-47`): a bounded
-  /// selector becomes the kernel mailbox id `bounded-capacity:<N>`, and a
-  /// selector from configuration names its id.
+  /// Mirrors `PropsAdapter.apply` (`PropsAdapter.scala:34-50`): a bounded
+  /// mailbox selector becomes `bounded-capacity:<N>`, a mailbox selector from
+  /// configuration names its id, and the first [`DispatcherSelector`] selects
+  /// the default dispatcher, a configured dispatcher path, or
+  /// `DISPATCHER_SAME_AS_PARENT`.
   pub(crate) fn props_with(behavior: Behavior<T>, props: &TypedProps) -> Props {
-    Self::with_mailbox(Self::props(behavior), props)
+    Self::apply_typed_props(Self::props(behavior), props)
   }
 
-  fn with_mailbox(classic: Props, props: &TypedProps) -> Props {
-    match props.mailbox() {
+  fn apply_typed_props(classic: Props, props: &TypedProps) -> Props {
+    let classic = match props.mailbox() {
       | None => classic,
       | Some(MailboxSelector::Bounded(capacity)) => {
         classic.with_mailbox(&format!("{}{capacity}", DispatchSettings::BOUNDED_CAPACITY_PREFIX))
       },
       | Some(MailboxSelector::FromConfig(path)) => classic.with_mailbox(path),
+    };
+    match props.first_dispatcher() {
+      | None | Some(DispatcherSelector::Default) => classic,
+      | Some(DispatcherSelector::FromConfig(path)) => classic.with_dispatcher(path),
+      | Some(DispatcherSelector::SameAsParent) => classic.with_dispatcher(DISPATCHER_SAME_AS_PARENT),
     }
   }
 

@@ -53,3 +53,15 @@ import StreamDomain
 #print axioms StreamDomain.Proofs.buffer_drop_strategies_never_fail
 #print axioms StreamDomain.Proofs.batch_budget_defers_when_cost_exceeds_left
 #print axioms StreamDomain.Proofs.batch_flush_restores_budget_after_emit
+#print axioms StreamDomain.Proofs.length_field_too_large_precedes_negative
+#print axioms StreamDomain.Proofs.length_field_negative_ignored_when_computed
+#print axioms StreamDomain.Proofs.length_field_below_minimum_rejected
+#print axioms StreamDomain.Proofs.length_field_accept_iff
+#print axioms StreamDomain.Proofs.delimiter_overflow_monotonic
+#print axioms StreamDomain.Proofs.outer_byte_class_closed
+#print axioms StreamDomain.Proofs.parse_loop_fails_after_limit
+#print axioms StreamDomain.Proofs.chunk_read_short_or_empty_is_eof
+#print axioms StreamDomain.Proofs.dispatcher_override_wins
+#print axioms StreamDomain.Proofs.sink_pull_gate_needs_two_free_slots
+#print axioms StreamDomain.Proofs.sink_pull_gate_no_double_pull
+#print axioms StreamDomain.Proofs.read_request_valid_iff

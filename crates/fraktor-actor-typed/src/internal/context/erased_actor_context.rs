@@ -21,6 +21,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
+  fmt,
   time::Duration,
 };
 
@@ -35,6 +36,7 @@ use crate::{
   context::{AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
   internal::{supervision::SupervisorSignal, timer::TimerSchedulerImpl},
   logging::ActorLogger,
+  props::Props,
 };
 
 /// The context of an actor whose message type the context does not know.
@@ -73,7 +75,8 @@ pub trait ErasedActorContext {
   /// Spawns a child, as
   /// [`ActorContext::spawn_child`](crate::context::ActorContext::spawn_child)
   /// does.
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>, props: Props)
+    -> ActorRef<Box<dyn Any + Send>>;
 
   /// Starts a classic child, as
   /// [`ActorContext::classic_actor_of`](crate::context::ActorContext::classic_actor_of)
@@ -115,6 +118,20 @@ pub trait ErasedActorContext {
     _eq: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
   ) {
     self.watch_ref_with(other, message);
+  }
+
+  /// Watches `other` as [`watch_ref_with_eq`](Self::watch_ref_with_eq)
+  /// does, with `describe` rendering the message when a second registration
+  /// fails. A context that renders no failure text watches as
+  /// `watch_ref_with_eq` does.
+  fn watch_ref_with_described(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    eq: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+    _describe: fn(Option<&(dyn Any + Send)>, &mut fmt::Formatter<'_>) -> fmt::Result,
+  ) {
+    self.watch_ref_with_eq(other, message, eq);
   }
 
   /// Returns the logger of the actor, as

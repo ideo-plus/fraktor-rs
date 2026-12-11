@@ -35,6 +35,7 @@ use fraktor_actor_typed::{
   behavior::{Behavior, Behaviors, Signal, Terminated},
   context::ActorContext,
   logging::LogLevel,
+  props::Props,
   timer::{TimerKey, TimerMode},
 };
 use fraktor_testkit_typed::behavior_test_kit::{
@@ -76,14 +77,16 @@ struct CookiesForYou {
 
 /// The commands of the original `Parent` that the typed context supports so
 /// far: spawning, stopping, watching children (#1333), message adapters and ask
-/// (#1334), timers and `schedule_once` (#1335), logging (#1336), and system
-/// address (#1363). The others come with the context operations they need
-/// (#1337, #1338).
+/// (#1334), timers and `schedule_once` (#1335), logging (#1336), system
+/// address (#1363), and spawning with `Props` (#1337). The remaining ones come
+/// with the context operations they need (#1338).
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
   SpawnChild,
   SpawnChildren(usize),
+  SpawnChildrenWithProps(usize, Props),
   SpawnAnonymous(usize),
+  SpawnAnonymousWithProps(usize, Props),
   /// The original types the child as `ActorRef[String]`; stopping does not
   /// use the message type.
   StopChild(ActorRef<Infallible>),
@@ -131,9 +134,19 @@ fn parent_init() -> Behavior<Command> {
               context.spawn(child_initial(), &format!("child{index}"));
             }
           },
+          | Command::SpawnChildrenWithProps(number_of_children, props) if number_of_children > 0 => {
+            for index in 0..number_of_children {
+              context.spawn_with_props(child_initial(), &format!("child{index}"), props.clone());
+            }
+          },
           | Command::SpawnAnonymous(number_of_children) if number_of_children > 0 => {
             for _ in 0..number_of_children {
               context.spawn_anonymous(child_initial());
+            }
+          },
+          | Command::SpawnAnonymousWithProps(number_of_children, props) if number_of_children > 0 => {
+            for _ in 0..number_of_children {
+              context.spawn_anonymous_with_props(child_initial(), props.clone());
             }
           },
           | Command::StopChild(child) => context.stop(&child),
@@ -244,6 +257,22 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
   }
 }
 
+fn custom_props() -> Props {
+  Props::empty().with_dispatcher_from_config("cat")
+}
+
+// BehaviorTestKit must "allow assertions on effect type".
+#[test]
+fn behavior_test_kit_must_allow_assertions_on_effect_type() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  testkit.run(Command::SpawnAnonymous(1));
+  let spawn_anonymous = testkit.expect_effect_matching(|effect| match effect {
+    | Effect::SpawnedAnonymous(spawned) => Some(spawned.clone()),
+    | _ => None,
+  });
+  assert_eq!(spawn_anonymous.props(), &Props::empty());
+}
+
 // BehaviorTestKit must "allow expecting NoEffects by type".
 #[test]
 fn behavior_test_kit_must_allow_expecting_no_effects_by_type() {
@@ -323,7 +352,23 @@ fn behavior_test_kit_spawn_must_create_children_when_no_props_specified() {
     effects,
     vec![
       Effect::Spawned(Spawned::new(child_initial(), "child0")),
-      Effect::Spawned(Spawned::new(child_initial(), "child1")),
+      Effect::Spawned(Spawned::with_props(child_initial(), "child1", Props::empty())),
+    ]
+  );
+}
+
+// BehaviorTestKit's spawn must "create children when props specified and record effects".
+#[test]
+fn behavior_test_kit_spawn_must_create_children_when_props_specified_and_record_effects() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  let props = custom_props();
+  testkit.run(Command::SpawnChildrenWithProps(2, props.clone()));
+  let effects = testkit.retrieve_all_effects();
+  assert_eq!(
+    effects,
+    vec![
+      Effect::Spawned(Spawned::with_props(child_initial(), "child0", props.clone())),
+      Effect::Spawned(Spawned::with_props(child_initial(), "child1", props)),
     ]
   );
 }
@@ -338,8 +383,24 @@ fn behavior_test_kit_spawn_anonymous_must_create_children_when_no_props_specifie
   assert_eq!(
     effects,
     vec![
-      Effect::SpawnedAnonymous(SpawnedAnonymous::new(child_initial())),
-      Effect::SpawnedAnonymous(SpawnedAnonymous::new(child_initial())),
+      Effect::SpawnedAnonymous(SpawnedAnonymous::with_props(child_initial(), Props::empty())),
+      Effect::SpawnedAnonymous(SpawnedAnonymous::with_props(child_initial(), Props::empty())),
+    ]
+  );
+}
+
+// BehaviorTestkit's spawnAnonymous must "create children when props specified and record effects".
+#[test]
+fn behavior_test_kit_spawn_anonymous_must_create_children_when_props_specified_and_record_effects() {
+  let mut testkit = BehaviorTestKit::new(parent_init());
+  let props = custom_props();
+  testkit.run(Command::SpawnAnonymousWithProps(2, props.clone()));
+  let effects = testkit.retrieve_all_effects();
+  assert_eq!(
+    effects,
+    vec![
+      Effect::SpawnedAnonymous(SpawnedAnonymous::with_props(child_initial(), props.clone())),
+      Effect::SpawnedAnonymous(SpawnedAnonymous::with_props(child_initial(), props)),
     ]
   );
 }

@@ -16,14 +16,13 @@
 
 //! The typed value of one `pekko.actor.deployment` section.
 
-use alloc::collections::BTreeMap;
-use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::time::Duration;
 
-use super::number_of_instances::NumberOfInstances;
-use super::resizer_section::ResizerSection;
-use super::router_selection::RouterSelection;
+use super::{
+  number_of_instances::NumberOfInstances, optimal_size_exploring_resizer_section::OptimalSizeExploringResizerSection,
+  resizer_section::ResizerSection, router_selection::RouterSelection,
+};
 
 /// One section of `pekko.actor.deployment`, as a typed value.
 ///
@@ -53,11 +52,11 @@ pub struct DeploymentSection {
   /// resizer: the original turns the resizer on whenever a section
   /// holds any of it, even with `enabled = off` written out.
   pub resizer: Option<ResizerSection>,
-  /// The `optimal-size-exploring-resizer.enabled` of the section; the
-  /// default is off. The port does not build that resizer yet (#1693):
-  /// a pool section that enables it is refused, alone or together with
-  /// `resizer`, which the original refuses too.
-  pub optimal_size_exploring_resizer_enabled: bool,
+  /// The `optimal-size-exploring-resizer` of the section; `None` is the
+  /// default (`enabled = off`). Enabling both `resizer` and
+  /// `optimal_size_exploring_resizer` is refused with
+  /// [`DeployError::ResizerInitialization`](super::DeployError::ResizerInitialization).
+  pub optimal_size_exploring_resizer: Option<OptimalSizeExploringResizerSection>,
   /// Whether the section names a `pool-dispatcher`; the original's
   /// `config.hasPath("pool-dispatcher")`.
   pub pool_dispatcher_given: bool,
@@ -84,7 +83,7 @@ impl Default for DeploymentSection {
       dispatcher: String::new(),
       mailbox: String::new(),
       resizer: None,
-      optimal_size_exploring_resizer_enabled: false,
+      optimal_size_exploring_resizer: None,
       pool_dispatcher_given: false,
       routees_paths: Vec::new(),
       tail_chopping_interval: Duration::from_millis(10),
