@@ -29,6 +29,7 @@ scenarios:
     - boundActorStops
     - reentrantStopIdempotent
     mbt_replays: []
+    mbt_excluded_reason: 段 12A は Quint 仕様と Apalache の負の対照までを入れる。Quint のトレースを再生する Rust の MBT は段 12B（#1903）で *_mbt_test.rs と一緒に登録して接続する
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/Materializer.scala:200-290
@@ -51,6 +52,7 @@ scenarios:
     - pubSubSourceCancel
     - topicActorStops
     mbt_replays: []
+    mbt_excluded_reason: 段 12A は Quint 仕様と Apalache の負の対照までを入れる。Quint のトレースを再生する Rust の MBT は段 12B（#1903）で *_mbt_test.rs と一緒に登録して接続する
     rust_tests: []
     pekko_sources:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/PubSub.scala:29-74
