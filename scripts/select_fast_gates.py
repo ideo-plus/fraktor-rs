@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
+import posixpath
 import os
 import subprocess
 import sys
@@ -36,6 +38,7 @@ GATE_INPUTS = {
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "scripts/check_mbt_gate*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
+        "scripts/mbt-trace-gate-baseline.json", "*mbt*.rs", "*_replay_test.rs",
         "scripts/formal_verification_catches*.py", "ledger/formal-verification-catches/*",
         "ledger/formal-verification-catches.json",
         "scripts/collect_dev_metrics*.py",
@@ -167,6 +170,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/formal_verification_catches_test.py", yaml=False),
     PythonTest("scripts/collect_dev_metrics_test.py", yaml=False),
     PythonTest("scripts/check_mbt_gate_test.py", yaml=False),
+    PythonTest("scripts/check_mbt_gate_traces_test.py", yaml=False),
     PythonTest("scripts/check_thread_fix_commits_test.py", yaml=False),
     PythonTest("scripts/review_bot_wait_test.py", yaml=False),
     PythonTest("scripts/review_ci_sync_test.py", yaml=False),
@@ -223,6 +227,19 @@ def changed_paths(base: str) -> set[str]:
     return tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
 
 
+def registered_mbt_sources() -> set[str]:
+    """MBT sources named by `mbt-replays/*.json`, which the python gate's MBT checks read whatever their name."""
+    sources: set[str] = set()
+    for registration in Path("mbt-replays").glob("*.json"):
+        try:
+            source = json.loads(registration.read_text(encoding="utf-8")).get("source")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(source, str) and source:
+            sources.add(posixpath.normpath(source))
+    return sources
+
+
 def gates_for_changes() -> set[str]:
     base = merge_base()
     paths = changed_paths(base)
@@ -232,6 +249,8 @@ def gates_for_changes() -> set[str]:
         gate for gate, patterns in GATE_INPUTS.items()
         if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
     }
+    if "python" not in gates and paths & registered_mbt_sources():
+        gates.add("python")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
     return gates
