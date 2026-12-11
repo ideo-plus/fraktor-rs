@@ -126,6 +126,10 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_typed_actor_context_tests_test.py": ("python", "ledger", "aislop"),
             "scripts/check_direct_spin_mutex.py": ("public-api", "python", "ledger", "hygiene", "aislop"),
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
+            "scripts/check_domain_lean_coverage.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_domain_lean_coverage_test.py": ("python", "ledger", "aislop"),
+            "tools/lean/targets.json": ("public-api", "python", "hygiene"),
+            "tools/lean/PoolDrain/Proofs.lean": ("public-api", "python", "hygiene"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
             "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),
             "scripts/quint_lean_inventory.py": ("public-api", "python", "ledger", "aislop"),
@@ -142,8 +146,10 @@ class FastGatesTest(unittest.TestCase):
         for path, gates in cases.items():
             with self.subTest(path=path):
                 changed = self.write(path)
-                self.assert_gates(*gates)
-                changed.unlink()
+                try:
+                    self.assert_gates(*gates)
+                finally:
+                    changed.unlink()
 
     def test_registered_mbt_source_selects_the_python_gate(self) -> None:
         source = "crates/a/tests/port_contract/tick_shutdown_replay.rs"

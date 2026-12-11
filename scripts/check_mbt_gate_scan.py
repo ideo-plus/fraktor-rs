@@ -26,7 +26,8 @@ TEST_ATTR_RE = re.compile(r"#\[(?:[A-Za-z0-9_:]+::)?test\b")
 DRIVER_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bDriver\b")
 STEP_LOOP_HEAD_RE = re.compile(r"\b(?:for|while)\s+[^{;]+\{")
 STEP_CHECK_RE = re.compile(r"\b(?:assert\w*!|Err\s*\(|panic!|bail!|Diverged\b)|\?;")
-COMMENT_OR_STRING_RE = re.compile(r'(?:[bc])?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+RAW_STRING_START = re.compile(r'(?:[bc])?r(#*)"')
+CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'\n])'")
 MATCH_HEAD_RE = re.compile(r"\bmatch\s+([^{;]+?)\{")
 ACTION_SCRUTINEE_RE = re.compile(r"\b(?:action|action_taken|action_name|step_action|quint_action|step)\b", re.I)
 STRING_ARM_RE = re.compile(r'"[^"]+"\s*=>')
@@ -71,12 +72,61 @@ def fail(violations: list[Violation], code: str, path: str, detail: str) -> None
     violations.append(Violation(code, path, detail))
 
 
+def lex_rust(text: str) -> tuple[str, str]:
+    """Return the source without comments, and the same text with literal contents blanked.
+
+    Both keep every offset of `text`, so a range found by scanning the masked text
+    can be sliced from the code text to read the literals inside it.
+    """
+    code, masked = list(text), list(text)
+
+    def blank(chars: list[str], start: int, end: int) -> None:
+        for index in range(start, end):
+            if chars[index] != "\n":
+                chars[index] = " "
+
+    index, length = 0, len(text)
+    while index < length:
+        after_ident = index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_")
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            end = length if end == -1 else end
+            blank(code, index, end)
+            blank(masked, index, end)
+        elif text.startswith("/*", index):
+            depth, end = 1, index + 2
+            while end < length and depth:
+                if text.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif text.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                else:
+                    end += 1
+            blank(code, index, end)
+            blank(masked, index, end)
+        elif not after_ident and (raw := RAW_STRING_START.match(text, index)):
+            close = text.find('"' + raw.group(1), raw.end())
+            close = length if close == -1 else close
+            blank(masked, raw.end(), close)
+            end = min(length, close + 1 + len(raw.group(1)))
+        elif text[index] == '"':
+            end = index + 1
+            while end < length and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            blank(masked, index + 1, min(end, length))
+            end += 1
+        elif text[index] == "'" and (char := CHAR_LITERAL.match(text, index)):
+            blank(masked, index + 1, char.end() - 1)
+            end = char.end()
+        else:
+            end = index + 1
+        index = end
+    return "".join(code), "".join(masked)
+
+
 def strip_comments(text: str) -> str:
-    """Remove `/* ... */` and `// ...` comments while preserving string and raw-string literals."""
-    return COMMENT_OR_STRING_RE.sub(lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0), text)
-
-
-RAW_STR_START_RE = re.compile(r"(?:[bc])?r(#*)\"")
+    """Remove `/* ... */` and `// ...` comments while preserving string, raw-string, and char literals."""
+    return lex_rust(text)[0]
 
 
 def extract_brace_body(text: str, open_end: int) -> str:
@@ -85,7 +135,7 @@ def extract_brace_body(text: str, open_end: int) -> str:
     cursor = open_end
     length = len(text)
     while cursor < length and depth > 0:
-        raw_match = RAW_STR_START_RE.match(text, cursor)
+        raw_match = RAW_STRING_START.match(text, cursor)
         if raw_match and (cursor == 0 or not (text[cursor - 1].isalnum() or text[cursor - 1] == "_")):
             end_delim = '"' + raw_match.group(1)
             end_pos = text.find(end_delim, raw_match.end())
@@ -103,13 +153,9 @@ def extract_brace_body(text: str, open_end: int) -> str:
                 else:
                     cursor += 1
             continue
-        if ch == "'" and cursor + 2 < length:
-            if text[cursor + 1] == "\\" and cursor + 3 < length and text[cursor + 3] == "'":
-                cursor += 4
-                continue
-            if text[cursor + 2] == "'":
-                cursor += 3
-                continue
+        if ch == "'" and (char_match := CHAR_LITERAL.match(text, cursor)):
+            cursor = char_match.end()
+            continue
         if ch == "{":
             depth += 1
         elif ch == "}":
