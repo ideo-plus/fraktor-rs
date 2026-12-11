@@ -25,6 +25,7 @@ use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 
 mod channel_boundary;
+mod std_dispatcher_prerequisites;
 #[cfg(feature = "tokio")]
 mod tokio_boundary;
 #[cfg(feature = "tracing")]
@@ -34,6 +35,7 @@ mod tracing_logger;
 mod wait_driver;
 
 pub use channel_boundary::ChannelBoundary;
+pub use std_dispatcher_prerequisites::std_dispatcher_prerequisites;
 #[cfg(feature = "tracing")]
 pub use tracing_logger::TracingLogger;
 pub use wait_driver::attach_wait_driver;
