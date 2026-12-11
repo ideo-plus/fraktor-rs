@@ -5,10 +5,12 @@
 //! No Pekko counterpart (fraktor extension).
 //!
 //! Teaches:
-//! - Implementing `Clock`, `ExecutionHost`, `TaskSpawner`, `Transport`, `WakeSignal`, and
-//!   `WakeSignalFactory` without `fraktor-actor-adaptor-std`
-//! - Satisfying `DeadlineTimer` with a placeholder that never fires its deadlines, which is enough
-//!   here only because this example sends no `ask`, the path that arms a deadline
+//! - Implementing `Clock`, `ExecutionHost`, `TaskSpawner`, `Transport`, `WakeSignal`,
+//!   `WakeSignalFactory`, and `DeadlineTimer` without `fraktor-actor-adaptor-std`, each in the
+//!   smallest shape this single-threaded, hand-driven loop needs
+//! - Where that shape is narrower than the port's contract (`WakeSignal::wait`,
+//!   `ExecutionHost::random_u64`, `DeadlineTimer`, and `TaskSpawner`), the implementation's doc
+//!   comment says what it leaves out and which adaptor to follow instead
 //! - Wiring a custom `ShardBoundary` and virtual `Clock` into `ActorSystem`
 //! - Driving actors in a deterministic single-threaded loop
 //!
@@ -85,6 +87,13 @@ impl WakeSignal for ManualWakeSignal {
     self.raised.store(true, Ordering::Release);
   }
 
+  /// Lowers the signal and returns at once, without waiting up to `max`.
+  ///
+  /// The `WakeSignal` contract asks a wait to sleep until a raise or until `max` has passed. Only
+  /// this example's own thread can raise the signal, so a wait could never be woken early; the
+  /// loop drives the system with `run_until_idle`, which delivers until nothing is left instead
+  /// of sleeping on the signal. A real port must sleep, as `CondvarSignal` in
+  /// `crates/fraktor-actor-adaptor-std/src/dispatch.rs` does.
   fn wait(&self, _max: Duration) -> bool {
     self.raised.swap(false, Ordering::AcqRel)
   }
@@ -184,6 +193,12 @@ impl ExecutionHost for CustomExecutionHost {
     Some(0)
   }
 
+  /// Counts up from a fixed seed so that every run draws the same uids.
+  ///
+  /// The contract asks for a number that differs from one process to the next, which a real host
+  /// reads from the platform's source of randomness, as
+  /// `crates/fraktor-actor-adaptor-std/src/host.rs` does. This example prints no uid, so the
+  /// fixed sequence does not change its output.
   fn random_u64(&self) -> u64 {
     NEXT_UID.fetch_add(1, Ordering::AcqRel)
   }
@@ -219,6 +234,13 @@ fn poll_once<F: Future>(future: F) -> F::Output {
   }
 }
 
+/// Runs every task on the caller's thread before returning its join handle.
+///
+/// This is narrower than the `TaskSpawner` contract in three ways: `spawn` polls the task once and
+/// panics unless it is ready at once, `spawn_blocking` runs the work on the caller's thread
+/// rather than away from the executor's workers, and `detached_dropper` drops the value in place
+/// and waits for its destructor. The example only spawns work that is ready at once. A real port
+/// hands tasks to an executor, as `crates/fraktor-actor-adaptor-tokio/src/task_spawner.rs` does.
 impl TaskSpawner for InlineTaskSpawner {
   type Error = Infallible;
   type Join<T: Send + 'static> = Ready<Result<T, Self::Error>>;

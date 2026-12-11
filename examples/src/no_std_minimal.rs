@@ -5,7 +5,10 @@
 //! No Pekko counterpart (fraktor extension).
 //!
 //! Teaches:
-//! - Implementing `fraktor_actor_port::{Clock, Transport, WakeSignal}` without `std`
+//! - Implementing `fraktor_actor_port::{Clock, Transport, WakeSignal}` without `std`, in the
+//!   smallest shape a single-threaded loop needs. `NoStdWakeSignal::wait` returns at once instead
+//!   of waiting up to `max` as the port's contract asks; its doc comment says why and what a port
+//!   on real hardware does instead
 //! - Wiring a `no_std` `ShardBoundary` into `fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem`
 //! - Driving an actor in a single-threaded manual loop without blocking OS primitives
 //!

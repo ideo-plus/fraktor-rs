@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 default = ["std"]
+# Without `std` only the library builds (the thumbv7em check); the examples and tests need `std`.
 std = ["dep:fraktor-actor-typed"]
 tokio = ["std", "fraktor-actor/tokio", "dep:tokio"]
 

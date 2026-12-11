@@ -32,12 +32,15 @@ cargo run -p fraktor-examples --example custom_port_minimal
 
 `examples/src/no_std_minimal.rs` は `std` と `fraktor-actor-adaptor-std` を使わず、`alloc` だけで `fraktor-actor-kernel` を駆動する最小例です。
 実行ファイルは持たず、ライブラリのモジュールと結合試験（`examples/tests/no_std_minimal_test.rs`）で構成します。
-`fraktor-examples` の既定の feature `std` を外すと、クレートは `no_std` でビルドされ、`no_std_minimal` だけが残ります。
-組込みターゲット（`thumbv7em-none-eabihf`）向けのビルド確認とホスト側テストは以下で実行します。
+`fraktor-examples` の既定の feature `std` を外すと、ライブラリは `no_std` でビルドされ、`no_std_minimal` だけが残ります。
+`std` を外したビルドで確かめるのはライブラリ（組込みターゲット `thumbv7em-none-eabihf` 向けの `cargo check`）と、`no_std_minimal_test` だけです。
+ほかの example と試験は `std` が前提なので、`--no-default-features` に `--examples` や `--tests` を付けたビルドは通りません。
+組込みターゲット向けのビルド確認とホスト側テストは以下で実行します（ホスト側テストは `--no-default-features` を付けても付けなくても通ります）。
 
 ```sh
 cargo check -p fraktor-examples --no-default-features --target thumbv7em-none-eabihf
 cargo test -p fraktor-examples --test no_std_minimal_test
+cargo test -p fraktor-examples --no-default-features --test no_std_minimal_test
 ```
 
 組込みターゲット向けのビルド確認は CI では流れません（CI の `thumbv7em-none-eabihf` の検査は `crates/` の actor 系クレートだけを対象にしています）。
