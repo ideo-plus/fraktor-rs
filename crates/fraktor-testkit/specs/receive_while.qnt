@@ -4,13 +4,13 @@
 // Messages are integers; `pick` accepts the even ones. The call takes the head
 // of the queue while it is accepted and fewer than LIMIT have been picked. A
 // rejected head goes back to the front of the queue. Each wait uses
-// `min(stop - now, idle)`: `maxBudget` bounds total elapsed time since the call
-// started, while `idleBudget` (-1 for `Duration.Inf`) bounds elapsed time since
-// the last accepted message (reset to 0 on every `takeAccepted`). A wait that
-// hits `max` (`timeOutMax`) or `idle` (`timeOutIdle`) ends the call. New
-// messages may arrive at the tail at any time. LIMIT -1 is "no limit"; with
-// LIMIT 0 the call ends before its first wait and keeps the last message it
-// found (BEFORE).
+// `min(stop - now, idle)` when the queue is empty. A queued head is polled
+// immediately, even with a zero wait. `maxBudget` bounds time since the call
+// started. `idleBudget` (-1 for `Duration.Inf`) bounds each empty wait.
+// Accepting a message resets `idleElapsed`. If a tick reaches either deadline,
+// the empty wait ends before another arrival can enter the call. Later arrivals
+// stay queued. LIMIT -1 is "no limit". With LIMIT 0 the call keeps its
+// previous last message.
 //
 // The `*Bug*` actions are broken transitions not connected to `step`; they
 // serve as negative controls showing that `invariant` catches dropped rejected
@@ -39,6 +39,8 @@ module receive_while {
 
   pure def accepts(m: int): bool = m % 2 == 0
   def underLimit: bool = limit < 0 or picked.length() < limit
+  val waitingForMessage = not(done) and underLimit and queue.length() == 0
+  val beforeDeadlines = elapsed < maxBudget and (idleBudget < 0 or idleElapsed < idleBudget)
 
   action init = {
     nondet first = MESSAGES.oneOf()
@@ -46,7 +48,7 @@ module receive_while {
     nondet previous = Set(-1).union(MESSAGES).oneOf()
     nondet l = (-1).to(3).oneOf()
     nondet maxB = Set(1, 2).oneOf()
-    nondet idleB = Set(-1, 1).oneOf()
+    nondet idleB = Set(-1, 1, 2).oneOf()
     all {
       queue' = [first, second],
       arrived' = [first, second],
@@ -65,30 +67,29 @@ module receive_while {
 
   action arrive = {
     nondet m = MESSAGES.oneOf()
-    all {
-      arrived.length() < 5,
-      queue' = queue.append(m),
-      arrived' = arrived.append(m),
-      picked' = picked,
-      done' = done,
-      last' = last,
-      lastBefore' = lastBefore,
-      limit' = limit,
-      maxBudget' = maxBudget,
-      idleBudget' = idleBudget,
-      elapsed' = elapsed,
-      idleElapsed' = idleElapsed,
-      endReason' = endReason,
-    }
+    enqueue(m)
   }
 
-  // Time advances by one tick while the call is waiting and neither deadline
-  // has been reached yet.
+  action enqueue(m: int): bool = all {
+    arrived.length() < 5,
+    not(waitingForMessage) or beforeDeadlines,
+    queue' = queue.append(m),
+    arrived' = arrived.append(m),
+    picked' = picked,
+    done' = done,
+    last' = last,
+    lastBefore' = lastBefore,
+    limit' = limit,
+    maxBudget' = maxBudget,
+    idleBudget' = idleBudget,
+    elapsed' = elapsed,
+    idleElapsed' = idleElapsed,
+    endReason' = endReason,
+  }
+
   action tick = all {
-    not(done),
-    underLimit,
-    elapsed < maxBudget,
-    idleBudget < 0 or idleElapsed < idleBudget,
+    waitingForMessage,
+    beforeDeadlines,
     elapsed' = elapsed + 1,
     idleElapsed' = idleElapsed + 1,
     queue' = queue,
@@ -164,8 +165,7 @@ module receive_while {
 
   // The total `max` deadline (`stop - now`) has expired.
   action timeOutMax = all {
-    not(done),
-    underLimit,
+    waitingForMessage,
     elapsed >= maxBudget,
     done' = true,
     endReason' = "max",
@@ -184,8 +184,7 @@ module receive_while {
   // The per-wait `idle` deadline expired strictly before `max` (only when
   // `idle` is finite).
   action timeOutIdle = all {
-    not(done),
-    underLimit,
+    waitingForMessage,
     idleBudget >= 0,
     idleElapsed >= idleBudget,
     elapsed < maxBudget,
@@ -371,11 +370,21 @@ module receive_while {
       .expect(picked == [] and queue == [2] and done and endReason == "limit" and last == 9 and invariant)
 
   run idleTimeOutEndsBeforeMaxTest =
-    initWithTimeouts([], -1, 2, 1).then(tick).then(timeOutIdle)
-      .expect(picked == [] and queue == [] and done and endReason == "idle" and elapsed == 1 and idleElapsed == 1 and last == -1 and invariant)
+    initWithTimeouts([], -1, 2, 1).then(tick).then(timeOutIdle).then(enqueue(2))
+      .expect(picked == [] and queue == [2] and done and endReason == "idle" and elapsed == 1 and idleElapsed == 1 and last == -1 and invariant)
+
+  run queuedHeadPreventsTickTest =
+    initWithTimeouts([2], -1, 2, 1).then(tick.fail())
+
+  run idleExpiryPrecedesArrivalTest =
+    initWithTimeouts([], -1, 2, 1).then(tick).then(arrive.fail())
+
+  run zeroIdlePollsTheQueuedHeadTest =
+    initWithTimeouts([2], -1, 2, 0).then(takeAccepted).then(timeOutIdle)
+      .expect(picked == [2] and done and endReason == "idle" and elapsed == 0 and last == 2 and invariant)
 
   run acceptedMessageResetsIdleUntilMaxTest =
-    initWithTimeouts([2], -1, 2, 1).then(tick).then(takeAccepted).then(tick).then(timeOutMax)
+    initWithTimeouts([], -1, 2, 2).then(tick).then(enqueue(2)).then(takeAccepted).then(tick).then(timeOutMax)
       .expect(picked == [2] and queue == [] and done and endReason == "max" and elapsed == 2 and idleElapsed == 1 and last == 2 and invariant)
 
   // Negative controls: each broken transition must violate `invariant`.
@@ -397,6 +406,6 @@ module receive_while {
       .expect(done and endReason == "idle" and idleBudget == -1 and not(timeoutMatchesDeadlines) and not(invariant))
 
   run bugIdleTimeoutBeforeIdleDeadlineViolatesInvariantTest =
-    initWithTimeouts([2], -1, 2, 1).then(tick).then(takeAccepted).then(timeOutIdleBugBeforeIdleDeadline)
+    initWithTimeouts([], -1, 2, 2).then(tick).then(enqueue(2)).then(takeAccepted).then(timeOutIdleBugBeforeIdleDeadline)
       .expect(done and endReason == "idle" and idleElapsed == 0 and not(timeoutMatchesDeadlines) and not(invariant))
 }
