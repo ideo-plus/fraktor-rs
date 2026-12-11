@@ -64,6 +64,8 @@ module test_actor_auto_pilot {
   var droppedPilots: int
   var expectedPilotKind: int
   var pendingFollowups: int
+  // Whether the last self-send left its follow-up in the mailbox.
+  var selfSendHeld: bool
   var stopRequested: bool
   var deadLettered: List[str]
   var ops: int
@@ -84,6 +86,7 @@ module test_actor_auto_pilot {
     droppedPilots' = 0,
     expectedPilotKind' = PILOT_NONE,
     pendingFollowups' = 0,
+    selfSendHeld' = false,
     stopRequested' = false,
     deadLettered' = [],
     ops' = 0,
@@ -108,6 +111,7 @@ module test_actor_auto_pilot {
       forwardedB' = forwardedB,
       expectedPilotKind' = kind,
       pendingFollowups' = pendingFollowups,
+      selfSendHeld' = selfSendHeld,
       stopRequested' = stopRequested,
       deadLettered' = deadLettered,
       ops' = ops + 1,
@@ -130,6 +134,7 @@ module test_actor_auto_pilot {
     droppedPilots' = droppedPilots,
     expectedPilotKind' = expectedPilotKind,
     pendingFollowups' = pendingFollowups,
+    selfSendHeld' = selfSendHeld,
     stopRequested' = stopRequested,
     deadLettered' = deadLettered,
     ops' = ops + 1,
@@ -155,6 +160,7 @@ module test_actor_auto_pilot {
       droppedPilots' = droppedPilots,
       expectedPilotKind' = expectedPilotKind,
       pendingFollowups' = pendingFollowups,
+      selfSendHeld' = selfSendHeld,
       stopRequested' = stopRequested,
       deadLettered' = deadLettered,
       ops' = ops + 1,
@@ -180,6 +186,7 @@ module test_actor_auto_pilot {
     installedPilots' = installedPilots,
     expectedPilotKind' = PILOT_NONE,
     pendingFollowups' = pendingFollowups,
+    selfSendHeld' = selfSendHeld,
     stopRequested' = stopRequested,
     deadLettered' = deadLettered,
     ops' = ops + 1,
@@ -208,6 +215,7 @@ module test_actor_auto_pilot {
       droppedPilots' = droppedPilots,
       expectedPilotKind' = expectedPilotKind,
       pendingFollowups' = pendingFollowups,
+      selfSendHeld' = false,
       stopRequested' = stopRequested,
       deadLettered' = deadLettered,
       ops' = ops + 1,
@@ -235,6 +243,7 @@ module test_actor_auto_pilot {
       droppedPilots' = droppedPilots,
       expectedPilotKind' = expectedPilotKind,
       pendingFollowups' = 1,
+      selfSendHeld' = true,
       stopRequested' = stopRequested,
       deadLettered' = deadLettered,
       ops' = ops + 1,
@@ -260,6 +269,7 @@ module test_actor_auto_pilot {
       droppedPilots' = droppedPilots,
       expectedPilotKind' = expectedPilotKind,
       pendingFollowups' = 0,
+      selfSendHeld' = selfSendHeld,
       stopRequested' = stopRequested,
       deadLettered' = deadLettered,
       ops' = ops + 1,
@@ -286,6 +296,7 @@ module test_actor_auto_pilot {
     droppedPilots' = droppedPilots,
     expectedPilotKind' = expectedPilotKind,
     pendingFollowups' = pendingFollowups,
+    selfSendHeld' = selfSendHeld,
     deadLettered' = deadLettered,
     ops' = ops + 1,
   }
@@ -303,6 +314,7 @@ module test_actor_auto_pilot {
       expectedPilotKind' = PILOT_NONE,
       deadLettered' = if (pendingFollowups > 0) deadLettered.append("self-followup") else deadLettered,
       pendingFollowups' = 0,
+      selfSendHeld' = selfSendHeld,
       stopRequested' = false,
       ignoreFiltered' = ignoreFiltered,
       sent' = sent,
@@ -334,6 +346,7 @@ module test_actor_auto_pilot {
       installedPilots' = installedPilots,
       expectedPilotKind' = PILOT_NONE,
       pendingFollowups' = pendingFollowups,
+      selfSendHeld' = selfSendHeld,
       stopRequested' = stopRequested,
       deadLettered' = deadLettered,
       ops' = ops + 1,
@@ -357,6 +370,7 @@ module test_actor_auto_pilot {
     droppedPilots' = droppedPilots,
     expectedPilotKind' = expectedPilotKind,
     pendingFollowups' = pendingFollowups,
+    selfSendHeld' = selfSendHeld,
     stopRequested' = stopRequested,
     ops' = ops + 1,
   }
@@ -375,6 +389,7 @@ module test_actor_auto_pilot {
     droppedPilots' = droppedPilots,
     expectedPilotKind' = expectedPilotKind,
     pendingFollowups' = pendingFollowups,
+    selfSendHeld' = selfSendHeld,
     stopRequested' = stopRequested,
     deadLettered' = deadLettered,
     ops' = ops,
@@ -407,6 +422,9 @@ module test_actor_auto_pilot {
   val queuedMatchesFilter =
     queued.length() + pendingFollowups + deadLettered.length() == sent - ignoredMessages
   val pendingOnlyWhileRunning = pendingFollowups > 0 implies running
+  // On the calling-thread dispatcher the follow-up's turn ends before the
+  // sender's `tell` returns: only a held self-send leaves one waiting.
+  val pendingOnlyAfterHeldSelfSend = pendingFollowups > 0 implies selfSendHeld
 
   val invariant =
     pilotDropAccounting
@@ -415,6 +433,7 @@ module test_actor_auto_pilot {
       and forwardedWithinSent
       and queuedMatchesFilter
       and pendingOnlyWhileRunning
+      and pendingOnlyAfterHeldSelfSend
 
   // Pekko TestProbeSpec.scala:126 ("have an AutoPilot")
   run haveAnAutoPilotTest =

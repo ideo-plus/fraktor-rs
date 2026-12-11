@@ -86,7 +86,12 @@ FIXTURE = Fixture(
                     "      forwardedA' = if (pilotKind == PILOT_A) forwardedA.append(\"trigger-self\") else forwardedA,",
                 ),
                 (
+                    "      forwardedB' = if (pilotKind == PILOT_B) forwardedB.append(\"trigger-self\").append(\"self-followup\") else forwardedB,",
+                    "      forwardedB' = if (pilotKind == PILOT_B) forwardedB.append(\"trigger-self\") else forwardedB,",
+                ),
+                (
                     "      pendingFollowups' = pendingFollowups,\n"
+                    "      selfSendHeld' = false,\n"
                     "      stopRequested' = stopRequested,\n"
                     "      deadLettered' = deadLettered,\n"
                     "      ops' = ops + 1,\n"
@@ -95,6 +100,7 @@ FIXTURE = Fixture(
                     "\n"
                     "  // The same self-send",
                     "      pendingFollowups' = 1,\n"
+                    "      selfSendHeld' = false,\n"
                     "      stopRequested' = stopRequested,\n"
                     "      deadLettered' = deadLettered,\n"
                     "      ops' = ops + 1,\n"
@@ -115,6 +121,7 @@ FIXTURE = Fixture(
                 ),
                 (
                     "      pendingFollowups' = pendingFollowups,\n"
+                    "      selfSendHeld' = selfSendHeld,\n"
                     "      stopRequested' = stopRequested,\n"
                     "      deadLettered' = deadLettered,\n"
                     "      ops' = ops + 1,\n"
@@ -123,6 +130,7 @@ FIXTURE = Fixture(
                     "\n"
                     "  // A message sent to the stopped probe",
                     "      pendingFollowups' = 0,\n"
+                    "      selfSendHeld' = selfSendHeld,\n"
                     "      stopRequested' = stopRequested,\n"
                     "      deadLettered' = if (pendingFollowups > 0) deadLettered.append(\"self-followup\") else deadLettered,\n"
                     "      ops' = ops + 1,\n"
@@ -133,6 +141,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("stopAfterSelfSendTest",),
+            violates=("pendingOnlyAfterHeldSelfSend", "sendTriggerSelfMessage"),
         ),
         # Negative control 5: the stop that reaches the probe keeps its pilot.
         Mutant(
