@@ -49,14 +49,23 @@ requirements:
   - id: EARS-SUP-006
     parent: SRS-SUP-003
     pattern: unwanted
-    text: もし再起動回数の上限が 0 以下の子アクターが失敗した場合、監督は 1 回も再起動を許可せず直ちに子アクターを停止させなければならない。
+    text: もし再起動回数の上限が 0 の子アクターが失敗した場合、監督は 1 回も再起動を許可せず直ちに子アクターを停止させなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:56-62
+      - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:305-306
   - id: EARS-SUP-007
     parent: SRS-SUP-003
     pattern: state_driven
-    text: 子アクターが再起動不許可により停止した状態の間、監督は子アクターを生存状態へ戻さず停止回数を 1 回までに保たなければならない。
+    text: 子アクターが再起動不許可により停止した状態の間、監督は子アクターを再び生存状態へ戻さず停止状態のまま保たなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:56-86
+      - actor-tests/src/test/scala/org/apache/pekko/actor/RestartStrategySpec.scala:42-88
+  - id: EARS-SUP-008
+    parent: SRS-SUP-003
+    pattern: state_driven
+    text: 子アクターが再起動不許可により停止した状態の間、監督は同じ子アクターの停止回数を 1 回までに保たなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:56-86

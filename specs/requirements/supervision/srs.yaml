@@ -35,8 +35,9 @@ requirements:
   - id: SRS-SUP-003
     parent: SRS-SUP-000
     title: 0 回上限の即時停止と停止後の不可逆性
-    description: 再起動回数上限が 0 以下のときは初回の失敗で直ちに停止させ、一度停止した子は再び生存状態へ戻らず停止が 1 回までに保たれること。
+    description: 再起動回数上限が 0 のときは初回の失敗で直ちに停止させ（負数は上限省略として扱う）、一度停止した子は再び生存状態へ戻らず停止が 1 回までに保たれること。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:56-62
+      - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:302-307
       - actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorSpec.scala:234-240
