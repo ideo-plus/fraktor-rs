@@ -142,7 +142,7 @@ class FastGatesTest(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write(source, "fn changed() {}\n")
         self.assert_gates("license", "hygiene", "aislop")
-        self.write("mbt-replays/tick.json", '{"source": "%s"}\n' % source)
+        self.write("mbt-replays/tick.json", '{"source": "./%s"}\n' % source)
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write(source, "fn changed_again() {}\n")

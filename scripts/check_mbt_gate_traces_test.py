@@ -118,9 +118,19 @@ class TraceRulesOnSyntheticRepo(unittest.TestCase):
         write_json(self.root, "mbt-replays/sample-mutants.json", data)
         write_text(self.root, SAMPLE_SOURCE, VALID_SAMPLE_MBT_RS.replace('include_str!("sample_traces.json")', "String::new()"))
         self.assert_trace_failure("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json")
-        write_text(self.root, SAMPLE_SOURCE, "use quint_connect::{Driver, quint_run};\n" + VALID_SAMPLE_MBT_RS)
-        rc, err = run_trace_cli(self.root)
-        self.assertEqual(rc, 0, err)
+        no_trace = VALID_SAMPLE_MBT_RS.replace('include_str!("sample_traces.json")', "String::new()")
+        for mention in ('let _ = "quint_connect";', 'let _ = "#[quint_run]";'):
+            with self.subTest(mention=mention):
+                text = "use quint_connect::{Driver, quint_run};\n" + no_trace.replace("fn sample_rejects_mutant() {", "fn sample_rejects_mutant() {\n  " + mention)
+                write_text(self.root, SAMPLE_SOURCE, text)
+                self.assert_trace_failure("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json")
+        for reader in ("use quint_connect::runner::run_test;\n", "#[quint_connect::quint_test(spec = \"s.qnt\")]\nfn generated() {}\n"):
+            with self.subTest(reader=reader):
+                call = "run_test(driver(), config());" if reader.startswith("use") else ""
+                text = reader + no_trace.replace("fn sample_rejects_mutant() {", "fn sample_rejects_mutant() {\n  " + call)
+                write_text(self.root, SAMPLE_SOURCE, text)
+                violations, _ = check_trace_rules(self.root, gate.load_replays(self.root, []))
+                self.assertNotIn(("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json"), [(v.code, v.path) for v in violations])
 
     def test_removing_the_negative_control_fails(self) -> None:
         (self.root / "mbt-replays/sample-mutants.json").unlink()

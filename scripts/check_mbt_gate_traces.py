@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 from check_direct_spin_mutex import _git_show_text, detect_base_ref
+from bug_pr_mbt_routes import rust_identifier, rust_tokens
 from check_mbt_gate_negative import ReplaySource, RustPath, fixture_paths, fixture_references, read_paths
 from check_mbt_gate_scan import ReplayEntry, Violation, fail, iter_repo_files, strip_comments, TEST_ATTR_RE
 
@@ -27,7 +28,7 @@ TRACE_CODES = ("TRACE_NOT_LOADED", "MBT_FILE_WITHOUT_TRACE", "SPEC_WITHOUT_NEGAT
 # The baseline only shrinks: its size and issues when #2306 was last rebased onto main at dec18a4b4.
 BASELINE_CEILING = 151
 BASELINE_ISSUES = frozenset({"#1889", "#1891", "#1893", "#1895", "#1896", "#1898", "#1900", "#1901", "#2175"})
-QUINT_CONNECT_RE = re.compile(r"\bquint_connect\b|#\[\s*quint_(?:run|test)\b")
+QUINT_ATTRIBUTES = frozenset({"quint_run", "quint_test"})
 ISSUE_RE = re.compile(r"^#[1-9][0-9]*$")
 
 
@@ -36,14 +37,25 @@ class TraceSource:
 
     def __init__(self, text: str) -> None:
         self.parsed = ReplaySource.parse(text)
-        self.uses_quint_connect = bool(QUINT_CONNECT_RE.search(strip_comments(text)))
+        self.has_quint_attribute = has_quint_attribute(list(rust_tokens(text)))
 
     def all_items(self) -> dict[RustPath, list[str]]:
         return {**self.parsed.constants, **{path: function.body for path, function in self.parsed.functions.items()}}
 
+    def reads_trace(self, bodies: dict[RustPath, list[str]], calls_quint: bool) -> bool:
+        """A `#[quint_run]`/`#[quint_test]` test, a quint-connect runner call, or a `.json` read in `bodies`."""
+        reads = (value for path, body in bodies.items() for value, _ in read_paths(self.parsed, path[:-1], body))
+        return self.has_quint_attribute or calls_quint or any(value.suffix == ".json" for value in reads)
+
     def reads_any_trace(self) -> bool:
-        reads = (value for path, body in self.all_items().items() for value, _ in read_paths(self.parsed, path[:-1], body))
-        return self.uses_quint_connect or any(value.suffix == ".json" for value in reads)
+        calls_quint = any(self.parsed.reachable(path)[1] for path in self.parsed.functions)
+        return self.reads_trace(self.all_items(), calls_quint)
+
+    def test_reads_trace(self, entry: ReplayEntry) -> bool:
+        """The registered test (or the whole file when it is unresolved) reads a trace."""
+        test = entry.data.get("test")
+        path = self.parsed.test_path(test) if isinstance(test, str) and test else None
+        return self.reads_trace(*self.parsed.reachable(path)) if path else self.reads_any_trace()
 
     def unread_fixtures(self, entry: ReplayEntry) -> list[str]:
         """Registered fixtures that the registered test (or the whole file when it is unresolved) never reads."""
@@ -51,6 +63,16 @@ class TraceSource:
         path = self.parsed.test_path(test) if isinstance(test, str) and test else None
         bodies = self.parsed.reachable(path)[0] if path else self.all_items()
         return sorted(str(missing) for missing in fixture_paths(entry) - fixture_references(entry, self.parsed, bodies))
+
+
+def has_quint_attribute(tokens: list[str]) -> bool:
+    """A `#[quint_run(...)]` or `#[quint_test(...)]` attribute, possibly path-qualified; string tokens never match."""
+    for index in range(len(tokens) - 2):
+        if tokens[index:index + 2] == ["#", "["]:
+            end = next((i for i in range(index + 2, len(tokens)) if tokens[i] in {"(", "]"}), len(tokens))
+            if end > index + 2 and rust_identifier(tokens[end - 1]) in QUINT_ATTRIBUTES:
+                return True
+    return False
 
 
 def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evidence: dict[str, TraceSource], violations: list[Violation]) -> None:
@@ -65,7 +87,7 @@ def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evid
             missing = found.unread_fixtures(entry)
             if missing:
                 fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` does not load registered fixture(s) {missing}")
-        elif not found.reads_any_trace():
+        elif not found.test_reads_trace(entry):
             fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` reads neither a trace fixture nor quint-connect traces")
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import posixpath
 import os
 import subprocess
 import sys
@@ -225,8 +226,8 @@ def registered_mbt_sources() -> set[str]:
             source = json.loads(registration.read_text(encoding="utf-8")).get("source")
         except (ValueError, AttributeError):
             continue
-        if isinstance(source, str):
-            sources.add(source)
+        if isinstance(source, str) and source:
+            sources.add(posixpath.normpath(source))
     return sources
 
 
