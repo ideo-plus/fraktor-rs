@@ -212,9 +212,20 @@ impl Rig {
     self.ends.last().expect("a tick in progress").send(end).expect("the tick's task listens");
   }
 
+  /// Closes the scheduler on a thread of its own.
   fn close(&mut self) {
     let scheduler = Arc::clone(&self.scheduler);
     self.closer = Some(thread::spawn(move || scheduler.close()));
+    self.await_stopped();
+  }
+
+  /// Ends a step that closes the scheduler once `close` stopped it, as the
+  /// spec's close does in one step, so that the next step sees it stopped.
+  fn await_stopped(&self) {
+    let deadline = Instant::now() + dilated(SETTLE);
+    while !self.scheduler.is_closed() && Instant::now() < deadline {
+      thread::sleep(dilated(Duration::from_millis(1)));
+    }
   }
 
   fn count(&self, kind: fn(&SchedulerLogEvent) -> bool) -> i64 {
@@ -291,7 +302,10 @@ fn divergence(states: &[State]) -> Option<Divergence> {
       | "endTickWithTaskFailure" => rig.end_tick(End::WithTaskFailure),
       | "endTickWithLogFailure" => rig.end_tick(End::WithLogFailure),
       | "close" => rig.close(),
-      | "closeFromTick" => rig.end_tick(End::Close),
+      | "closeFromTick" => {
+        rig.end_tick(End::Close);
+        rig.await_stopped();
+      },
       | other => panic!("the replay has no action {other}"),
     }
     let expected = state.expected();
