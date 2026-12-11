@@ -85,7 +85,7 @@ R1 は 4% しか縮まず、半分には届かなかった。
 |:---|:---|:---|
 | `quint test` | `actor_termination_tests.qnt` の 109 本の run。正しい設計の run と、壊したモード（`Mode`）の run の両方がある。壊したモードの run は、不変条件が破れることを `expect` で確かめる | `ci.yml` の `quint` ジョブの specs の段（`scripts/quint-check-specs.sh`）。件数が run の数と違えば落ちる |
 | `quint run` の正の対照 | `--invariant=invariant --max-steps=20 --max-samples=10000`。2 本とも流す | 同じ段（`scripts/quint-check-specs.sh`） |
-| `quint run` の負の対照 | `scripts/quint_actor_termination_evidence.py` の壊した写しのうち、不変条件を破るべき 9 本。seed を固定し、それぞれ `[violation]` を求める。反例（`--mbt` の ITF）の最後の歩みが、写しが変えた action（`runSysMode`・`receiveMode`・`runSysPostStopFailMode`）で、その歩みの状態に写しの変えた差（例：停止を取り消した actor の suspend が 1 歩で 2 以上減る）が出ていることも照合し、別の action で破れたものは退けたと数えない | 同じジョブの mutants の段の `quint mutants of actor_termination.qnt`（`scripts/quint_actor_termination_mutants.py`） |
+| `quint run` の負の対照 | `scripts/quint_actor_termination_evidence.py` の壊した写しのうち、不変条件を破るべき 9 本。seed を固定し、それぞれ `[violation]` を求める。反例（`--mbt` の ITF）に、仕様から外れる最初の歩み、つまり写しが変えた action（`runSysMode`・`receiveMode`・`stopMode`）でその写しの差が出る歩み（例：子の終了を待ち始めた actor の suspend が増えない、閉じたメールボックスにシステムメッセージが積まれる）があることも照合し、無ければ退けたと数えない。同じ組（action と差）を、元の仕様の `quint run` 100 本が 1 歩も取らないことも確かめる | 同じジョブの mutants の段の `quint mutants of actor_termination.qnt`（`scripts/quint_actor_termination_mutants.py`） |
 | fixture と仕様の一致 | `scripts/quint_fixtures/actor_termination.py` が、run と 24 個の Mutant から 25 本の traces を作り直す | 同じジョブの fixtures の段（`scripts/quint_run_fixtures.py --check`） |
 | 1:1 の Rust の MBT | `mbt-replays/actor-termination.json`（正）と `mbt-replays/actor-termination-mutants.json`（負）。kernel の実際の系で traces を再生し、壊したモードの traces を退ける | `kernel-no-std` ジョブ。`crates/fraktor-actor/tests/*` を変えた PR と main への push で流れ、`MBT replays are selected` が試験の選択を確かめる |
 
