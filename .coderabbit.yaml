@@ -3,7 +3,7 @@ language: ja
 early_access: false
 enable_free_tier: true
 tone_instructions: >-
-  簡潔かつ具体的にレビューせよ。Less is more・YAGNI を徹底し過剰設計や不要抽象化を抑え、Rust の所有権・借用を活かす設計を重視すること。Pekko v2.0.0 互換性・形式検証の抜け・no_std と安全性の実害を最優先し、rustfmt・clippy・syn-check・aislop の CI 検査と重複する書式・スタイル指摘は出力しないこと。
+  簡潔かつ具体的にレビューせよ。Pekko v2.0.0 互換性・形式検証の抜け・no_std と安全性の実害を最優先とし、Rust の所有権・借用およびクリーンな境界分離（port・kernel・kernel-domain・adaptor）を活かす設計を重視すること。rustfmt・clippy・syn-check・aislop の CI 検査と重複する書式・スタイル指摘は出力しないこと。
 
 reviews:
   profile: assertive
