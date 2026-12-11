@@ -23,8 +23,9 @@
 //! (`putBackRejected`), and every other message that arrives before the call
 //! ends reaches it after the call, as if it had arrived after the wait timed
 //! out. The call itself runs at the action that ends it in the model
-//! (`limitReached`, `putBackRejected`, `timeOut`), with the model's limit, a
-//! short `max`, and a pick that accepts even messages. Before the call there is
+//! (`limitReached`, `putBackRejected`, `timeOutMax`, `timeOutIdle`), with the
+//! model's limit, a short `max` (and `idle` when bounded), and a pick that
+//! accepts even messages. Before the call there is
 //! `last` from before (`init` makes the kit receive `previous` when it is a
 //! message), and after it every message that arrives reaches the test actor at
 //! once.
@@ -81,6 +82,7 @@ fn even(message: &Message) -> Option<i64> {
 struct Call {
   kit: TestKit,
   limit: Option<usize>,
+  idle: bool,
   /// Messages that arrived and have not reached the test actor.
   waiting: Vec<i64>,
   /// What the call returned and the last message right after it, once it
@@ -91,7 +93,7 @@ struct Call {
 }
 
 impl Call {
-  fn new(first: i64, second: i64, previous: i64, limit: i64) -> Result<Self> {
+  fn new(first: i64, second: i64, previous: i64, limit: i64, idle: bool) -> Result<Self> {
     let mut kit = TestKit::new(ActorSystem::new("ReceiveWhileMbt", Arc::new(ChannelBoundary::new())));
     if previous >= 0 {
       kit.test_actor().tell(previous, kit.test_actor());
@@ -101,7 +103,7 @@ impl Call {
       }
     }
     let limit = if limit < 0 { None } else { Some(usize::try_from(limit)?) };
-    Ok(Self { kit, limit, waiting: vec![first, second], ended: None, queue: Vec::new() })
+    Ok(Self { kit, limit, idle, waiting: vec![first, second], ended: None, queue: Vec::new() })
   }
 
   fn deliver_next(&mut self) -> Result {
@@ -115,6 +117,9 @@ impl Call {
 
   fn end(&mut self) {
     let mut limits = ReceiveWhile::new().max(WAIT);
+    if self.idle {
+      limits = limits.idle(WAIT);
+    }
     if let Some(limit) = self.limit {
       limits = limits.messages(limit);
     }
@@ -169,8 +174,13 @@ impl Driver for ReceiveWhileDriver {
     // quint 0.32 names that state after the step action instead of `init`.
     if step.nondet_picks.get("l").is_some() {
       self.call = None;
-      self.call =
-        Some(Call::new(pick(step, "first")?, pick(step, "second")?, pick(step, "previous")?, pick(step, "l")?)?);
+      self.call = Some(Call::new(
+        pick(step, "first")?,
+        pick(step, "second")?,
+        pick(step, "previous")?,
+        pick(step, "l")?,
+        pick::<i64>(step, "idleB")? >= 0,
+      )?);
       return Ok(());
     }
     match step.action_taken.as_str() {
@@ -178,13 +188,14 @@ impl Driver for ReceiveWhileDriver {
         let message = pick(step, "m")?;
         self.call()?.arrive(message);
       },
+      | "tick" => {},
       | "takeAccepted" => self.call()?.deliver_next()?,
       | "putBackRejected" => {
         let call = self.call()?;
         call.deliver_next()?;
         call.end();
       },
-      | "limitReached" | "timeOut" => self.call()?.end(),
+      | "limitReached" | "timeOutMax" | "timeOutIdle" => self.call()?.end(),
       | other => return Err(io::Error::other(format!("unexpected receive_while action `{other}`")).into()),
     }
     Ok(())

@@ -453,6 +453,78 @@ impl SupervisorStrategy {
     }
   }
 
+  /// Replaces the retry limit of a one-for-one or restart-always strategy.
+  ///
+  /// Mirrors `OneForOneStrategy.withMaxNrOfRetries`, which copies the
+  /// strategy with the new maximum and keeps its decider
+  /// (`FaultHandling.scala`). A default or stopping strategy becomes a
+  /// one-for-one strategy whose decider is the one it decided with, so
+  /// `Kill`, a death pact and a failure that is not an exception keep their
+  /// directives.
+  pub(crate) fn with_max_nr_of_retries(mut self, max_retries: RestartLimit) -> Self {
+    self.policy = match self.policy {
+      | Policy::OneForOne { window, restart_initialization_failures, .. } => {
+        Policy::OneForOne { max_retries, window, restart_initialization_failures }
+      },
+      | Policy::RestartAlways => {
+        self.keep_decider(Self::default_decider);
+        Policy::OneForOne { max_retries, window: RestartWindow::Unbounded, restart_initialization_failures: false }
+      },
+      | Policy::StopAlways => {
+        self.keep_decider(|_child, cause| match cause.kind() {
+          | FailureKind::NonException => Directive::Escalate,
+          | _ => Directive::Stop,
+        });
+        Policy::OneForOne { max_retries, window: RestartWindow::Unbounded, restart_initialization_failures: false }
+      },
+      | Policy::AllForOne { window, .. } => Policy::AllForOne { max_retries, window },
+    };
+    self
+  }
+
+  /// Returns this strategy with the logging setting, the log filter and the
+  /// child-terminated hook of `other`.
+  ///
+  /// A strategy that wraps another one's decisions, as
+  /// `BackoffOnRestartSupervisor.supervisorStrategy` builds a new
+  /// `OneForOneStrategy` with the given strategy's `loggingEnabled`, keeps
+  /// how the wrapped strategy logs and reacts to a terminated child.
+  pub(crate) fn with_observers_of(mut self, other: &Self) -> Self {
+    self.logging_enabled = other.logging_enabled;
+    self.log_filter = other.log_filter.clone();
+    self.child_terminated = other.child_terminated.clone();
+    self
+  }
+
+  /// Installs `decider` as the decision the policy made, unless a caller's
+  /// decider is already installed.
+  fn keep_decider<D>(&mut self, decider: D)
+  where
+    D: Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync + 'static,
+  {
+    if self.decider.is_none() {
+      self.decider = Some(Arc::new(decider));
+      self.decider_custom = true;
+    }
+  }
+
+  /// Returns the finite retry maximum when one is configured, or `None` when
+  /// retries are unbounded.
+  pub(crate) fn max_nr_of_retries(&self) -> Option<u32> {
+    match self.policy {
+      | Policy::OneForOne { max_retries, .. } | Policy::AllForOne { max_retries, .. } => max_retries.maximum(),
+      | Policy::RestartAlways | Policy::StopAlways => None,
+    }
+  }
+
+  /// Returns the finite time window of a one-for-one or all-for-one strategy.
+  pub(crate) fn within_time_range(&self) -> Option<Duration> {
+    match self.policy {
+      | Policy::OneForOne { window, .. } | Policy::AllForOne { window, .. } => window.duration(),
+      | Policy::RestartAlways | Policy::StopAlways => None,
+    }
+  }
+
   /// Returns the action to take for a failed child.
   ///
   /// `failure` is the kind of failure the child raised. Restart limits and time

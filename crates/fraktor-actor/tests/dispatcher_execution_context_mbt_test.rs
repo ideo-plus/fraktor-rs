@@ -58,6 +58,38 @@ struct State {
   last_ran_off_caller: bool,
 }
 
+/// The variables of the spec that the replay reads back from the system after a step.
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
+  shut_down: bool,
+  caller_blocked: bool,
+  caller_panicked: bool,
+  last_log_source: String,
+  last_log_message: String,
+  last_ran_off_caller: bool,
+}
+
+impl State {
+  fn observed(&self) -> Observed {
+    Observed {
+      shut_down: self.shut_down,
+      caller_blocked: self.caller_blocked,
+      caller_panicked: self.caller_panicked,
+      last_log_source: self.last_log_source.clone(),
+      last_log_message: self.last_log_message.clone(),
+      last_ran_off_caller: self.last_ran_off_caller,
+    }
+  }
+}
+
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Observed,
+  expected: Observed,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Traces {
@@ -288,69 +320,82 @@ impl Harness {
     panic!("unexpected action: {action}");
   }
 
-  fn check(&self, expected: &State) -> Result<(), String> {
-    if self.shut_down != expected.shut_down {
-      return Err(format!("shutDown: got {}, expected {}", self.shut_down, expected.shut_down));
+  fn observe(&self) -> Observed {
+    Observed {
+      shut_down: self.shut_down,
+      caller_blocked: self.caller_blocked,
+      caller_panicked: self.caller_panicked,
+      last_log_source: self.last_log_source.clone(),
+      last_log_message: self.last_log_message.clone(),
+      last_ran_off_caller: self.last_ran_off_caller,
     }
-    if self.caller_blocked != expected.caller_blocked {
-      return Err(format!("callerBlocked: got {}, expected {}", self.caller_blocked, expected.caller_blocked));
-    }
-    if self.caller_panicked != expected.caller_panicked {
-      return Err(format!("callerPanicked: got {}, expected {}", self.caller_panicked, expected.caller_panicked));
-    }
-    if self.last_log_source != expected.last_log_source {
-      return Err(format!("lastLogSource: got {:?}, expected {:?}", self.last_log_source, expected.last_log_source));
-    }
-    if self.last_log_message != expected.last_log_message {
-      return Err(format!("lastLogMessage: got {:?}, expected {:?}", self.last_log_message, expected.last_log_message));
-    }
-    if self.last_ran_off_caller != expected.last_ran_off_caller {
-      return Err(format!(
-        "lastRanOffCaller: got {}, expected {}",
-        self.last_ran_off_caller, expected.last_ran_off_caller
-      ));
-    }
-    Ok(())
   }
 }
 
-fn replay(states: &[State]) -> Result<(), String> {
+fn replay(states: &[State]) -> Result<(), Box<Divergence>> {
   let mut harness = Harness::new("pool");
-  for (step_index, state) in states.iter().enumerate() {
+  for (step, state) in states.iter().enumerate() {
     harness.step(&state.action, &state.executor_mode);
-    harness.check(state).map_err(|err| format!("step {step_index} ({}): {err}", state.action))?;
+    let actual = harness.observe();
+    let expected = state.observed();
+    if actual != expected {
+      return Err(Box::new(Divergence { step, action: state.action.clone(), actual, expected }));
+    }
   }
   drop(harness.system.terminate_and_run());
   Ok(())
 }
 
+fn first_divergence(original: &[State], mutant: &[State]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.observed() != mutant.observed())
+    .expect("the mutant run departs from the original spec")
+}
+
 #[test]
 fn dispatcher_execution_context_replays_every_run_of_the_spec() {
   for (run, states) in traces(include_str!("dispatcher_execution_context_traces.json")).runs() {
-    if let Err(err) = replay(&states) {
-      panic!("run {run} diverged: {err}");
+    if let Err(divergence) = replay(&states) {
+      panic!("run {run} diverged: {divergence:?}");
     }
   }
 }
 
 #[test]
 fn dispatcher_execution_context_rejects_each_mutant() {
+  // Each run of a mutant must part from the system at the first step where it departs from the
+  // same run of the original spec, in the state the original spec holds there.
+  let original: Vec<(&str, Vec<State>)> = traces(include_str!("dispatcher_execution_context_traces.json")).runs();
   let mutants = [
-    ("panic_propagates_to_caller", include_str!("dispatcher_execution_context_panic_propagates_to_caller_traces.json")),
+    (
+      "panic_propagates_to_caller",
+      include_str!("dispatcher_execution_context_panic_propagates_to_caller_traces.json"),
+      "executeTask(true)",
+    ),
     (
       "report_failure_uses_dispatcher_id",
       include_str!("dispatcher_execution_context_report_failure_uses_dispatcher_id_traces.json"),
+      "reportFailure",
     ),
-    ("pool_runs_inline_on_caller", include_str!("dispatcher_execution_context_pool_runs_inline_on_caller_traces.json")),
+    (
+      "pool_runs_inline_on_caller",
+      include_str!("dispatcher_execution_context_pool_runs_inline_on_caller_traces.json"),
+      "executeTask(false)",
+    ),
   ];
-  for (name, fixture) in mutants {
-    let mut rejected = false;
-    for (_run, states) in traces(fixture).runs() {
-      if replay(&states).is_err() {
-        rejected = true;
-      }
+  for (name, fixture, departs_at) in mutants {
+    let runs = traces(fixture).runs();
+    assert!(!runs.is_empty(), "mutant {name} holds a run");
+    for (run, states) in runs {
+      let (_, model) = original.iter().find(|(original_run, _)| *original_run == run).expect("the run of the spec");
+      let step = first_divergence(model, &states);
+      let divergence = replay(&states).expect_err("the system follows the mutant");
+      assert_eq!((divergence.step, divergence.action.as_str()), (step, departs_at), "{name}: {run}");
+      assert_eq!(divergence.actual, model[step].observed(), "{name}: {run}: state of the original spec");
+      assert_eq!(divergence.expected, states[step].observed(), "{name}: {run}: state of the mutant");
     }
-    assert!(rejected, "mutant {name} was not rejected by the replay");
   }
 }
 

@@ -82,6 +82,14 @@ struct ObservedState {
   last_throughput: u32,
 }
 
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: ObservedState,
+  expected: ObservedState,
+}
+
 impl ObservedState {
   fn from_spec(spec: &SpecState) -> Self {
     Self {
@@ -242,7 +250,7 @@ fn build_setup(steps: &[TraceStep]) -> ActorSystemSetup {
     .with_setup(deployer)
 }
 
-fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
+fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), Box<Divergence>> {
   let mut system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), build_setup(steps));
   let mut custom_guardian: Option<ActorRef> = None;
   let mut parent_ref: Option<ActorRef> = None;
@@ -321,10 +329,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
         }
         let expected = ObservedState::from_spec(&step.state);
         if observed != expected {
-          return Err(format!(
-            "{name} step {idx} ({}) mismatch:\n  observed: {observed:?}\n  expected: {expected:?}",
-            step.action
-          ));
+          return Err(Box::new(Divergence { step: idx, action: step.action.clone(), actual: observed, expected }));
         }
         continue;
       } else {
@@ -423,10 +428,7 @@ fn replay_trace(name: &str, steps: &[TraceStep]) -> Result<(), String> {
 
     let expected = ObservedState::from_spec(&step.state);
     if observed != expected {
-      return Err(format!(
-        "{name} step {idx} ({}) mismatch:\n  observed: {observed:?}\n  expected: {expected:?}",
-        step.action
-      ));
+      return Err(Box::new(Divergence { step: idx, action: step.action.clone(), actual: observed, expected }));
     }
   }
   Ok(())
@@ -472,25 +474,57 @@ fn dispatcher_inheritance_matches_quint_spec() {
     ("missingDispatcherRejectedTest", &traces.missing_dispatcher_rejected_test),
   ] {
     assert!(!steps.is_empty(), "{name} trace must not be empty");
-    replay_trace(name, steps).unwrap_or_else(|error| panic!("{error}"));
+    replay_trace(name, steps).unwrap_or_else(|divergence| panic!("{name}: {divergence:?}"));
   }
 }
 
 #[test]
 fn dispatcher_inheritance_rejects_broken_mutants() {
+  // Each mutant departs from the spec at its last step. The system must part from it there, in
+  // the state the spec reaches by the correct step from the same state.
+  let original: Traces = itf::from_str(include_str!("dispatcher_inheritance_traces.json")).expect("valid trace json");
+  let rejects = |name: &str, steps: &[TraceStep], correct: ObservedState| {
+    let last = steps.len() - 1;
+    let divergence = replay_trace(name, steps).expect_err("the system follows the mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (last, steps[last].action.as_str()), "{name}");
+    assert_eq!(divergence.expected, ObservedState::from_spec(&steps[last].state), "{name}: state of the mutant");
+    assert_eq!(divergence.actual, correct, "{name}: state of the spec");
+  };
+
+  // The built-in internal dispatcher is configured, as `spawnParent` with internal props shows.
   let m1: Traces =
     itf::from_str(include_str!("dispatcher_inheritance_missing_builtins_traces.json")).expect("valid mutant 1");
-  assert!(replay_trace("bugMissingBuiltinsTest", &m1.bug_missing_builtins_test).is_err());
+  rejects(
+    "bugMissingBuiltinsTest",
+    &m1.bug_missing_builtins_test,
+    ObservedState::from_spec(&original.builtin_internal_and_blocking_test[1].state),
+  );
 
+  // The blocking dispatcher keeps its throughput of 1.
   let m2: Traces = itf::from_str(include_str!("dispatcher_inheritance_wrong_blocking_throughput_traces.json"))
     .expect("valid mutant 2");
-  assert!(replay_trace("bugWrongBlockingThroughputTest", &m2.bug_wrong_blocking_throughput_test).is_err());
+  let steps = &m2.bug_wrong_blocking_throughput_test;
+  rejects(
+    "bugWrongBlockingThroughputTest",
+    steps,
+    ObservedState { last_throughput: 1, ..ObservedState::from_spec(&steps[1].state) },
+  );
 
+  // A child with `..` props inherits the parent's custom dispatcher.
   let m3: Traces = itf::from_str(include_str!("dispatcher_inheritance_ignores_parent_inheritance_traces.json"))
     .expect("valid mutant 3");
-  assert!(replay_trace("bugIgnoresParentInheritanceTest", &m3.bug_ignores_parent_inheritance_test).is_err());
+  rejects(
+    "bugIgnoresParentInheritanceTest",
+    &m3.bug_ignores_parent_inheritance_test,
+    ObservedState::from_spec(&original.transitive_parent_inheritance_test[2].state),
+  );
 
+  // A deployment of `..` overrides custom props with the parent's dispatcher.
   let m4: Traces = itf::from_str(include_str!("dispatcher_inheritance_deploy_same_as_parent_ignored_traces.json"))
     .expect("valid mutant 4");
-  assert!(replay_trace("bugDeploySameAsParentIgnoredTest", &m4.bug_deploy_same_as_parent_ignored_test).is_err());
+  rejects(
+    "bugDeploySameAsParentIgnoredTest",
+    &m4.bug_deploy_same_as_parent_ignored_test,
+    ObservedState::from_spec(&original.deploy_same_as_parent_overrides_props_test[2].state),
+  );
 }

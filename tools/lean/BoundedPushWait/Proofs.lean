@@ -1,29 +1,18 @@
 import HeavyQueueGuard
 
-/-! Pure push time-out configuration resolution and bounded-queue wait step
-decision rules (#1512).
+/-! Bounded-queue wait decisions (#1512).
 
 Source specification (Quint):
 * `crates/fraktor-actor/specs/bounded_push_wait.qnt`:
-  - `fromSignedNanos`
-  - `resolvePushTimeout`
   - `immediateNeverBlocks`
   - `infiniteNeverTimesOut`
   - `enterWait` / `timeOut`
 
-Rust counterparts:
-* `crates/fraktor-actor-kernel/src/kernel/actor/dispatch_settings/push_timeout.rs`:
-  - `PushTimeout::from_signed_nanos`
-  - `PushTimeout::resolve`
+Rust counterpart:
 * `crates/fraktor-actor-kernel/src/kernel/dispatch/push_wait_decision.rs`:
   - `PushWaitDecision::decide`
 
 Informal argument:
-* `fromSignedNanos` partitions signed nanosecond counts into negative (`infinite`),
-  zero (`immediate`), and positive (`finite`).
-* `resolve` prioritizes `bounded-capacity:N` (`isBoundedCapacityId = true`) as
-  `immediate` over any configured explicit or default section, then `explicit`,
-  then `defaultMailbox`, then the Pekko `reference.conf:694` default (`10s`).
 * `decide` checks `capacity = 0` first (`giveUp`), then `hasRoom = true`
   (`retryNow`, even when `spent ≥ limit` or `immediate`, matching
   `LinkedBlockingQueue.offer`), then branches on `PushTimeout` and `hostCanWait`.
@@ -37,31 +26,6 @@ inductive PushTimeout where
   | finite (limitNanos : Nat)
   | infinite
   deriving DecidableEq, Repr
-
-/-- Default `mailbox-push-timeout-time` from Pekko `reference.conf:694` (10s). -/
-def defaultPushTimeout : PushTimeout :=
-  .finite 10000000000
-
-/-- Mirrors `PushTimeout::from_signed_nanos`. -/
-def fromSignedNanos (nanos : Int) : PushTimeout :=
-  if nanos < 0 then
-    .infinite
-  else if nanos = 0 then
-    .immediate
-  else
-    .finite nanos.natAbs
-
-/-- Mirrors `PushTimeout::resolve`. -/
-def resolve (explicit defaultMailbox : Option PushTimeout) (isBoundedCapacityId : Bool) : PushTimeout :=
-  if isBoundedCapacityId then
-    .immediate
-  else
-    match explicit with
-    | some t => t
-    | none =>
-      match defaultMailbox with
-      | some t => t
-      | none => defaultPushTimeout
 
 /-- Mirrors `PushWaitDecision`. -/
 inductive PushWaitDecision where
@@ -95,40 +59,6 @@ def decide
         .giveUp
       else
         .sleep maxSleepNanos
-
-/-- Negative nanosecond counts always interpret as `infinite` (`queue.put`). -/
-theorem negative_nanos_is_infinite (n : Int) (h : n < 0) :
-    fromSignedNanos n = .infinite := by
-  simp [fromSignedNanos, h]
-
-/-- Zero nanoseconds always interprets as `immediate` (`Duration.Zero`). -/
-theorem zero_nanos_is_immediate :
-    fromSignedNanos 0 = .immediate := by
-  rfl
-
-/-- Positive nanosecond counts interpret as `finite`. -/
-theorem positive_nanos_is_finite (n : Int) (h : n > 0) :
-    fromSignedNanos n = .finite n.natAbs := by
-  have h1 : ¬ n < 0 := by omega
-  have h2 : n ≠ 0 := by omega
-  simp [fromSignedNanos, h1, h2]
-
-/-- `bounded-capacity:N` always resolves to `immediate` regardless of section or default settings. -/
-theorem bounded_capacity_id_always_immediate
-    (explicit defaultMailbox : Option PushTimeout) :
-    resolve explicit defaultMailbox true = .immediate := by
-  rfl
-
-/-- Without `bounded-capacity:N`, an explicit section setting wins over `default-mailbox`. -/
-theorem explicit_setting_wins
-    (t : PushTimeout) (defaultMailbox : Option PushTimeout) :
-    resolve (some t) defaultMailbox false = t := by
-  rfl
-
-/-- Without explicit or `default-mailbox` settings, resolution falls back to 10s (`defaultPushTimeout`). -/
-theorem unset_falls_back_to_default :
-    resolve none none false = defaultPushTimeout := by
-  rfl
 
 /-- A queue of capacity zero always gives up without waiting. -/
 theorem zero_capacity_always_gives_up
@@ -187,7 +117,7 @@ theorem finite_sleep_clamped_by_remaining_and_cap
       decide capacity false (.finite limit) spentNanos true maxSleepNanos = .sleep sleep ∧
       sleep ≤ limit - spentNanos ∧
       sleep ≤ maxSleepNanos := by
-  have hNotGe : ¬ limit ≤ spentNanos := by omega
+  have hNotGe : ¬ limit ≤ spentNanos := Nat.not_le_of_lt hLeft
   refine ⟨min (limit - spentNanos) maxSleepNanos, ?_, Nat.min_le_left _ _, Nat.min_le_right _ _⟩
   simp [decide, hCap, hNotGe]
 

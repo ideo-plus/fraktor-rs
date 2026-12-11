@@ -151,6 +151,21 @@
       }
     },
     {
+      "name": "FsmTransition",
+      "lake_target": "FsmTransition",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/fsm.rs",
+        "crates/fraktor-actor-kernel-domain/src/fsm/*",
+        "crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FsmTransition.lean",
+        "tools/lean/FsmTransition/*"
+      ],
+      "axioms_file": "FsmTransition/Axioms.lean"
+    },
+    {
       "name": "ReceiveTimeout",
       "lake_target": "ReceiveTimeout",
       "rust_paths": [
@@ -352,6 +367,35 @@
       "extract": null
     },
     {
+      "name": "TimerFloor",
+      "lake_target": "TimerFloor",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/executor/timer_floor.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TimerFloor.lean",
+        "tools/lean/TimerFloor/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel",
+        "start_from": "crate::kernel::executor::timer_floor::TimerFloor::bound,crate::kernel::executor::timer_floor::TimerFloor::reaches",
+        "rustc_cap_lints": true,
+        "cargo_args": [
+          "-p",
+          "fraktor-actor-kernel"
+        ],
+        "llbc_name": "Generated.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {
+            "generated": "Generated.lean",
+            "committed": "tools/lean/TimerFloor/Generated.lean"
+          }
+        ]
+      }
+    },
+    {
       "name": "ResizerBounds",
       "lake_target": "ResizerBounds",
       "depends_on": ["RestartHistory"],
@@ -490,7 +534,7 @@
       "axioms_file": "StreamDomain/Axioms.lean",
       "extract": {
         "crate_dir": "crates/fraktor-stream-kernel-domain",
-        "start_from": "crate::port::port_state::PortState::new,crate::port::port_state::PortState::pull_in,crate::port::port_state::PortState::push_out,crate::port::port_state::PortState::complete_out,crate::port::port_state::PortState::fail_out,crate::port::port_state::PortState::cancel_in,crate::port::port_state::PortState::decode_event,crate::port::port_state::PortState::deliver_pull,crate::port::port_state::PortState::deliver_push,crate::port::port_state::PortState::deliver_cancel,crate::port::port_state::PortState::deliver_complete_or_fail,crate::port::port_chase_state::PortChaseState::new,crate::port::port_chase_state::PortChaseState::pull_in_chased,crate::port::port_chase_state::PortChaseState::push_out_chased,crate::port::port_chase_state::PortChaseState::complete_out_with_chase,crate::port::port_chase_state::PortChaseState::fail_out_with_chase,crate::port::port_chase_state::PortChaseState::cancel_in_with_chase,crate::interpreter::event_budget::EventBudget::new,crate::interpreter::event_budget::EventBudget::remaining,crate::interpreter::event_budget::EventBudget::consume_one,crate::interpreter::chase_budget::ChaseBudget::new,crate::interpreter::chase_budget::ChaseBudget::try_consume,crate::interpreter::chase_budget::ChaseBudget::abort,crate::boundary::boundary_demand::BoundaryDemand::zero,crate::boundary::boundary_demand::BoundaryDemand::add_saturating,crate::boundary::boundary_demand::BoundaryDemand::consume_one,crate::boundary::input_buffer_config::InputBufferConfig::validate,crate::boundary::input_buffer_config::InputBufferConfig::request_batch_size,crate::boundary::input_buffer_budget::InputBufferBudget::new,crate::boundary::input_buffer_budget::InputBufferBudget::on_subscribe,crate::boundary::input_buffer_budget::InputBufferBudget::on_next,crate::boundary::input_buffer_budget::InputBufferBudget::on_dequeue,crate::boundary::input_buffer_budget::InputBufferBudget::on_complete,crate::boundary::input_buffer_budget::InputBufferBudget::on_cancel,crate::lifecycle::cancellation_strategy_kind::CancellationStrategyKind::resolve,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::new,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::start_emitting,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_complete_stage,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_flush_emit,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_fail_stage,crate::lifecycle::shutdown_counter::ShutdownCounter::new,crate::lifecycle::shutdown_counter::ShutdownCounter::is_completed,crate::lifecycle::shutdown_counter::ShutdownCounter::complete_connection,crate::lifecycle::shutdown_counter::ShutdownCounter::set_keep_going,crate::supervision::supervision_outcome::SupervisionOutcome::resolve,crate::supervision::recover_with_budget::RecoverWithBudget::new,crate::supervision::recover_with_budget::RecoverWithBudget::can_retry,crate::supervision::recover_with_budget::RecoverWithBudget::record_retry,crate::lifecycle::cancel_cause_kind::CancelCauseKind::is_normal_cancellation,crate::lifecycle::delayed_cancellation::DelayedCancellation::new,crate::lifecycle::delayed_cancellation::DelayedCancellation::schedule,crate::lifecycle::delayed_cancellation::DelayedCancellation::on_terminal,crate::lifecycle::delayed_cancellation::DelayedCancellation::on_timer,crate::lifecycle::first_element_gate::FirstElementGate::new,crate::lifecycle::first_element_gate::FirstElementGate::observe,crate::lifecycle::first_element_gate::FirstElementGate::rearm,crate::attributes::attribute_entry::AttributeEntry::new,crate::attributes::attribute_lookup::AttributeLookup::resolve_most_specific,crate::attributes::attribute_lookup::AttributeLookup::resolve_least_specific,crate::attributes::attribute_lookup::AttributeLookup::is_async,crate::traversal::mat_stack_delta::MatStackDelta::apply_delta,crate::traversal::keep_plan::KeepPlan::linear_stack_effect,crate::traversal::island_cursor::IslandCursor::new,crate::traversal::island_cursor::IslandCursor::local_in_slot,crate::traversal::island_cursor::IslandCursor::exit_to_parent,crate::traversal::wire_locality::WireLocality::classify,crate::buffer::buffer_selection::BufferSelection::select,crate::buffer::modulo_rebase::ModuloRebase::compute_shift,crate::buffer::modulo_rebase::ModuloRebase::rebase_indices,crate::buffer::ring_buffer_bounds::RingBufferBounds::is_power_of_two,crate::buffer::ring_buffer_bounds::RingBufferBounds::validate,crate::buffer::ring_buffer_bounds::RingBufferBounds::can_grow,crate::buffering::overflow_strategy_kind::OverflowStrategyKind::is_backpressure,crate::buffering::buffer_overflow_policy::BufferOverflowPolicy::decide,crate::buffering::batch_budget::BatchBudget::new,crate::buffering::batch_budget::BatchBudget::try_consume,crate::buffering::batch_budget::BatchBudget::flush_and_reseed,crate::buffering::batch_budget::BatchBudget::restart",
+        "start_from": "crate::port::port_state::PortState::new,crate::port::port_state::PortState::pull_in,crate::port::port_state::PortState::push_out,crate::port::port_state::PortState::complete_out,crate::port::port_state::PortState::fail_out,crate::port::port_state::PortState::cancel_in,crate::port::port_state::PortState::decode_event,crate::port::port_state::PortState::deliver_pull,crate::port::port_state::PortState::deliver_push,crate::port::port_state::PortState::deliver_cancel,crate::port::port_state::PortState::deliver_complete_or_fail,crate::port::port_chase_state::PortChaseState::new,crate::port::port_chase_state::PortChaseState::pull_in_chased,crate::port::port_chase_state::PortChaseState::push_out_chased,crate::port::port_chase_state::PortChaseState::complete_out_with_chase,crate::port::port_chase_state::PortChaseState::fail_out_with_chase,crate::port::port_chase_state::PortChaseState::cancel_in_with_chase,crate::interpreter::event_budget::EventBudget::new,crate::interpreter::event_budget::EventBudget::remaining,crate::interpreter::event_budget::EventBudget::consume_one,crate::interpreter::chase_budget::ChaseBudget::new,crate::interpreter::chase_budget::ChaseBudget::try_consume,crate::interpreter::chase_budget::ChaseBudget::abort,crate::boundary::boundary_demand::BoundaryDemand::zero,crate::boundary::boundary_demand::BoundaryDemand::add_saturating,crate::boundary::boundary_demand::BoundaryDemand::consume_one,crate::boundary::input_buffer_config::InputBufferConfig::validate,crate::boundary::input_buffer_config::InputBufferConfig::request_batch_size,crate::boundary::input_buffer_budget::InputBufferBudget::new,crate::boundary::input_buffer_budget::InputBufferBudget::on_subscribe,crate::boundary::input_buffer_budget::InputBufferBudget::on_next,crate::boundary::input_buffer_budget::InputBufferBudget::on_dequeue,crate::boundary::input_buffer_budget::InputBufferBudget::on_complete,crate::boundary::input_buffer_budget::InputBufferBudget::on_cancel,crate::lifecycle::cancellation_strategy_kind::CancellationStrategyKind::resolve,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::new,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::start_emitting,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_complete_stage,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_flush_emit,crate::lifecycle::emitting_lifecycle_state::EmittingLifecycleState::on_fail_stage,crate::lifecycle::shutdown_counter::ShutdownCounter::new,crate::lifecycle::shutdown_counter::ShutdownCounter::is_completed,crate::lifecycle::shutdown_counter::ShutdownCounter::complete_connection,crate::lifecycle::shutdown_counter::ShutdownCounter::set_keep_going,crate::supervision::supervision_outcome::SupervisionOutcome::resolve,crate::supervision::recover_with_budget::RecoverWithBudget::new,crate::supervision::recover_with_budget::RecoverWithBudget::can_retry,crate::supervision::recover_with_budget::RecoverWithBudget::record_retry,crate::lifecycle::cancel_cause_kind::CancelCauseKind::is_normal_cancellation,crate::lifecycle::delayed_cancellation::DelayedCancellation::new,crate::lifecycle::delayed_cancellation::DelayedCancellation::schedule,crate::lifecycle::delayed_cancellation::DelayedCancellation::on_terminal,crate::lifecycle::delayed_cancellation::DelayedCancellation::on_timer,crate::lifecycle::first_element_gate::FirstElementGate::new,crate::lifecycle::first_element_gate::FirstElementGate::observe,crate::lifecycle::first_element_gate::FirstElementGate::rearm,crate::attributes::attribute_entry::AttributeEntry::new,crate::attributes::attribute_lookup::AttributeLookup::resolve_most_specific,crate::attributes::attribute_lookup::AttributeLookup::resolve_least_specific,crate::attributes::attribute_lookup::AttributeLookup::is_async,crate::traversal::mat_stack_delta::MatStackDelta::apply_delta,crate::traversal::keep_plan::KeepPlan::linear_stack_effect,crate::traversal::island_cursor::IslandCursor::new,crate::traversal::island_cursor::IslandCursor::local_in_slot,crate::traversal::island_cursor::IslandCursor::exit_to_parent,crate::traversal::wire_locality::WireLocality::classify,crate::buffer::buffer_selection::BufferSelection::select,crate::buffer::modulo_rebase::ModuloRebase::compute_shift,crate::buffer::modulo_rebase::ModuloRebase::rebase_indices,crate::buffer::ring_buffer_bounds::RingBufferBounds::is_power_of_two,crate::buffer::ring_buffer_bounds::RingBufferBounds::validate,crate::buffer::ring_buffer_bounds::RingBufferBounds::can_grow,crate::buffering::overflow_strategy_kind::OverflowStrategyKind::is_backpressure,crate::buffering::buffer_overflow_policy::BufferOverflowPolicy::decide,crate::buffering::batch_budget::BatchBudget::new,crate::buffering::batch_budget::BatchBudget::try_consume,crate::buffering::batch_budget::BatchBudget::flush_and_reseed,crate::buffering::batch_budget::BatchBudget::restart,crate::framing::length_field_decision::LengthFieldDecision::decide,crate::framing::frame_length_limit::FrameLengthLimit::new,crate::framing::frame_length_limit::FrameLengthLimit::is_exceeded_by,crate::framing::outer_byte_class::OuterByteClass::of,crate::framing::outer_byte_class::OuterByteClass::classify,crate::byte_string_parser::parse_recursion_budget::ParseRecursionBudget::new,crate::byte_string_parser::parse_recursion_budget::ParseRecursionBudget::try_step,crate::file_io::chunk_read::ChunkRead::new,crate::file_io::chunk_read::ChunkRead::has_data,crate::file_io::chunk_read::ChunkRead::is_end_of_file,crate::file_io::dispatcher_selection::DispatcherSelection::select,crate::converters::sink_pull_gate::SinkPullGate::new,crate::converters::sink_pull_gate::SinkPullGate::may_pull,crate::converters::read_request::ReadRequest::new,crate::converters::read_request::ReadRequest::is_valid",
         "rustc_cap_lints": true,
         "cargo_args": ["--lib"],
         "llbc_name": "StreamDomain.llbc",
@@ -586,13 +630,29 @@
     {
       "name": "BoundedPushWait",
       "lake_target": "BoundedPushWait",
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs"
+      ],
       "lean_paths": [
         "tools/lean/BoundedPushWait.lean",
-        "tools/lean/BoundedPushWait/*"
+        "tools/lean/BoundedPushWait/*",
+        "tools/lean/CoreTime.lean"
       ],
       "axioms_file": "BoundedPushWait/Axioms.lean",
-      "extract": null
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::dispatch::push_timeout::PushTimeout::from_duration,crate::dispatch::push_timeout::PushTimeout::from_signed_nanos,crate::dispatch::push_timeout::PushTimeout::resolve,crate::dispatch::push_timeout::PushTimeout::is_immediate",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "BoundedPushWait.llbc",
+        "aeneas_flags": ["-split-files", "-loops-to-rec"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/BoundedPushWait/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/BoundedPushWait/Funs.lean"},
+          {"generated": "TypesExternal_Template.lean", "committed": "tools/lean/BoundedPushWait/TypesExternal_Template.lean"},
+          {"generated": "FunsExternal_Template.lean", "committed": "tools/lean/BoundedPushWait/FunsExternal_Template.lean"}
+        ]
+      }
     },
     {
       "name": "TypedInterceptor",
@@ -664,6 +724,30 @@
         "generated_files": [
           {"generated": "Types.lean", "committed": "tools/lean/StreamStage5/Types.lean"},
           {"generated": "Funs.lean", "committed": "tools/lean/StreamStage5/Funs.lean"}
+        ]
+      }
+    },
+    {
+      "name": "TypedProps",
+      "lake_target": "TypedProps",
+      "rust_paths": [
+        "crates/fraktor-actor-typed/src/props/props_entry_kind.rs",
+        "crates/fraktor-actor-typed/src/props/props_lookup.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TypedProps.lean",
+        "tools/lean/TypedProps/*"
+      ],
+      "axioms_file": "TypedProps/Axioms.lean",
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-typed",
+        "start_from": "crate::props::props_lookup::PropsLookup::first_index_of,crate::props::props_lookup::PropsLookup::count_of,crate::props::props_lookup::PropsLookup::resolve_dispatcher_code",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "TypedProps.llbc",
+        "aeneas_flags": ["-loops-to-rec"],
+        "generated_files": [
+          {"generated": "TypedProps.lean", "committed": "tools/lean/TypedProps/Generated.lean"}
         ]
       }
     }

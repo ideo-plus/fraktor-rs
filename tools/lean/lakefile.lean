@@ -33,11 +33,15 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «RestartHistory» {}
 
+@[default_target] lean_lib «FsmTransition» {}
+
 @[default_target] lean_lib «PermitAcquire» {}
 
 @[default_target] lean_lib «StartWait» {}
 
 @[default_target] lean_lib «TimerIntercept» {}
+
+@[default_target] lean_lib «TimerFloor» {}
 
 @[default_target] lean_lib «ReceiveTimeout» {}
 
@@ -69,13 +73,16 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «TypedLogLevel» {}
 
-@[default_target] lean_lib «BoundedPushWait» {}
+@[default_target] lean_lib «BoundedPushWait» where
+  roots := #[`BoundedPushWait, `BoundedPushWait.Axioms]
 
 @[default_target] lean_lib «TypedInterceptor» {}
 
 @[default_target] lean_lib «TypedBehaviorStep» {}
 
 @[default_target] lean_lib «StreamStage5» {}
+
+@[default_target] lean_lib «TypedProps» {}
 
 lean_lib «RoundUpModel» {}
 

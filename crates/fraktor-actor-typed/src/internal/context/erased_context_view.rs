@@ -40,6 +40,7 @@ use crate::{
     context::{ErasedActorContext, ErasedTimerSchedulerView},
   },
   logging::ActorLogger,
+  props::Props,
   timer::TimerScheduler,
 };
 
@@ -159,8 +160,13 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     self.erased.child(name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    self.erased.spawn_child(behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_child(behavior, name, props)
   }
 
   fn classic_actor_of(
@@ -338,8 +344,13 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.child(name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    self.erased.spawn_child(behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_child(behavior, name, props)
   }
 
   fn classic_actor_of(

@@ -169,7 +169,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち30件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し、timer・scheduleOnce の4件を追加、#1363 で ActorContext.system と ActorSystemStub により return default address の1件を追加）。残る5件は typed の口（Props は #1337、receptionist は #1338）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
+    reason: '原典35件のうち33件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し timer・scheduleOnce の4件を追加、#1363 で ActorContext.system と ActorSystemStub により return default address の1件を追加、#1337 で Props を使う3件を追加）。残る2件は typed の口（receptionist は #1338）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,8 +178,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 30
-    passing: 30
+    ported: 33
+    passing: 33
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -1825,7 +1825,7 @@ nodes:
     module: actor-tests
     class: BackoffOnRestartSupervisorSpec
     test_cases_approx: 8
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -1836,14 +1836,22 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/backoff_on_restart_supervisor_spec.rs
+    tests_not_counted:
+    - test: parent_is_the_creator_when_two_function_refs_share_a_path
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、ActorContext::parent が同じパスの関数参照でなく作成元を返すことの回帰試験（ActorCell.parent）。原典のケースではない。"
+    - test: the_backoff_strategy_keeps_the_log_filter_and_the_child_terminated_hook
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、BackoffOnRestartSupervisor が包む戦略にログのフィルタと子の終了のフックを引き継ぐことの回帰試験（BackoffOnRestartSupervisor.scala の loggingEnabled の引き継ぎ）。原典のケースではない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/BackoffSupervisorSpec.scala
   name: actor-tests:BackoffSupervisorSpec
   kind: test
@@ -1851,7 +1859,7 @@ nodes:
     module: actor-tests
     class: BackoffSupervisorSpec
     test_cases_approx: 13
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -1862,14 +1870,25 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 13
+    ported: 13
+    passing: 13
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/backoff_supervisor_spec.rs
+    tests_not_counted:
+    - test: a_retry_limit_keeps_stopping_a_killed_child_when_using_backoff_on_failure
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、withMaxNrOfRetries が既定の decider を保つことの回帰試験（BackoffOptions.scala:424-425）。原典のケースではない。"
+    - test: a_back_off_the_scheduler_refuses_fails_the_supervisor
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、予約できない back-off が supervisor の失敗になることの回帰試験（BackoffOnStopSupervisor.scala:86 の scheduleOnce の例外）。原典のケースではない。"
+    - test: a_start_child_after_the_supervisor_stopped_is_a_suppressed_dead_letter
+      kind: auxiliary
+      reason: "#1748 の PR #2401 のレビューで足した、StartChild が抑制された死んだ手紙になることの回帰試験（BackoffSupervisor.scala:92）。原典のケースではない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/dispatch/BalancingDispatcherSpec.scala
   name: actor-tests:BalancingDispatcherSpec
   # Balancing の dispatcher（#258）待ち。mailbox.rs は名前の一致で、仕事を分け合う実装は無い（#1268）。
@@ -9389,10 +9408,10 @@ nodes:
     module: actor-typed-tests
     class: PropsSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: ported
+    reason: '#1337 で typed の Props・DispatcherSelector を実装し、原典の2件（first_dispatcher・all_dispatchers）を props_spec.rs に移植して全件通過。'
   needs:
     testkit: ['log-capturing']
     premise_flags: []
@@ -9400,14 +9419,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/props_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/ReceiveBuilderTest.java
   name: actor-typed-tests:ReceiveBuilderTest
   kind: test
@@ -29384,10 +29404,10 @@ nodes:
     module: stream-tests
     class: ByteStringParserSpec
     test_cases_approx: 5
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 5 件中 4 件を crates/fraktor-stream/tests/byte_string_parser_spec.rs へ移植・緑化。残り 1 件（respect backpressure）は Source.repeat と throttle（#1893）に依存し、GAP-SFR-003 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -29395,13 +29415,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/byte_string_parser_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CancellationStrategySpec.scala
   name: stream-tests:CancellationStrategySpec
@@ -29802,10 +29822,10 @@ nodes:
     module: stream-tests
     class: FileSinkSpec
     test_cases_approx: 10
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 10 件中 8 件を crates/fraktor-stream/tests/file_sink_spec.rs へ移植・緑化。残り 2 件（blocking-io dispatcher の既定と上書き）は #256 に依存し、specs/requirements/stream_stage10_file_io/links.yaml の GAP-SFI-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg']
     premise_flags: []
@@ -29813,13 +29833,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 10
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/file_sink_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/FileSourceSpec.scala
   name: stream-tests:FileSourceSpec
@@ -29828,10 +29848,10 @@ nodes:
     module: stream-tests
     class: FileSourceSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 12 件中 10 件を crates/fraktor-stream/tests/file_source_spec.rs へ移植・緑化。残り 2 件（blocking-io dispatcher の既定と上書き）は #256 に依存し、GAP-SFI-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'stream-testkit']
     premise_flags: ['random']
@@ -29839,13 +29859,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/file_source_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/FixedBufferSpec.scala
   name: stream-tests:FixedBufferSpec
@@ -32722,10 +32742,10 @@ nodes:
     module: stream-tests
     class: FramingSpec
     test_cases_approx: 16
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 16 件中 15 件を crates/fraktor-stream/tests/framing_spec.rs へ移植・緑化。残り 1 件（support simple framing adapter）は BidiFlow（#1891）に依存し、specs/requirements/stream_stage10_framing/links.yaml の GAP-SFR-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: ['random']
@@ -32733,13 +32753,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 15
+    passing: 15
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/framing_spec.rs
   goal: null
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/FramingTest.java
   name: stream-tests:FramingTest
@@ -33926,10 +33946,10 @@ nodes:
     module: stream-tests
     class: InputStreamSourceSpec
     test_cases_approx: 9
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-1（#1900）で 9 件中 8 件を crates/fraktor-stream/tests/input_stream_source_spec.rs へ移植・緑化。残り 1 件（emit as soon as read）は段を blocking-io の自分のスレッドで動かす必要があり #256 に依存し、specs/requirements/stream_stage10_stream_converters/links.yaml の GAP-SSC-002 で追跡"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
@@ -33937,13 +33957,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/input_stream_source_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/impl/fusing/InterpreterSpec.scala
   name: stream-tests:InterpreterSpec
@@ -34069,7 +34089,7 @@ nodes:
     module: stream-tests
     class: JsonFramingSpec
     test_cases_approx: 36
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -34080,14 +34100,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 37
+    ported: 37
+    passing: 37
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/json_framing_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/JsonFramingTest.java
   name: stream-tests:JsonFramingTest
   kind: test
@@ -34545,7 +34566,7 @@ nodes:
     module: stream-tests
     class: OutputStreamSinkSpec
     test_cases_approx: 8
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -34556,14 +34577,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 8
+    ported: 8
+    passing: 8
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/output_stream_sink_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/io/OutputStreamSinkTest.java
   name: stream-tests:OutputStreamSinkTest
   kind: test

@@ -22,7 +22,9 @@ use core::{
   fmt,
 };
 
-use fraktor_actor_kernel::kernel::actor::{actor_ref::ActorRef as ClassicActorRef, supervision::ActorError, Props};
+use fraktor_actor_kernel::kernel::actor::{
+  actor_ref::ActorRef as ClassicActorRef, supervision::ActorError, Props as ClassicProps,
+};
 
 use crate::{
   behavior::Behavior,
@@ -30,6 +32,7 @@ use crate::{
     adapter::{ActorAdapter, CarriedMessage},
     context::{ErasedActorContext, ErasedContextView},
   },
+  props::Props as TypedProps,
 };
 
 /// The behavior of a child to spawn, with its message type erased.
@@ -60,7 +63,7 @@ trait ErasedBehavior: Send + Sync {
 
   fn start(&self, context: &mut dyn ErasedActorContext) -> Result<Box<dyn Any + Send>, ActorError>;
 
-  fn classic_props(&self) -> Props;
+  fn classic_props(&self, props: &TypedProps) -> ClassicProps;
 }
 
 impl<U: Send + 'static> ErasedBehavior for Behavior<U> {
@@ -73,8 +76,8 @@ impl<U: Send + 'static> ErasedBehavior for Behavior<U> {
     Ok(Box::new(self.clone().start(&mut view)?.validate_as_initial()))
   }
 
-  fn classic_props(&self) -> Props {
-    ActorAdapter::props(self.clone())
+  fn classic_props(&self, props: &TypedProps) -> ClassicProps {
+    ActorAdapter::props_with(self.clone(), props)
   }
 }
 
@@ -113,9 +116,10 @@ impl ChildBehavior {
     self.behavior.start(context)
   }
 
-  /// Returns the kernel recipe of the actor that runs this behavior.
-  pub(crate) fn classic_props(&self) -> Props {
-    self.behavior.classic_props()
+  /// Returns the kernel recipe of the actor that runs this behavior with
+  /// `props`.
+  pub(crate) fn classic_props(&self, props: &TypedProps) -> ClassicProps {
+    self.behavior.classic_props(props)
   }
 
   /// Returns how to send a message of the erased type to the actor that

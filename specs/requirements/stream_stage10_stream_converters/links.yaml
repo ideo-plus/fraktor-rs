@@ -102,7 +102,12 @@ scenarios:
     - ossPostStop
     mbt_replays:
     - mbt-replays/stream-io-stream-converters.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream/tests/input_stream_source_spec.rs::record_number_of_bytes_read
+    - crates/fraktor-stream/tests/input_stream_source_spec.rs::return_fail_if_close_fails
+    - crates/fraktor-stream/tests/input_stream_source_spec.rs::close_the_input_stream_on_actor_materializer_shutdown
+    - crates/fraktor-stream/tests/output_stream_sink_spec.rs::complete_materialized_value_with_the_error_if_close_fails
+    - crates/fraktor-stream/tests/output_stream_sink_spec.rs::close_underlying_stream_when_completion_received
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/InputStreamSource.scala:61-133
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/OutputStreamGraphStage.scala:49-99
@@ -170,285 +175,258 @@ source_cases:
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: read bytes correctly if requested by InputStream not in chunk size
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: returns less than was expected when the data source has provided some but not enough data
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: block read until get requested number of bytes from upstream
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: ignore an empty ByteString
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: fill up buffer by default
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: throw error when reactive stream is closed
   scenarios:
   - SCN-SSC-002
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: return all data when upstream is completed
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: work when read chunks smaller than stream chunks
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: throw exception when call read with wrong parameters
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: successfully read several chunks at once
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: work when read chunks bigger than stream chunks
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: return -1 when read after stream is completed
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: return IOException when stream is failed
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: work when more bytes pulled from InputStream than available
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: read next byte as an int from InputStream
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: fail to materialize with zero sized input buffer
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: throw from inputstream read if terminated abruptly
   scenarios:
   - SCN-SSC-002
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: propagate error to InputStream
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSinkSpec.scala
   case: a read of length 0 should not request bytes from upstream
   scenarios:
   - SCN-SSC-001
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: read bytes from InputStream
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: record number of bytes read
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: return fail if close fails
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: return failure if creation fails
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: handle failure on read
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: include number of bytes when downstream doesn't read all of it
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: handle actor materializer shutdown
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: close the input stream on actor materializer shutdown
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/InputStreamSourceSpec.scala
   case: emit as soon as read
   scenarios:
   - SCN-SSC-004
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: write bytes to void OutputStream
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: auto flush when enabled
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: close underlying stream when error received
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: complete materialized value with the error for upstream
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: complete materialized value with the error if creation fails
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: complete materialized value with the error if write fails
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: complete materialized value with the error if close fails
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSinkSpec.scala
   case: close underlying stream when completion received
   scenarios:
   - SCN-SSC-004
-  gaps:
-  - GAP-SSC-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: read bytes from OutputStream
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: not truncate the stream on close
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: not block flushes when buffer is empty
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: block writes when buffer is full
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: throw error when write after stream is closed
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: throw IOException when writing to the stream after the subscriber has cancelled the reactive stream
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: fail to materialize with zero sized input buffer
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: not leave blocked threads
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: not leave blocked threads when materializer shutdown
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/io/OutputStreamSourceSpec.scala
   case: correctly complete the stage after close
   scenarios:
   - SCN-SSC-003
   gaps:
-  - GAP-SSC-001
+  - GAP-SSC-003
 gaps:
-- id: GAP-SSC-001
-  kind: unported-stage10
-  issue: '#1900'
-  note: 段 10A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 10B 以降（#1900）で実施
+- id: GAP-SSC-002
+  kind: cross-issue-dependency
+  issue: '#256'
+  note: emit as soon as read は読み込みを試験のスレッドの latch で止めるので、段を blocking-io の dispatcher の自分のスレッドで動かす必要がある（#256）
+- id: GAP-SSC-003
+  kind: cross-issue-dependency
+  issue: '#1893'
+  note: asInputStream（InputStreamSinkStage）と asOutputStream（OutputStreamSourceStage）は getAsyncCallback（stream-port-plan.md
+    §2.4、async_callback_map.qnt）で読み手・書き手のスレッドから段へ知らせる。kernel に AsyncCallback が入る段 6（#1893）の後で段と Spec を移植する

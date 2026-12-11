@@ -44,6 +44,7 @@ use crate::{
   },
   logging::ActorLogger,
   pattern::StatusReply,
+  props::Props,
   timer::TimerScheduler,
 };
 
@@ -111,19 +112,23 @@ pub trait ActorContext<T: 'static> {
   /// Mirrors `ActorContext.child`.
   fn child(&self, name: &str) -> Option<ActorRef<Infallible>>;
 
-  /// Spawns a child actor that runs `behavior`, named `name` or, without a
-  /// name, under a name the context generates, and returns its reference.
+  /// Spawns a child actor that runs `behavior` with `props`, named `name` or,
+  /// without a name, under a name the context generates, and returns its
+  /// reference.
   ///
-  /// Behaviors call [`spawn`](#method.spawn) or
-  /// [`spawn_anonymous`](#method.spawn_anonymous), which erase the child's
-  /// message type and give its reference back typed.
+  /// Behaviors call [`spawn`](#method.spawn),
+  /// [`spawn_with_props`](#method.spawn_with_props),
+  /// [`spawn_anonymous`](#method.spawn_anonymous), or
+  /// [`spawn_anonymous_with_props`](#method.spawn_anonymous_with_props), which
+  /// erase the child's message type and give its reference back typed.
   ///
   /// # Panics
   ///
   /// Panics when `name` is the name of another child, as Pekko throws
   /// `InvalidActorNameException`. The returned reference panics when it is
   /// told a message that is not of the child's message type.
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>>;
+  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>, props: Props)
+    -> ActorRef<Box<dyn Any + Send>>;
 
   /// Starts a classic child of this actor that `props` describe, under
   /// `name` or under a name the kernel generates, or answers `None` when no
@@ -326,7 +331,24 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Panics when `name` is the name of another child.
   pub fn spawn<U: Send + 'static>(&mut self, behavior: Behavior<U>, name: &str) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), Some(name)).typed_child()
+    self.spawn_with_props(behavior, name, Props::empty())
+  }
+
+  /// Spawns a child actor named `name` that runs `behavior` configured with
+  /// `props`.
+  ///
+  /// Mirrors `ActorContext.spawn(behavior, name, props)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is the name of another child.
+  pub fn spawn_with_props<U: Send + 'static>(
+    &mut self,
+    behavior: Behavior<U>,
+    name: &str,
+    props: impl Into<Props>,
+  ) -> ActorRef<U> {
+    self.spawn_child(ChildBehavior::new(behavior), Some(name), props.into()).typed_child()
   }
 
   /// Spawns a child actor that runs `behavior`, under a name the context
@@ -334,7 +356,19 @@ impl<T: 'static> dyn ActorContext<T> + '_ {
   ///
   /// Mirrors `ActorContext.spawnAnonymous`.
   pub fn spawn_anonymous<U: Send + 'static>(&mut self, behavior: Behavior<U>) -> ActorRef<U> {
-    self.spawn_child(ChildBehavior::new(behavior), None).typed_child()
+    self.spawn_anonymous_with_props(behavior, Props::empty())
+  }
+
+  /// Spawns a child actor that runs `behavior` configured with `props`, under
+  /// a name the context generates.
+  ///
+  /// Mirrors `ActorContext.spawnAnonymous(behavior, props)`.
+  pub fn spawn_anonymous_with_props<U: Send + 'static>(
+    &mut self,
+    behavior: Behavior<U>,
+    props: impl Into<Props>,
+  ) -> ActorRef<U> {
+    self.spawn_child(ChildBehavior::new(behavior), None, props.into()).typed_child()
   }
 
   /// Stops `child`, a child of this actor.

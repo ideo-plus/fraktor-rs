@@ -46,6 +46,9 @@ REMOTE_KERNEL_DOMAIN = "fraktor-remote-kernel-domain"
 REMOTE_KERNEL = "fraktor-remote-kernel"
 REMOTE_BUNDLE = "fraktor-remote"
 REMOTE_TESTKIT = "fraktor-remote-testkit"
+STREAM_PORT = "fraktor-stream-port"
+STREAM_ADAPTOR_STD = "fraktor-stream-adaptor-std"
+STREAM_BUNDLE = "fraktor-stream"
 TESTKIT_TYPED = "fraktor-testkit-typed"
 KERNEL_TESTS = "kernel-source-tests"
 KERNEL_TEST_HOST = "kernel-test-host"
@@ -71,17 +74,26 @@ ALLOWED = {
     TYPED: {PORT, KERNEL, TYPED_DOMAIN},
     TYPED_DOMAIN: set(),
     STREAM_KERNEL_DOMAIN: set(),
-    STREAM_KERNEL: {PORT, KERNEL, STREAM_KERNEL_DOMAIN},
+    STREAM_PORT: set(),
+    STREAM_KERNEL: {PORT, KERNEL, STREAM_KERNEL_DOMAIN, STREAM_PORT},
+    STREAM_ADAPTOR_STD: {STREAM_PORT},
+    # The bundle wires the std adaptor into the kernel stages and names `ByteString` from the actor kernel (#1900).
+    STREAM_BUNDLE: {KERNEL, STREAM_KERNEL, STREAM_PORT, STREAM_ADAPTOR_STD},
     STREAM_TESTKIT: {STREAM_KERNEL, BUNDLE},
     # As actor-testkit-typed depends on testkit in Pekko's build.sbt (owner, 2026-12-07, #1728).
     TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE, "fraktor-testkit"},
     **REMOTE_ALLOWED,
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {PORT}}
-DEV_ONLY = {BUNDLE: {"fraktor-testkit"}, STREAM_KERNEL: {BUNDLE}, KERNEL_TESTS: {KERNEL_TEST_HOST}}
+DEV_ONLY = {
+    BUNDLE: {"fraktor-testkit"},
+    STREAM_KERNEL: {BUNDLE},
+    STREAM_BUNDLE: {BUNDLE, STREAM_TESTKIT},
+    KERNEL_TESTS: {KERNEL_TEST_HOST},
+}
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
-FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, REMOTE_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
-DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN, TYPED_DOMAIN, REMOTE_KERNEL_DOMAIN, REMOTE_PORT}
+FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, STREAM_PORT, REMOTE_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
+DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN, STREAM_PORT, TYPED_DOMAIN, REMOTE_KERNEL_DOMAIN, REMOTE_PORT}
 # Keep the actor and remote kernel domains private even from packages without an allowlist.
 DOMAIN_USERS = {KERNEL_DOMAIN: {KERNEL, KERNEL_TESTS}, REMOTE_KERNEL_DOMAIN: {REMOTE_KERNEL}}
 

@@ -211,7 +211,15 @@ impl Harness {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) -> Vec<i32> {
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: ExpectedPort,
+  expected: ExpectedPort,
+}
+
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<Vec<i32>, Box<Divergence>> {
   let mut harness = Harness::new();
   for (idx, row) in rows.iter().enumerate() {
     match row.action.as_str() {
@@ -229,10 +237,20 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) -> Vec<i32> {
     }
     let actual = harness.observe();
     let expected = row.expected();
-    assert_eq!(actual, expected, "{run_name} step {idx} ({})", row.action);
+    if actual != expected {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected }));
+    }
   }
   let grabbed = harness.counters.grabbed_elements.lock().unwrap().clone();
-  grabbed
+  Ok(grabbed)
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.expected() != mutant.expected())
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -241,7 +259,7 @@ fn port_protocol_runs_replay_on_interpreter() {
     serde_json::from_str(include_str!("port_protocol_traces.json")).expect("decode port_protocol_traces.json");
   assert!(!traces.is_empty());
   for (run_name, rows) in &traces {
-    let delivered = replay_run(run_name, rows);
+    let delivered = replay_run(run_name, rows).unwrap_or_else(|divergence| panic!("{run_name}: {divergence:?}"));
     let expected_pushes = rows.last().map_or(0, |r| r.pushes_delivered);
     assert_eq!(delivered, vec![42_i32; expected_pushes], "{run_name}: grabbed elements");
   }
@@ -249,16 +267,26 @@ fn port_protocol_runs_replay_on_interpreter() {
 
 #[test]
 fn port_protocol_rejects_broken_modes() {
-  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
-  // incrementing pullsDelivered.
+  // Mutant fixture negative control: the mutant omits incrementing pullsDelivered. The
+  // interpreter must part from it at the first step where the mutant departs from the original
+  // model, in the state the original model holds there.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("port_protocol_traces.json")).expect("decode port_protocol_traces.json");
   let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("port_protocol_skip_pull_count_traces.json"))
       .expect("decode port_protocol_skip_pull_count_traces.json");
   assert!(!mutant_traces.is_empty());
   for (run_name, rows) in &mutant_traces {
-    assert!(
-      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: replay harness must reject skip_pull_count mutant trace"
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the interpreter follows the skip_pull_count mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, "deliverPull"), "{run_name}");
+    assert_eq!(divergence.actual, model[step].expected(), "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, rows[step].expected(), "{run_name}: state of the mutant");
+    assert_eq!(
+      divergence.actual,
+      ExpectedPort { pulls_delivered: divergence.expected.pulls_delivered + 1, ..divergence.expected },
+      "{run_name}"
     );
   }
 
