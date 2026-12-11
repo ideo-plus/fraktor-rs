@@ -145,3 +145,12 @@ requirements:
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:134-164
       - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:134-142
+  - id: EARS-DW-018
+    parent: SRS-DW-003
+    pattern: event_driven
+    text: 被監視アクターが監督によって再起動されたとき、システムは監視を維持し、その監視者に終了通知を送らないようにしなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:194-213
+      - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:56-62
+      - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:668-677

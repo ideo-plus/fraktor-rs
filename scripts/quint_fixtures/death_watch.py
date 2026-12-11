@@ -34,14 +34,15 @@ def project(field: str, value: object) -> object:
     return value
 
 
-# The runs from `init` that end with nothing left to deliver. The broken
-# modes that keep these runs executable are the mutants.
+# The witnesses settle all mailboxes. Each mutant records its fault run.
 FIXTURE = actor_fixture("death_watch",
     runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest",
           "crossSystemWatchWitnessTest", "preRestartWitnessTest", "uidClashRecreatedChildIsWatchedAfreshTest",
           "externalDwnIgnoredWhenNotWatchingTest", "unwatchRewatchWitnessTest", "externalWatcherNotifiedOnStopTest",
-          "externalDwnIgnoredWhileTerminatedQueuedTest"),
-    fields=("phase", "watching", "childHeld", "normal", "delivered", "deadLetters"),
+          "externalDwnIgnoredWhileTerminatedQueuedTest", "restartSilentUntilRetryLimitTest",
+          "recreatedChildTerminatesTest", "queuedChildIncarnationsBothDeliverTest",
+          "queuedChildIncarnationsUnwatchOldTest", "watchDeadLettersSilentTest"),
+    fields=("phase", "watching", "childHeld", "childRestarts", "normal", "delivered", "deadLetters"),
     project=project,
     mutants=(
         Mutant("ignore_dwn_if_not_watching", (), ("ignoreDwnIfNotWatchingTest",)),
@@ -51,5 +52,8 @@ FIXTURE = actor_fixture("death_watch",
         Mutant("external_dwn_when_not_watching", (), ("externalDwnWhenNotWatchingTest",)),
         Mutant("deliver_external_dwn_while_terminated_queued", (), ("deliverExternalDwnWhileTerminatedQueuedTest",)),
         Mutant("drop_terminated_on_deliver_dwn", (), ("dropTerminatedOnDeliverDwnTest",)),
+        Mutant("restart_child_notifies", (), ("restartChildNotifiesTest",)),
+        Mutant("receive_terminated_by_name", (), ("receiveTerminatedByNameTest",)),
+        Mutant("dead_letters_watch_answer", (), ("deadLettersWatchAnswerTest",)),
     ),
 )

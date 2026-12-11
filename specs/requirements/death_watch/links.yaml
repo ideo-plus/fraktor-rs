@@ -33,7 +33,7 @@ scenarios:
   SCN-DW-002:
     quint_runs: [crossSystemWatchWitnessTest]
     quint_invariants: [noticeOnlyAfterStop]
-    quint_actions: [watch, deliverWatch, beginStop, finishStop, deliverDWN, receiveTerminated]
+    quint_actions: [watch, deliverWatchRequest, beginStop, finishStop, deliverDWN, receiveTerminatedWith]
     mbt_replays: [mbt-replays/death-watch.json]
     rust_tests:
       - crates/fraktor-actor/tests/cross_system_death_watch_test.rs::r5_cross_system_normal_actors_watch_watch_with_and_unwatch
@@ -43,7 +43,7 @@ scenarios:
   SCN-DW-003:
     quint_runs: [allActionsWitnessTest, unwatchRewatchWitnessTest, watchUnwatchWatchBeforeDeliveryWitnessTest]
     quint_invariants: [noTerminatedWithoutWatch]
-    quint_actions: [watch, deliverWatch, unwatch, deliverUnwatch]
+    quint_actions: [watch, deliverWatchRequest, unwatch]
     mbt_replays: [mbt-replays/death-watch.json]
     mbt_excluded_reason: allActionsWitnessTest と watchUnwatchWatchBeforeDeliveryWitnessTest は配送と処理の間に入力を挟むため quint test が見る
     rust_tests:
@@ -54,7 +54,7 @@ scenarios:
   SCN-DW-004:
     quint_runs: [allActionsWitnessTest]
     quint_invariants: [noTerminatedWithoutWatch]
-    quint_actions: [unwatch, routeClosed, deliverDWN, receiveTerminated]
+    quint_actions: [unwatch, routeClosed, deliverDWN, receiveTerminatedWith]
     mbt_excluded_reason: allActionsWitnessTest は mbt-replays/death-watch.json の excluded_runs にある。quint test が見る
     rust_tests:
       - crates/fraktor-actor/tests/death_watch_spec.rs::discard_terminated_when_unwatched_between_sysmsg_and_processing
@@ -82,7 +82,7 @@ scenarios:
   SCN-DW-007:
     quint_runs: [parentT4WitnessTest, externalWatcherNotifiedOnStopTest, normalMailboxFifoWitnessTest, stoppingWatcherNotifiedOnStopWitnessTest, duplicateUidKeepsHeadPermissionWitnessTest, rewatchAfterUnwatchOrderWitnessTest]
     quint_invariants: [parentBeforeWatchers, noDuplicateNotice, noticeOnlyAfterStop, allWatchersNotifiedOnStop, stoppedWatcherReceivesTerminated]
-    quint_actions: [watch, deliverWatch, beginStop, finishStop, deliverDWN, receiveTerminated]
+    quint_actions: [watch, deliverWatchRequest, beginStop, finishStop, deliverDWN, receiveTerminatedWith]
     mbt_replays: [mbt-replays/death-watch.json]
     mbt_excluded_reason: normalMailboxFifoWitnessTest・stoppingWatcherNotifiedOnStopWitnessTest・duplicateUidKeepsHeadPermissionWitnessTest・rewatchAfterUnwatchOrderWitnessTest は配送や通常処理の間に入力を挟むため quint test が見る
     rust_tests:
@@ -95,7 +95,7 @@ scenarios:
   SCN-DW-008:
     quint_runs: [preRestartWitnessTest]
     quint_invariants: [preRestartUnwatches]
-    quint_actions: [restart, deliverUnwatch, finishStop, deliverDWN]
+    quint_actions: [restart, deliverWatchRequest, finishStop, deliverDWN]
     mbt_replays: [mbt-replays/death-watch.json]
     rust_tests:
       - crates/fraktor-actor/tests/uid_clash_test.rs::the_terminated_message_for_an_old_child_stopped_in_pre_restart_does_not_arrive_after_restart
@@ -105,7 +105,7 @@ scenarios:
   SCN-DW-009:
     quint_runs: [closedWatchWitnessTest, rewatchBeforeReceiveTerminatedWitnessTest]
     quint_invariants: [closedWatchAnswered, noDuplicateNotice]
-    quint_actions: [watch, routeClosed, deliverDWN, receiveTerminated]
+    quint_actions: [watch, routeClosed, deliverDWN, receiveTerminatedWith]
     mbt_replays: [mbt-replays/death-watch.json]
     mbt_excluded_reason: rewatchBeforeReceiveTerminatedWitnessTest は先行通知の受信前に再 watch を挟むため quint test が見る
     rust_tests:
@@ -123,10 +123,10 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:671-671
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:717-724
   SCN-DW-011:
-    quint_runs: [allActionsWitnessTest]
+    quint_runs: [watchDeadLettersSilentTest]
     quint_invariants: [closedWatchAnswered]
     quint_actions: [watch, routeClosed]
-    mbt_excluded_reason: allActionsWitnessTest は mbt-replays/death-watch.json の excluded_runs にある。quint test が見る
+    mbt_replays: [mbt-replays/death-watch.json]
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:717-722
@@ -141,7 +141,7 @@ scenarios:
   SCN-DW-013:
     quint_runs: [uidClashPreRestartWitnessTest, cancelledHeadPreservesNewerObligationWitnessTest]
     quint_invariants: [noStaleUidTerminated, noticeOnlyAfterStop]
-    quint_actions: [restart, recreateChild, unwatch, deliverUnwatch, watch, deliverWatch, deliverDWN]
+    quint_actions: [restart, recreateChild, unwatch, deliverWatchRequest, watch, deliverDWN]
     mbt_excluded_reason: uidClashPreRestartWitnessTest は mbt-replays/death-watch.json の excluded_runs にある（#1715 で追う）。cancelledHeadPreservesNewerObligationWitnessTest は配送と処理の間に入力を挟むため quint test が見る
     rust_tests:
       - crates/fraktor-actor/tests/uid_clash_test.rs::the_terminated_message_for_an_old_child_stopped_in_pre_restart_does_not_arrive_after_restart
@@ -150,7 +150,7 @@ scenarios:
   SCN-DW-014:
     quint_runs: [uidClashRecreatedChildIsWatchedAfreshTest]
     quint_invariants: [noStaleUidTerminated]
-    quint_actions: [restart, recreateChild, watch, deliverWatch]
+    quint_actions: [restart, recreateChild, watch, deliverWatchRequest]
     mbt_replays: [mbt-replays/death-watch.json]
     rust_tests:
       - crates/fraktor-actor/tests/death_watch_spec.rs::be_able_to_watch_a_child_with_the_same_name_after_the_old_died
@@ -168,11 +168,48 @@ scenarios:
   SCN-DW-016:
     quint_runs: [externalDwnIgnoredWhileTerminatedQueuedTest]
     quint_invariants: [noTerminatedWithoutWatch]
-    quint_actions: [watch, routeClosed, deliverDWN, injectExternalDWN, receiveTerminated]
+    quint_actions: [watch, routeClosed, deliverDWN, injectExternalDWN, receiveTerminatedWith]
     mbt_replays: [mbt-replays/death-watch.json]
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:100-120
+  SCN-DW-017:
+    quint_runs: [restartSilentUntilRetryLimitTest]
+    quint_invariants: [noticeOnlyAfterStop, noDuplicateNotice, stoppedWatcherReceivesTerminated]
+    quint_actions: [watch, deliverWatchRequest, beginStop, finishStop, deliverDWN, receiveTerminatedWith]
+    mbt_replays: [mbt-replays/death-watch.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/death_watch_spec.rs::notify_with_a_terminated_message_once_when_an_actor_is_stopped_but_not_when_restarted
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:194-213
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:247-303
+  SCN-DW-018:
+    quint_runs: [recreatedChildTerminatesTest]
+    quint_invariants: [noDuplicateNotice, parentBeforeWatchers, stoppedWatcherReceivesTerminated]
+    quint_actions: [watch, deliverWatchRequest, beginStop, finishStop, deliverDWN, receiveTerminatedWith, recreateChild]
+    mbt_replays: [mbt-replays/death-watch.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/death_watch_spec.rs::be_able_to_watch_a_child_with_the_same_name_after_the_old_died
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:46-59
+      - actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala:247-254
+  SCN-DW-019:
+    quint_runs: [queuedChildIncarnationsBothDeliverTest]
+    quint_invariants: [noDuplicateNotice, stoppedWatcherReceivesTerminated]
+    quint_actions: [watch, deliverWatchRequest, beginStop, finishStop, deliverDWN, recreateChild, receiveTerminatedWith]
+    mbt_replays: [mbt-replays/death-watch.json]
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:173-184
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:82-120
+  SCN-DW-020:
+    quint_runs: [queuedChildIncarnationsUnwatchOldTest]
+    quint_invariants: [noTerminatedWithoutWatch, stoppedWatcherReceivesTerminated]
+    quint_actions: [watch, deliverWatchRequest, beginStop, finishStop, deliverDWN, recreateChild, unwatch, receiveTerminatedWith]
+    mbt_replays: [mbt-replays/death-watch.json]
+    rust_tests: []
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/DeathWatch.scala:68-95
 
 # 壊した版（FaultMode）で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -259,6 +296,18 @@ negative_control_runs:
     ears_ids: [EARS-DW-010]
     breaks: [closedWatchAnswered]
     mbt_excluded_reason: 壊れたモード（閉鎖先への Watch に UID 不一致の DWN を応答）。quint test が破れを見る
+  restartChildNotifiesTest:
+    ears_ids: [EARS-DW-018]
+    breaks: [noticeOnlyAfterStop]
+    mbt_replays: [mbt-replays/death-watch-restart-child-notifies.json]
+  receiveTerminatedByNameTest:
+    ears_ids: [EARS-DW-017]
+    breaks: [stoppedWatcherReceivesTerminated]
+    mbt_replays: [mbt-replays/death-watch-receive-terminated-by-name.json]
+  deadLettersWatchAnswerTest:
+    ears_ids: [EARS-DW-012]
+    breaks: [closedWatchAnswered]
+    mbt_replays: [mbt-replays/death-watch-dead-letters-watch-answer.json]
 
 # 原典のケース。台帳のノードの id とケースの名前で名指しする（台帳を2つに割らない）。
 source_cases:
@@ -276,7 +325,7 @@ source_cases:
     scenarios: [SCN-DW-003]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: notify with a Terminated message once when an Actor is stopped but not when restarted
-    gaps: [GAP-DW-004]
+    scenarios: [SCN-DW-017]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: fail a monitor which does not handle Terminated()
     other_domain:
@@ -285,8 +334,7 @@ source_cases:
       reason: 未処理の Terminated による DeathPactException と監督の Stop は death_pact_supervision.qnt が持つ
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: be able to watch a child with the same name after the old died
-    scenarios: [SCN-DW-014]
-    gaps: [GAP-DW-006]
+    scenarios: [SCN-DW-018]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/DeathWatchSpec.scala
     case: only notify when watching
     scenarios: [SCN-DW-006, SCN-DW-015, SCN-DW-016]
@@ -314,19 +362,3 @@ source_cases:
       domain: death_watch_debug
       spec: crates/fraktor-actor/specs/death_watch_debug.qnt
       reason: debug.lifecycle の監視の記録は death_watch_debug.qnt が持つ
-
-# 結べない理由。issue で追う。ears_ids は、その EARS を破る負の対照が無い理由（EARS ごとの負の対照の規則）。
-gaps:
-  - id: GAP-DW-004
-    kind: missing-in-quint
-    issue: "#1835"
-    note: 被監視のアクター自身の再起動（通知しない）と上限超過の停止（1 回通知する）の遷移がどの .qnt にも無い
-  - id: GAP-DW-006
-    kind: partial-in-quint
-    issue: "#1836"
-    note: 作り直しは親の再起動を契機に 1 回だけで、新しい世代の Terminated が届く証人が無い
-  - id: GAP-DW-012
-    ears_ids: [EARS-DW-012]
-    kind: negative-control-gap
-    issue: "#1840"
-    note: deadLetters への Watch に返答する壊した版の FaultMode と run が無い
