@@ -12,6 +12,7 @@ FIXTURE = Fixture(
         "executeScheduledTaskTest",
         "executeScheduledTaskWithInitialDelayTest",
         "executeScheduledTaskOnlyOnceTest",
+        "executeScheduledTaskAtItsDeadlineTest",
         "scheduleMultipleIdenticalTasksTest",
         "cancelScheduledTaskTest",
         "cancelOneOutOfManyScheduledTasksTest",

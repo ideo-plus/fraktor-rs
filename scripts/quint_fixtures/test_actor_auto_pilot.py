@@ -19,6 +19,8 @@ FIXTURE = Fixture(
         "replaceAutoPilotTest",
         "pilotRunsBeforeIgnoreFilterTest",
         "pilotSelfSendReentrancyTest",
+        "stopAfterSelfSendTest",
+        "stopWhileFollowupPendingTest",
         "stopProbeDropsActivePilotTest",
     ),
     fields=(
@@ -29,6 +31,8 @@ FIXTURE = Fixture(
         "forwardedB",
         "installedPilots",
         "droppedPilots",
+        "pendingFollowups",
+        "deadLettered",
     ),
     project=project,
     mutants=(
@@ -66,6 +70,82 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("replaceAutoPilotTest",),
+        ),
+        # Negative control 4: a stop from the test thread leaves the follow-up
+        # unforwarded and sends it to dead letters, although the sender's tell
+        # returns after the follow-up's turn.
+        Mutant(
+            "self_send_unforwarded_on_stop",
+            (
+                (
+                    "      queued' = queued.concat(messages),",
+                    "      queued' = queued.append(\"trigger-self\"),",
+                ),
+                (
+                    "      forwardedA' = if (pilotKind == PILOT_A) forwardedA.concat(messages) else forwardedA,",
+                    "      forwardedA' = if (pilotKind == PILOT_A) forwardedA.append(\"trigger-self\") else forwardedA,",
+                ),
+                (
+                    "      pendingFollowups' = pendingFollowups,\n"
+                    "      stopRequested' = stopRequested,\n"
+                    "      deadLettered' = deadLettered,\n"
+                    "      ops' = ops + 1,\n"
+                    "    }\n"
+                    "  }\n"
+                    "\n"
+                    "  // The same self-send",
+                    "      pendingFollowups' = 1,\n"
+                    "      stopRequested' = stopRequested,\n"
+                    "      deadLettered' = deadLettered,\n"
+                    "      ops' = ops + 1,\n"
+                    "    }\n"
+                    "  }\n"
+                    "\n"
+                    "  // The same self-send",
+                ),
+                (
+                    "    running,\n"
+                    "    quiescent,\n"
+                    "    ops < 8,\n"
+                    "    val hadPilot",
+                    "    running,\n"
+                    "    not(stopRequested),\n"
+                    "    ops < 8,\n"
+                    "    val hadPilot",
+                ),
+                (
+                    "      pendingFollowups' = pendingFollowups,\n"
+                    "      stopRequested' = stopRequested,\n"
+                    "      deadLettered' = deadLettered,\n"
+                    "      ops' = ops + 1,\n"
+                    "    }\n"
+                    "  }\n"
+                    "\n"
+                    "  // A message sent to the stopped probe",
+                    "      pendingFollowups' = 0,\n"
+                    "      stopRequested' = stopRequested,\n"
+                    "      deadLettered' = if (pendingFollowups > 0) deadLettered.append(\"self-followup\") else deadLettered,\n"
+                    "      ops' = ops + 1,\n"
+                    "    }\n"
+                    "  }\n"
+                    "\n"
+                    "  // A message sent to the stopped probe",
+                ),
+            ),
+            runs=("stopAfterSelfSendTest",),
+        ),
+        # Negative control 5: the stop that reaches the probe keeps its pilot.
+        Mutant(
+            "stop_keeps_pilot",
+            (
+                (
+                    "      droppedPilots' = droppedPilots + activePilots,\n"
+                    "      pilotKind' = PILOT_NONE,",
+                    "      droppedPilots' = droppedPilots,\n"
+                    "      pilotKind' = pilotKind,",
+                ),
+            ),
+            runs=("stopWhileFollowupPendingTest",),
         ),
     ),
 )

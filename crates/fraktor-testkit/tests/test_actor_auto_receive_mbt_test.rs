@@ -179,6 +179,21 @@ impl AutoPilot for StopWithAMessageBehind {
   }
 }
 
+struct QueuedMarker {
+  queued: Arc<AtomicU32>,
+}
+
+impl AutoPilot for QueuedMarker {
+  fn run(&mut self, _sender: &ActorRef, message: Message) -> AutoPilotControl {
+    if message == "queued-before-watch" {
+      self.queued.fetch_add(1, Ordering::SeqCst);
+      AutoPilotControl::NoAutoPilot
+    } else {
+      AutoPilotControl::KeepRunning
+    }
+  }
+}
+
 struct CountingPilot {
   handled: Arc<AtomicU32>,
 }
@@ -286,7 +301,12 @@ impl Replay {
   }
 
   fn watch_stopped_with_non_empty_queue(&mut self) {
+    let queued = Arc::new(AtomicU32::new(0));
+    self.observer.set_auto_pilot(QueuedMarker { queued: Arc::clone(&queued) });
+    self.system.run_until_idle();
     self.observer.ref_handle().tell("queued-before-watch", self.observer.ref_handle());
+    self.system.run_until_idle();
+    assert_eq!(queued.load(Ordering::SeqCst), 1, "the marker is in the observer's queue before the watch");
     self.observer.watch(&self.target_ref);
     self.observer.expect_msg_within(DRAIN, "queued-before-watch");
     let terminated = self.observer.expect_msg_terminated_within(DRAIN);

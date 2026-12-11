@@ -381,6 +381,15 @@ module explicitly_triggered_scheduler {
       .then(timePasses(5))
       .expect(now == 105 and fired == 1 and not(s1.active) and invariant)
 
+  // Pekko ExplicitlyTriggeredScheduler.scala:84-91: a task runs once its time is at most the new time
+  run executeScheduledTaskAtItsDeadlineTest =
+    init
+      .then(scheduleOnce(1, 5))
+      .then(timePasses(4))
+      .expect(now == 4 and fired == 0 and s1.active and invariant)
+      .then(timePasses(1))
+      .expect(now == 5 and fired == 1 and not(s1.active) and invariant)
+
   // Pekko ExplicitlyTriggeredSchedulerSpec.scala:48
   run scheduleMultipleIdenticalTasksTest =
     init
