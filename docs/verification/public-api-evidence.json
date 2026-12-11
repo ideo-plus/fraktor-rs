@@ -17,6 +17,26 @@
     ],
     "scope": "停止開始と停止完了を区別し、公開状態と終了 Future を各ステップで照合する。"
   },
+  "backoff-supervisor": {
+    "mbt": [
+      "backoff-supervisor"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#childStops",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#childFailsRestart",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#fireStartChild",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#fireResetRestartCount",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#manualReset",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#sendFinalStop",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#sendUserMessage",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#invariant"
+    ],
+    "scope": "子の停止・失敗からの遅延つき再起動、再起動回数の上限と手動リセット、停止中の返信、最終停止メッセージでの終了を、BackoffOpts で組んだ監督者の再生で照合する。"
+  },
+  "backoff-supervisor-unreplayed": {
+    "exclude": "pending-issue:#2450",
+    "reason": "自動リセット、停止中の転送先、監督戦略の差し替え、問い合わせメッセージの生成関数、乱数の種、ActorContext::parent は、BackoffSupervisor の再生が通らない。"
+  },
   "calling-thread-lock": {
     "lean": [
       "tools/lean/CallingThreadLock/Proofs.lean#decide_refines"
