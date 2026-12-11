@@ -435,5 +435,43 @@ fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>, rx: std::sync::
             self.assertIn(f"Duration::from_millis({ms})", result.stderr)
 
 
+    def test_unparsable_file_keeps_local_helper_calls_as_violations(self) -> None:
+        self.write("crates/actor/tests/broken.rs", """
+fn sleep(_amount: Duration) {}
+
+#[test]
+fn broken() {
+  sleep(Duration::from_millis(10));
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("sleep(Duration::from_millis(10))", result.stderr)
+
+    def test_helper_build_failure_fails_the_gate(self) -> None:
+        self.write("crates/actor/tests/virtual.rs", """
+fn sleep(_amount: Duration) {}
+
+#[test]
+fn virtual_sleep() {
+  sleep(Duration::from_millis(10));
+}
+""")
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        cargo = fake_bin / "cargo"
+        cargo.write_text("#!/bin/sh\necho broken toolchain >&2\nexit 1\n", encoding="utf-8")
+        cargo.chmod(0o755)
+        env = os.environ.copy()
+        env.pop("GITHUB_EVENT_NAME", None)
+        env.pop("MBT_BASE_SHA", None)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+        result = subprocess.run(
+            [sys.executable, str(CHECKER), "--root", str(self.root)],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("time_factor_helpers build failed", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,30 @@ const WAIT_NAMES: &[&str] = &[
 
 const WRAPPER_TYPES: &[&str] = &["Arc", "Box", "Cell", "Mutex", "Option", "Pin", "Rc", "RefCell", "Result", "RwLock"];
 
+const TRANSPARENT_MACROS: &[&str] = &[
+  "assert",
+  "assert_eq",
+  "assert_ne",
+  "debug_assert",
+  "debug_assert_eq",
+  "debug_assert_ne",
+  "dbg",
+  "eprint",
+  "eprintln",
+  "format",
+  "format_args",
+  "matches",
+  "panic",
+  "print",
+  "println",
+  "todo",
+  "unimplemented",
+  "unreachable",
+  "vec",
+  "write",
+  "writeln",
+];
+
 const PASSTHROUGH_METHODS: &[&str] =
   &["as_mut", "as_ref", "borrow", "borrow_mut", "clone", "deref", "deref_mut", "expect", "lock", "unwrap"];
 
@@ -99,7 +123,7 @@ pub fn non_wall_clock_call_sites(source: &str) -> Vec<(usize, usize)> {
   };
   let mut index = FileIndex {
     effective_waits: WAIT_NAMES.iter().map(|&name| name.to_string()).collect(),
-    instant_names: HashSet::from(["Instant".to_string()]),
+    instant_names: HashSet::from(["Instant".to_string(), "SystemTime".to_string()]),
     next_mod_id: 1,
     ..FileIndex::default()
   };
@@ -404,10 +428,13 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
     for stmt in &block.stmts {
       if let Stmt::Item(Item::Use(item_use)) = stmt {
         bind_use_tree(&item_use.tree, &mut env);
-      } else if let Stmt::Item(Item::Fn(item_fn)) = stmt
-        && let Some(&id) = self.index.fn_ids_by_ptr.get(&(std::ptr::from_ref(item_fn) as usize))
-      {
-        block_fns.entry(item_fn.sig.ident.to_string()).or_default().push(id);
+      } else if let Stmt::Item(Item::Fn(item_fn)) = stmt {
+        match self.index.fn_ids_by_ptr.get(&(std::ptr::from_ref(item_fn) as usize)) {
+          | Some(&id) => block_fns.entry(item_fn.sig.ident.to_string()).or_default().push(id),
+          | None => {
+            env.bindings.insert(item_fn.sig.ident.to_string(), None);
+          },
+        }
       }
     }
     for (name, ids) in block_fns {
@@ -434,12 +461,15 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
   }
 
   fn walk_macro(&mut self, mac: &Macro, env: &ScopeEnv) {
-    if let Ok(exprs) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
-      for expr in &exprs {
-        self.walk_expr(expr, env);
-      }
-    } else {
-      self.is_wall_clock = true;
+    let transparent =
+      mac.path.segments.last().is_some_and(|seg| TRANSPARENT_MACROS.contains(&seg.ident.to_string().as_str()));
+    match mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+      | Ok(exprs) if transparent => {
+        for expr in &exprs {
+          self.walk_expr(expr, env);
+        }
+      },
+      | _ => self.is_wall_clock = true,
     }
   }
 
@@ -517,6 +547,12 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
         self.handle_path_value(ep.qself.as_ref(), &ep.path);
       },
       | Expr::Macro(expr_mac) => self.walk_macro(&expr_mac.mac, env),
+      | _ => self.walk_operand_expr(expr, env),
+    }
+  }
+
+  fn walk_operand_expr(&mut self, expr: &Expr, env: &ScopeEnv) {
+    match expr {
       | Expr::Paren(p) => self.walk_expr(&p.expr, env),
       | Expr::Group(g) => self.walk_expr(&g.expr, env),
       | Expr::Reference(r) => self.walk_expr(&r.expr, env),
@@ -560,7 +596,24 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
         }
       },
       | Expr::Let(l) => self.walk_expr(&l.expr, env),
-      | _ => {},
+      | Expr::Range(r) => {
+        if let Some(start) = &r.start {
+          self.walk_expr(start, env);
+        }
+        if let Some(end) = &r.end {
+          self.walk_expr(end, env);
+        }
+      },
+      | Expr::Const(c) => self.walk_block(&c.block, env),
+      | Expr::TryBlock(t) => self.walk_block(&t.block, env),
+      | Expr::RawAddr(r) => self.walk_expr(&r.expr, env),
+      | Expr::Yield(y) => {
+        if let Some(inner) = &y.expr {
+          self.walk_expr(inner, env);
+        }
+      },
+      | Expr::Lit(_) | Expr::Continue(_) | Expr::Infer(_) => {},
+      | _ => self.is_wall_clock = true,
     }
   }
 

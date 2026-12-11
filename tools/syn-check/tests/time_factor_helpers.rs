@@ -82,3 +82,54 @@ fn run() { wait(Duration::from_millis(10)); }
 "#;
   assert_eq!(non_wall_clock_call_sites(virtual_src).len(), 1);
 }
+
+#[test]
+fn wall_clock_wait_inside_range_marks_helper_unsafe() {
+  let src = r#"
+fn wait(d: Duration) {
+  let _range = 0..{
+    std::thread::sleep(d);
+    1
+  };
+}
+fn run() { wait(Duration::from_millis(10)); }
+"#;
+  assert!(non_wall_clock_call_sites(src).is_empty());
+}
+
+#[test]
+fn unknown_macro_marks_helper_unsafe() {
+  let src = r#"
+macro_rules! pause { ($d:expr) => { std::thread::sleep($d) }; }
+fn wait(d: Duration) { pause!(d); }
+fn run() { wait(Duration::from_millis(10)); }
+"#;
+  assert!(non_wall_clock_call_sites(src).is_empty());
+}
+
+#[test]
+fn std_assert_macro_stays_transparent() {
+  let src = r#"
+fn wait(_d: Duration) {}
+fn run() { assert!({ wait(Duration::from_millis(10)); true }); }
+"#;
+  assert_eq!(non_wall_clock_call_sites(src).len(), 1);
+}
+
+#[test]
+fn nested_fn_outside_collected_blocks_shadows_module_helper() {
+  let src = r#"
+fn sleep(_d: Duration) {}
+struct S { f: u8 }
+fn run() {
+  let _s = S { f: { fn sleep(d: Duration) { std::thread::sleep(d); } sleep(Duration::from_millis(10)); 0 } };
+}
+"#;
+  assert!(non_wall_clock_call_sites(src).is_empty());
+}
+
+#[test]
+fn unparsable_source_reports_no_safe_sites() {
+  let src = "fn wait(_d: Duration) {}\nfn run() { wait(Duration::from_millis(10)) ";
+  assert!(non_wall_clock_call_sites(src).is_empty());
+}

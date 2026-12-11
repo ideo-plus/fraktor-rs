@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -155,18 +154,6 @@ def uses_env_factor(original: str, source: str, close: dict[int, int], start: in
 
 @lru_cache(maxsize=1)
 def _helper_binary() -> Path:
-    sources = (
-        SYN_CHECK_DIR / "Cargo.toml",
-        SYN_CHECK_DIR / "src/lib.rs",
-        SYN_CHECK_DIR / "src/time_factor_helpers.rs",
-        SYN_CHECK_DIR / "src/bin/time_factor_helpers.rs",
-    )
-    latest_src = max(path.stat().st_mtime for path in sources if path.exists())
-    if "CARGO_TARGET_DIR" not in os.environ:
-        for profile in ("release", "debug"):
-            binary = SYN_CHECK_DIR / "target" / profile / "time_factor_helpers"
-            if binary.is_file() and binary.stat().st_mtime >= latest_src:
-                return binary
     command = [
         "cargo", "build", "--quiet", "--locked", "--message-format=json",
         "--manifest-path", str(SYN_CHECK_DIR / "Cargo.toml"),
@@ -180,9 +167,11 @@ def _helper_binary() -> Path:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
+        target = event.get("target")
         if (
             event.get("reason") == "compiler-artifact"
-            and event.get("target", {}).get("name") == "time_factor_helpers"
+            and isinstance(target, dict)
+            and target.get("name") == "time_factor_helpers"
             and event.get("executable")
         ):
             return Path(event["executable"])
