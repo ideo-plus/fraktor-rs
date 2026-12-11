@@ -15,6 +15,14 @@ What is translated:
 | the variables of the module | `System` |
 | `settle`, `arrive`, `use`, `leave`, `fire`, `dropTimer`, `closeScheduler`, `terminate` | `settle`, `Next` |
 | `invariant` (`timersMatchSchedule`, `closedIsUnscheduled`, `noShutdownWithInhabitants`, `noCreateWithoutInhabitant`, `noStranded`, `idleExecutorIsScheduled`) | `Invariant` |
+| `joinCreation` of the fixed mode of `dispatcher_creation.qnt` | `joinCreation` |
+
+`crates/fraktor-actor/specs/dispatcher_creation.qnt` opens the creation that `ensureExecutor` takes
+as one step into the steps of two callers. Its interleavings of threads around the lock are checked
+by Quint and replayed by the MBT (`dispatcher_creation_mbt_test.rs`,
+`tools/no-std-reentry-verify/tests/dispatcher_creation_racing_mbt.rs`); the one pure decision in
+them, what a caller does on finding a creation in flight, is `joinCreation`, proved against
+`CreationJoin::of` in `Proofs.lean`.
 -/
 
 namespace DispatcherLifecycle.Spec
@@ -72,6 +80,15 @@ def ensureExecutor (l : Lifecycle) : Step × Lifecycle :=
 
 def terminateLifecycle (l : Lifecycle) : Step × Lifecycle :=
   if l.live = true then (.shutdownExecutor, { l with live := false }) else stay l
+
+/-- Where a caller that finds a creation in flight goes in the fixed mode: `waiting` on a host
+that can block it, `racing` on one that cannot. -/
+inductive JoinStep where
+  | waiting
+  | racing
+  deriving DecidableEq, Repr
+
+def joinCreation (waits : Bool) : JoinStep := if waits then .waiting else .racing
 
 /-- The variables of `dispatcher_lifecycle.qnt` (the fixed mode; `shutdowns` is a counter the
 invariant does not read). -/

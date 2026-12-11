@@ -17,3 +17,7 @@ import DispatcherLifecycle
 #print axioms DispatcherLifecycle.Proofs.refutes_mutant_no_recreate
 #print axioms DispatcherLifecycle.Proofs.refutes_mutant_ignore_inhabitants
 #print axioms DispatcherLifecycle.Proofs.refutes_mutant_forget_schedule
+#print axioms DispatcherLifecycle.Proofs.creation_join_refines
+#print axioms DispatcherLifecycle.Proofs.creation_join_refuses_reentry
+#print axioms DispatcherLifecycle.Proofs.creation_join_races_an_unnamed_caller
+#print axioms DispatcherLifecycle.Proofs.refutes_mutant_refuse_without_waiting

@@ -12,18 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
-//! #1513: replays the runs of `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt`
+//! #1513: replays the runs of `crates/fraktor-actor/specs/dispatcher_creation.qnt`
 //! on a host that cannot block a caller (`initRacingHost`), through a
 //! system's execution context on a boundary whose factory makes the
-//! executor. This crate's host names no execution context and has no wait
-//! signal. The spec's callers `first` and `second` are threads that submit a
-//! task; the factory holds each until the trace makes it return or panic.
-//! Where each caller is and how many executors were shut down are compared
-//! with the trace after every step. The kernel's own replay
-//! (`lazy_dispatcher_executor_mbt_test.rs`) covers the host that can wait.
-
-#![cfg(not(feature = "std"))]
+//! executor. Without `std` this crate's host names no execution context and
+//! has no wait signal. The spec's callers `first` and `second` are threads
+//! that submit a task; the factory holds each until the trace makes it
+//! return or panic. Where each caller is and how many executors were shut
+//! down are compared with the trace after every step. The kernel's own
+//! replay (`dispatcher_creation_mbt_test.rs`) covers the host that can wait.
+//!
+//! With `std` the host is the standard library's, which blocks a caller, so
+//! each run parts from the trace where `second` waits instead of racing:
+//! the same replay shows that the host decides.
 
 use std::{
   cell::Cell,
@@ -46,6 +47,9 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, Rejected
 // Links the host this crate defines.
 use no_std_reentry_verify as _;
 use serde::Deserialize;
+
+/// Where a run first parts from the trace on a host that can block a caller.
+const WAITING_HOST_PARTS_AT: &str = "after secondJoins";
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_secs(1);
@@ -296,7 +300,7 @@ fn difference(states: &[State]) -> Option<String> {
     match state.action.as_str() {
       // Each caller's task is the inhabitant it holds.
       | "initRacingHost" | "initRefuseWithoutWaiting" | "arrive" => {},
-      | "firstCreates" | "firstJoins" => rig.submit(0),
+      | "firstCreates" => rig.submit(0),
       | "secondCreates" | "secondJoins" => rig.submit(1),
       | "firstMakes" => rig.releases[0].send(Release::Make).expect("the first call listens"),
       | "secondMakes" => rig.releases[1].send(Release::Make).expect("the second call listens"),
@@ -323,27 +327,35 @@ fn difference(states: &[State]) -> Option<String> {
 }
 
 #[test]
-fn dispatcher_lifecycle_racing_host_replays_on_the_execution_context() {
-  let traces = itf::from_str::<Traces>(include_str!("../../../crates/fraktor-actor/tests/dispatcher_lifecycle_traces.json"))
-    .expect("decode the dispatcher lifecycle traces");
+fn dispatcher_creation_racing_host_replays_on_the_execution_context() {
+  let traces =
+    itf::from_str::<Traces>(include_str!("../../../crates/fraktor-actor/tests/dispatcher_creation_traces.json"))
+      .expect("decode the dispatcher creation traces");
   let runs = [
     ("racingCallersShareOneExecutorTest", traces.racing_callers_share_one_executor_test),
     ("racerInstallsFirstTest", traces.racer_installs_first_test),
     ("racerSurvivesReserverPanicTest", traces.racer_survives_reserver_panic_test),
   ];
   for (name, states) in runs {
-    if let Some(difference) = difference(&states) {
+    let difference = difference(&states);
+    if cfg!(feature = "std") {
+      assert!(
+        difference.as_deref().is_some_and(|text| text.starts_with(WAITING_HOST_PARTS_AT)),
+        "{name}: {difference:?}"
+      );
+    } else if let Some(difference) = difference {
       panic!("{name}: {difference}");
     }
   }
 }
 
 // Negative control: the host refuses the caller that cannot wait, as the
-// dispatcher did before it raced.
+// dispatcher did before it raced. A host that can wait parts from it at the
+// same step.
 #[test]
-fn dispatcher_lifecycle_racing_host_replay_rejects_refusal() {
+fn dispatcher_creation_racing_host_replay_rejects_refusal() {
   let refuse = itf::from_str::<RefuseWithoutWaiting>(include_str!(
-    "../../../crates/fraktor-actor/tests/dispatcher_lifecycle_refuse_without_waiting_traces.json"
+    "../../../crates/fraktor-actor/tests/dispatcher_creation_refuse_without_waiting_traces.json"
   ))
   .expect("decode the refuseWithoutWaiting traces");
   let difference = difference(&refuse.refuse_without_waiting_strands_test);

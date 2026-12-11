@@ -30,11 +30,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::{
-  actor::actor_system::ActorSystem,
-  executor::ShardBoundary,
-  message::Envelope,
-};
+use fraktor_actor_kernel::kernel::{actor::actor_system::ActorSystem, executor::ShardBoundary, message::Envelope};
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 // Links the host this crate defines.
 use no_std_reentry_verify as _;

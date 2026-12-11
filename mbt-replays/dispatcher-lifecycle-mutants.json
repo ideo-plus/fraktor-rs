@@ -18,9 +18,7 @@
   "fixtures": [
     "crates/fraktor-actor/tests/dispatcher_lifecycle_no_recreate_traces.json",
     "crates/fraktor-actor/tests/dispatcher_lifecycle_ignore_inhabitants_traces.json",
-    "crates/fraktor-actor/tests/dispatcher_lifecycle_forget_schedule_traces.json",
-    "crates/fraktor-actor/tests/dispatcher_lifecycle_forget_waiters_traces.json",
-    "crates/fraktor-actor/tests/dispatcher_lifecycle_racing_create_traces.json"
+    "crates/fraktor-actor/tests/dispatcher_lifecycle_forget_schedule_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py"
 }

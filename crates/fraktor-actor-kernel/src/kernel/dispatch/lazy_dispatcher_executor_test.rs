@@ -39,6 +39,8 @@ use fraktor_actor_port::{Clock, DispatcherExecutor, DispatcherExecutorFactory, R
 
 // Replays specs/dispatcher_lifecycle.qnt traces on the dispatcher (#1513).
 mod lazy_dispatcher_executor_mbt_test;
+// Replays specs/dispatcher_creation.qnt traces on the dispatcher (#1513).
+mod dispatcher_creation_mbt_test;
 
 impl LazyDispatcherExecutor {
   /// Returns the number of inhabitants.

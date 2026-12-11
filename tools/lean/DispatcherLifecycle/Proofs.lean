@@ -13,6 +13,10 @@ Spec translated from `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt`:
 | `noCreateWithoutInhabitant`, `noStranded` on the Rust steps | `rust_creates_only_for_an_inhabitant`, `rust_inhabitant_gets_an_executor` |
 | `idleExecutorIsScheduled` on the last detach | `rust_last_detach_schedules` |
 | the broken modes `noRecreate`, `ignoreInhabitants`, `forgetSchedule` | `refutes_mutant_*` |
+| `joinCreation` of `dispatcher_creation.qnt`, against `CreationJoin::of` for a caller on another context | `creation_join_refines` |
+| the caller that is the creating context is refused (`a_factory_reentering_…`) | `creation_join_refuses_reentry` |
+| a caller whose context the host does not name races | `creation_join_races_an_unnamed_caller` |
+| the broken mode `refuseWithoutWaiting` of `dispatcher_creation.qnt` | `refutes_mutant_refuse_without_waiting` |
 
 Informal outline of `invariant_step`: each action is a case of `Next`; the state is split on the
 schedule, whether the executor lives, whether the scheduler is open, and the inhabitants as 0, 1
@@ -305,5 +309,45 @@ theorem refutes_mutant_forget_schedule :
     (after.inhabitants = 0 ∧ after.live = true ∧ after.schedule = .unscheduled) ∧
     (detach { inhabitants := 1, schedule := .unscheduled, live := true }).2.schedule = .scheduled := by
   decide
+
+abbrev RustJoin := dispatch.creation_join.CreationJoin
+
+@[simp] def absJoin : RustJoin → Option JoinStep
+  | .Wait => some .waiting
+  | .Race => some .racing
+  | .Refuse => none
+
+/-- A caller on another context than the creating one does what `joinCreation` says. -/
+theorem creation_join_refines (owner : Option Std.Usize) (caller : Std.Usize) (canBlock : Bool)
+    (h : owner ≠ some caller) :
+    ∃ j, dispatch.creation_join.CreationJoin.of owner (some caller) canBlock = ok j ∧
+      absJoin j = some (joinCreation canBlock) := by
+  cases owner with
+  | none => cases canBlock <;> simp [dispatch.creation_join.CreationJoin.of, joinCreation]
+  | some o =>
+    have hne : o ≠ caller := fun e => h (by rw [e])
+    cases canBlock <;> simp [dispatch.creation_join.CreationJoin.of, joinCreation, hne]
+
+/-- The creating context called back from the factory is refused, whether or not the host can
+block: waiting would wait for itself. -/
+theorem creation_join_refuses_reentry (context : Std.Usize) (canBlock : Bool) :
+    dispatch.creation_join.CreationJoin.of (some context) (some context) canBlock = ok .Refuse := by
+  simp [dispatch.creation_join.CreationJoin.of]
+
+/-- A caller the host does not name is never refused and never waits. -/
+theorem creation_join_races_an_unnamed_caller (owner : Option Std.Usize) (canBlock : Bool) :
+    dispatch.creation_join.CreationJoin.of owner none canBlock = ok .Race := by
+  simp [dispatch.creation_join.CreationJoin.of]
+
+/-- `refuseWithoutWaiting`: on a host that cannot block, a caller on another context is refused
+(`noStranded`); `CreationJoin::of` makes it race. -/
+theorem refutes_mutant_refuse_without_waiting (owner : Option Std.Usize) (caller : Std.Usize)
+    (h : owner ≠ some caller) :
+    dispatch.creation_join.CreationJoin.of owner (some caller) false ≠ ok .Refuse := by
+  obtain ⟨j, hj, habs⟩ := creation_join_refines owner caller false h
+  rw [hj]
+  intro e
+  cases e
+  simp [joinCreation] at habs
 
 end DispatcherLifecycle.Proofs
