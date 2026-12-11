@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the Quint check script with a deterministic stand-in for Quint."""
 
+import fcntl
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +37,9 @@ def fake_quint(command, *args):
     marker = Path(spec).read_text().splitlines()[0]
     if command == "test" and marker == "module evaluator { run readyTest = true }":
         return 0
+    # uutils tee splice(2)s into a non-append file at a stale offset, over a line quint wrote.
+    if stat.S_ISREG(os.fstat(2).st_mode) and not fcntl.fcntl(2, fcntl.F_GETFL) & os.O_APPEND:
+        sys.exit("the log that quint's stderr shares with tee is not opened for append")
     mode = marker.removeprefix("// ")
     print(f"stdout {command} {spec}", flush=True)
     print(f"stderr {command} {spec}", file=sys.stderr, flush=True)
