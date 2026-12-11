@@ -172,6 +172,10 @@ pub const fn fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy::act
 pub const fn fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy::allows_bootstrap_override(is_default_id: bool, has_shared_executor: bool, has_pinned_executor: bool) -> bool	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy::kind_after_registration(is_default_id: bool, existing: Option<DispatcherKindTag>, pinned: bool) -> DispatcherKindTag	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy::resolve_kind(is_default_id: bool, is_builtin_non_default: bool, configured: Option<DispatcherKindTag>) -> Option<DispatcherKindTag>	gap-actor-domain
+pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::inhabitants(&self) -> u64	dispatcher-lifecycle
+pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::is_live(&self) -> bool	dispatcher-lifecycle
+pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::new() -> Self	dispatcher-lifecycle
+pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::schedule(&self) -> ShutdownSchedule	dispatcher-lifecycle
 pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict::is_builtin(dispatcher: DispatcherRef) -> bool	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict::resolve_inherited_ref(selection: DispatcherSelection, deploy: DispatcherRef, props: DispatcherRef, parent: DispatcherRef) -> DispatcherRef	gap-actor-domain
 pub const fn fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict::verify(dispatcher: DispatcherRef, is_registered_custom: bool) -> Self	gap-actor-domain
@@ -646,6 +650,7 @@ pub const fraktor_actor_kernel::kernel::actor::logging::Error::NO_CAUSE_NAME: &'
 pub const fraktor_actor_kernel::kernel::collections::frequency_sketch::StringHasher::DEFAULT_SEED: i32	gap-collections
 pub const fraktor_actor_kernel::kernel::dispatch::DEFAULT_BLOCKING_IO_DISPATCHER_ID: &str	gap-actor-mailbox
 pub const fraktor_actor_kernel::kernel::dispatch::DEFAULT_DISPATCHER_ID: &str	gap-actor-mailbox
+pub const fraktor_actor_kernel::kernel::dispatch::DEFAULT_SHUTDOWN_TIMEOUT: Duration	data-value
 pub const fraktor_actor_kernel::kernel::dispatch::INTERNAL_DISPATCHER_ID: &str	gap-actor-mailbox
 pub const fraktor_actor_kernel::kernel::io::dns::RecordClass::CH: Self	gap-host-sync
 pub const fraktor_actor_kernel::kernel::io::dns::RecordClass::CS: Self	gap-host-sync
@@ -757,11 +762,14 @@ pub enum fraktor_actor_kernel::kernel::text::version::VersionParseError	gap-coll
 pub enum fraktor_actor_kernel::kernel::timing::pretty_duration::PrettyDurationInput	gap-actor-time
 pub enum fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucketError	gap-actor-time
 pub enum fraktor_actor_kernel_domain::dispatch::ActorExecutorPlacement	gap-actor-domain
+pub enum fraktor_actor_kernel_domain::dispatch::CreationJoin	dispatcher-creation-join
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherKindTag	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherLookupVerdict	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherRef	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::dispatch::DispatcherSelection	gap-actor-domain
+pub enum fraktor_actor_kernel_domain::dispatch::LifecycleStep	dispatcher-lifecycle
 pub enum fraktor_actor_kernel_domain::dispatch::PushTimeout	push-timeout
+pub enum fraktor_actor_kernel_domain::dispatch::ShutdownSchedule	dispatcher-lifecycle
 pub enum fraktor_actor_kernel_domain::event::LoggerInitReply	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::event::LoggerInitVerdict	gap-actor-domain
 pub enum fraktor_actor_kernel_domain::executor::CallingThreadLockDecision	gap-actor-domain
@@ -1908,6 +1916,7 @@ pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::new(configs: Vec<Dis
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::with_defaults() -> Self	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::with_executor(self, id: &str, factory: Arc<dyn DispatcherExecutorFactory>, throughput: Throughput) -> Self	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::with_pinned(self, id: &str, factory: Arc<dyn DispatcherExecutorFactory>) -> Self	gap-actor-mailbox
+pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::with_shutdown_timeout(mut self, id: &str, timeout: Duration) -> Self	data-value
 pub fn fraktor_actor_kernel::kernel::dispatch::LoggerQueue::clean_up(&self, log_level: Option<LogLevel>, sink: Option<&dyn EventSink>)	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::LoggerQueue::new(locks: &dyn LockFactory) -> Self	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::MessageDispatcher::id(&self) -> &str	gap-actor-mailbox
@@ -2215,6 +2224,13 @@ pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::init(&mu
 pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::nanos_between_tokens(&self) -> i64	stored-value
 pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::new(capacity: i64, nanos_between_tokens: i64, clock: C) -> Result<Self, TokenBucketError>	token-bucket-init
 pub fn fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket::offer(&mut self, cost: i64) -> Result<i64, TokenBucketError>	token-bucket-offer
+pub fn fraktor_actor_kernel_domain::dispatch::CreationJoin::of(owner: Option<usize>, caller: Option<usize>, can_block: bool) -> Self	dispatcher-creation-join
+pub fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::attach(&mut self)	dispatcher-lifecycle
+pub fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::detach(&mut self) -> LifecycleStep	dispatcher-lifecycle
+pub fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::ensure_executor(&mut self) -> LifecycleStep	dispatcher-lifecycle
+pub fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::schedule_refused(&mut self) -> LifecycleStep	dispatcher-lifecycle
+pub fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::shutdown_timer_fired(&mut self) -> LifecycleStep	dispatcher-lifecycle
+pub fn fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle::terminate(&mut self) -> LifecycleStep	dispatcher-lifecycle
 pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::make_transition(&mut self, target: Option<u32>, data: Option<u32>, target_exists: bool) -> FsmTransitionDecision	fsm-transition
 pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::new(initial_state: u32, initial_data: u32) -> Self	fsm-transition
 pub fn fraktor_actor_kernel_domain::fsm::FsmMachineState::terminate(&mut self, reason: FsmStopKind, target: Option<u32>, data: Option<u32>, keeps_running: bool) -> FsmTerminationDecision	fsm-transition
@@ -4142,6 +4158,9 @@ pub fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucketError::NonPos
 pub fraktor_actor_kernel_domain::dispatch::ActorExecutorPlacement::DedicatedPinnedExecutor	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::ActorExecutorPlacement::Manual	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::ActorExecutorPlacement::SharedPoolSlot	gap-actor-domain
+pub fraktor_actor_kernel_domain::dispatch::CreationJoin::Race	dispatcher-creation-join
+pub fraktor_actor_kernel_domain::dispatch::CreationJoin::Refuse	dispatcher-creation-join
+pub fraktor_actor_kernel_domain::dispatch::CreationJoin::Wait	dispatcher-creation-join
 pub fraktor_actor_kernel_domain::dispatch::DispatcherKindTag::Balancing	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::DispatcherKindTag::CallingThread	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::DispatcherKindTag::Default	gap-actor-domain
@@ -4160,9 +4179,16 @@ pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::FromDeploy	gap-a
 pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::FromParent	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::FromProps	gap-actor-domain
 pub fraktor_actor_kernel_domain::dispatch::DispatcherSelection::UseDefault	gap-actor-domain
+pub fraktor_actor_kernel_domain::dispatch::LifecycleStep::CreateExecutor	dispatcher-lifecycle
+pub fraktor_actor_kernel_domain::dispatch::LifecycleStep::Nothing	dispatcher-lifecycle
+pub fraktor_actor_kernel_domain::dispatch::LifecycleStep::ScheduleShutdown	dispatcher-lifecycle
+pub fraktor_actor_kernel_domain::dispatch::LifecycleStep::ShutdownExecutor	dispatcher-lifecycle
 pub fraktor_actor_kernel_domain::dispatch::PushTimeout::Finite(Duration)	push-timeout
 pub fraktor_actor_kernel_domain::dispatch::PushTimeout::Immediate	push-timeout
 pub fraktor_actor_kernel_domain::dispatch::PushTimeout::Infinite	push-timeout
+pub fraktor_actor_kernel_domain::dispatch::ShutdownSchedule::Rescheduled	dispatcher-lifecycle
+pub fraktor_actor_kernel_domain::dispatch::ShutdownSchedule::Scheduled	dispatcher-lifecycle
+pub fraktor_actor_kernel_domain::dispatch::ShutdownSchedule::Unscheduled	dispatcher-lifecycle
 pub fraktor_actor_kernel_domain::event::LoggerInitReply::AskFailed	gap-actor-domain
 pub fraktor_actor_kernel_domain::event::LoggerInitReply::LoggerInitialized	gap-actor-domain
 pub fraktor_actor_kernel_domain::event::LoggerInitReply::TimedOut	gap-actor-domain
@@ -5053,6 +5079,7 @@ pub struct fraktor_actor_kernel::kernel::text::version::Version	gap-collections
 pub struct fraktor_actor_kernel::kernel::timing::timeout::Timeout	gap-actor-time
 pub struct fraktor_actor_kernel::kernel::timing::token_bucket::TokenBucket<C>	gap-actor-time
 pub struct fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy	gap-actor-domain
+pub struct fraktor_actor_kernel_domain::dispatch::DispatcherLifecycle	dispatcher-lifecycle
 pub struct fraktor_actor_kernel_domain::event::UtcTimeOfDay	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::executor::TerminationSettleInput	gap-actor-domain
 pub struct fraktor_actor_kernel_domain::fsm::FsmMachineState	fsm-transition

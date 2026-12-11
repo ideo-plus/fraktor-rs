@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
@@ -56,6 +56,8 @@ struct State {
   last_log_source: String,
   last_log_message: String,
   last_ran_off_caller: bool,
+  executors: i64,
+  last_ran_on: i64,
 }
 
 /// The variables of the spec that the replay reads back from the system after a step.
@@ -67,6 +69,8 @@ struct Observed {
   last_log_source: String,
   last_log_message: String,
   last_ran_off_caller: bool,
+  executors: i64,
+  last_ran_on: i64,
 }
 
 impl State {
@@ -78,6 +82,8 @@ impl State {
       last_log_source: self.last_log_source.clone(),
       last_log_message: self.last_log_message.clone(),
       last_ran_off_caller: self.last_ran_off_caller,
+      executors: self.executors,
+      last_ran_on: self.last_ran_on,
     }
   }
 }
@@ -98,7 +104,7 @@ struct Traces {
   #[serde(default)]
   retry_once_accepts_and_double_rejection_panics_test: Vec<State>,
   #[serde(default)]
-  shutdown_causes_double_rejection_test: Vec<State>,
+  shutdown_recreates_executor_test: Vec<State>,
   #[serde(default)]
   inline_mode_runs_and_catches_panic_test: Vec<State>,
 }
@@ -108,7 +114,7 @@ impl Traces {
     [
       ("poolExecutesOffCallerAndCatchesPanicTest", self.pool_executes_off_caller_and_catches_panic_test),
       ("retryOnceAcceptsAndDoubleRejectionPanicsTest", self.retry_once_accepts_and_double_rejection_panics_test),
-      ("shutdownCausesDoubleRejectionTest", self.shutdown_causes_double_rejection_test),
+      ("shutdownRecreatesExecutorTest", self.shutdown_recreates_executor_test),
       ("inlineModeRunsAndCatchesPanicTest", self.inline_mode_runs_and_catches_panic_test),
     ]
     .into_iter()
@@ -147,23 +153,36 @@ impl ShardBoundary for InlineOnlyBoundary {
   }
 }
 
+/// Makes executors that refuse while armed, each with an id of its own, and
+/// keeps the id of the executor that took the last task.
 struct ArmableFactory {
   inner: ThreadPoolExecutorFactory,
   refusals: Arc<AtomicUsize>,
+  made: AtomicUsize,
+  accepted: Arc<AtomicUsize>,
 }
 
 struct ArmableExecutor {
   inner: Box<dyn DispatcherExecutor>,
   refusals: Arc<AtomicUsize>,
+  id: usize,
+  accepted: Arc<AtomicUsize>,
+}
+
+impl ArmableFactory {
+  fn wrap(&self, inner: Box<dyn DispatcherExecutor>) -> Box<dyn DispatcherExecutor> {
+    let id = self.made.fetch_add(1, Ordering::AcqRel) + 1;
+    Box::new(ArmableExecutor { inner, refusals: Arc::clone(&self.refusals), id, accepted: Arc::clone(&self.accepted) })
+  }
 }
 
 impl DispatcherExecutorFactory for ArmableFactory {
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    Box::new(ArmableExecutor { inner: self.inner.create(name), refusals: Arc::clone(&self.refusals) })
+    self.wrap(self.inner.create(name))
   }
 
   fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    Box::new(ArmableExecutor { inner: self.inner.create_pinned(name), refusals: Arc::clone(&self.refusals) })
+    self.wrap(self.inner.create_pinned(name))
   }
 }
 
@@ -174,7 +193,11 @@ impl DispatcherExecutor for ArmableExecutor {
       self.refusals.fetch_sub(1, Ordering::AcqRel);
       return Err(RejectedExecution::new(task));
     }
-    self.inner.execute(task)
+    let taken = self.inner.execute(task);
+    if taken.is_ok() {
+      self.accepted.store(self.id, Ordering::Release);
+    }
+    taken
   }
 
   fn shutdown(&self) {
@@ -201,6 +224,10 @@ impl EventSink for ErrorChannelSink {
 struct Harness {
   system: ActorSystem,
   refusals: Arc<AtomicUsize>,
+  accepted: Arc<AtomicUsize>,
+  /// The ids of the executors that ran a task, in the order they first did.
+  ran_on: Vec<usize>,
+  last_ran_on: i64,
   errors: mpsc::Receiver<(String, String)>,
   shut_down: bool,
   caller_blocked: bool,
@@ -213,12 +240,15 @@ struct Harness {
 impl Harness {
   fn new(mode: &str) -> Self {
     let refusals = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::new(AtomicUsize::new(0));
     let system = if mode == "inline" {
       ActorSystem::new("mbt-ec-inline", Arc::new(InlineOnlyBoundary { inner: ChannelBoundary::new() }))
     } else {
       let factory = Arc::new(ArmableFactory {
         inner: ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()),
         refusals: Arc::clone(&refusals),
+        made: AtomicUsize::new(0),
+        accepted: Arc::clone(&accepted),
       });
       let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
       let setup = ActorSystemSetup::empty()
@@ -231,6 +261,9 @@ impl Harness {
     Self {
       system,
       refusals,
+      accepted,
+      ran_on: Vec::new(),
+      last_ran_on: 0,
       errors: rx,
       shut_down: false,
       caller_blocked: false,
@@ -301,6 +334,17 @@ impl Harness {
           self.caller_panicked = false;
           let worker = ran_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("task ran");
           self.last_ran_off_caller = worker != caller;
+          if mode == "pool" {
+            let id = self.accepted.load(Ordering::Acquire);
+            let position = match self.ran_on.iter().position(|ran| *ran == id) {
+              | Some(position) => position,
+              | None => {
+                self.ran_on.push(id);
+                self.ran_on.len() - 1
+              },
+            };
+            self.last_ran_on = i64::try_from(position + 1).expect("a small count");
+          }
           if should_panic {
             let (source, message) =
               self.errors.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("task panic emits Error");
@@ -328,6 +372,8 @@ impl Harness {
       last_log_source: self.last_log_source.clone(),
       last_log_message: self.last_log_message.clone(),
       last_ran_off_caller: self.last_ran_off_caller,
+      executors: i64::try_from(self.ran_on.len()).expect("a small count"),
+      last_ran_on: self.last_ran_on,
     }
   }
 }
@@ -384,6 +430,11 @@ fn dispatcher_execution_context_rejects_each_mutant() {
       include_str!("dispatcher_execution_context_pool_runs_inline_on_caller_traces.json"),
       "executeTask(false)",
     ),
+    (
+      "shutdown_keeps_executor",
+      include_str!("dispatcher_execution_context_shutdown_keeps_executor_traces.json"),
+      "executeTask(false)",
+    ),
   ];
   for (name, fixture, departs_at) in mutants {
     let runs = traces(fixture).runs();
@@ -420,15 +471,30 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
     exec
   };
 
-  let ran = Arc::new(AtomicUsize::new(0));
-  let flag = Arc::clone(&ran);
-  let result = panic::catch_unwind(AssertUnwindSafe(move || {
-    exec.execute(Box::new(move || {
-      flag.fetch_add(1, Ordering::Relaxed);
+  // A pool thread finishing its last ticket may keep the dropped system's
+  // dispatcher a moment longer. Until it lets go, a task still runs there,
+  // on an executor made again as after the system terminated (#1513); what
+  // must never happen is a task running inline on the caller.
+  let caller = thread::current().id();
+  let inline = Arc::new(AtomicUsize::new(0));
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(WAIT);
+  let rejected = loop {
+    let flag = Arc::clone(&inline);
+    let exec = Arc::clone(&exec);
+    let result = panic::catch_unwind(AssertUnwindSafe(move || {
+      exec.execute(Box::new(move || {
+        if thread::current().id() == caller {
+          flag.fetch_add(1, Ordering::Relaxed);
+        }
+      }));
     }));
-  }));
-  assert!(result.is_err(), "execution_context must reject after pooled system is dropped");
-  assert_eq!(ran.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");
+    if result.is_err() || Instant::now() >= deadline {
+      break result.is_err();
+    }
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
+  };
+  assert!(rejected, "execution_context must reject once the pooled system is gone");
+  assert_eq!(inline.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");
   let (source, message) =
     rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("double rejection emits Error");
   assert_eq!(source, "org.apache.pekko.dispatch.Dispatcher");

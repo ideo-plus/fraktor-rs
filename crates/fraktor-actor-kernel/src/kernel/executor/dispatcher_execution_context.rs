@@ -18,29 +18,30 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
-use core::any::Any;
+use core::any::{self, Any};
+use core::time::Duration;
 
 use portable_atomic::{AtomicBool, Ordering};
 
 use super::actor_cell::ActorCell;
 use super::executor_value::ACTOR_LOG_CLASS;
 use crate::kernel::actor::logging::{Error, EventSink};
-use crate::kernel::actor::scheduler::TaskExecutor;
+use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, TaskExecutor};
 use crate::kernel::actor::supervision::ErrorCause;
-use crate::kernel::dispatch::{DispatchFailureReporting, DispatcherPool, ManualExecutor};
+use crate::kernel::dispatch::{
+  DispatchFailureReporting, LazyDispatcherExecutor, ManualExecutor, DEFAULT_SHUTDOWN_TIMEOUT,
+};
 use crate::kernel::event::EventStream;
 use crate::kernel::execution_host::catch_unwind;
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory};
+use fraktor_actor_port::{DispatcherExecutorFactory, RejectedExecution};
 
 #[cfg(test)]
 #[path = "dispatcher_execution_context_test.rs"]
 mod tests;
 
 /// The log source of `org.apache.pekko.dispatch.Dispatcher` (`getClass.getName`).
-use core::any;
-use core::mem;
 pub(crate) const DISPATCHER_LOG_SOURCE: &str = "org.apache.pekko.dispatch.Dispatcher";
 
 /// The log source of `org.apache.pekko.dispatch.TaskInvocation.run`.
@@ -49,61 +50,57 @@ pub(crate) const TASK_INVOCATION_LOG_SOURCE: &str = "TaskInvocation";
 /// The message reported when `Dispatcher.executeTask` is rejected twice.
 pub(crate) const EXECUTE_TASK_REJECTED_TWICE: &str = "executeTask was rejected twice!";
 
-enum BoundaryExecutorState {
-  Uncreated,
-  Active(Arc<dyn DispatcherExecutor>),
-  Shutdown,
-}
-
 enum ResolvedExecutor {
-  Pool(Arc<dyn DispatcherExecutor>),
-  Shutdown,
+  /// The default slot of the system's pools.
+  PoolDefault(Arc<ManualExecutor<ActorCell>>),
+  /// The executor the boundary's factory makes.
+  Boundary(Arc<LazyDispatcherExecutor>),
+  /// The system that owned the pools is gone.
+  Gone,
   Inline,
 }
 
-enum LookupState {
-  Active(Arc<dyn DispatcherExecutor>),
-  Shutdown,
-  Uncreated,
-}
-
-/// Runs submitted tasks on the default dispatcher's [`DispatcherExecutor`],
+/// Runs submitted tasks on the default dispatcher's executor,
 /// mirroring Pekko's `Dispatcher.executeTask` (`Dispatcher.scala:103-113`),
 /// `TaskInvocation.run` (`AbstractDispatcher.scala:58-64`), and
 /// `MessageDispatcher.reportFailure` (`AbstractDispatcher.scala:220-224`).
 ///
-/// When the system has an installed [`DispatcherPool`] with a default slot,
-/// tasks are submitted to that pool's default executor. Otherwise, when the
-/// shard boundary provides a [`DispatcherExecutorFactory`], an executor is
-/// created lazily on the first submission and shut down on system termination.
-/// On a `no_std` boundary with neither a pool nor a factory, tasks run inline
-/// while still catching panics through the execution host.
+/// When the system has an installed
+/// [`DispatcherPool`](crate::kernel::dispatch::DispatcherPool) with a default
+/// slot, tasks are submitted to that pool's default dispatcher. Otherwise,
+/// when the shard boundary provides a [`DispatcherExecutorFactory`], the
+/// tasks run on a [`LazyDispatcherExecutor`] of that factory. A task on a
+/// thread pool dispatcher keeps it alive while it runs. The dispatcher
+/// creates its executor on demand, including after system termination, and
+/// shuts it down once idle (#1513). On a `no_std` boundary with neither a pool
+/// nor a factory, tasks run inline and catch panics through the execution host.
 pub(crate) struct DispatcherExecutionContext {
   pool_name: String,
   manual: Weak<ManualExecutor<ActorCell>>,
   event_stream: Arc<LockCell<Option<EventStream>>>,
   event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
   boundary_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
-  boundary_executor: LockCell<BoundaryExecutorState>,
+  boundary_executor: LockCell<Option<Arc<LazyDispatcherExecutor>>>,
+  scheduler: Weak<LightArrayRevolverScheduler>,
+  shutdown_timeout: LockCell<Duration>,
   pool_backed: AtomicBool,
 }
 
 impl DispatcherExecutionContext {
   /// Creates an execution context backed by `manual`'s default dispatcher
-  /// executor, or lazily by `boundary_factory` when `manual` has no pool.
+  /// executor, or lazily by `boundary_factory` when `manual` has no pool,
+  /// whose idle executor `scheduler` times out.
   pub(crate) fn new(
     pool_name: String,
     manual: Weak<ManualExecutor<ActorCell>>,
     event_sink: Arc<LockCell<Option<Arc<dyn EventSink>>>>,
     boundary_factory: Option<Arc<dyn DispatcherExecutorFactory>>,
+    scheduler: Weak<LightArrayRevolverScheduler>,
   ) -> Self {
     let event_stream =
       Arc::new(LockCell::new(SpinLockFactory.new_lock(), "DispatcherExecutionContext::event_stream", None));
-    let boundary_executor = LockCell::new(
-      SpinLockFactory.new_lock(),
-      "DispatcherExecutionContext::boundary_executor",
-      BoundaryExecutorState::Uncreated,
-    );
+    let boundary_executor =
+      LockCell::new(SpinLockFactory.new_lock(), "DispatcherExecutionContext::boundary_executor", None);
     Self {
       pool_name,
       manual,
@@ -111,6 +108,12 @@ impl DispatcherExecutionContext {
       event_sink,
       boundary_factory,
       boundary_executor,
+      scheduler,
+      shutdown_timeout: LockCell::new(
+        SpinLockFactory.new_lock(),
+        "DispatcherExecutionContext::shutdown_timeout",
+        DEFAULT_SHUTDOWN_TIMEOUT,
+      ),
       pool_backed: AtomicBool::new(false),
     }
   }
@@ -122,74 +125,60 @@ impl DispatcherExecutionContext {
     self.pool_backed.store(true, Ordering::Release);
   }
 
+  /// Sets the `shutdown-timeout` of the boundary executor the context makes,
+  /// the default dispatcher's.
+  pub(crate) fn set_shutdown_timeout(&self, timeout: Duration) {
+    self.shutdown_timeout.with(|slot| *slot = timeout);
+  }
+
   /// Installs the event stream failures are published to.
   pub(crate) fn set_event_stream(&self, stream: EventStream) {
     let previous = self.event_stream.with(|slot| slot.replace(stream));
     drop(previous);
   }
 
-  /// Shuts down any lazily created boundary executor, for system termination.
+  /// Shuts down the boundary executor, for system termination. A task
+  /// submitted afterwards makes it again, and it shuts down once the task
+  /// ends.
   pub(crate) fn shutdown(&self) {
-    let active = self.boundary_executor.with(|state| match mem::replace(state, BoundaryExecutorState::Shutdown) {
-      | BoundaryExecutorState::Active(executor) => Some(executor),
-      | BoundaryExecutorState::Uncreated | BoundaryExecutorState::Shutdown => None,
-    });
-    if let Some(executor) = active {
-      executor.shutdown();
+    let dispatcher = self.boundary_executor.with(|slot| slot.as_ref().map(Arc::clone));
+    if let Some(dispatcher) = dispatcher {
+      dispatcher.terminate();
     }
   }
 
   fn resolve_executor(&self) -> ResolvedExecutor {
-    if let Some(executor) =
-      self.manual.upgrade().and_then(|manual| manual.pool().and_then(DispatcherPool::default_executor))
-    {
-      self.pool_backed.store(true, Ordering::Release);
-      return ResolvedExecutor::Pool(executor);
+    if let Some(manual) = self.manual.upgrade() {
+      if manual.pool().is_some_and(|pool| pool.has_default_executor()) {
+        self.pool_backed.store(true, Ordering::Release);
+        return ResolvedExecutor::PoolDefault(manual);
+      }
     }
     if self.pool_backed.load(Ordering::Acquire) {
-      return ResolvedExecutor::Shutdown;
+      return ResolvedExecutor::Gone;
     }
     let Some(factory) = self.boundary_factory.as_ref() else {
       return ResolvedExecutor::Inline;
     };
-    let lookup = self.boundary_executor.with(|state| match state {
-      | BoundaryExecutorState::Active(executor) => LookupState::Active(Arc::clone(executor)),
-      | BoundaryExecutorState::Shutdown => LookupState::Shutdown,
-      | BoundaryExecutorState::Uncreated => LookupState::Uncreated,
+    let existing = self.boundary_executor.with(|slot| slot.as_ref().map(Arc::clone));
+    if let Some(dispatcher) = existing {
+      return ResolvedExecutor::Boundary(dispatcher);
+    }
+    let made = LazyDispatcherExecutor::new(
+      self.pool_name.clone(),
+      Arc::clone(factory),
+      self.shutdown_timeout.with(|timeout| *timeout),
+      self.scheduler.clone(),
+    );
+    let (chosen, spare) = self.boundary_executor.with(|slot| match slot {
+      | Some(existing) => (Arc::clone(existing), Some(made)),
+      | None => {
+        *slot = Some(Arc::clone(&made));
+        (made, None)
+      },
     });
-    match lookup {
-      | LookupState::Active(executor) => return ResolvedExecutor::Pool(executor),
-      | LookupState::Shutdown => return ResolvedExecutor::Shutdown,
-      | LookupState::Uncreated => {},
-    }
-    let created: Arc<dyn DispatcherExecutor> = Arc::from(factory.create(&self.pool_name));
-    let outcome = self.boundary_executor.with(|state| match state {
-      | BoundaryExecutorState::Uncreated => {
-        *state = BoundaryExecutorState::Active(Arc::clone(&created));
-        Ok(Arc::clone(&created))
-      },
-      | BoundaryExecutorState::Active(existing) => Err(Some(Arc::clone(existing))),
-      | BoundaryExecutorState::Shutdown => Err(None),
-    });
-    match outcome {
-      | Ok(executor) => ResolvedExecutor::Pool(executor),
-      | Err(Some(existing)) => {
-        drop(created);
-        ResolvedExecutor::Pool(existing)
-      },
-      | Err(None) => {
-        drop(created);
-        ResolvedExecutor::Shutdown
-      },
-    }
-  }
-
-  fn execute_on(&self, executor: &Arc<dyn DispatcherExecutor>, invocation: Box<dyn FnOnce() + Send>) {
-    if let Err(refused) = executor.execute(invocation) {
-      if executor.execute(refused.into_task()).is_err() {
-        self.reject_twice();
-      }
-    }
+    drop(spare);
+    ResolvedExecutor::Boundary(chosen)
   }
 
   fn reject_twice(&self) -> ! {
@@ -216,13 +205,21 @@ impl TaskExecutor for DispatcherExecutionContext {
         publish_error(&event_stream, &event_sink, error);
       }
     });
-    match self.resolve_executor() {
-      | ResolvedExecutor::Pool(executor) => self.execute_on(&executor, invocation),
-      | ResolvedExecutor::Shutdown => {
-        drop(invocation);
-        self.reject_twice();
+    let refused = match self.resolve_executor() {
+      | ResolvedExecutor::PoolDefault(manual) => match manual.pool() {
+        | Some(pool) => pool.execute_default(invocation).err(),
+        | None => None,
       },
-      | ResolvedExecutor::Inline => invocation(),
+      | ResolvedExecutor::Boundary(dispatcher) => dispatcher.execute(invocation).err(),
+      | ResolvedExecutor::Gone => Some(RejectedExecution::new(invocation)),
+      | ResolvedExecutor::Inline => {
+        invocation();
+        None
+      },
+    };
+    if let Some(refused) = refused {
+      drop(refused);
+      self.reject_twice();
     }
   }
 

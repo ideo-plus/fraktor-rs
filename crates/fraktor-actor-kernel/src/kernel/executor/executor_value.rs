@@ -55,7 +55,7 @@ use super::{
   cell_frame::CellFrame,
   child_names::ChildNames,
   clock_generation::ClockGeneration,
-  dispatcher_execution_context::DispatcherExecutionContext,
+  dispatcher_execution_context::{DispatcherExecutionContext, DISPATCHER_LOG_SOURCE},
   dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup},
   dispatcher_task_executor::DispatcherTaskExecutor,
   end_stage::{EndStage, SystemDown},
@@ -99,8 +99,8 @@ use crate::kernel::{
     address::{ActorPathExtractor, RelativeActorPath},
     deploy::Deployer,
     dispatch_settings::{CapacityLimit, DispatchSettings, MailboxKind},
-    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
-    scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Info, LogEvent, Warning},
+    scheduler::{LightArrayRevolverScheduler, Scheduler, SchedulerLogEvent, TaskExecutor},
     supervision::{
       run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureDescriptions, FailureKind,
       HookOutcome, SupervisorStrategy,
@@ -112,10 +112,10 @@ use crate::kernel::{
     TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException, WatchNotice,
   },
   dispatch::{
-    ActorInitializationException, CallingThreadRunner, CauseOrigin, DispatcherKind, Dispatchers, Failure,
-    InitializationWrapper, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask,
-    ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UserTurn,
-    DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, CallingThreadRunner, CauseOrigin, DispatchFailureReporting, DispatcherKind,
+    Dispatchers, Failure, InitializationWrapper, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor,
+    ManualTask, Next, ReadyTask, ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage,
+    Throughput, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -1367,6 +1367,7 @@ impl Executor {
       Arc::downgrade(&manual),
       Arc::clone(&event_sink),
       boundary.default_dispatcher_executor_factory(),
+      Arc::downgrade(&scheduler),
     ));
     let internal_task_executor = InternalTaskExecutor::new(
       Arc::clone(&boundary),
@@ -1479,9 +1480,9 @@ impl Executor {
     let shared = Arc::new_cyclic(|weak_shared| {
       owner.call_once(|| weak_shared.clone());
       let log_owner = weak_shared.clone();
-      scheduler.set_timer_task_log(Arc::new(move |message, cause_type, payload| {
+      scheduler.set_timer_task_log(Arc::new(move |event| {
         if let Some(shared) = log_owner.upgrade() {
-          shared.publish_timer_task_failure(message, cause_type, payload);
+          shared.publish_scheduler_event(event);
         }
       }));
       let mut state = state;
@@ -2661,9 +2662,64 @@ impl SharedTables {
   /// `LightArrayRevolverScheduler.close` logs
   /// `log.error(e, "exception while executing timer task")`
   /// (`LightArrayRevolverScheduler.scala:190-197`).
-  fn publish_timer_task_failure(&self, message: Option<String>, cause_type: &'static str, payload: FailurePayload) {
+  /// Publishes what the scheduler reports, as Pekko's
+  /// `LightArrayRevolverScheduler` writes it to the system's log, and as the
+  /// default dispatcher's `reportFailure` publishes the `TimeoutException`
+  /// its `close` throws (`AbstractDispatcher.scala:220-224`).
+  fn publish_scheduler_event(&self, event: SchedulerLogEvent) {
+    match event {
+      | SchedulerLogEvent::TaskFailed { message, cause_type, payload } => {
+        self.publish_timer_failure("exception while executing timer task", message, cause_type, payload);
+      },
+      | SchedulerLogEvent::DriverFailed { message, cause_type, payload } => {
+        self.publish_timer_failure("exception on LARS’ timer thread", message, cause_type, payload);
+      },
+      | SchedulerLogEvent::DriverGoesOn => {
+        let info = Info::new(self.root_guardian.path().to_string(), ACTOR_LOG_CLASS, "starting new LARS thread");
+        self.publish_scheduler_info(info);
+      },
+      | SchedulerLogEvent::CloseTimedOut { timeout } => {
+        let millis = timeout.as_millis();
+        let unit = if millis == 1 { "millisecond" } else { "milliseconds" };
+        let text = format!("Future timed out after [{millis} {unit}]");
+        let error = Error::with_cause_and_message(
+          String::from("java.util.concurrent.TimeoutException"),
+          text.clone(),
+          String::from(DISPATCHER_LOG_SOURCE),
+          ACTOR_LOG_CLASS,
+          &text,
+        );
+        let stream = self.inner.with(|s| s.event_stream.clone());
+        if let Some(stream) = stream {
+          DispatchFailureReporting::report(&stream, error.clone());
+        }
+        let sink = self.event_sink.with(|sink| sink.clone());
+        if let Some(sink) = sink {
+          sink.publish(&error);
+        }
+      },
+    }
+  }
+
+  fn publish_scheduler_info(&self, info: Info) {
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(info.clone());
+    }
+    let sink = self.event_sink.with(|sink| sink.clone());
+    if let Some(sink) = sink {
+      sink.publish(&info);
+    }
+  }
+
+  fn publish_timer_failure(
+    &self,
+    text: &str,
+    message: Option<String>,
+    cause_type: &'static str,
+    payload: FailurePayload,
+  ) {
     let source = self.root_guardian.path().to_string();
-    let text = "exception while executing timer task";
     let mut error = match message {
       | Some(message) => Error::with_cause_and_message(cause_type.to_string(), message, source, ACTOR_LOG_CLASS, text),
       | None => Error::with_cause_name(cause_type, source, ACTOR_LOG_CLASS, text),

@@ -35,16 +35,17 @@ use alloc::{
 };
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
+use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 use serde::Deserialize;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,
   actor::address::Address,
   dispatch::{
-    DispatcherPool, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask, RunLimits,
-    SystemMessage, Throughput, UnboundedQueue,
+    DispatcherPool, LazyDispatcherExecutor, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next,
+    ReadyTask, RunLimits, SystemMessage, Throughput, UnboundedQueue, DEFAULT_SHUTDOWN_TIMEOUT,
   },
   executor::NoOpBoundary,
   message::Envelope,
@@ -95,6 +96,44 @@ impl DispatcherExecutor for Keeper {
   fn shutdown(&self) {
     self.open.store(false, Ordering::Release);
   }
+}
+
+#[derive(Default)]
+struct FailsOnFirstCreate(AtomicBool);
+
+impl DispatcherExecutorFactory for FailsOnFirstCreate {
+  fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
+    assert!(self.0.swap(true, Ordering::AcqRel), "executor factory failed");
+    Box::new(Keeper { open: AtomicBool::new(true), ..Keeper::default() })
+  }
+
+  fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
+    self.create(name)
+  }
+}
+
+#[test]
+fn a_panicking_lazy_factory_restores_the_mailbox_reservation() {
+  let dispatcher = LazyDispatcherExecutor::new(
+    "pool".into(),
+    Arc::new(FailsOnFirstCreate::default()),
+    DEFAULT_SHUTDOWN_TIMEOUT,
+    Weak::new(),
+  );
+  let manual = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+  let ticket = Box::new(|_slot: usize| -> Task { Box::new(|| {}) });
+  manual.install_pool(DispatcherPool::with_dispatchers(vec![dispatcher], Some(0), None, ticket, Box::new(|| {})));
+  let mailbox = mailbox(&manual);
+  let submit = || {
+    assert!(mailbox.status_for_replay().set_as_scheduled(), "the mailbox can reserve a new run");
+    manual.submit(ManualTask::Run(MailboxRun::new(Arc::clone(&mailbox))));
+  };
+
+  let failed = catch_unwind(AssertUnwindSafe(submit));
+  assert!(failed.is_err());
+  assert!(manual.is_empty(), "the failed handover took back its run");
+  submit();
+  assert!(manual.pop_for(0).is_some(), "the next reservation can run");
 }
 
 #[derive(Deserialize, Debug, Clone)]
