@@ -206,7 +206,7 @@ pub const fn fraktor_actor_kernel_domain::executor::FatalDeliveryState::is_shutd
 pub const fn fraktor_actor_kernel_domain::executor::FatalDeliveryState::record_escape(self) -> (Self, bool)	fatal-record-escape
 pub const fn fraktor_actor_kernel_domain::executor::FatalDeliveryState::request_shutdown(self) -> (Self, bool)	fatal-request-shutdown
 pub const fn fraktor_actor_kernel_domain::executor::PermitAcquireDecision::decide(same_context_holds: bool, permit_free: bool, system_waits: bool, caller_can_wait: bool, may_defer: bool) -> Self	gap-actor-domain
-pub const fn fraktor_actor_kernel_domain::executor::PoolDrainDecision::decide(queue_empty: bool, in_flight_workers: usize, deferred_completions: usize, worker_completed_since_drive: bool) -> Self	pool-drain
+pub const fn fraktor_actor_kernel_domain::executor::PoolDrainDecision::decide(queue_empty: bool, in_flight_workers: usize, deferred_completions: usize, worker_completed_since_drive: bool, end_moves_elsewhere: bool) -> Self	pool-drain
 pub const fn fraktor_actor_kernel_domain::executor::TerminationSettleDecision::decide(input: TerminationSettleInput) -> Self	termination-settle
 pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::failure_count(&self) -> u32	data-value
 pub const fn fraktor_actor_kernel_domain::pattern::CircuitBreakerMachine::max_failures(&self) -> u32	data-value

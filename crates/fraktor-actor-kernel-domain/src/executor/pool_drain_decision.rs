@@ -31,10 +31,12 @@ pub enum PoolDrainDecision {
   /// holding the system permit and re-check.
   WaitForWorkers,
   /// A worker completed an internal task or deferred completion since the
-  /// caller's last executor drive; re-drive the executor before declaring idle.
+  /// caller's last executor drive, or another context moves the end of the
+  /// system on; re-drive the executor before declaring idle.
   Redrive,
-  /// The queue is empty, no other worker is in-flight, and no worker completed
-  /// new work since the last executor drive; draining is idle.
+  /// The queue is empty, no other worker is in-flight, no worker completed
+  /// new work since the last executor drive, and no other context moves the
+  /// end of the system on; draining is idle.
   Idle,
 }
 
@@ -50,18 +52,23 @@ impl PoolDrainDecision {
   ///   system permit.
   /// - `worker_completed_since_drive`: whether any worker finished an internal
   ///   task or deferred completion since the caller's last executor drive.
+  /// - `end_moves_elsewhere`: whether the system has not closed while another
+  ///   context moves its end on: it is ready to close, another context drives
+  ///   the end, or a run of another context is active and closes or settles
+  ///   the end when it returns (#2486).
   #[must_use]
   pub const fn decide(
     queue_empty: bool,
     in_flight_workers: usize,
     deferred_completions: usize,
     worker_completed_since_drive: bool,
+    end_moves_elsewhere: bool,
   ) -> Self {
     if !queue_empty {
       Self::DrainQueued
     } else if in_flight_workers > 0 || deferred_completions > 0 {
       Self::WaitForWorkers
-    } else if worker_completed_since_drive {
+    } else if worker_completed_since_drive || end_moves_elsewhere {
       Self::Redrive
     } else {
       Self::Idle

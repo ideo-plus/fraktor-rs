@@ -17,6 +17,14 @@
 // Broken modes (`initIgnoreInFlight`, `initIgnoreDeferred`, `initIgnoreEpoch`)
 // model the pre-fix bugs and the `callerRunEnd -> workerFinishInternal -> callerCheckDrain`
 // race where `terminate_and_run` returned early with `terminationCompleted == false`.
+//
+// `otherMoving` models another context that moves the end on outside the
+// internal task queue (#2486): it is ready to close, drives the end, or runs
+// an actor (a pinned executor's ticket) whose return closes or settles the
+// end. While it does, the caller's own drive cannot close the system, and only
+// that context's return (`otherFinishesMove`) completes the termination. The
+// broken mode `initIgnoreMoving` models the drain that ignored it and let
+// `terminate_and_run` return before the system had closed.
 
 module pool_drain_idle {
   var mode: str
@@ -30,6 +38,7 @@ module pool_drain_idle {
   var terminateStarted: bool
   var terminationCompleted: bool
   var callerReturned: bool
+  var otherMoving: bool
   var lastAction: str
   var lastDecision: str
 
@@ -38,14 +47,16 @@ module pool_drain_idle {
     queueEmpty: bool,
     inFlightWorkers: int,
     deferredCompletions: int,
-    workerCompletedSinceDrive: bool
+    workerCompletedSinceDrive: bool,
+    endMovesElsewhere: bool
   ): str =
     if (not(queueEmpty)) "DrainQueued"
-    else if (m == "fixed" and (inFlightWorkers > 0 or deferredCompletions > 0)) "WaitForWorkers"
+    else if ((m == "fixed" or m == "ignoreMoving") and (inFlightWorkers > 0 or deferredCompletions > 0)) "WaitForWorkers"
     else if (m == "ignoreInFlight" and deferredCompletions > 0) "WaitForWorkers"
     else if (m == "ignoreDeferred" and inFlightWorkers > 0) "WaitForWorkers"
     else if (m == "ignoreEpoch" and (inFlightWorkers > 0 or deferredCompletions > 0)) "WaitForWorkers"
     else if (m != "ignoreEpoch" and workerCompletedSinceDrive) "Redrive"
+    else if (m != "ignoreMoving" and endMovesElsewhere) "Redrive"
     else "Idle"
 
   action initWith(m: str): bool = all {
@@ -60,6 +71,7 @@ module pool_drain_idle {
     terminateStarted' = false,
     terminationCompleted' = false,
     callerReturned' = false,
+    otherMoving' = false,
     lastAction' = "init",
     lastDecision' = "none",
   }
@@ -71,6 +83,8 @@ module pool_drain_idle {
   action initIgnoreDeferred = initWith("ignoreDeferred")
 
   action initIgnoreEpoch = initWith("ignoreEpoch")
+
+  action initIgnoreMoving = initWith("ignoreMoving")
 
   action startTerminate = all {
     not(callerReturned),
@@ -86,6 +100,7 @@ module pool_drain_idle {
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "startTerminate",
     lastDecision' = lastDecision,
   }
@@ -103,6 +118,7 @@ module pool_drain_idle {
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "workerPopInternal",
     lastDecision' = lastDecision,
   }
@@ -120,6 +136,7 @@ module pool_drain_idle {
     terminateStarted' = true,
     terminationCompleted' = terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "workerFinishInternal",
     lastDecision' = lastDecision,
   }
@@ -138,6 +155,7 @@ module pool_drain_idle {
     terminateStarted' = true,
     terminationCompleted' = terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "callerDrainQueued",
     lastDecision' = "DrainQueued",
   }
@@ -157,6 +175,7 @@ module pool_drain_idle {
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "workerFinishTerminationDeferred",
     lastDecision' = lastDecision,
   }
@@ -174,6 +193,7 @@ module pool_drain_idle {
     terminateStarted' = terminateStarted,
     terminationCompleted' = true,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "workerCompleteDeferred",
     lastDecision' = lastDecision,
   }
@@ -192,8 +212,9 @@ module pool_drain_idle {
     hasDriven' = true,
     terminateRequested' = terminateRequested,
     terminateStarted' = terminateStarted,
-    terminationCompleted' = if (terminateStarted and deferred == 0) true else terminationCompleted,
+    terminationCompleted' = if (terminateStarted and deferred == 0 and not(otherMoving)) true else terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "callerRunEnd",
     lastDecision' = lastDecision,
   }
@@ -205,7 +226,7 @@ module pool_drain_idle {
     terminateRequested,
     hasDriven,
     val stale = completedEpoch != observedEpoch
-    val decision = decidePoolDrain(mode, queueLen == 0, inFlight, deferred, stale)
+    val decision = decidePoolDrain(mode, queueLen == 0, inFlight, deferred, stale, otherMoving)
     all {
       mode' = mode,
       queueLen' = queueLen,
@@ -218,9 +239,53 @@ module pool_drain_idle {
       terminateStarted' = terminateStarted,
       terminationCompleted' = terminationCompleted,
       callerReturned' = (decision == "Idle"),
+      otherMoving' = otherMoving,
       lastAction' = "callerCheckDrain",
       lastDecision' = decision,
     }
+  }
+
+  // Another context starts moving the end on outside the internal task
+  // queue: it reaches the last stage, drives the end, or runs an actor.
+  action otherBeginsMove = all {
+    terminateStarted,
+    not(terminationCompleted),
+    not(otherMoving),
+    mode' = mode,
+    queueLen' = queueLen,
+    inFlight' = inFlight,
+    deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
+    terminateRequested' = terminateRequested,
+    terminateStarted' = terminateStarted,
+    terminationCompleted' = terminationCompleted,
+    callerReturned' = callerReturned,
+    otherMoving' = true,
+    lastAction' = "otherBeginsMove",
+    lastDecision' = lastDecision,
+  }
+
+  // That context returns and closes the system, as a drive that returns with
+  // no run active does.
+  action otherFinishesMove = all {
+    otherMoving,
+    deferred == 0,
+    mode' = mode,
+    queueLen' = queueLen,
+    inFlight' = inFlight,
+    deferred' = deferred,
+    completedEpoch' = completedEpoch,
+    observedEpoch' = observedEpoch,
+    hasDriven' = hasDriven,
+    terminateRequested' = terminateRequested,
+    terminateStarted' = terminateStarted,
+    terminationCompleted' = true,
+    callerReturned' = callerReturned,
+    otherMoving' = false,
+    lastAction' = "otherFinishesMove",
+    lastDecision' = lastDecision,
   }
 
   action stutter = all {
@@ -235,6 +300,7 @@ module pool_drain_idle {
     terminateStarted' = terminateStarted,
     terminationCompleted' = terminationCompleted,
     callerReturned' = callerReturned,
+    otherMoving' = otherMoving,
     lastAction' = "stutter",
     lastDecision' = lastDecision,
   }
@@ -248,6 +314,8 @@ module pool_drain_idle {
     workerCompleteDeferred,
     callerRunEnd,
     callerCheckDrain,
+    otherBeginsMove,
+    otherFinishesMove,
     stutter,
   }
 
@@ -257,6 +325,7 @@ module pool_drain_idle {
     deferred >= 0,
     callerReturned implies terminationCompleted,
     callerReturned implies (queueLen == 0 and inFlight == 0 and deferred == 0),
+    callerReturned implies not(otherMoving),
   }
 
   run fixedWaitsForInFlightWorkerTest =
@@ -295,6 +364,28 @@ module pool_drain_idle {
       .then(callerRunEnd)
       .then(callerCheckDrain)
       .expect(callerReturned and terminationCompleted and lastDecision == "Idle" and invariant)
+
+  run fixedRedrivesWhileTheEndMovesElsewhereTest =
+    init
+      .then(startTerminate)
+      .then(callerDrainQueued)
+      .then(otherBeginsMove)
+      .then(callerRunEnd)
+      .then(callerCheckDrain)
+      .expect(not(callerReturned) and not(terminationCompleted) and lastDecision == "Redrive" and invariant)
+      .then(otherFinishesMove)
+      .then(callerRunEnd)
+      .then(callerCheckDrain)
+      .expect(callerReturned and terminationCompleted and lastDecision == "Idle" and invariant)
+
+  run brokenIgnoreMovingViolatesInvariantTest =
+    initIgnoreMoving
+      .then(startTerminate)
+      .then(callerDrainQueued)
+      .then(otherBeginsMove)
+      .then(callerRunEnd)
+      .then(callerCheckDrain)
+      .expect(callerReturned and not(terminationCompleted) and not(invariant))
 
   run brokenIgnoreInFlightViolatesInvariantTest =
     initIgnoreInFlight
