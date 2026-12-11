@@ -71,12 +71,14 @@ fn tokio_runtime(name: &str, workers: NonZeroUsize) -> Runtime {
     .expect("create Tokio runtime")
 }
 
-/// Reads `ACTOR_COMPARE_THREADS`, a comma-separated list of thread counts.
+/// Reads `ACTOR_COMPARE_THREADS`, a comma-separated list of distinct thread
+/// counts. A count given twice would register the same benchmark ID twice, so
+/// it is refused before anything is measured.
 fn thread_counts() -> Vec<NonZeroUsize> {
   let Ok(list) = var("ACTOR_COMPARE_THREADS") else {
     return Vec::new();
   };
-  list
+  let counts: Vec<NonZeroUsize> = list
     .split(',')
     .map(|count| {
       count
@@ -84,7 +86,14 @@ fn thread_counts() -> Vec<NonZeroUsize> {
         .parse()
         .unwrap_or_else(|error| panic!("ACTOR_COMPARE_THREADS: {count:?} is not a positive thread count: {error}"))
     })
-    .collect()
+    .collect();
+  for (index, count) in counts.iter().enumerate() {
+    assert!(
+      !counts[..index].contains(count),
+      "ACTOR_COMPARE_THREADS: the thread count {count} is given more than once"
+    );
+  }
+  counts
 }
 
 fn bench_threaded(criterion: &mut Criterion, mut counts: Vec<NonZeroUsize>, reverse: bool) {
@@ -113,6 +122,7 @@ fn bench_threaded(criterion: &mut Criterion, mut counts: Vec<NonZeroUsize>, reve
 }
 
 fn main() {
+  let counts = thread_counts();
   let tokio_executor = tokio_runtime("compare-tokio", NonZeroUsize::MIN);
   let _entered = tokio_executor.enter();
 
@@ -140,6 +150,6 @@ fn main() {
     }
     group.finish();
   }
-  bench_threaded(&mut criterion, thread_counts(), reverse);
+  bench_threaded(&mut criterion, counts, reverse);
   criterion.final_summary();
 }
