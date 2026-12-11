@@ -17,9 +17,9 @@
 //! `BehaviorInterceptor` implementing `SupervisorStrategy::restart` and
 //! `SupervisorStrategy::restart_with_backoff`.
 
-use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use core::{
-  any::TypeId,
+  any::{Any, TypeId},
   convert::Infallible,
   sync::atomic::{AtomicUsize, Ordering},
   time::Duration,
@@ -132,9 +132,11 @@ impl<T: 'static> RestartState<T> {
     if is_backoff {
       true
     } else {
+      // `deadlineHasTimeLeft` is true before the first restart sets a deadline
+      // (`Supervision.scala:219-221`).
       match self.deadline {
         | Some(end) => now < end,
-        | None => false,
+        | None => true,
       }
     }
   }
@@ -163,7 +165,7 @@ pub(crate) struct RestartSupervisor<T: 'static> {
   state: Mutex<RestartState<T>>,
 }
 
-impl<T: 'static> RestartSupervisor<T> {
+impl<T: Send + 'static> RestartSupervisor<T> {
   pub(crate) fn restart(initial: Behavior<T>, matcher: FailureMatcher, strategy: &RestartSupervisorStrategy) -> Self {
     let owner_id = NEXT_SUPERVISOR_OWNER_ID.fetch_add(1, Ordering::Relaxed) as u64;
     Self {
@@ -238,8 +240,8 @@ impl<T: 'static> RestartSupervisor<T> {
         Some(input)
       }
     };
-    if let Some(_dropped) = dropped_input {
-      ctx.publish_dropped("Supervisor restart stash buffer is full");
+    if let Some(dropped) = dropped_input {
+      ctx.publish_dropped(dropped.into_dropped_message(), "Stash is full in [RestartSupervisor]");
     }
   }
 
@@ -320,13 +322,17 @@ impl<T: 'static> RestartSupervisor<T> {
       drop(scheduled);
       Ok(Behaviors::empty())
     } else if children_to_stop.is_empty() {
-      self.restart_completed(ctx)
+      self.restart_completed(ctx, true)
     } else {
       Ok(Behaviors::empty())
     }
   }
 
-  fn restart_completed(&self, ctx: &mut dyn ActorContext<T>) -> Result<Behavior<T>, ActorError> {
+  /// Starts the behavior again and replays the stash.
+  ///
+  /// `synchronous` is true when the restart follows its failure in the same
+  /// call, with no child to wait for and no backoff delay.
+  fn restart_completed(&self, ctx: &mut dyn ActorContext<T>, synchronous: bool) -> Result<Behavior<T>, ActorError> {
     ctx.cancel_all_timers();
 
     let (reset_schedule, stashed_inputs) = {
@@ -357,7 +363,7 @@ impl<T: 'static> RestartSupervisor<T> {
       | Ok(behavior) => behavior.validate_as_initial(),
       | Err(error) => {
         self.restore_stash_front(stashed_inputs);
-        return self.handle_start_failure(ctx, error);
+        return self.handle_restart_start_failure(ctx, error, synchronous);
       },
     };
 
@@ -393,6 +399,7 @@ impl<T: 'static> RestartSupervisor<T> {
         let next = match input {
           | StashedInput::Message(msg) => current.interpret_message(ctx, msg)?,
           | StashedInput::Signal(sig) => current.interpret_signal(ctx, &sig)?,
+          | StashedInput::Bypassed(msg) => current.interpret_any_message(ctx, msg)?,
         };
         next.canonicalize(&current, ctx)
       });
@@ -414,6 +421,8 @@ impl<T: 'static> RestartSupervisor<T> {
     Ok(behavior)
   }
 
+  /// Decides on a failure of the first start of the behavior, as
+  /// `handleExceptionOnStart` does (`Supervision.scala:298-315`).
   fn handle_start_failure(&self, ctx: &mut dyn ActorContext<T>, error: ActorError) -> Result<Behavior<T>, ActorError> {
     if !self.matcher.matches(&error) {
       self.clear_in_progress();
@@ -459,7 +468,70 @@ impl<T: 'static> RestartSupervisor<T> {
           self.config.is_backoff.then_some(count_for_log),
           &error,
         );
-        self.prepare_restart(ctx, false)
+        self.prepare_restart(ctx, true)
+      },
+    }
+  }
+
+  /// Decides on a failure to start the behavior again after a restart, as
+  /// `handleException` does inside `restartCompleted`
+  /// (`Supervision.scala:337-355,425-433`).
+  ///
+  /// Within a synchronous chain of restarts the window stays open: Pekko resets
+  /// an expired window there, so a setup that always fails restarts forever
+  /// until a fatal `StackOverflowError`; fraktor counts each restart of the
+  /// chain and stops at the limit instead.
+  fn handle_restart_start_failure(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    error: ActorError,
+    synchronous: bool,
+  ) -> Result<Behavior<T>, ActorError> {
+    if !self.matcher.matches(&error) {
+      self.clear_in_progress();
+      return Err(error);
+    }
+    ctx.cancel_all_timers();
+    let now = ctx.now_monotonic();
+    let (decision, count_for_log) = {
+      let guard = self.state.lock();
+      let has_time_left = synchronous || guard.deadline_has_time_left(now, self.config.is_backoff);
+      let decision = SupervisorDecision::decide_restart_on_failure(
+        self.config.is_backoff,
+        self.config.max_restarts,
+        guard.restart_count,
+        has_time_left,
+      );
+      (decision, guard.restart_count.saturating_add(1))
+    };
+
+    match decision {
+      | SupervisorDecision::Propagate => {
+        self.clear_in_progress();
+        Err(error)
+      },
+      | SupervisorDecision::FailStopped => {
+        self.clear_in_progress();
+        FailureMatcher::log_failure(
+          ctx,
+          self.config.logging_enabled,
+          self.effective_log_level(count_for_log),
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
+          &error,
+        );
+        Ok(Behavior::failed(error))
+      },
+      | SupervisorDecision::PrepareRestart | SupervisorDecision::SignalPreRestartAndPrepare => {
+        FailureMatcher::log_failure(
+          ctx,
+          self.config.logging_enabled,
+          self.effective_log_level(count_for_log),
+          "RestartSupervisor",
+          self.config.is_backoff.then_some(count_for_log),
+          &error,
+        );
+        self.prepare_restart(ctx, !synchronous)
       },
     }
   }
@@ -561,6 +633,23 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
     }
   }
 
+  fn around_bypassed_message(
+    &self,
+    ctx: &mut dyn ActorContext<T>,
+    message: Box<dyn Any + Send>,
+    target: &Behavior<T>,
+    rewrap: Option<RewrapBehaviorFn<'_, T>>,
+  ) -> Result<Behavior<T>, ActorError> {
+    if self.is_restarting() {
+      self.stash_input(ctx, StashedInput::Bypassed(message));
+      return Ok(Behaviors::same());
+    }
+    match FailureMatcher::run_intercepted(|| ErasedContextView::<T>::deliver_bypassed(ctx, target, rewrap, message)) {
+      | Ok(behavior) => Ok(behavior),
+      | Err(error) => self.handle_runtime_failure(ctx, error, Some(target)),
+    }
+  }
+
   fn around_signal(
     &self,
     ctx: &mut dyn ActorContext<T>,
@@ -586,7 +675,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
           }
         };
         if let Some(ready) = ready_to_restart {
-          return if ready { self.restart_completed(ctx) } else { Ok(Behaviors::same()) };
+          return if ready { self.restart_completed(ctx, false) } else { Ok(Behaviors::same()) };
         }
       }
       self.stash_input(ctx, StashedInput::Signal(signal.clone()));
@@ -618,7 +707,7 @@ impl<T: Send + 'static> BehaviorInterceptor<T> for RestartSupervisor<T> {
           }
         };
         if ready {
-          self.restart_completed(ctx)
+          self.restart_completed(ctx, false)
         } else {
           Ok(Behaviors::same())
         }

@@ -100,8 +100,18 @@ def json_blob_names(listing):
 
 
 def json_document(text, path):
+    """The JSON value of ``text``. A key that an object repeats is rejected:
+    ``json.loads`` keeps the last value, so the earlier one is silently not read."""
+    def unique_keys(pairs):
+        seen = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError(f"`{path}` のオブジェクトがキー `{key}` を2回持つ（前の値は読まれない）")
+            seen[key] = value
+        return seen
+
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=unique_keys)
     except json.JSONDecodeError as error:
         raise ValueError(f"`{path}` を JSON として読めない: {error}") from error
 

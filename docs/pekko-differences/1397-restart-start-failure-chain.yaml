@@ -1,0 +1,7 @@
+category: 環境の違い（Rust ではスタックあふれを捕まえられない。写していないのではない）
+topic: '`Restart` の同期の再起動の連鎖で、起動がいつも失敗し時間窓が連鎖より短いとき'
+pekko_source: '`actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala:339-447`（`handleException`・`prepareRestart`・`restartCompleted`・`updateRestartCount`）'
+current_behavior: '原典の `prepareRestart` は期限が切れていれば再起動の回数を 1 に戻す（`Supervision.scala:437-441`）。子を待たない `Restart` の再起動は `restartCompleted` から同期に続くので、`with_limit(2, 1ns)` のように窓が連鎖より短く `setup` がいつも失敗すると、回数は上限に届かず再帰が終わらず、致命的な `StackOverflowError` でプロセスが終わる。Rust ではスタックあふれを捕まえて止められないので、fraktor は同期の再起動の連鎖（`prepare_restart(ctx, false)`）の中では窓を戻さず、回数を足して上限で止める（`restart_supervisor.rs` の `handle_restart_start_failure`）。最初の起動・再起動の後の上限の判定と、稼働中の失敗の時間窓のリセットは原典どおり。固定の試験は `supervision_regression_test.rs` の `live_restart_with_tiny_window_start_failure_terminates_without_overflow`（最初の起動と再起動 2 回の 3 回で止まる）。承認：元帥項目 3090 e58369（2026-12-11、案 A）'
+issue: '#1397'
+resolution_plan: 直さない（環境の違い）
+status: —

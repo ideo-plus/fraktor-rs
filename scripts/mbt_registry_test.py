@@ -81,6 +81,15 @@ def legacy_documents(name):
     }
 
 
+class JsonDocumentTests(unittest.TestCase):
+    def test_a_repeated_key_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "negative_controls"):
+            mbt_registry.json_document('{"negative_controls": ["a"], "negative_controls": ["b"]}', "x.json")
+
+    def test_distinct_keys_are_read(self):
+        self.assertEqual(mbt_registry.json_document('{"a": 1, "b": {"c": 2}}', "x.json"), {"a": 1, "b": {"c": 2}})
+
+
 class PreSplitCommitTests(unittest.TestCase):
     """A commit made before the split reads as the same registries as its entry files."""
 

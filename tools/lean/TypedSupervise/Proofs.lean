@@ -7,7 +7,7 @@ import TypedSupervise.Generated
 
 Source of specification (Pekko v2.0.0 `Supervision.scala` and
 `crates/fraktor-actor-typed/specs/typed_supervision.qnt`):
-* `decide_restart_on_start`:
+* `decide_restart_on_start` (the first start, `handleExceptionOnStart`):
   - `Backoff` always prepares restart on start failure.
   - `Restart` with unlimited restarts (`none`) propagates immediately to prevent
     infinite start-failure restart loops (`Supervision.scala:305-311`).
@@ -33,23 +33,11 @@ open internal.supervision.supervisor_decision
 
 /-! ### 1. `decide_restart_on_start` -/
 
-theorem decide_restart_on_start_backoff_unlimited
-    (count : Std.U32) (deadline_has_time_left : Bool) :
-    SupervisorDecision.decide_restart_on_start true none count deadline_has_time_left =
+theorem decide_restart_on_start_backoff_restarts
+    (max_restarts : Option Std.U32) (count : Std.U32) (deadline_has_time_left : Bool) :
+    SupervisorDecision.decide_restart_on_start true max_restarts count deadline_has_time_left =
       ok .PrepareRestart := by
   simp [SupervisorDecision.decide_restart_on_start]
-
-theorem decide_restart_on_start_backoff_limit_reached_fails_stopped
-    (limit count : Std.U32) (deadline_has_time_left : Bool) (hReached : count >= limit) :
-    SupervisorDecision.decide_restart_on_start true (some limit) count deadline_has_time_left =
-      ok .FailStopped := by
-  simp [SupervisorDecision.decide_restart_on_start, hReached]
-
-theorem decide_restart_on_start_backoff_below_limit_restarts
-    (limit count : Std.U32) (deadline_has_time_left : Bool) (hBelow : ¬ (count >= limit)) :
-    SupervisorDecision.decide_restart_on_start true (some limit) count deadline_has_time_left =
-      ok .PrepareRestart := by
-  simp [SupervisorDecision.decide_restart_on_start, hBelow]
 
 theorem decide_restart_on_start_unlimited_propagates
     (count : Std.U32) (deadline_has_time_left : Bool) :
@@ -57,30 +45,27 @@ theorem decide_restart_on_start_unlimited_propagates
       ok .Propagate := by
   simp [SupervisorDecision.decide_restart_on_start]
 
-theorem decide_restart_on_start_zero_limit_propagates
-    (count : Std.U32) (deadline_has_time_left : Bool) :
-    SupervisorDecision.decide_restart_on_start false (some 0#u32) count deadline_has_time_left =
-      ok .Propagate := by
-  simp [SupervisorDecision.decide_restart_on_start]
-  rfl
-
 theorem decide_restart_on_start_limit_reached_propagates
-    (limit count : Std.U32) (deadline_has_time_left : Bool)
-    (hReached : count >= limit) :
-    SupervisorDecision.decide_restart_on_start false (some limit) count deadline_has_time_left =
+    (limit count : Std.U32)
+    (hReached : core.num.U32.saturating_add count 1#u32 >= limit) :
+    SupervisorDecision.decide_restart_on_start false (some limit) count true =
       ok .Propagate := by
-  simp [SupervisorDecision.decide_restart_on_start, hReached]
-  split <;> rfl
+  have h : limit.val ≤ (core.num.U32.saturating_add count 1#u32).val := hReached
+  simp [SupervisorDecision.decide_restart_on_start, lift, h]
 
 theorem decide_restart_on_start_below_limit_restarts
-    (limit count : Std.U32) (deadline_has_time_left : Bool) (hPos : limit ≠ 0#u32)
-    (hBelow : ¬ (count >= limit)) :
-    SupervisorDecision.decide_restart_on_start false (some limit) count deadline_has_time_left =
+    (limit count : Std.U32)
+    (hBelow : ¬ (core.num.U32.saturating_add count 1#u32 >= limit)) :
+    SupervisorDecision.decide_restart_on_start false (some limit) count true =
       ok .PrepareRestart := by
-  simp [SupervisorDecision.decide_restart_on_start, hBelow]
-  split
-  · contradiction
-  · rfl
+  have h : ¬ (limit.val ≤ (core.num.U32.saturating_add count 1#u32).val) := hBelow
+  simp [SupervisorDecision.decide_restart_on_start, lift, h]
+
+theorem decide_restart_on_start_expired_window_restarts
+    (limit count : Std.U32) :
+    SupervisorDecision.decide_restart_on_start false (some limit) count false =
+      ok .PrepareRestart := by
+  simp [SupervisorDecision.decide_restart_on_start]
 
 /-! ### 2. `decide_restart_on_failure` -/
 

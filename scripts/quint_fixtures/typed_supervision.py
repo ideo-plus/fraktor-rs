@@ -16,6 +16,10 @@ FIXTURE = Fixture(
         "restartWaitsForChildTest",
         "backoffStartRetryHitsMaxRestartsTest",
         "stopSupervisionSuppressesParentErrorLogTest",
+        "backoffStashOverflowPublishesInputTest",
+        "bypassedMessageFailureRestartsTest",
+        "unownedSupervisorSignalReachesBehaviorTest",
+        "restartLimitOneStopsAtFirstStartFailureTest",
     ),
     fields=(
         "strategy",
@@ -28,6 +32,8 @@ FIXTURE = Fixture(
         "waitingChildren",
         "stashLen",
         "droppedCount",
+        "droppedWithInput",
+        "unownedSignalsDelivered",
         "timersActive",
         "preRestartCount",
         "escalated",
@@ -80,6 +86,54 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("stopSupervisionSuppressesParentErrorLogTest",),
+        ),
+        # Bug 5: a full restart stash publishes Dropped without the input it
+        # discards (#1397).
+        Mutant(
+            "dropped_without_input",
+            (
+                (
+                    "  pure def droppedCarriesInput: bool = true",
+                    "  pure def droppedCarriesInput: bool = false",
+                ),
+            ),
+            runs=("backoffStashOverflowPublishesInputTest",),
+        ),
+        # Bug 6: the failure of a message of another type than the
+        # supervisor's escapes the supervisor and stops the actor (#1397).
+        Mutant(
+            "bypassed_message_unsupervised",
+            (
+                (
+                    "  pure def bypassedMessagesSupervised: bool = true",
+                    "  pure def bypassedMessagesSupervised: bool = false",
+                ),
+            ),
+            runs=("bypassedMessageFailureRestartsTest",),
+        ),
+        # Bug 7: a supervisor signal no supervisor owns is dropped instead of
+        # reaching the behavior (#1397).
+        Mutant(
+            "unowned_signal_swallowed",
+            (
+                (
+                    "  pure def unownedSignalsReachBehavior: bool = true",
+                    "  pure def unownedSignalsReachBehavior: bool = false",
+                ),
+            ),
+            runs=("unownedSupervisorSignalReachesBehaviorTest",),
+        ),
+        # Bug 8: the first start failure does not count itself, so
+        # `with_limit(1)` restarts once instead of stopping (#1397).
+        Mutant(
+            "start_limit_counts_from_zero",
+            (
+                (
+                    "  pure def startLimitCountsThisFailure: bool = true",
+                    "  pure def startLimitCountsThisFailure: bool = false",
+                ),
+            ),
+            runs=("restartLimitOneStopsAtFirstStartFailureTest",),
         ),
     ),
 )

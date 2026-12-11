@@ -28,6 +28,7 @@ use fraktor_actor_typed_domain::behavior::{BehaviorTag, CanonicalStep};
 use crate::{
   behavior::{
     AnyBehaviorInterceptor, Behaviors, DeathPactException, ExtensibleBehavior, IntoMessageTransformer, Signal,
+    SupervisorStrategy,
   },
   context::ActorContext,
   internal::{
@@ -215,6 +216,39 @@ impl<T: 'static> Behavior<T> {
     Behaviors::intercept(move || TransformMessagesInterceptor::new(transformer.clone()), self)
   }
 
+  /// Wraps this behavior in one more supervisor that applies `strategy` to
+  /// failures of concrete type `E`.
+  ///
+  /// Mirrors chaining `SuperviseBehavior.onFailure`:
+  /// `supervise(b).on_failure::<A>(s1).on_failure::<B>(s2)` builds the same
+  /// supervisors as `supervise(supervise(b).on_failure::<A>(s1)).on_failure::<B>(s2)`,
+  /// the first one innermost.
+  ///
+  /// # Panics
+  ///
+  /// Panics if this behavior is `same` or `unhandled`.
+  #[must_use]
+  pub fn on_failure<E: Any + Send + Sync + 'static>(self, strategy: impl Into<SupervisorStrategy>) -> Behavior<T>
+  where
+    T: Send,
+  {
+    Behaviors::supervise(self).on_failure::<E>(strategy)
+  }
+
+  /// Wraps this behavior in one more supervisor that applies `strategy` to
+  /// any failure, mirroring chaining `SuperviseBehavior.onFailure[Throwable]`.
+  ///
+  /// # Panics
+  ///
+  /// Panics if this behavior is `same` or `unhandled`.
+  #[must_use]
+  pub fn on_failure_any(self, strategy: impl Into<SupervisorStrategy>) -> Behavior<T>
+  where
+    T: Send,
+  {
+    Behaviors::supervise(self).on_failure_any(strategy)
+  }
+
   /// Starts this behavior: builds a deferred behavior, including one nested
   /// in an interceptor.
   ///
@@ -281,6 +315,10 @@ impl<T: 'static> Behavior<T> {
   /// Delivers an internal [`SupervisorSignal`] through any active supervision
   /// interceptors in this behavior stack.
   ///
+  /// A signal that no supervisor owns reaches the behavior as
+  /// [`Signal::Supervisor`], as Pekko's supervisors pass an unowned
+  /// `ScheduledRestart` or `ResetRestartCount` on to it.
+  ///
   /// # Errors
   ///
   /// Returns [`ActorError`] when a supervised restart or stash replay fails.
@@ -295,6 +333,7 @@ impl<T: 'static> Behavior<T> {
         let next = behavior.receive_supervisor_signal(ctx, signal)?;
         next.start(ctx)
       },
+      | Kind::Extensible(_) | Kind::Empty | Kind::Ignore => self.interpret_signal(ctx, &Signal::Supervisor(signal)),
       | _ => Ok(Behavior::same()),
     }
   }

@@ -32,35 +32,31 @@ pub(crate) enum SupervisorDecision {
 }
 
 impl SupervisorDecision {
-  /// Decides how `RestartSupervisor` reacts when starting the wrapped behavior
-  /// fails (`Supervision.scala:298-315`).
+  /// Decides how `RestartSupervisor` reacts when the first start of the
+  /// wrapped behavior fails (`handleExceptionOnStart`, `Supervision.scala:298-315`).
   ///
   /// For plain `Restart` (`is_backoff == false`):
-  /// - Unlimited restarts (`max_restarts == None`) or zero limit (`Some(0)`) propagate immediately to
-  ///   prevent an infinite synchronous restart loop.
-  /// - A finite limit `Some(m)` with `count >= m` propagates unconditionally (even when the time
-  ///   window expired) so synchronous start retries allow exactly `m` restarts and always terminate.
+  /// - Unlimited restarts (`max_restarts == None`) propagate immediately, as a restart would likely loop forever.
+  /// - A finite limit `Some(m)` propagates when `count + 1 >= m` and the deadline has time left (a supervisor with no
+  ///   deadline yet has time left), so `with_limit(1, ..)` stops at the first start failure.
   /// - Otherwise prepares a restart.
   ///
-  /// For `Backoff` (`is_backoff == true`): stops with `FailStopped` once
-  /// `max_restarts` is reached (`Some(limit)` with `count >= limit`), otherwise
-  /// prepares a backoff restart.
+  /// For `Backoff` (`is_backoff == true`): always prepares a backoff restart;
+  /// the limit is decided when a scheduled restart fails
+  /// ([`decide_restart_on_failure`](Self::decide_restart_on_failure)).
   pub(crate) fn decide_restart_on_start(
     is_backoff: bool,
     max_restarts: Option<u32>,
     count: u32,
-    _deadline_has_time_left: bool,
+    deadline_has_time_left: bool,
   ) -> Self {
     if is_backoff {
-      return match max_restarts {
-        | Some(limit) if count >= limit => Self::FailStopped,
-        | _ => Self::PrepareRestart,
-      };
+      return Self::PrepareRestart;
     }
     match max_restarts {
-      | None | Some(0) => Self::Propagate,
+      | None => Self::Propagate,
       | Some(limit) => {
-        if count >= limit {
+        if deadline_has_time_left && count.saturating_add(1) >= limit {
           Self::Propagate
         } else {
           Self::PrepareRestart

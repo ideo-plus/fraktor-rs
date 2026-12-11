@@ -96,6 +96,29 @@ pub trait BehaviorInterceptor<O: Send + 'static, I: Send + 'static = O>: Any + S
     ptr::addr_eq(self as *const Self, other.as_any() as *const dyn Any)
   }
 
+  /// Delivers `message`, whose type is not `O`, to `target`, the behavior
+  /// this interceptor wraps.
+  ///
+  /// Pekko's supervisors intercept messages of any class
+  /// (`AbstractSupervisor` is a `BehaviorInterceptor[Any, I]`), so a
+  /// supervisor overrides this to handle the failures of such a message. The
+  /// default hands the message on, as `InterceptorImpl.receive` does for a
+  /// message its interceptor does not intercept.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorError`] when `target` fails with the message.
+  #[doc(hidden)]
+  fn around_bypassed_message(
+    &self,
+    ctx: &mut dyn ActorContext<O>,
+    message: Box<dyn Any + Send>,
+    target: &Behavior<I>,
+    rewrap: Option<RewrapBehaviorFn<'_, I>>,
+  ) -> Result<Behavior<I>, ActorError> {
+    ErasedContextView::<I>::deliver_bypassed(ctx, target, rewrap, message)
+  }
+
   /// Delivers an internal supervision timer signal through the interceptor stack.
   ///
   /// # Errors

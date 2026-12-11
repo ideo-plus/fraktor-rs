@@ -162,24 +162,7 @@ impl<O: Send + 'static, I: Send + 'static> ErasedInterceptorBehavior<O> for Inte
         };
         self.interceptor.around_receive(ctx, typed_message, &ReceiveTarget::new(&self.nested, Some(&rewrap)))?
       },
-      | _ => {
-        if let Some(erased) = ctx.as_erased_context() {
-          let mut view = ErasedContextView::<I>::with_nested(
-            erased,
-            &self.nested,
-            Some(&rewrap),
-            TypeId::of::<O>() != TypeId::of::<I>(),
-          );
-          self.nested.interpret_any_message(&mut view, message)?
-        } else if TypeId::of::<O>() == TypeId::of::<I>() {
-          let same_typed: Behavior<O> =
-            *(Box::new(self.nested.clone()) as Box<dyn Any>).downcast::<Behavior<O>>().expect("O equals I");
-          let next_o = same_typed.interpret_any_message(ctx, message)?;
-          *(Box::new(next_o) as Box<dyn Any>).downcast::<Behavior<I>>().expect("O equals I")
-        } else {
-          panic!("ActorContext must support erased context view for heterogeneous bypass");
-        }
-      },
+      | _ => self.interceptor.around_bypassed_message(ctx, message, &self.nested, Some(&rewrap))?,
     };
     self.deduplicate(result, ctx)
   }
