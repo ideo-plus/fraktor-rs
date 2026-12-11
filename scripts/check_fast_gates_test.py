@@ -124,7 +124,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/review_bot_wait.py": ("python", "ledger", "aislop"),
             "scripts/check_typed_actor_context_tests.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_typed_actor_context_tests_test.py": ("python", "ledger", "aislop"),
-            "scripts/check_direct_spin_mutex.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_direct_spin_mutex.py": ("public-api", "python", "ledger", "hygiene", "aislop"),
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
             "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),
@@ -151,12 +151,12 @@ class FastGatesTest(unittest.TestCase):
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write(source, "fn changed() {}\n")
-        self.assert_gates("license", "hygiene", "aislop")
+        self.assert_gates("public-api", "license", "hygiene", "aislop")
         self.write("mbt-replays/tick.json", '{"source": "./%s"}\n' % source)
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write(source, "fn changed_again() {}\n")
-        self.assert_gates("python", "license", "hygiene", "aislop")
+        self.assert_gates("public-api", "python", "license", "hygiene", "aislop")
 
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
