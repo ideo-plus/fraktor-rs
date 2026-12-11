@@ -30,6 +30,7 @@ FIXTURE = actor_fixture(
         "backoffOverflowKeepsResetTest",
         "reentrantSucceedAfterTimedFailureTest",
         "reentrantSucceedBeforeUntimedFailureTest",
+        "stalledOpeningTest",
     ),
     fields=("cb",),
     mutants=(
@@ -40,5 +41,6 @@ FIXTURE = actor_fixture(
         Mutant("arms_refused_reset", (), ("bugArmsRefusedResetTest",)),
         Mutant("notifies_quiet_open", (), ("bugNotifiesQuietOpenTest",)),
         Mutant("notifies_failure_first", (), ("bugNotifiesFailureFirstTest",)),
+        Mutant("stamps_before_transition", (), ("bugStampsBeforeTransitionTest",)),
     ),
 )

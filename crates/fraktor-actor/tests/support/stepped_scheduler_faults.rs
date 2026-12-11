@@ -15,7 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 //! The faults the circuit breaker's MBT drives a stepped scheduler into: a
-//! refused delay, and one task run alone.
+//! refused delay, one task run alone, and a clock that moves while no task
+//! runs.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,5 +47,12 @@ impl SteppedScheduler {
       task
     };
     task.run();
+  }
+
+  /// Moves the clock `by` without running any task, as time passes while a
+  /// thread is held up.
+  pub fn stall(&self, by: Duration) {
+    let mut state = self.state.lock().unwrap();
+    state.now += by;
   }
 }
