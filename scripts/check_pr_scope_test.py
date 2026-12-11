@@ -84,6 +84,9 @@ def run_check_pr_with_oversized_python(check_pr_text: str) -> subprocess.Complet
         cargo_stub = bin_dir / "cargo"
         cargo_stub.write_text(CARGO_METADATA_STUB, encoding="utf-8")
         cargo_stub.chmod(0o755)
+        uv_stub = bin_dir / "uv"
+        uv_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        uv_stub.chmod(0o755)
         npm_shim = bin_dir / "npm"
         npm_shim.write_text(NPM_AISLOP_SHIM, encoding="utf-8")
         npm_shim.chmod(0o755)
@@ -91,6 +94,7 @@ def run_check_pr_with_oversized_python(check_pr_text: str) -> subprocess.Complet
         pause_file.write_text('{"active": false}', encoding="utf-8")
 
         (repo / "node_modules").mkdir()
+        (repo / "pekko" / ".git").mkdir(parents=True)
         (repo / ".gitignore").write_text("/node_modules/\n/pekko/\n", encoding="utf-8")
         (repo / "docs" / "design").mkdir(parents=True)
         (repo / "docs" / "design" / "issue-206-file-origin.tsv").write_text(
