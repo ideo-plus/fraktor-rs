@@ -2697,9 +2697,9 @@ pub fn fraktor_stream::dsl::Compression::gzip_with_level_and_auto_flush(level: i
 pub fn fraktor_stream::dsl::Compression::inflate(max_bytes_per_chunk: i32) -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::Compression::inflate_with_nowrap(max_bytes_per_chunk: i32, nowrap: bool) -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::Compression::zstd() -> Box<dyn FlowStage>	stream-compression-stage
-pub fn fraktor_stream::dsl::Compression::zstd_decompress(max_bytes_per_chunk: i32) -> Result<Box<dyn FlowStage>, StreamError>	stream-compression-stage
-pub fn fraktor_stream::dsl::Compression::zstd_decompress_with_settings(settings: &ZstdDecompressionSettings) -> Result<Box<dyn FlowStage>, StreamError>	stream-compression-stage
-pub fn fraktor_stream::dsl::Compression::zstd_with_level(level: i32, dictionary: Option<ZstdDictionary>) -> Result<Box<dyn FlowStage>, StreamError>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_decompress(max_bytes_per_chunk: i32) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_decompress_with_settings(settings: &ZstdDecompressionSettings) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_with_level(level: i32, dictionary: Option<ZstdDictionary>) -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::Compression::zstd_with_settings(settings: &ZstdCompressionSettings) -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::FileIO::from_path(path: &Path) -> Result<FileSourceStage, PortIoError>	stream-file-source
 pub fn fraktor_stream::dsl::FileIO::from_path_with(path: &Path, chunk_size: usize, start_position: u64) -> Result<FileSourceStage, PortIoError>	stream-file-source
@@ -2930,14 +2930,14 @@ pub fn fraktor_stream_kernel::kernel::compression::ZipError::message(&self) -> &
 pub fn fraktor_stream_kernel::kernel::compression::ZipError::new(message: impl Into<String>) -> Self	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_auto_flush(&self, auto_flush: bool) -> Self	stream-compression-settings
 pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_dictionary(&self, dictionary: ZstdDictionary) -> Self	stream-compression-settings
-pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_level(&self, level: i32) -> Result<Self, StreamError>	stream-compression-settings
-pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_window_log(&self, window_log: i32) -> Result<Self, StreamError>	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_level(&self, level: i32) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_window_log(&self, window_log: i32) -> Self	stream-compression-settings
 pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::without_dictionary(&self) -> Self	stream-compression-settings
 pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressor::new(factory: &dyn ZstdCodecFactoryPort, level: i32, dictionary: Option<&ZstdDictionary>, window_log: i32) -> Result<Self, StreamError>	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressor::with_defaults(factory: &dyn ZstdCodecFactoryPort) -> Result<Self, StreamError>	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_dictionary(&self, dictionary: ZstdDictionary) -> Self	stream-compression-settings
-pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_max_bytes_per_chunk(&self, max_bytes_per_chunk: i32) -> Result<Self, StreamError>	stream-compression-settings
-pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_window_log_max(&self, window_log_max: i32) -> Result<Self, StreamError>	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_max_bytes_per_chunk(&self, max_bytes_per_chunk: i32) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_window_log_max(&self, window_log_max: i32) -> Self	stream-compression-settings
 pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::without_dictionary(&self) -> Self	stream-compression-settings
 pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressorStage::new(factory: &dyn ZstdCodecFactoryPort, settings: &ZstdDecompressionSettings) -> Result<Self, StreamError>	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::from_bytes(bytes: &[u8]) -> Self	stream-compression-settings

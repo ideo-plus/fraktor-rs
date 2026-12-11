@@ -32,6 +32,7 @@ mod support {
 use std::{
   any::Any,
   io::{Read, Result as IoResult},
+  panic::{catch_unwind, UnwindSafe},
   sync::{Arc, Mutex},
 };
 
@@ -52,7 +53,7 @@ use fraktor_stream_port::{
 };
 use fraktor_stream_testkit::testkit::{CoderSpecTexts, LinearStreamProbe};
 use zstd::{
-  bulk::Decompressor,
+  bulk::{Compressor as BulkCompressor, Decompressor},
   stream::{decode_all, encode_all, read::Decoder},
   zstd_safe,
 };
@@ -69,7 +70,7 @@ impl<const AUTO_FLUSH: bool> ZstdCodec<AUTO_FLUSH> {
   }
 
   fn decoder_flow(max_bytes_per_chunk: i32) -> Box<dyn FlowStage> {
-    Compression::zstd_decompress(max_bytes_per_chunk).expect("decoder")
+    Compression::zstd_decompress(max_bytes_per_chunk)
   }
 
   fn default_decoder_flow() -> Box<dyn FlowStage> {
@@ -134,6 +135,35 @@ fn assert_illegal_argument<T>(result: Result<T, StreamError>) -> String {
   let Err(error) = result else { panic!("an IllegalArgumentError was expected") };
   assert!(error.downcast_ref::<IllegalArgumentError>().is_some(), "not an IllegalArgumentError: {error}");
   error.to_string()
+}
+
+fn assert_construction_panic<T>(message: &str, construct: impl FnOnce() -> T + UnwindSafe) {
+  let Err(payload) = catch_unwind(construct) else { panic!("construction must panic: {message}") };
+  let text = payload.downcast_ref::<String>().expect("a formatted panic message");
+  assert!(text.contains(message), "unexpected panic: {text}");
+}
+
+#[test]
+fn zstd_preconditions_fail_synchronously() {
+  // ZstdCompressionSettings.scala:37-44 and ZstdDecompressionSettings.scala:36-40.
+  assert_construction_panic("requirement failed: level", || Compression::zstd_with_level(23, None));
+  assert_construction_panic("requirement failed: maxBytesPerChunk", || Compression::zstd_decompress(0));
+  assert_construction_panic("requirement failed: windowLog", || ZstdCompressionSettings::new().with_window_log(9));
+  assert_construction_panic("requirement failed: windowLogMax", || {
+    ZstdDecompressionSettings::new().with_window_log_max(9)
+  });
+}
+
+#[test]
+fn closed_zstd_contexts_reject_window_parameters_as_illegal_state() {
+  let mut encoder = ZstdCodecFactory.new_compress_context();
+  let mut decoder = ZstdCodecFactory.new_decompress_context();
+  assert_eq!(encoder.set_window_log(-1).unwrap_err().kind(), IoErrorKind::InvalidArgument);
+  assert_eq!(decoder.set_window_log_max(-1).unwrap_err().kind(), IoErrorKind::InvalidArgument);
+  encoder.close();
+  decoder.close();
+  assert_eq!(encoder.set_window_log(-1).unwrap_err().kind(), IoErrorKind::IllegalState);
+  assert_eq!(decoder.set_window_log_max(-1).unwrap_err().kind(), IoErrorKind::IllegalState);
 }
 
 fn assert_zstd_error(result: Result<ByteString, StreamError>) -> String {
@@ -289,12 +319,12 @@ macro_rules! zstd_extra_cases {
       let compress = |settings: &ZstdCompressionSettings| {
         super::run_flow(vec![input.clone()], Compression::zstd_with_settings(settings)).unwrap()
       };
-      let highest = ZstdCompressionSettings::new().with_level(Compression::ZSTD_MAX_COMPRESSION_LEVEL).unwrap();
+      let highest = ZstdCompressionSettings::new().with_level(Compression::ZSTD_MAX_COMPRESSION_LEVEL);
 
       let unlimited = compress(&highest);
       assert!(super::decode_with_long_max(&unlimited, 23).is_err());
 
-      let limited = compress(&highest.with_window_log(23).unwrap());
+      let limited = compress(&highest.with_window_log(23));
       assert_eq!(super::decode_with_long_max(&limited, 23).unwrap(), input.to_vec());
       assert_eq!(our_decode(&limited).unwrap(), input);
       assert!(super::decode_with_long_max(&limited, 22).is_err());
@@ -302,7 +332,6 @@ macro_rules! zstd_extra_cases {
       let with_dictionary = compress(
         &highest
           .with_window_log(23)
-          .unwrap()
           .with_auto_flush(false)
           .with_dictionary(ZstdDictionary::new(coder_bytes(CoderSpecTexts::SMALL))),
       );
@@ -314,11 +343,11 @@ macro_rules! zstd_extra_cases {
     #[test]
     fn limit_the_decompression_window_with_window_log_max() {
       let input = super::bytes_of(&vec![1_u8; 1 << 16]);
-      let settings = ZstdCompressionSettings::new().with_window_log(24).unwrap();
+      let settings = ZstdCompressionSettings::new().with_window_log(24);
       let compressed = super::run_flow(vec![input.clone()], Compression::zstd_with_settings(&settings)).unwrap();
       let decompress = |window_log_max: i32| {
-        let settings = ZstdDecompressionSettings::new().with_window_log_max(window_log_max).unwrap();
-        super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&settings).unwrap())
+        let settings = ZstdDecompressionSettings::new().with_window_log_max(window_log_max);
+        super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&settings))
       };
 
       super::assert_zstd_error(decompress(23));
@@ -336,19 +365,16 @@ macro_rules! zstd_extra_cases {
       assert_eq!(ZstdCompressionSettings::default(), settings);
 
       for window_log in [-1, Compression::ZSTD_MIN_WINDOW_LOG - 1, Compression::ZSTD_MAX_WINDOW_LOG + 1] {
-        super::assert_illegal_argument(settings.with_window_log(window_log));
+        super::assert_construction_panic("requirement failed: windowLog", || settings.with_window_log(window_log));
       }
       for level in [Compression::ZSTD_MIN_COMPRESSION_LEVEL - 1, Compression::ZSTD_MAX_COMPRESSION_LEVEL + 1] {
-        super::assert_illegal_argument(settings.with_level(level));
+        super::assert_construction_panic("requirement failed: level", || settings.with_level(level));
       }
-      super::assert_illegal_argument(Compression::zstd_with_level(Compression::ZSTD_MAX_COMPRESSION_LEVEL + 1, None));
 
       let updated = settings
         .with_level(19)
-        .unwrap()
         .with_auto_flush(false)
         .with_window_log(23)
-        .unwrap()
         .with_dictionary(ZstdDictionary::from_bytes(CoderSpecTexts::SMALL.as_bytes()));
       assert_eq!((updated.level(), updated.auto_flush(), updated.window_log()), (19, false, 23));
       assert_eq!(updated.dictionary().map(ZstdDictionary::dictionary), Some(&coder_bytes(CoderSpecTexts::SMALL)));
@@ -362,15 +388,17 @@ macro_rules! zstd_extra_cases {
       assert_eq!(settings.max_bytes_per_chunk(), Compression::ZSTD_DECOMPRESS_MAX_BLOCK_SIZE);
       assert_eq!(settings.dictionary(), None);
       assert_eq!(ZstdDecompressionSettings::default(), settings);
-      super::assert_illegal_argument(settings.with_max_bytes_per_chunk(0));
-      assert_eq!(settings.with_max_bytes_per_chunk(1024).unwrap().max_bytes_per_chunk(), 1024);
+      super::assert_construction_panic("requirement failed: maxBytesPerChunk", || settings.with_max_bytes_per_chunk(0));
+      assert_eq!(settings.with_max_bytes_per_chunk(1024).max_bytes_per_chunk(), 1024);
       let with_dictionary = settings.with_dictionary(ZstdDictionary::new(coder_bytes(CoderSpecTexts::SMALL)));
       assert_eq!(with_dictionary.without_dictionary().dictionary(), None);
       assert_eq!(settings.window_log_max(), 0);
-      assert_eq!(settings.with_window_log_max(23).unwrap().window_log_max(), 23);
-      assert_eq!(settings.with_window_log_max(23).unwrap().with_window_log_max(0).unwrap().window_log_max(), 0);
+      assert_eq!(settings.with_window_log_max(23).window_log_max(), 23);
+      assert_eq!(settings.with_window_log_max(23).with_window_log_max(0).window_log_max(), 0);
       for window_log_max in [-1, Compression::ZSTD_MIN_WINDOW_LOG - 1, Compression::ZSTD_MAX_WINDOW_LOG + 1] {
-        super::assert_illegal_argument(settings.with_window_log_max(window_log_max));
+        super::assert_construction_panic("requirement failed: windowLogMax", || {
+          settings.with_window_log_max(window_log_max)
+        });
       }
     }
 
@@ -416,7 +444,7 @@ macro_rules! zstd_extra_cases {
       let dict_bytes = super::random_bytes(4096);
       let input = super::bytes_of(&dict_bytes);
       let level = Compression::ZSTD_DEFAULT_COMPRESSION_LEVEL;
-      let flow = Compression::zstd_with_level(level, Some(ZstdDictionary::from_bytes(&dict_bytes))).unwrap();
+      let flow = Compression::zstd_with_level(level, Some(ZstdDictionary::from_bytes(&dict_bytes)));
       let compressed = super::run_flow(vec![input.clone()], flow).unwrap();
       assert!(compressed.len() < input.len() / 10);
       for dictionary in [
@@ -424,8 +452,7 @@ macro_rules! zstd_extra_cases {
         ZstdDictionary::with_level(super::bytes_of(&dict_bytes), Compression::ZSTD_MAX_COMPRESSION_LEVEL),
       ] {
         let settings = ZstdDecompressionSettings::new().with_dictionary(dictionary);
-        let decoded =
-          super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&settings).unwrap());
+        let decoded = super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&settings));
         assert_eq!(decoded.unwrap(), input);
       }
       super::assert_zstd_error(our_decode(&compressed));
@@ -443,8 +470,25 @@ macro_rules! zstd_extra_cases {
       let compressed = compressor.compress_and_finish(&input).unwrap();
       assert!(compressed.len() < input.len() / 10);
       let settings = ZstdDecompressionSettings::new().with_dictionary(dictionary);
-      let decoded = super::run_flow(vec![compressed], Compression::zstd_decompress_with_settings(&settings).unwrap());
+      let decoded = super::run_flow(vec![compressed], Compression::zstd_decompress_with_settings(&settings));
       assert_eq!(decoded.unwrap(), input);
+    }
+
+    #[test]
+    fn reject_a_frame_that_references_bytes_outside_the_dictionary_slice() {
+      let dictionary = super::random_bytes(4103);
+      let prefix = &dictionary[..4096];
+      let level = Compression::ZSTD_DEFAULT_COMPRESSION_LEVEL;
+      let encoded = super::BulkCompressor::with_dictionary(level, &dictionary).unwrap().compress(prefix).unwrap();
+      assert!(encoded.len() < prefix.len() / 10);
+      let compressed = super::bytes_of(&encoded);
+      let full = ZstdDecompressionSettings::new().with_dictionary(ZstdDictionary::from_bytes(&dictionary));
+      let decoded = super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&full));
+      assert_eq!(decoded.unwrap().to_vec(), prefix);
+
+      let slice = ZstdDictionary::slice(super::bytes_of(&dictionary), level, 4096, 7);
+      let limited = full.with_dictionary(slice);
+      super::assert_zstd_error(super::run_flow(vec![compressed], Compression::zstd_decompress_with_settings(&limited)));
     }
 
     #[test]
@@ -454,7 +498,9 @@ macro_rules! zstd_extra_cases {
       for (offset, length) in [(-1, 4), (0, -1), (1, small.len() as i32)] {
         let dictionary = ZstdDictionary::slice(small.clone(), level, offset, length);
         let settings = ZstdDecompressionSettings::new().with_dictionary(dictionary);
-        super::assert_illegal_argument(Compression::zstd_decompress_with_settings(&settings));
+        super::assert_construction_panic("must be within the dictionary", || {
+          Compression::zstd_decompress_with_settings(&settings)
+        });
       }
     }
 
@@ -470,8 +516,7 @@ macro_rules! zstd_extra_cases {
       let settings = ZstdDecompressionSettings::new().with_dictionary(ZstdDictionary::from_bytes(&dict_bytes));
       dict_bytes.fill(0);
       for _ in 1..=2 {
-        let decoded =
-          super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&settings).unwrap());
+        let decoded = super::run_flow(vec![compressed.clone()], Compression::zstd_decompress_with_settings(&settings));
         assert_eq!(decoded.unwrap(), input);
       }
     }
@@ -480,7 +525,9 @@ macro_rules! zstd_extra_cases {
     fn reject_a_decompression_dictionary_with_only_one_of_offset_and_length() {
       let dictionary = ZstdDictionary::from_parts(coder_bytes(CoderSpecTexts::SMALL), None, Some(1), None);
       let settings = ZstdDecompressionSettings::new().with_dictionary(dictionary);
-      super::assert_illegal_argument(Compression::zstd_decompress_with_settings(&settings));
+      super::assert_construction_panic("offset and length must be set together", || {
+        Compression::zstd_decompress_with_settings(&settings)
+      });
     }
 
     #[test]

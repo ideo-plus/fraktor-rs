@@ -49,7 +49,7 @@ FIXTURE = stream_fixture(
         Mutant(
             name="discards_pending_deflate_output",
             edits=((
-                "st' = { ...st, decFinishDeferred: true },",
+                "st' = { ...st, decFinishDeferred: true, decUpstreamClosed: true },",
                 "st' = { ...st, decFinishDeferred: true, decUpstreamClosed: true, decCompleted: true },",
             ),),
             runs=("deflateDrainsBeforeCompletionTest",),

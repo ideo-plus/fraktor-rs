@@ -69,18 +69,21 @@ Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint s
 | `sink_pull_gate_needs_two_free_slots` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `mayPull`, `atMostOnePullOutstanding` |
 | `sink_pull_gate_no_double_pull` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `mayPull`, `atMostOnePullOutstanding` |
 | `read_request_valid_iff` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `readArgsValid` |
-| `crc32_update_append` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `crc32Update` (`crc32KnownAnswerTest`), `corruptTrailerFails` |
-| `gzip_header_magic_checked_first` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `gzipHeaderDecision`, `corruptHeaderFailsEarly` |
-| `gzip_header_accept_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `gzipHeaderAccepted` / `decHeaderOk`, `corruptHeaderFailsEarly` |
-| `gzip_flag_set_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `gzipFlagSet` |
-| `gzip_trailer_accept_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `gzipTrailerDecision` / `decTrailerOk`, `corruptTrailerFails` |
+| `crc32_update_append` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `crc32Update` (`crc32KnownAnswerTest`), `corruptTrailerFails` |
+| `gzip_header_magic_checked_first` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipHeaderDecision`, `corruptHeaderFailsEarly` |
+| `gzip_header_accept_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipHeaderAccepted` / `decHeaderOk`, `corruptHeaderFailsEarly` |
+| `gzip_first_magic_matches_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipFirstMagicMatches` / `decHeaderCorrupt(1)` |
+| `gzip_second_magic_matches_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipSecondMagicMatches` / `decHeaderCorrupt(2)` |
+| `gzip_flag_set_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipFlagSet` |
+| `gzip_trailer_accept_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipTrailerDecision` / `decTrailerOk`, `corruptTrailerFails` |
+| `gzip_checksum_matches_iff` | `crates/fraktor-stream-kernel/specs/io_inflate.qnt` | `gzipChecksumMatches` / `decTrailerCorrupt` |
 | `dictionary_slice_within_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `dictionarySliceValid` |
 | `dictionary_shape_unpaired_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `dictionaryShape` / `configure`, `settingsWithinRange` |
 | `zstd_window_log_zero_valid` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdSettingsValid`, `settingsWithinRange` |
 | `zstd_decompression_needs_positive_chunk` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdDecompressionSettingsValid`, `settingsWithinRange` |
-| `zstd_finish_completes_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdFinishDecision` / `zUpstreamFinish`, `zstdCompletesOnFrameBoundary` |
-| `zstd_finish_truncated_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdFinishDecision` / `zUpstreamFinish`, `zstdTruncationOnlyInsideFrame` |
-| `zstd_output_pending_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `zstdOutputPending` / `zDecompressStep`, `zstdCompletesOnFrameBoundary` |
+| `zstd_finish_completes_iff` | `crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt` | `zstdFinishDecision` / `zUpstreamFinish`, `zstdCompletesOnFrameBoundary` |
+| `zstd_finish_truncated_iff` | `crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt` | `zstdFinishDecision` / `zUpstreamFinish`, `zstdTruncationOnlyInsideFrame` |
+| `zstd_output_pending_iff` | `crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt` | `zstdOutputPending` / `zDecompressStep`, `zstdCompletesOnFrameBoundary` |
 | `compressed_output_push_iff` | `crates/fraktor-stream-kernel/specs/io_compression.qnt` | `compressedOutputPushes` / `encPush`・`encPushEmpty`, `emptyOutputPullsUpstream` |
 -/
 import StreamDomain.Types

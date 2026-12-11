@@ -61,6 +61,7 @@ scenarios:
     quint_runs:
     - io_compression::cancelWithPendingFinalClosesOnceTest
     - io_compression::zstdSetupFailureClosesContextTest
+    - io_compression::compressorPanicClosesOnceTest
     quint_invariants:
     - io_compression::nativeContextClosedAtMostOnce
     - io_compression::stopReleasesNativeContext
@@ -69,9 +70,11 @@ scenarios:
     - io_compression::encUpstreamFinish
     - io_compression::encStop
     - io_compression::encSetupFails
+    - io_compression::encCallbackPanics
     mbt_replays: *id001
     rust_tests:
     - crates/fraktor-stream-kernel/tests/io_compression_mbt_test.rs::io_compression_runs_replay_on_interpreter
+    - crates/fraktor-stream-kernel/tests/io_compression_mbt_test.rs::compressor_closes_exactly_once_when_a_codec_callback_panics
     - crates/fraktor-stream/tests/zstd_spec.rs::close_the_compression_context_when_the_compressor_setup_fails
     - crates/fraktor-stream/tests/zstd_spec.rs::close_the_compression_dictionary_with_the_compressor
     pekko_sources:
@@ -82,6 +85,7 @@ scenarios:
     - io_inflate::gzipTruncatedInputFailsTest
     - io_inflate::deflateTruncationCompletesTest
     - io_inflate::deflateDrainsBeforeCompletionTest
+    - io_inflate::bufferedDeflateRejectsDuplicateUpstreamFinishTest
     - io_inflate::inflateChunkLimitTest
     quint_invariants:
     - io_inflate::decoderCompletesOnMemberBoundary
@@ -144,6 +148,8 @@ scenarios:
     - io_compression::compressFinishEmitsFinalBlockTest
     - io_compression::zstdSetupFailureClosesContextTest
     - io_compression::configuredSettingsTest
+    - io_compression::rejectsLevelAboveMaximumTest
+    - io_compression::rejectsCompressionWindowBelowMinimumTest
     quint_invariants:
     - io_compression::nativeContextClosedAtMostOnce
     - io_compression::settingsWithinRange
@@ -178,6 +184,8 @@ scenarios:
     - io_inflate::gzipConcatenatedMembersTest
     - io_inflate::corruptTrailerFailsTest
     - io_inflate::gzipDecoderStopEndsInflaterTest
+    - io_inflate::stoppedGzipDecoderRejectsHeaderTest
+    - io_inflate::stoppedGzipDecoderRejectsInflateTest
     - io_inflate::crc32KnownAnswerTest
     quint_invariants:
     - io_inflate::corruptTrailerFails
@@ -202,6 +210,7 @@ scenarios:
     - io_zstd_decompression::zstdFramesCompleteTest
     - io_zstd_decompression::zstdTruncatedFrameFailsTest
     - io_zstd_decompression::zstdPendingOutputDrainedAfterFinishTest
+    - io_zstd_decompression::zstdPendingOutputWithDemandDrainsDuringFinishTest
     - io_zstd_decompression::zstdDecoderSetupFailureClosesContextTest
     quint_invariants:
     - io_zstd_decompression::zstdCompletesOnFrameBoundary
@@ -209,8 +218,9 @@ scenarios:
     - io_zstd_decompression::zstdContextClosedOnce
     quint_actions:
     - io_zstd_decompression::zPush
-    - io_zstd_decompression::zDecompress
+    - io_zstd_decompression::zDecompressStep
     - io_zstd_decompression::zUpstreamFinish
+    - io_zstd_decompression::zUpstreamFinishWithDemand
     - io_zstd_decompression::zFinishOnPull
     - io_zstd_decompression::zStop
     - io_zstd_decompression::zSetupFails
@@ -227,6 +237,10 @@ scenarios:
   SCN-SCO-009:
     quint_runs:
     - io_compression::configuredSettingsTest
+    - io_compression::rejectsZeroOutputChunkLimitTest
+    - io_compression::rejectsDecompressionWindowBelowMinimumTest
+    - io_compression::rejectsOffsetWithoutLengthTest
+    - io_compression::rejectsLengthWithoutOffsetTest
     quint_invariants:
     - io_compression::settingsWithinRange
     quint_actions:

@@ -73,7 +73,7 @@ module io_inflate {
 
   var st: CompressionState
 
-  val decTerminal: bool = st.decCompleted or st.decFailed
+  val decTerminal: bool = st.decCompleted or st.decFailed or st.decStopped
 
   action init: bool = st' = {
     decPhase: 0,
@@ -140,21 +140,24 @@ module io_inflate {
 
   // DeflateDecompressorBase.scala:47-57 — the output chunk limit must not discard decoded bytes.
   action decInflateBuffered: bool = all {
-    st.deflateMode, not(decTerminal), not(st.decStopped), not(st.decFinishDeferred), st.decOutput == 0,
+    st.deflateMode, not(decTerminal), not(st.decUpstreamClosed), st.decOutput == 0,
     st' = { ...st, decOutput: 1, decOutputPending: true },
   }
 
   action decFinishWhileBuffered: bool = all {
-    not(decTerminal), not(st.decStopped), st.decOutputPending, not(st.decFinishDeferred),
-    st' = { ...st, decFinishDeferred: true },
+    not(decTerminal), not(st.decUpstreamClosed), st.decOutputPending,
+    st' = { ...st, decFinishDeferred: true, decUpstreamClosed: true },
   }
 
   action decDrainBuffered: bool = all {
-    not(decTerminal), not(st.decStopped), st.decOutputPending,
+    not(decTerminal), st.decOutputPending,
     st' = { ...st, decOutput: st.decOutput + 1, decOutputPending: false },
   }
 
-  action decFinishOnPull: bool = all { st.decFinishDeferred, decUpstreamFinish }
+  action decFinishOnPull: bool = all {
+    not(decTerminal), st.decUpstreamClosed, st.decFinishDeferred, not(st.decOutputPending),
+    st' = { ...st, decFinishDeferred: false, decCompleted: true },
+  }
 
   // ByteStringParser.scala:97-103, GzipDecompressor.scala:37-38 — gzip completes only on a
   // member boundary, otherwise "Truncated GZIP stream"; DeflateDecompressor.scala:31-33 — deflate
@@ -195,7 +198,8 @@ module io_inflate {
 
   val decoderCompletesOnMemberBoundary = (st.decCompleted and not(st.deflateMode)) implies (st.decPhase == 0 and st.decAcceptFinish)
 
-  val deflateTruncationCompletes = (st.deflateMode and st.decUpstreamClosed) implies st.decCompleted
+  val deflateTruncationCompletes = (st.deflateMode and st.decUpstreamClosed) implies
+    (not(st.decFailed) and (st.decCompleted or st.decFinishDeferred))
 
   val corruptHeaderFailsEarly = st.headerRejected implies (st.decFailed and st.memberOutput == 0)
 
@@ -349,6 +353,20 @@ module io_inflate {
         gzipTrailerDecision(5, 5, 7, 4294967303) == 0,
         gzipTrailerDecision(5, 5, 8, 7) == 2,
       })
+
+  run stoppedGzipDecoderRejectsHeaderTest =
+    init.then(decStop).then(decHeaderOk.fail())
+
+  run stoppedGzipDecoderRejectsInflateTest =
+    init.then(decHeaderOk).then(decStop).then(decInflateChunk.fail())
+
+  run bufferedDeflateRejectsDuplicateUpstreamFinishTest =
+    init
+      .then(selectDeflate)
+      .then(decInflateBuffered)
+      .then(decFinishWhileBuffered)
+      .then(decDrainBuffered)
+      .then(decUpstreamFinish.fail())
 
   run crc32KnownAnswerTest =
     init

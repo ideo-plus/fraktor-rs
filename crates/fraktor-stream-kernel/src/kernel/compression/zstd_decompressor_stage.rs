@@ -17,8 +17,6 @@
 //! `ZstdDecompressor` (`ZstdDecompressor.scala:68-145`).
 
 use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
-use core::mem::take;
-
 use fraktor_actor_kernel::kernel::bytes::byte_string::ByteString;
 use fraktor_stream_kernel_domain::compression::ZstdFinishDecision;
 use fraktor_stream_port::{ZstdCodecFactoryPort, ZstdDecompressContextPort};
@@ -65,6 +63,7 @@ struct ZstdDecoderState {
   context: Option<Box<dyn ZstdDecompressContextPort>>,
   output: Vec<u8>,
   input: Vec<u8>,
+  input_offset: usize,
   fragments: VecDeque<Vec<u8>>,
   output_pending: bool,
   frame_complete: bool,
@@ -81,19 +80,17 @@ impl ZstdDecoderState {
     true
   }
 
-  fn context(&mut self) -> Result<&mut Box<dyn ZstdDecompressContextPort>, StreamError> {
-    self.context.as_mut().ok_or_else(|| StreamError::from_message("the zstd context is closed"))
-  }
-
   fn decompress(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     loop {
       if self.has_input() || self.output_pending {
-        let input = take(&mut self.input);
-        let mut output = take(&mut self.output);
-        let outcome = self.context().and_then(|context| codec_call(|| context.decompress_stream(&input, &mut output)));
-        self.output = output;
-        let progress = outcome?;
-        self.input = input[progress.consumed..].to_vec();
+        let context = self.context.as_mut().ok_or_else(|| StreamError::from_message("the zstd context is closed"))?;
+        let input = &self.input[self.input_offset..];
+        let progress = codec_call(|| context.decompress_stream(input, &mut self.output))?;
+        self.input_offset += progress.consumed;
+        if self.input_offset == self.input.len() {
+          self.input = Vec::new();
+          self.input_offset = 0;
+        }
         self.frame_complete = progress.frame_complete;
         self.output_pending =
           ZstdFinishDecision::output_pending(progress.frame_complete, progress.produced == self.output.len());
@@ -194,6 +191,7 @@ impl FlowStage for ZstdDecompressorStage {
         context: if setup_failure.is_none() { Some(context) } else { None },
         output: vec![0; max_bytes_per_chunk],
         input: Vec::new(),
+        input_offset: 0,
         fragments: VecDeque::new(),
         output_pending: false,
         frame_complete: true,

@@ -94,11 +94,11 @@ struct CompressorInHandler {
 
 impl InHandler for CompressorInHandler {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    self.state.run(|state| state.on_push(cx))
+    self.state.run(|state| StreamError::catching(|| state.on_push(cx)).and_then(|outcome| outcome))
   }
 
   fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    self.state.run(|state| state.on_upstream_finish(cx))
+    self.state.run(|state| StreamError::catching(|| state.on_upstream_finish(cx)).and_then(|outcome| outcome))
   }
 }
 

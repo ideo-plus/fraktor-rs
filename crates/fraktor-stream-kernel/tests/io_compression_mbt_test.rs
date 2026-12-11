@@ -64,6 +64,7 @@ const CHUNK: usize = 4;
 #[derive(Default)]
 struct Observed {
   emitted: usize,
+  emitted_bytes: usize,
   completed: bool,
   failure: Option<StreamError>,
 }
@@ -85,8 +86,12 @@ struct Collector {
 
 impl InHandler for Collector {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    cx.grab_any(InletId::new(0));
-    self.observed.lock().unwrap().emitted += 1;
+    let bytes = cx.grab::<ByteString>(InletId::new(0))?;
+    {
+      let mut observed = self.observed.lock().unwrap();
+      observed.emitted += 1;
+      observed.emitted_bytes += bytes.len();
+    }
     if self.auto_demand {
       cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)?;
     }
@@ -174,6 +179,10 @@ impl Pipeline {
     self.observed.lock().unwrap().emitted
   }
 
+  fn emitted_bytes(&self) -> usize {
+    self.observed.lock().unwrap().emitted_bytes
+  }
+
   fn failure_is<E: Error + 'static>(&self, message: &str) -> bool {
     let observed = self.observed.lock().unwrap();
     observed.failure.as_ref().and_then(|error| error.downcast_ref::<E>()).is_some_and(|e| e.to_string() == message)
@@ -186,6 +195,7 @@ struct CompressionState {
   enc_chunks: usize,
   final_emitted: bool,
   enc_completed: bool,
+  enc_failed: bool,
   enc_stopped: bool,
   ctx_closes: usize,
   dict_closes: usize,
@@ -213,6 +223,7 @@ struct ZstdState {
   z_failed: bool,
   z_truncated: bool,
   z_ctx_closes: usize,
+  z_produced_bytes: usize,
 }
 
 #[derive(Deserialize)]
@@ -259,6 +270,8 @@ struct PortLog {
   closes: usize,
   dict_closes: usize,
   next_empty: bool,
+  panic_on_push: bool,
+  panic_on_finish: bool,
   inflater_ends: usize,
   zstd_steps: VecDeque<(bool, bool, bool)>,
   zstd_calls: usize,
@@ -273,6 +286,8 @@ struct ScriptedCompressor(Log);
 
 impl ScriptedCompressor {
   fn element(&self) -> ByteString {
+    let panic_on_push = self.0.lock().unwrap().panic_on_push;
+    assert!(!panic_on_push, "codec panics during compression");
     let mut log = self.0.lock().unwrap();
     log.compress_calls += 1;
     log.compress_after_finish |= log.finished;
@@ -294,6 +309,8 @@ impl Compressor for ScriptedCompressor {
   }
 
   fn finish(&mut self) -> Result<ByteString, StreamError> {
+    let panic_on_finish = self.0.lock().unwrap().panic_on_finish;
+    assert!(!panic_on_finish, "codec panics during finish");
     self.0.lock().unwrap().finished = true;
     Ok(ByteString::from_string("f"))
   }
@@ -308,6 +325,23 @@ impl Compressor for ScriptedCompressor {
 
   fn close(&mut self) {
     self.0.lock().unwrap().closes += 1;
+  }
+}
+
+#[test]
+fn compressor_closes_exactly_once_when_a_codec_callback_panics() {
+  for panic_on_push in [true, false] {
+    let log = Arc::new(Mutex::new(PortLog { panic_on_push, panic_on_finish: !panic_on_push, ..PortLog::default() }));
+    let compressor_log = log.clone();
+    let stage = CompressorStage::new(move || Ok(Box::new(ScriptedCompressor(compressor_log))), false);
+    let mut pipeline = Pipeline::new(Box::new(stage), false);
+    if panic_on_push {
+      pipeline.send(b"data");
+    } else {
+      pipeline.complete();
+    }
+    assert!(pipeline.failed(), "the interpreter must report the panic as a failure");
+    assert_eq!(log.lock().unwrap().closes, 1);
   }
 }
 
@@ -359,7 +393,7 @@ impl ZstdDictCompressPort for ScriptedDictionary {
   }
 }
 
-/// A zstd context whose decompression calls answer with the trace's `zDecompressStep` arguments.
+/// A zstd context whose decompression calls answer with the trace's codec arguments.
 struct ScriptedContext(Log);
 
 impl ZstdCompressContextPort for ScriptedContext {
@@ -450,7 +484,8 @@ fn has(rows: &[TraceRow], prefix: &str) -> bool {
 }
 
 fn zstd_step(action: &str) -> Option<(bool, bool, bool)> {
-  let arguments = action.strip_prefix("zDecompressStep(")?.strip_suffix(')')?;
+  let arguments =
+    action.strip_prefix("zPush(").or_else(|| action.strip_prefix("zDecompressStep("))?.strip_suffix(')')?;
   let flags: Vec<bool> = arguments.split(',').map(|flag| flag.trim() == "true").collect();
   Some((flags[0], flags[1], flags[2]))
 }
@@ -493,10 +528,10 @@ fn replay(run: &str, rows: &[TraceRow]) -> Result<(), ReplayMismatch> {
     (Box::new(CompressorStage::new(move || Ok(Box::new(compressor) as Box<dyn Compressor>), true)), false)
   } else if has(rows, "zSetupFails") {
     log.lock().unwrap().fail_dict_load = true;
-    let settings = ZstdDecompressionSettings::new().with_window_log_max(20).unwrap();
+    let settings = ZstdDecompressionSettings::new().with_window_log_max(20);
     (Box::new(ZstdDecompressorStage::new(&ScriptedFactory(log.clone()), &settings).unwrap()), false)
   } else if has(rows, "z") {
-    let settings = ZstdDecompressionSettings::new().with_max_bytes_per_chunk(CHUNK as i32).unwrap();
+    let settings = ZstdDecompressionSettings::new().with_max_bytes_per_chunk(CHUNK as i32);
     (Box::new(ZstdDecompressorStage::new(&ScriptedFactory(log.clone()), &settings).unwrap()), false)
   } else {
     let buffered = has(rows, "decInflateBuffered");
@@ -514,13 +549,18 @@ fn replay(run: &str, rows: &[TraceRow]) -> Result<(), ReplayMismatch> {
   for (index, row) in rows.iter().enumerate() {
     let at = format!("{run} step {index} ({})", row.action);
     let emitted_before = pipeline.emitted();
+    let bytes_before = pipeline.emitted_bytes();
     drive(&mut pipeline, &log, row, previous);
     if row.action.starts_with("encPush") {
       let state = row.st.compression();
       let answered_by_push = pipeline.emitted() > emitted_before;
       compare(&at, "pushed downstream", answered_by_push, state.enc_last_answer == 1)?;
-      assert_eq!(!answered_by_push && pipeline.upstream_pulled(), state.enc_last_answer == 2, "{at}: pulled upstream");
+      compare(&at, "pulled upstream", pipeline.upstream_pulled(), state.enc_last_answer == 2)?;
       pushed += usize::from(answered_by_push);
+    }
+    if let TraceState::Zstd(st) = &row.st {
+      let expected_bytes = zstd_step(&row.action).map_or(0, |_| st.z_produced_bytes);
+      compare(&at, "zstd emitted bytes", pipeline.emitted_bytes() - bytes_before, expected_bytes)?;
     }
     check(&pipeline, &log, row, pushed, &at)?;
     previous = Some(row);
@@ -529,9 +569,8 @@ fn replay(run: &str, rows: &[TraceRow]) -> Result<(), ReplayMismatch> {
 }
 
 fn drive(pipeline: &mut Pipeline, log: &Log, row: &TraceRow, previous: Option<&TraceRow>) {
-  let previous_action = previous.map_or("", |previous| previous.action.as_str());
   match row.action.as_str() {
-    | "init" | "idle" | "encReentrantPull" | "selectDeflate" | "zSetupFails" => {},
+    | "init" | "idle" | "selectDeflate" | "zSetupFails" => {},
     | "decInflateEnd" => pipeline.send(b"E"),
     | "decTrailerOk" => {
       pipeline.send(&gzip_trailer(previous.map_or(0, |previous| previous.st.inflate().member_output)))
@@ -542,21 +581,23 @@ fn drive(pipeline: &mut Pipeline, log: &Log, row: &TraceRow, previous: Option<&T
       pipeline.request();
       pipeline.send(b"e");
     },
+    | "encCallbackPanics" => {
+      log.lock().unwrap().panic_on_push = true;
+      pipeline.send(b"e");
+    },
     | "encUpstreamFinish" | "decUpstreamFinish" | "zUpstreamFinish" | "decFinishWhileBuffered" => pipeline.complete(),
-    | "encEmitFinal" | "zFinishOnPull" | "decDrainBuffered" | "decFinishOnPull" => pipeline.request(),
+    | "encEmitFinal" | "encReentrantPull" | "zFinishOnPull" | "decDrainBuffered" | "decFinishOnPull" => {
+      pipeline.request()
+    },
     | "encStop" | "decStop" | "zStop" => pipeline.cancel(),
     | "decHeaderOk" => pipeline.send(&[0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0]),
     | "decHeaderCorrupt(1)" => pipeline.send(&[0]),
     | "decHeaderCorrupt(2)" => pipeline.send(&[0x1F, 0]),
     | "decInflateChunk" => pipeline.send(b"D"),
     | "decInflateBuffered" => pipeline.send(b"P"),
-    | "zPush" => pipeline.send(b"zz"),
+    | action if action.starts_with("zPush(") => pipeline.send(b"zz"),
     | action if action.starts_with("configure(") => configure(action),
-    | action if action.starts_with("zDecompressStep") => {
-      if previous_action != "zPush" {
-        pipeline.request();
-      }
-    },
+    | action if action.starts_with("zDecompressStep(") => pipeline.request(),
     | other => panic!("unexpected Quint action {other}"),
   }
 }
@@ -568,8 +609,8 @@ fn configure(action: &str) {
     action.trim_start_matches("configure(").trim_end_matches(')').split(',').map(str::trim).collect();
   let number = |index: usize| arguments[index].parse::<i32>().expect("an integer argument");
   let flag = |index: usize| arguments[index] == "true";
-  let compression = ZstdCompressionSettings::new().with_level(number(0)).and_then(|s| s.with_window_log(number(1)));
-  assert!(compression.is_ok(), "{action}: compression settings");
+  let compression = ZstdCompressionSettings::new().with_level(number(0)).with_window_log(number(1));
+  assert_eq!((compression.level(), compression.window_log()), (number(0), number(1)), "{action}");
   let dictionary = ZstdDictionary::from_parts(
     ByteString::from_string("dictionary"),
     flag(4).then_some(ZstdParameterBounds::DEFAULT_LEVEL),
@@ -578,10 +619,9 @@ fn configure(action: &str) {
   );
   let decompression = ZstdDecompressionSettings::new()
     .with_max_bytes_per_chunk(number(2))
-    .and_then(|s| s.with_window_log_max(number(3)))
-    .map(|s| s.with_dictionary(dictionary));
-  let stage =
-    decompression.and_then(|settings| ZstdDecompressorStage::new(&ScriptedFactory(Log::default()), &settings));
+    .with_window_log_max(number(3))
+    .with_dictionary(dictionary);
+  let stage = ZstdDecompressorStage::new(&ScriptedFactory(Log::default()), &decompression);
   assert!(stage.is_ok(), "{action}: decompression settings and dictionary");
 }
 
@@ -604,9 +644,10 @@ fn check(pipeline: &Pipeline, log: &Log, row: &TraceRow, pushed: usize, at: &str
     assert_eq!(port.compress_calls, st.enc_chunks, "{at}: compressor calls");
     assert_eq!(port.compress_after_finish, st.compress_after_finish, "{at}: compress after finish");
     assert_eq!(pipeline.completed(), st.enc_completed, "{at}: completed");
+    assert_eq!(pipeline.failed(), st.enc_failed, "{at}: failed");
     assert_eq!(pipeline.emitted(), pushed + usize::from(st.final_emitted), "{at}: emitted");
     if st.enc_stopped {
-      assert_eq!(port.closes, st.ctx_closes, "{at}: compressor closes");
+      compare(at, "compressor closes", port.closes, st.ctx_closes)?;
     }
   } else if row.action.starts_with("dec") || row.action == "selectDeflate" {
     let st = row.st.inflate();
@@ -643,7 +684,7 @@ fn replay_compressor_setup(run: &str, rows: &[TraceRow], log: &Log) {
 
 #[test]
 fn io_compression_runs_replay_on_interpreter() {
-  assert_replays(include_str!("io_compression_traces.json"), 5);
+  assert_replays(include_str!("io_compression_traces.json"), 6);
 }
 
 #[test]
@@ -668,13 +709,22 @@ fn assert_replays(json: &str, count: usize) {
 
 #[test]
 fn io_compression_rejects_negative_controls() {
-  assert_counterexamples(&[(
-    include_str!("io_compression_empty_output_pushes_traces.json"),
-    "compressEmptyOutputPullsTest step 1 (encPushEmpty)",
-    "pushed downstream",
-    "false",
-    "true",
-  )]);
+  assert_counterexamples(&[
+    (
+      include_str!("io_compression_empty_output_pushes_traces.json"),
+      "compressEmptyOutputPullsTest step 1 (encPushEmpty)",
+      "pushed downstream",
+      "false",
+      "true",
+    ),
+    (
+      include_str!("io_compression_panic_leaks_context_traces.json"),
+      "compressorPanicClosesOnceTest step 1 (encCallbackPanics)",
+      "compressor closes",
+      "1",
+      "0",
+    ),
+  ]);
 }
 
 #[test]
@@ -715,15 +765,22 @@ fn io_inflate_rejects_negative_controls() {
 fn io_zstd_decompression_rejects_negative_controls() {
   assert_counterexamples(&[
     (
+      include_str!("io_zstd_decompression_drained_output_is_empty_traces.json"),
+      "zstdPendingOutputDrainedAfterFinishTest step 3 (zDecompressStep(true, false, true))",
+      "zstd emitted bytes",
+      "1",
+      "0",
+    ),
+    (
       include_str!("io_zstd_decompression_zstd_truncation_completes_traces.json"),
-      "zstdTruncatedFrameFailsTest step 3 (zUpstreamFinish)",
+      "zstdTruncatedFrameFailsTest step 2 (zUpstreamFinish)",
       "zstd completed",
       "false",
       "true",
     ),
     (
       include_str!("io_zstd_decompression_stop_leaves_context_open_traces.json"),
-      "zstdFramesCompleteTest step 7 (zStop)",
+      "zstdFramesCompleteTest step 5 (zStop)",
       "zstd context closes",
       "1",
       "0",

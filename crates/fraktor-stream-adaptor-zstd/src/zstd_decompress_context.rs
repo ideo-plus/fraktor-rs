@@ -48,9 +48,10 @@ impl Default for ZstdDecompressContext {
 
 impl ZstdDecompressContextPort for ZstdDecompressContext {
   fn set_window_log_max(&mut self, window_log_max: i32) -> Result<(), PortIoError> {
+    let context = self.context()?;
     let window_log_max = u32::try_from(window_log_max)
       .map_err(|_| PortIoError::new(IoErrorKind::InvalidArgument, "windowLogMax must not be negative"))?;
-    self.context()?.set_parameter(DParameter::WindowLogMax(window_log_max)).map(|_| ()).map_err(zstd_error)
+    context.set_parameter(DParameter::WindowLogMax(window_log_max)).map(|_| ()).map_err(zstd_error)
   }
 
   fn load_dictionary(&mut self, dictionary: &[u8]) -> Result<(), PortIoError> {

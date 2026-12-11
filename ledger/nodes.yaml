@@ -29553,6 +29553,9 @@ nodes:
     - test: negative_decoder_chunk_limits_panic_at_materialization
       kind: auxiliary
       reason: "#1900 で Pekko v2.0.0 を実行して確認した、負の伸長上限が materialize 時に失敗する境界の回帰試験。"
+    - test: invalid_deflate_and_gzip_levels_fail_with_illegal_argument
+      kind: auxiliary
+      reason: "#1900 の deflate と gzip で無効な圧縮レベルの失敗型を確かめる回帰試験。"
   goal: null
   verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CoupledTerminationFlowSpec.scala
@@ -36650,6 +36653,10 @@ nodes:
   rust:
     crate: fraktor-stream-adaptor-deflate
     test_file: crates/fraktor-stream-adaptor-deflate/tests/compression_without_zstd_spec.rs
+    tests_not_counted:
+    - test: deflater_rejects_nonempty_input_after_finishing
+      kind: auxiliary
+      reason: "#1900 の終了済み deflater が未消費の入力を成功として返さないことを確かめる回帰試験。"
   goal: null
   verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdAutoFlushSpec.scala
@@ -36704,6 +36711,16 @@ nodes:
   rust:
     crate: fraktor-stream
     test_file: crates/fraktor-stream/tests/zstd_spec.rs
+    tests_not_counted:
+    - test: zstd_preconditions_fail_synchronously
+      kind: auxiliary
+      reason: "#1900 の DSL と設定で前提条件違反が構築時に失敗することを確かめる回帰試験。"
+    - test: closed_zstd_contexts_reject_window_parameters_as_illegal_state
+      kind: auxiliary
+      reason: "#1900 の閉鎖済み codec port が引数にかかわらず IllegalState を返すことを確かめる回帰試験。"
+    - test: reject_a_frame_that_references_bytes_outside_the_dictionary_slice
+      kind: auxiliary
+      reason: "#1900 の辞書スライスの外を参照するフレームでスライスが守られることを確かめる回帰試験。"
   goal: null
   verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowAlsoToSpec.scala

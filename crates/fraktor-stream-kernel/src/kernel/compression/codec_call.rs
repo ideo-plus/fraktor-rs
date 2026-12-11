@@ -21,7 +21,7 @@ use fraktor_stream_port::{IoErrorKind, PortIoError};
 use crate::kernel::{
   compression::{DataFormatError, ZstdError},
   error::StreamError,
-  io::IllegalStateError,
+  io::{IllegalArgumentError, IllegalStateError},
 };
 
 /// Runs a codec call, turning a panic in the adaptor and the codec's error into a [`StreamError`]
@@ -35,6 +35,7 @@ fn codec_error(error: PortIoError) -> StreamError {
     | IoErrorKind::DataFormat => StreamError::from_error(DataFormatError::new(error.message())),
     | IoErrorKind::Zstd => StreamError::from_error(ZstdError::new(error.message())),
     | IoErrorKind::IllegalState => StreamError::from_error(IllegalStateError::new(error.message())),
+    | IoErrorKind::InvalidArgument => StreamError::from_error(IllegalArgumentError::new(error.message())),
     | _ => StreamError::from_error(error),
   }
 }

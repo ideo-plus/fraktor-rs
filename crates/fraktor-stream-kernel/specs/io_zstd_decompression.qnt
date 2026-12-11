@@ -18,6 +18,7 @@ module io_zstd_decompression {
     zHasInput: bool,
     zOutputPending: bool,
     zFrameComplete: bool,
+    zProducedBytes: int,
     zInClosed: bool,
     zCompleted: bool,
     zFailed: bool,
@@ -34,6 +35,7 @@ module io_zstd_decompression {
     zHasInput: false,
     zOutputPending: false,
     zFrameComplete: true,
+    zProducedBytes: 0,
     zInClosed: false,
     zCompleted: false,
     zFailed: false,
@@ -42,35 +44,43 @@ module io_zstd_decompression {
     zCtxCloses: 0,
   }
 
-  // ZstdDecompressor.scala:104-107 — an element arrives
-  action zPush: bool = all {
-    not(zTerminal), not(st.zInClosed), not(st.zHasInput),
-    st' = { ...st, zHasInput: true },
+  // The scripted codec produces either a four-byte buffer or one byte.
+  pure def zDecompressed(state: DecoderState, frameDone: bool, outputFull: bool, consumedAll: bool): DecoderState = {
+    ...state,
+    zFrameComplete: frameDone,
+    zOutputPending: zstdOutputPending(frameDone, outputFull),
+    zHasInput: state.zHasInput and not(consumedAll),
+    zProducedBytes: if (outputFull) 4 else 1,
   }
 
-  // ZstdDecompressor.scala:123-131 — one decompressByteBufferStream call: the frame may complete,
-  // the output buffer may fill (zstd then holds more output), the input may be used up
+  // ZstdDecompressor.scala:104-107 — receiving an element runs the codec on the available demand.
+  action zPush(frameDone: bool, outputFull: bool, consumedAll: bool): bool = all {
+    not(zTerminal), not(st.zInClosed), not(st.zHasInput), not(st.zOutputPending),
+    st' = zDecompressed({ ...st, zHasInput: true }, frameDone, outputFull, consumedAll),
+  }
+
+  // ZstdDecompressor.scala:123-131 — a downstream pull allows one more chunk.
   action zDecompressStep(frameDone: bool, outputFull: bool, consumedAll: bool): bool = all {
     not(zTerminal), st.zHasInput or st.zOutputPending,
-    st' = { ...st, zFrameComplete: frameDone, zOutputPending: zstdOutputPending(frameDone, outputFull),
-            zHasInput: st.zHasInput and not(consumedAll) },
+    st' = zDecompressed(st, frameDone, outputFull, consumedAll),
   }
 
-  action zDecompress: bool = {
-    nondet frameDone = oneOf(Set(true, false))
-    nondet outputFull = oneOf(Set(true, false))
-    nondet consumedAll = oneOf(Set(true, false))
-    zDecompressStep(frameDone, outputFull, consumedAll)
+  // ZstdDecompressor.scala:112-115 — with demand, finishing upstream can emit immediately.
+  action zUpstreamFinishWithDemand(frameDone: bool, outputFull: bool, consumedAll: bool): bool = all {
+    not(zTerminal), not(st.zInClosed),
+    zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 2,
+    st' = zDecompressed({ ...st, zInClosed: true }, frameDone, outputFull, consumedAll),
   }
 
   // ZstdDecompressor.scala:112-114, 135-137 — upstream finish completes or fails at once when nothing
-  // is left, otherwise the stage keeps decompressing on pulls
-  action zUpstreamFinish: bool = all {
-    not(zTerminal), not(st.zInClosed),
-    st' = { ...st, zInClosed: true,
-            zCompleted: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 0,
-            zFailed: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 1,
-            zTruncated: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 1 },
+  // is left. If work remains and there is no demand, only the inlet closes.
+  action zUpstreamFinish: bool = {
+    val decision = zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, false)
+    all {
+      not(zTerminal), not(st.zInClosed),
+      st' = { ...st, zInClosed: true, zCompleted: decision == 0,
+              zFailed: decision == 1, zTruncated: decision == 1 },
+    }
   }
 
   // ZstdDecompressor.scala:132 — a pull after upstream finish with nothing left ends the stream
@@ -93,14 +103,20 @@ module io_zstd_decompression {
 
   action idle: bool = st' = st
 
-  action step: bool = any {
-    zPush,
-    zDecompress,
-    zUpstreamFinish,
-    zFinishOnPull,
-    zStop,
-    zSetupFails,
-    idle,
+  action step: bool = {
+    nondet frameDone = oneOf(Set(true, false))
+    nondet outputFull = oneOf(Set(true, false))
+    nondet consumedAll = oneOf(Set(true, false))
+    any {
+      zPush(frameDone, outputFull, consumedAll),
+      zDecompressStep(frameDone, outputFull, consumedAll),
+      zUpstreamFinishWithDemand(frameDone, outputFull, consumedAll),
+      zUpstreamFinish,
+      zFinishOnPull,
+      zStop,
+      zSetupFails,
+      idle,
+    }
   }
 
   val zstdCompletesOnFrameBoundary = st.zCompleted implies (st.zFrameComplete and not(st.zHasInput) and not(st.zOutputPending))
@@ -129,11 +145,9 @@ module io_zstd_decompression {
 
   run zstdFramesCompleteTest =
     init
-      .then(zPush)
-      .then(zDecompressStep(false, true, true))
+      .then(zPush(false, true, true))
       .then(zDecompressStep(true, false, true))
-      .then(zPush)
-      .then(zDecompressStep(true, false, true))
+      .then(zPush(true, false, true))
       .then(zUpstreamFinish)
       .then(zStop)
       .expect(and {
@@ -148,21 +162,29 @@ module io_zstd_decompression {
 
   run zstdTruncatedFrameFailsTest =
     init
-      .then(zPush)
-      .then(zDecompressStep(false, false, true))
+      .then(zPush(false, false, true))
       .then(zUpstreamFinish)
       .then(zStop)
       .expect(and { invariant, st.zFailed, st.zTruncated, not(st.zCompleted), st.zCtxCloses == 1 })
 
   run zstdPendingOutputDrainedAfterFinishTest =
     init
-      .then(zPush)
-      .then(zDecompressStep(false, true, true))
+      .then(zPush(false, true, true))
       .then(zUpstreamFinish)
+      .expect(st.zInClosed and st.zOutputPending and not(st.zCompleted) and st.zProducedBytes == 4)
       .then(zDecompressStep(true, false, true))
+      .expect(not(st.zOutputPending) and st.zProducedBytes == 1)
       .then(zFinishOnPull)
       .then(zStop)
       .expect(and { invariant, st.zCompleted, not(st.zOutputPending) })
+
+  run zstdPendingOutputWithDemandDrainsDuringFinishTest =
+    init
+      .then(zPush(false, true, true))
+      .then(zUpstreamFinishWithDemand(true, false, true))
+      .expect(st.zInClosed and not(st.zOutputPending) and st.zProducedBytes == 1)
+      .then(zFinishOnPull)
+      .expect(invariant and st.zCompleted)
 
   run zstdDecoderSetupFailureClosesContextTest =
     init
@@ -172,15 +194,13 @@ module io_zstd_decompression {
   // --- Negative-control runs ---
   run bugZstdCompleteMidFrameTest =
     init
-      .then(zPush)
-      .then(zDecompressStep(false, false, true))
+      .then(zPush(false, false, true))
       .then(bugZstdCompleteMidFrame)
       .expect(not(zstdCompletesOnFrameBoundary) and not(invariant))
 
   run bugZstdDropPendingOutputTest =
     init
-      .then(zPush)
-      .then(zDecompressStep(false, true, true))
+      .then(zPush(false, true, true))
       .then(bugZstdDropPendingOutput)
       .expect(not(zstdCompletesOnFrameBoundary) and not(invariant))
 

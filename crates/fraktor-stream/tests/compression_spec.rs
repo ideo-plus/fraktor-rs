@@ -27,6 +27,7 @@ use fraktor_stream_adaptor_deflate::MinizDeflateCodecFactory;
 use fraktor_stream_adaptor_zstd::ZstdCodecFactory;
 use fraktor_stream_kernel::kernel::{
   compression::{Compressor, DeflateCompressor, GzipCompressor, ZstdCompressor, BEST_COMPRESSION},
+  io::IllegalArgumentError,
   operators::{FlowStage, MapStage},
 };
 use fraktor_stream_testkit::testkit::LinearStreamProbe;
@@ -69,7 +70,7 @@ fn deflate_decompression_be_able_to_decompress_a_deflated_stream() {
 
 #[test]
 fn zstd_decompression_be_able_to_decompress_a_zstd_stream() {
-  let decoder = Compression::zstd_decompress(Compression::ZSTD_DECOMPRESS_MAX_BLOCK_SIZE).unwrap();
+  let decoder = Compression::zstd_decompress(Compression::ZSTD_DECOMPRESS_MAX_BLOCK_SIZE);
   assert_eq!(decompress_to_string(zstd(DATA), decoder), DATA);
 }
 
@@ -81,5 +82,17 @@ fn negative_decoder_chunk_limits_panic_at_materialization() {
     }));
     let Err(payload) = result else { panic!("a negative chunk limit must panic at materialization") };
     assert_eq!(payload.downcast_ref::<String>().map(String::as_str), Some("negative max_bytes_per_chunk: -1"));
+  }
+}
+
+#[test]
+fn invalid_deflate_and_gzip_levels_fail_with_illegal_argument() {
+  // DeflateCompressor.scala:29 invokes the JDK Deflater, whose constructor rejects level 10.
+  for flow in [Compression::deflate_with(10, false), Compression::gzip_with_level(10)] {
+    let result =
+      LinearStreamProbe::<ByteString, ByteString>::from_elements(vec![ByteString::from_string(DATA)], vec![flow])
+        .run_to_seq();
+    let error = result.expect_err("an invalid level fails the stream");
+    assert!(error.downcast_ref::<IllegalArgumentError>().is_some(), "{error:?}");
   }
 }

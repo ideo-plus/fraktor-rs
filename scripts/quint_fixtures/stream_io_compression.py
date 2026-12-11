@@ -11,12 +11,22 @@ FIXTURE = stream_fixture(
     runs=(
         "compressFinishEmitsFinalBlockTest",
         "cancelWithPendingFinalClosesOnceTest",
+        "compressorPanicClosesOnceTest",
         "zstdSetupFailureClosesContextTest",
         "compressEmptyOutputPullsTest",
         "configuredSettingsTest",
     ),
     fields=("st",),
     mutants=(
+        Mutant(
+            name="panic_leaks_context",
+            edits=((
+                "encFailed: true, encStopped: true, ctxCloses: 1, dictCloses: 1",
+                "encFailed: true, encStopped: true",
+            ),),
+            runs=("compressorPanicClosesOnceTest",),
+            violates=("stopReleasesNativeContext", "encCallbackPanics"),
+        ),
         Mutant(
             name="empty_output_pushes",
             edits=(

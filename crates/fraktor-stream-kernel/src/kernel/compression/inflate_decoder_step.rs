@@ -118,10 +118,10 @@ impl InflateDecoderStep {
   }
 
   fn inflate(&mut self, reader: &mut ByteReader) -> Result<ParseResult<ByteString>, ParseError> {
-    let input = reader.remaining_data().to_vec();
+    let input = reader.remaining_contiguous();
     let inflater = &mut self.inflater;
     let buffer = &mut self.buffer;
-    let progress = codec_call(|| inflater.inflate(&input, buffer))?;
+    let progress = codec_call(|| inflater.inflate(input, buffer))?;
     reader.skip(progress.consumed)?;
     self.output_pending = !progress.finished && progress.produced > 0 && progress.produced == self.buffer.len();
     let accept_upstream_finish = !self.gzip;

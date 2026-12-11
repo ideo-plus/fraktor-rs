@@ -12,6 +12,7 @@
   "step": "cargo test",
   "generator": "scripts/quint_run_fixtures.py",
   "fixtures": [
-    "crates/fraktor-stream-kernel/tests/io_compression_empty_output_pushes_traces.json"
+    "crates/fraktor-stream-kernel/tests/io_compression_empty_output_pushes_traces.json",
+    "crates/fraktor-stream-kernel/tests/io_compression_panic_leaks_context_traces.json"
   ]
 }

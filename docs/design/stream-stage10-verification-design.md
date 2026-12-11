@@ -82,7 +82,9 @@
 |---|---|---|---:|---|
 | `framing` | `io_framing`：`lengthFieldDecision`・`delimiterOverflow`・`outerByteClass` | 10B | 6 | 最大長超過が負の長さより優先・負の長さは computeFrameSize 指定時に無視・最小チャンク長未満の拒否・受け付けの必要十分条件・区切りなしの超過判定の単調性・外側のバイト分類が 3 値で閉じる |
 | `byte_string_parser` | `io_framing`：解析ループの上限（`RECURSION_LIMIT`） | 10B | 1 | 要素を出さない段が上限回続けば必ず失敗に至る |
-| `compression` | `io_compression`：`zstdSettingsValid`・`zstdDecompressionSettingsValid`・`dictionarySliceValid`・`dictionaryShape`・`gzipHeaderDecision`・`gzipFlagSet`・`gzipTrailerDecision`・`crc32Update`・`zstdFinishDecision`・`zstdOutputPending`・`compressedOutputPushes` | 10B-2 | 本文 §6 | level と windowLog の範囲・windowLog 0 は常に有効・辞書の切り出しが辞書の中に収まる・offset と length は揃う・ヘッダの magic を method より先に見る・FLG のビット・trailer の CRC-32 と ISIZE（2^32 で割った余り）・CRC-32 の更新は分けても一度でも同じ・zstd の終わりの判定 |
+| `compression` | `io_compression` の `zstdSettingsValid`・`zstdDecompressionSettingsValid`・`dictionarySliceValid`・`dictionaryShape`・`compressedOutputPushes` | 10B-2 | 本文 §6 | level と windowLog の範囲、既定の windowLog 0、辞書スライスの範囲と offset・length の組、圧縮結果を push する条件 |
+| `compression` | `io_inflate` の `gzipHeaderDecision`・`gzipFlagSet`・`gzipTrailerDecision`・`crc32Update` | 10B-2 | 本文 §6 | method に先立つ magic の検証、FLG のビット、trailer の CRC-32 と ISIZE（2^32 で割った余り）、分割しても同じ CRC-32 更新結果 |
+| `compression` | `io_zstd_decompression` の `zstdFinishDecision`・`zstdOutputPending` | 10B-2 | 本文 §6 | 上流完了時の判定と保留出力の有無 |
 | `file_io` | `io_file`：`isEndOfFile`・`selectDispatcher` | 10B-1 | 2 | 短い読み込みと 0 以下の読み込みが EOF・属性の上書きが既定に勝つ |
 | `converters` | `io_stream_converters`：`mayPull`・`readArgsValid` | 10B-1 | 3 | 空き 1 以下では pull しない・pull 中は pull しない・読み込み引数の範囲 |
 | `tcp` | `io_tcp`：`upstreamFinishCommand`・`downstreamCancelCommand` | 10E | 3 | ConfirmedClose は half-close で読み側が開いているときだけ・full-close の取り消しは書き込み中なら保留・half-close の取り消しは上流完了かつ書き込みなしのときだけ Close |

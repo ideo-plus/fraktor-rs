@@ -112,6 +112,7 @@ fn skip_zero_terminated(input: &[u8], mut position: usize) -> usize {
 
 // GZIPInputStream: reads concatenated members and rejects a CRC-32 or ISIZE mismatch.
 fn reference_gunzip(input: &[u8]) -> Vec<u8> {
+  assert!(!input.is_empty(), "the stream must contain a gzip member");
   let mut output = Vec::new();
   let mut position = 0;
   while position < input.len() {

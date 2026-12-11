@@ -15,14 +15,22 @@ FIXTURE = stream_fixture(
     fields=("st",),
     mutants=(
         Mutant(
+            name="drained_output_is_empty",
+            edits=((
+                "zProducedBytes: if (outputFull) 4 else 1,",
+                "zProducedBytes: if (outputFull) 4 else if (state.zInClosed) 0 else 1,",
+            ),),
+            runs=("zstdPendingOutputDrainedAfterFinishTest",),
+        ),
+        Mutant(
             name="zstd_truncation_completes",
             edits=(
                 (
-                    "zCompleted: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 0,",
-                    "zCompleted: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) <= 1,",
+                    "zCompleted: decision == 0,",
+                    "zCompleted: decision <= 1,",
                 ),
                 (
-                    "zFailed: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 1,",
+                    "zFailed: decision == 1,",
                     "zFailed: false,",
                 ),
             ),

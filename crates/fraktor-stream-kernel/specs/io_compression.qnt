@@ -35,6 +35,7 @@ module io_compression {
     pendingFinal: bool,
     finalEmitted: bool,
     encCompleted: bool,
+    encFailed: bool,
     encStopped: bool,
     ctxCloses: int,
     dictCloses: int,
@@ -58,6 +59,7 @@ module io_compression {
     pendingFinal: false,
     finalEmitted: false,
     encCompleted: false,
+    encFailed: false,
     encStopped: false,
     ctxCloses: 0,
     dictCloses: 0,
@@ -97,11 +99,8 @@ module io_compression {
     st' = { ...st, pendingFinal: false, finalEmitted: true, encCompleted: true },
   }
 
-  // Rust (3): a pull while the final block is pending does not call the compressor
-  action encReentrantPull: bool = all {
-    not(encTerminal), st.pendingFinal,
-    st' = st,
-  }
+  // Rust (3): a pull while the final block is pending delivers it without calling the compressor.
+  action encReentrantPull: bool = encEmitFinal
 
   // CompressionUtils.scala:58, ZstdCompressor.scala:112-114 — postStop closes the context
   // and the dictionary; Rust (2): also on cancel with pending output
@@ -110,6 +109,12 @@ module io_compression {
     st' = { ...st, encStopped: true, pendingFinal: false,
             ctxCloses: if (st.ctxCloses == 0) 1 else st.ctxCloses,
             dictCloses: if (st.dictCloses == 0) 1 else st.dictCloses },
+  }
+
+  // A failed compressor callback finalizes the stage and closes what it owns.
+  action encCallbackPanics: bool = all {
+    not(encTerminal), not(st.finishing),
+    st' = { ...st, encFailed: true, encStopped: true, ctxCloses: 1, dictCloses: 1 },
   }
 
   // ZstdCompressor.scala:53-62, 92-100 — a failed setup closes what it opened, once
@@ -150,6 +155,7 @@ module io_compression {
     encEmitFinal,
     encReentrantPull,
     encStop,
+    encCallbackPanics,
     encSetupFails,
     idle,
   }
@@ -218,7 +224,6 @@ module io_compression {
       .then(encPush)
       .then(encUpstreamFinish)
       .then(encReentrantPull)
-      .then(encEmitFinal)
       .then(encStop)
       .expect(and {
         invariant,
@@ -235,6 +240,9 @@ module io_compression {
       .then(encUpstreamFinish)
       .then(encStop)
       .expect(and { invariant, st.encStopped, not(st.encCompleted), st.ctxCloses == 1 })
+
+  run compressorPanicClosesOnceTest =
+    init.then(encCallbackPanics).expect(invariant and st.encFailed and st.ctxCloses == 1)
 
   run zstdSetupFailureClosesContextTest =
     init
@@ -296,6 +304,24 @@ module io_compression {
     init
       .then(bugAcceptOutOfRangeSettings)
       .expect(not(settingsWithinRange) and not(invariant))
+
+  run rejectsLevelAboveMaximumTest =
+    init.then(configure(23, 23, 1024, 24, true, true, true).fail())
+
+  run rejectsCompressionWindowBelowMinimumTest =
+    init.then(configure(22, 9, 1024, 24, true, true, true).fail())
+
+  run rejectsZeroOutputChunkLimitTest =
+    init.then(configure(22, 23, 0, 24, true, true, true).fail())
+
+  run rejectsDecompressionWindowBelowMinimumTest =
+    init.then(configure(22, 23, 1024, 9, true, true, true).fail())
+
+  run rejectsOffsetWithoutLengthTest =
+    init.then(configure(22, 23, 1024, 24, true, true, false).fail())
+
+  run rejectsLengthWithoutOffsetTest =
+    init.then(configure(22, 23, 1024, 24, true, false, true).fail())
 
   run configuredSettingsTest =
     init

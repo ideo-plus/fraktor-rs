@@ -142,15 +142,16 @@ impl Compression {
 
   /// Zstd at `level` with an optional dictionary (`Compression.zstd(level, dictionary)`).
   ///
-  /// # Errors
-  /// Returns `IllegalArgumentError` for a level outside the zstd range.
-  pub fn zstd_with_level(level: i32, dictionary: Option<ZstdDictionary>) -> Result<Box<dyn FlowStage>, StreamError> {
-    let settings = ZstdCompressionSettings::new().with_level(level)?;
+  /// # Panics
+  /// Panics for a level outside the zstd range.
+  #[must_use]
+  pub fn zstd_with_level(level: i32, dictionary: Option<ZstdDictionary>) -> Box<dyn FlowStage> {
+    let settings = ZstdCompressionSettings::new().with_level(level);
     let settings = match dictionary {
       | Some(dictionary) => settings.with_dictionary(dictionary),
       | None => settings,
     };
-    Ok(Self::zstd_with_settings(&settings))
+    Self::zstd_with_settings(&settings)
   }
 
   /// Zstd with `settings` (`Compression.zstd(settings)`).
@@ -171,23 +172,20 @@ impl Compression {
   /// Decodes zstd frames in chunks of at most `max_bytes_per_chunk` bytes
   /// (`Compression.zstdDecompress(maxBytesPerChunk)`).
   ///
-  /// # Errors
-  /// Returns `IllegalArgumentError` for a limit of 0 or less.
-  pub fn zstd_decompress(max_bytes_per_chunk: i32) -> Result<Box<dyn FlowStage>, StreamError> {
-    Self::zstd_decompress_with_settings(
-      &ZstdDecompressionSettings::new().with_max_bytes_per_chunk(max_bytes_per_chunk)?,
-    )
+  /// # Panics
+  /// Panics for a limit of 0 or less.
+  #[must_use]
+  pub fn zstd_decompress(max_bytes_per_chunk: i32) -> Box<dyn FlowStage> {
+    Self::zstd_decompress_with_settings(&ZstdDecompressionSettings::new().with_max_bytes_per_chunk(max_bytes_per_chunk))
   }
 
   /// Decodes zstd frames with `settings` (`Compression.zstdDecompress(settings)`).
   ///
-  /// # Errors
-  /// Returns `IllegalArgumentError` for a dictionary slice outside the dictionary or an unpaired
-  /// offset and length.
-  pub fn zstd_decompress_with_settings(
-    settings: &ZstdDecompressionSettings,
-  ) -> Result<Box<dyn FlowStage>, StreamError> {
-    Ok(Box::new(ZstdDecompressorStage::new(&ZstdCodecFactory, settings)?))
+  /// # Panics
+  /// Panics for a dictionary slice outside the dictionary or an unpaired offset and length.
+  #[must_use]
+  pub fn zstd_decompress_with_settings(settings: &ZstdDecompressionSettings) -> Box<dyn FlowStage> {
+    Box::new(ZstdDecompressorStage::new(&ZstdCodecFactory, settings).unwrap_or_else(|error| panic!("{error}")))
   }
 }
 

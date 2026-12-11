@@ -38,7 +38,7 @@ use fraktor_stream_kernel::kernel::{
   io::ByteStringParserStage,
   operators::FlowStage,
 };
-use fraktor_stream_port::DeflateCodecFactoryPort;
+use fraktor_stream_port::{DeflateCodecFactoryPort, DeflateFlush, IoErrorKind};
 use fraktor_stream_testkit::testkit::LinearStreamProbe;
 
 fn lock_dependencies() -> BTreeMap<String, Vec<String>> {
@@ -121,4 +121,19 @@ fn compression_support_gzip_and_deflate_without_zstd_jni_on_the_classpath() {
     format!("gzip:{gzip} deflate:{deflate} javadsl:{java_deflate} zstd-level:{zstd_level}"),
     "gzip:hello deflate:hello javadsl:hello zstd-level:3"
   );
+}
+
+#[test]
+fn deflater_rejects_nonempty_input_after_finishing() {
+  let mut deflater = MinizDeflateCodecFactory.new_deflater(6, false).expect("valid compressor settings");
+  let mut output = Vec::new();
+  deflater.deflate(b"first", DeflateFlush::Finish, &mut output).expect("the stream finishes");
+  let finished_size = output.len();
+
+  for flush in [DeflateFlush::None, DeflateFlush::Sync, DeflateFlush::Finish] {
+    let error =
+      deflater.deflate(b"after finish", flush, &mut output).expect_err("a finished stream cannot consume more input");
+    assert_eq!(error.kind(), IoErrorKind::IllegalState);
+    assert_eq!(output.len(), finished_size);
+  }
 }

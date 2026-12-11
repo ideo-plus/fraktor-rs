@@ -57,9 +57,10 @@ impl ZstdCompressContextPort for ZstdCompressContext {
   }
 
   fn set_window_log(&mut self, window_log: i32) -> Result<(), PortIoError> {
+    let context = self.context()?;
     let window_log = u32::try_from(window_log)
       .map_err(|_| PortIoError::new(IoErrorKind::InvalidArgument, "windowLog must not be negative"))?;
-    self.context()?.set_parameter(CParameter::WindowLog(window_log)).map(|_| ()).map_err(zstd_error)
+    context.set_parameter(CParameter::WindowLog(window_log)).map(|_| ()).map_err(zstd_error)
   }
 
   fn load_dictionary(&mut self, dictionary: &[u8]) -> Result<(), PortIoError> {

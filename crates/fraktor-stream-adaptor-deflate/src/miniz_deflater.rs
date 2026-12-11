@@ -69,8 +69,14 @@ impl DeflaterPort for MinizDeflater {
       output.extend_from_slice(&self.buffer[..result.bytes_written]);
       remaining = &remaining[result.bytes_consumed..];
       match result.status {
-        | Ok(MZStatus::StreamEnd) | Err(MZError::Buf) => return Ok(()),
-        | Ok(_) if remaining.is_empty() && result.bytes_written < self.buffer.len() => return Ok(()),
+        | Ok(MZStatus::StreamEnd) if remaining.is_empty() => return Ok(()),
+        | Err(MZError::Buf) if remaining.is_empty() && mode != MZFlush::Finish => return Ok(()),
+        | Ok(MZStatus::StreamEnd) | Err(MZError::Buf) => {
+          return Err(PortIoError::new(IoErrorKind::IllegalState, "Deflater stopped before completing the request"));
+        },
+        | Ok(_) if remaining.is_empty() && mode != MZFlush::Finish && result.bytes_written < self.buffer.len() => {
+          return Ok(());
+        },
         | Ok(_) => {},
         | Err(error) => {
           return Err(PortIoError::new(IoErrorKind::DataFormat, format!("deflate failed: {error:?}")));

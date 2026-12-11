@@ -57,6 +57,14 @@ impl ByteReader {
     self.input.drop(self.off)
   }
 
+  pub(crate) fn remaining_contiguous(&mut self) -> &[u8] {
+    // Keep the compact backing in the reader so the parser's next slice reuses it.
+    if self.input.as_byte_slices().nth(1).is_some() {
+      self.input = self.input.compact();
+    }
+    &self.input.as_byte_slices().next().expect("a ByteString has at least one slice")[self.off..]
+  }
+
   /// Returns the bytes read so far.
   #[must_use]
   pub fn from_start_to_here(&self) -> ByteString {

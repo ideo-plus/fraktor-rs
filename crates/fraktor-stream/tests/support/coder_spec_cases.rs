@@ -207,7 +207,7 @@ macro_rules! coder_spec_cases {
         0,
         ones.len(),
       ));
-      let limit = 10_000;
+      let limit = 4;
       let chunks = ::fraktor_stream_testkit::testkit::LinearStreamProbe::<
         ::fraktor_actor_kernel::kernel::bytes::byte_string::ByteString,
         ::fraktor_actor_kernel::kernel::bytes::byte_string::ByteString,
@@ -215,10 +215,8 @@ macro_rules! coder_spec_cases {
       .run_to_seq()
       .unwrap();
       assert!(chunks.len() <= 4200, "limit(4200) exceeded: {}", chunks.len());
-      for chunk in chunks {
-        assert!(chunk.len() < limit as usize);
-        assert!(chunk.to_vec().iter().all(|byte| *byte == 1));
-      }
+      assert!(chunks.iter().all(|chunk| (1..=limit as usize).contains(&chunk.len())));
+      assert_eq!(chunks.iter().flat_map(|chunk| chunk.iterator()).collect::<::std::vec::Vec<_>>(), ones);
     }
 
     #[test]
