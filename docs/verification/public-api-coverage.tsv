@@ -2295,6 +2295,12 @@ pub fn fraktor_actor_kernel::kernel::routing::broadcast::Subscribers::new() -> S
 pub fn fraktor_actor_kernel::kernel::routing::broadcast::Unsubscribe::actor(&self) -> &ActorRef	gap-actor-routing
 pub fn fraktor_actor_kernel::kernel::routing::broadcast::Unsubscribe::new(actor: ActorRef) -> Self	gap-actor-routing
 pub fn fraktor_actor_kernel::kernel::routing::broadcast::WithSubscribers::new<F>(operation: F) -> Self where F: Fn(&ActorRef) + Send + Sync + 'static	gap-actor-routing
+pub fn fraktor_actor_kernel::kernel::serialization::AsyncDelegatingSerializer::new(system: &ActorSystem, serializer: S) -> Self	serialization-async-sync-call
+pub fn fraktor_actor_kernel::kernel::serialization::AsyncSerializer::from_binary_async(&self, bytes: Vec<u8>, manifest: String) -> Pin<Box<dyn Future<Output = Result<Message, SerializationError>> + Send>>	serialization-async-interface
+pub fn fraktor_actor_kernel::kernel::serialization::AsyncSerializer::to_binary_async(&self, message: &Message) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, SerializationError>> + Send>>	serialization-async-interface
+pub fn fraktor_actor_kernel::kernel::serialization::AsyncSerializerWithStringManifest::class_name(&self) -> &str	serialization-async-interface
+pub fn fraktor_actor_kernel::kernel::serialization::AsyncSerializerWithStringManifest::identifier(&self) -> SerializerId	serialization-async-interface
+pub fn fraktor_actor_kernel::kernel::serialization::AsyncSerializerWithStringManifest::manifest(&self, message: &Message) -> String	serialization-async-interface
 pub fn fraktor_actor_kernel::kernel::serialization::ByteBufferSerializer::from_binary_buffer(&self, buffer: &mut ByteBuffer, manifest: &str, cx: &mut DeserializeContext<'_>) -> Result<Message, SerializationError>	serialization-byte-arrays
 pub fn fraktor_actor_kernel::kernel::serialization::ByteBufferSerializer::to_binary_into(&self, message: &Message, buffer: &mut ByteBuffer) -> Result<(), SerializationError>	serialization-byte-arrays
 pub fn fraktor_actor_kernel::kernel::serialization::DeserializeContext::deserialize_nested(&mut self, bytes: &[u8], id: SerializerId, manifest: &str) -> Result<Message, SerializationError>	serialization-message-roundtrip
@@ -2318,6 +2324,7 @@ pub fn fraktor_actor_kernel::kernel::serialization::SerializationSettings::with_
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSettings::with_serializer(mut self, alias: &str, factory_name: &str) -> Self	serialization-config
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSetup::new(create: impl Fn(&mut SerializerFactoryContext<'_>) -> Vec<SerializerDetails> + Send + Sync + 'static) -> Self	serialization-extension-creation
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSetup::with_named_factory(mut self, name: &str, create: impl Fn(&mut SerializerFactoryContext<'_>) -> Arc<dyn Serializer> + Send + Sync + 'static) -> Self	serialization-config
+pub fn fraktor_actor_kernel::kernel::serialization::Serializer::as_async(&self) -> Option<&dyn AsyncSerializer>	serialization-async-interface
 pub fn fraktor_actor_kernel::kernel::serialization::Serializer::as_byte_buffer(&self) -> Option<&dyn ByteBufferSerializer>	serialization-byte-arrays
 pub fn fraktor_actor_kernel::kernel::serialization::Serializer::as_string_manifest(&self) -> Option<&dyn SerializerWithStringManifest>	serialization-message-roundtrip
 pub fn fraktor_actor_kernel::kernel::serialization::Serializer::class_name(&self) -> &str	serialization-byte-arrays
@@ -5390,6 +5397,7 @@ pub struct fraktor_actor_kernel::kernel::routing::broadcast::Subscribe	gap-actor
 pub struct fraktor_actor_kernel::kernel::routing::broadcast::Subscribers	gap-actor-routing
 pub struct fraktor_actor_kernel::kernel::routing::broadcast::Unsubscribe	gap-actor-routing
 pub struct fraktor_actor_kernel::kernel::routing::broadcast::WithSubscribers	gap-actor-routing
+pub struct fraktor_actor_kernel::kernel::serialization::AsyncDelegatingSerializer<S>	serialization-async-sync-call
 pub struct fraktor_actor_kernel::kernel::serialization::ByteArraySerializer	serialization-byte-arrays
 pub struct fraktor_actor_kernel::kernel::serialization::DeserializeContext<'a>	serialization-message-roundtrip
 pub struct fraktor_actor_kernel::kernel::serialization::NullSerializer	serialization-errors-and-null
@@ -5786,6 +5794,8 @@ pub trait fraktor_actor_kernel::kernel::routing::CustomRoutee: Send + Sync	gap-a
 pub trait fraktor_actor_kernel::kernel::routing::OptimalSizeExploringResizer: Resizer	optimal-resizer-runtime
 pub trait fraktor_actor_kernel::kernel::routing::Resizer: Any + Send + Sync	gap-actor-routing
 pub trait fraktor_actor_kernel::kernel::routing::RoutingLogic: Send + Sync	gap-actor-routing
+pub trait fraktor_actor_kernel::kernel::serialization::AsyncSerializer: Send + Sync + 'static	serialization-async-interface
+pub trait fraktor_actor_kernel::kernel::serialization::AsyncSerializerWithStringManifest: AsyncSerializer	serialization-async-interface
 pub trait fraktor_actor_kernel::kernel::serialization::ByteBufferSerializer: Serializer	serialization-byte-arrays
 pub trait fraktor_actor_kernel::kernel::serialization::Serializer: Send + Sync + 'static	serialization-message-roundtrip
 pub trait fraktor_actor_kernel::kernel::serialization::SerializerWithStringManifest: Serializer	serialization-message-roundtrip
