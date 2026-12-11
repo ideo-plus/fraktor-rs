@@ -91,3 +91,9 @@
     かつ FSM アクターが 0 遅延の StateTimeout と 0 遅延の受信タイムアウトを同時に設定して起動する
     もし 起動時の 0 遅延メッセージが配送される
     ならば StateTimeout が ReceiveTimeout より先に届き続けて 0 遅延の ReceiveTimeout も届く
+
+  @SCN-RT-014 @EARS-RT-001 @status:reverse-draft
+  シナリオ: NotInfluenceReceiveTimeout メッセージのハンドラで設定を変えると、変えた設定で期限が予約し直される
+    前提 アクターセルの受信タイムアウトは未指定か、有限の期限が予約されている
+    もし NotInfluenceReceiveTimeout メッセージのハンドラが受信タイムアウトを有限時間に設定する
+    ならば ハンドラの後の検査でタイムアウトタスクは新しい世代の予約状態になる
