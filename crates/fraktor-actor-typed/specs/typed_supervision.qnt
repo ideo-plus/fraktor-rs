@@ -869,6 +869,12 @@ module typed_supervision {
     (lastAction == "startFailedPrepareRestart" and strategy == "Restart" and maxRestarts >= 0 and restartCount == 1)
       implies maxRestarts > 1
 
+  // An unlimited `Restart` does not restart again when a restarted setup
+  // fails in the synchronous chain: the failure propagates
+  // (`Supervision.scala:305-306`).
+  val unlimitedChainSetupFailurePropagates: bool =
+    (lastAction == "failRestartSetupRetried" and strategy == "Restart") implies maxRestarts >= 0
+
   val typedFailedSuppressesParentErrorLog: bool =
     (phase == "Failed") implies not(parentErrorLogged)
 
@@ -884,6 +890,7 @@ module typed_supervision {
     bypassedFailuresSupervised,
     unownedSupervisorSignalsReachBehavior,
     firstStartFailureCountsItself,
+    unlimitedChainSetupFailurePropagates,
   }
 
   // Deterministic MBT fixture runs

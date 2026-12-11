@@ -157,6 +157,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("unlimitedRestartSetupFailurePropagatesTest",),
+            violates=("unlimitedChainSetupFailurePropagates", "failOnMessageWithFailingRestart"),
         ),
     ),
 )
