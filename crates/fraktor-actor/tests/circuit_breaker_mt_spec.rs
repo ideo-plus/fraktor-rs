@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Links the std execution host the kernel's locks name their callers with.
 use fraktor_actor as _;
@@ -52,6 +52,16 @@ const RESET_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_FAILURES: u32 = 5;
 const NUMBER_OF_TEST_CALLS: usize = 100;
 const AWAIT: Duration = Duration::from_secs(5);
+
+/// Pekko's `5.seconds.dilated`: `AWAIT` times `FRAKTOR_TEST_TIME_FACTOR`.
+fn await_limit() -> Duration {
+  let factor = std::env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  AWAIT.mul_f64(factor)
+}
 
 /// Pekko's `TestLatch`.
 struct TestLatch {
@@ -87,14 +97,21 @@ impl Wake for ThreadWaker {
   }
 }
 
+/// Pekko's `Await.result(future, 5.seconds.dilated)`: fails the test when
+/// the future has not completed by then.
 fn block_on<F: Future>(future: F) -> F::Output {
   let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
   let mut context = Context::from_waker(&waker);
   let mut future = pin!(future);
+  let deadline = Instant::now() + await_limit();
   loop {
     match future.as_mut().poll(&mut context) {
       | Poll::Ready(output) => return output,
-      | Poll::Pending => thread::park_timeout(Duration::from_millis(10)),
+      | Poll::Pending => {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the future completes within {:?}", await_limit());
+        thread::park_timeout(left);
+      },
     }
   }
 }
@@ -139,7 +156,7 @@ fn await_reset(fixture: &Fixture) {
     .find(|(_, delay)| *delay == RESET_TIMEOUT)
     .expect("opening schedules the reset");
   assert!(fixture.scheduler.is_pending(reset));
-  fixture.scheduler.advance_to(reset);
+  fixture.scheduler.advance_until(fixture.scheduler.deadline(reset));
 }
 
 fn test_calls_with_breaker(breaker: &CircuitBreaker) -> Vec<String> {
@@ -149,7 +166,7 @@ fn test_calls_with_breaker(breaker: &CircuitBreaker) -> Vec<String> {
     let active = Arc::clone(&a_few_active);
     let call = breaker.call_with_circuit_breaker(move || async move {
       active.count_down();
-      assert!(active.ready(AWAIT), "a few calls run at once");
+      assert!(active.ready(await_limit()), "a few calls run at once");
       Ok::<_, ()>("succeed")
     });
     let refused = Arc::clone(&a_few_active);
@@ -202,7 +219,7 @@ fn allows_a_single_call_through_in_half_open_state() {
 
   open_breaker(&fixture.breaker);
   await_reset(&fixture);
-  assert!(half_open_latch.ready(AWAIT));
+  assert!(half_open_latch.ready(await_limit()));
 
   let result = test_calls_with_breaker(&fixture.breaker);
   assert_eq!(result.len(), NUMBER_OF_TEST_CALLS);
@@ -220,7 +237,7 @@ fn recovers_and_resets_the_breaker_after_the_reset_timeout() {
   });
   open_breaker(&fixture.breaker);
   await_reset(&fixture);
-  assert!(half_open_latch.ready(AWAIT));
+  assert!(half_open_latch.ready(await_limit()));
 
   let closed = Arc::new(AtomicUsize::new(0));
   fixture.breaker.on_close({

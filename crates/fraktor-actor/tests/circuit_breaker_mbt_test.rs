@@ -22,7 +22,8 @@
 //! failure judgment it calls and the outcomes its calls return. The
 //! transition listeners run inline and read the breaker back, so each
 //! transition is also a re-entry into the breaker after it released its lock;
-//! a success listener may also fail the breaker inline. The spec's bug modes
+//! a success listener may also fail the breaker inline, and a failure
+//! listener succeed it. The spec's bug modes
 //! are the negative controls: the replay rejects each of their runs at the
 //! step where their state first differs, on the field that differs.
 
@@ -87,6 +88,7 @@ struct ModelBreaker {
   timeout_notes: usize,
   unscheduled_calls: usize,
   reset_refusals: usize,
+  backoff_overflow_reports: usize,
 }
 
 /// The part of the model's state the breaker shows through its public API.
@@ -106,6 +108,7 @@ struct Observed {
   timeout_notes: usize,
   unscheduled_calls: usize,
   reset_refusals: usize,
+  backoff_overflow_reports: usize,
 }
 
 impl From<&ModelBreaker> for Observed {
@@ -125,6 +128,7 @@ impl From<&ModelBreaker> for Observed {
       timeout_notes: model.timeout_notes,
       unscheduled_calls: model.unscheduled_calls,
       reset_refusals: model.reset_refusals,
+      backoff_overflow_reports: model.backoff_overflow_reports,
     }
   }
 }
@@ -147,6 +151,7 @@ impl Observed {
       ("timeout_notes", self.timeout_notes != other.timeout_notes),
       ("unscheduled_calls", self.unscheduled_calls != other.unscheduled_calls),
       ("reset_refusals", self.reset_refusals != other.reset_refusals),
+      ("backoff_overflow_reports", self.backoff_overflow_reports != other.backoff_overflow_reports),
     ];
     fields.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name).collect()
   }
@@ -168,9 +173,12 @@ struct Notes {
   success: AtomicUsize,
   failure: AtomicUsize,
   timeout: AtomicUsize,
-  reports: AtomicUsize,
+  reset_refusals: AtomicUsize,
+  backoff_overflows: AtomicUsize,
   /// Set for one success notification, whose listener then fails the breaker inline.
   fail_on_success: AtomicBool,
+  /// Set for one failure notification, whose listener then succeeds the breaker inline.
+  succeed_on_failure: AtomicBool,
 }
 
 /// Runs the breaker's listeners inline and counts the failures it reports.
@@ -184,13 +192,36 @@ impl TaskExecutor for ReportingExecutor {
     self.inline.execute(task);
   }
 
-  fn report_failure(&self, _message: Option<&str>) {
-    self.notes.reports.fetch_add(1, Ordering::SeqCst);
+  fn report_failure(&self, message: Option<&str>) {
+    let counter = match message {
+      | Some(text) if text.contains("reset timer") => &self.notes.reset_refusals,
+      | Some(text) if text.contains("back off") => &self.notes.backoff_overflows,
+      | other => panic!("an unexpected failure report {other:?}"),
+    };
+    counter.fetch_add(1, Ordering::SeqCst);
   }
 }
 
 type Outcome = Result<(), ()>;
 type CallResult = Result<(), CircuitBreakerError<()>>;
+
+/// The kind of outcome a failure judgment received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Judged {
+  Succeeded,
+  Failed,
+  TimedOut,
+}
+
+impl Judged {
+  fn of(result: &CallResult) -> Self {
+    match result {
+      | Ok(()) => Self::Succeeded,
+      | Err(error) if error.is_timeout() => Self::TimedOut,
+      | Err(_) => Self::Failed,
+    }
+  }
+}
 
 /// What the body does when the call polls it next.
 #[derive(Default)]
@@ -208,12 +239,25 @@ struct DriverCall {
   defined: Arc<AtomicBool>,
   /// How many times the breaker called the call's failure judgment.
   judged: Arc<AtomicUsize>,
+  /// The outcome the failure judgment last received.
+  judged_outcome: Arc<Mutex<Option<Judged>>>,
   timer: Option<usize>,
   /// Whether the call returned the body's own outcome (a call without a timer).
   body_returned: bool,
 }
 
 impl DriverCall {
+  /// Checks the outcome the failure judgment of a timed call last received.
+  fn judged_as(&self, expected: Judged) -> Result<(), String> {
+    if self.timer.is_none() {
+      return Ok(());
+    }
+    match *self.judged_outcome.lock().unwrap() {
+      | Some(judged) if judged == expected => Ok(()),
+      | other => Err(format!("the failure judgment received {other:?}, not {expected:?}")),
+    }
+  }
+
   /// How many times the call settled, as the breaker shows it: each judgment
   /// of a timed call, or the outcome an untimed call returned.
   fn settles(&self) -> u32 {
@@ -265,7 +309,8 @@ impl Driver {
     let call_timeout = if args[1] == "true" { CALL_TIMEOUT } else { Duration::ZERO };
     let refuses_call_timer = args[2] == "true";
     let refuses_reset = args[3] == "true";
-    let factor: f64 = args[4].parse().unwrap();
+    // 1e10 times the 1 s reset unit is 1e19 ns, finite and beyond Long.MaxValue.
+    let factor: f64 = if args[4] == "true" { 1e10 } else { args[5].parse().unwrap() };
     let settings = CircuitBreakerSettings::new(max_failures, call_timeout, RESET_UNIT)
       .with_max_reset_timeout(RESET_UNIT * 5)
       .with_exponential_backoff_factor(factor)
@@ -305,6 +350,19 @@ impl Driver {
         pick(&notes).fetch_add(1, Ordering::SeqCst);
       }
     };
+    let failed = {
+      let notes = Arc::clone(&notes);
+      let slot = Arc::clone(&slot);
+      move |_: Duration| {
+        notes.failure.fetch_add(1, Ordering::SeqCst);
+        if notes.succeed_on_failure.swap(false, Ordering::SeqCst) {
+          let breaker = slot.lock().unwrap().clone();
+          if let Some(breaker) = breaker {
+            breaker.succeed();
+          }
+        }
+      }
+    };
     let succeeded = {
       let notes = Arc::clone(&notes);
       let slot = Arc::clone(&slot);
@@ -324,7 +382,7 @@ impl Driver {
       .on_close(entered(Phase::Closed, |notes| &notes.closes))
       .on_call_breaker_open(counter(|notes| &notes.breaker_open))
       .on_call_success(succeeded)
-      .on_call_failure(timed(|notes| &notes.failure))
+      .on_call_failure(failed)
       .on_call_timeout(timed(|notes| &notes.timeout));
     Self { scheduler, breaker, slot, notes, calls: Vec::new(), unscheduled_calls: 0 }
   }
@@ -342,11 +400,15 @@ impl Driver {
     let script: Arc<Mutex<BodyScript>> = Arc::default();
     let defined = Arc::new(AtomicBool::new(false));
     let judged = Arc::new(AtomicUsize::new(0));
+    let judged_outcome: Arc<Mutex<Option<Judged>>> = Arc::default();
+    let bodies = Arc::new(AtomicUsize::new(0));
     let before = self.scheduler.scheduled().len();
     let body = {
       let script = Arc::clone(&script);
       let scheduler = Arc::clone(&self.scheduler);
+      let bodies = Arc::clone(&bodies);
       move || {
+        bodies.fetch_add(1, Ordering::SeqCst);
         poll_fn(move |_| {
           let (outcome, race_timer) = {
             let mut script = script.lock().unwrap();
@@ -362,8 +424,10 @@ impl Driver {
     let verdict = {
       let defined = Arc::clone(&defined);
       let judged = Arc::clone(&judged);
-      move |_: &CallResult| {
+      let judged_outcome = Arc::clone(&judged_outcome);
+      move |result: &CallResult| {
         judged.fetch_add(1, Ordering::SeqCst);
+        *judged_outcome.lock().unwrap() = Some(Judged::of(result));
         defined.load(Ordering::SeqCst)
       }
     };
@@ -371,6 +435,9 @@ impl Driver {
     let (future, ended) = match poll_once(future.as_mut()) {
       | Poll::Ready(Err(CircuitBreakerError::Open(_))) => return Ok(()),
       | Poll::Ready(Err(CircuitBreakerError::Unscheduled(_))) => {
+        if bodies.load(Ordering::SeqCst) != 0 {
+          return Err(String::from("a call whose timer was refused ran its body"));
+        }
         self.unscheduled_calls += 1;
         (None, true)
       },
@@ -378,7 +445,17 @@ impl Driver {
       | Poll::Pending => (Some(future), false),
     };
     let timer = if ended { None } else { self.scheduler.scheduled().get(before).map(|(id, _)| *id) };
-    self.calls.push(DriverCall { origin, future, ended, script, defined, judged, timer, body_returned: false });
+    self.calls.push(DriverCall {
+      origin,
+      future,
+      ended,
+      script,
+      defined,
+      judged,
+      judged_outcome,
+      timer,
+      body_returned: false,
+    });
     Ok(())
   }
 
@@ -399,7 +476,7 @@ impl Driver {
     call.body_returned = call.timer.is_none();
     let expected = outcome.map_err(CircuitBreakerError::Failed);
     match returned {
-      | Poll::Ready(result) if result == expected => Ok(()),
+      | Poll::Ready(result) if result == expected => call.judged_as(Judged::of(&expected)),
       | other => Err(format!("call {index} returned {other:?}, not the body's {expected:?}")),
     }
   }
@@ -425,7 +502,7 @@ impl Driver {
     let returned = poll_once(future.as_mut());
     call.ended = true;
     match returned {
-      | Poll::Ready(Err(error)) if error.is_timeout() => Ok(()),
+      | Poll::Ready(Err(error)) if error.is_timeout() => call.judged_as(Judged::TimedOut),
       | other => Err(format!("call {index} returned {other:?}, not the call timeout")),
     }
   }
@@ -441,6 +518,12 @@ impl Driver {
         self.notes.fail_on_success.store(true, Ordering::SeqCst);
         let completed = self.complete(args[0].parse().unwrap(), Ok(()), args[1] == "true");
         self.notes.fail_on_success.store(false, Ordering::SeqCst);
+        completed
+      },
+      | "completeFailReentrant" => {
+        self.notes.succeed_on_failure.store(true, Ordering::SeqCst);
+        let completed = self.complete(args[0].parse().unwrap(), Err(()), args[1] == "true");
+        self.notes.succeed_on_failure.store(false, Ordering::SeqCst);
         completed
       },
       | "timeout" => self.time_out(args[0].parse().unwrap(), args[1] == "true"),
@@ -494,7 +577,8 @@ impl Driver {
       failure_notes: self.notes.failure.load(Ordering::SeqCst),
       timeout_notes: self.notes.timeout.load(Ordering::SeqCst),
       unscheduled_calls: self.unscheduled_calls,
-      reset_refusals: self.notes.reports.load(Ordering::SeqCst),
+      reset_refusals: self.notes.reset_refusals.load(Ordering::SeqCst),
+      backoff_overflow_reports: self.notes.backoff_overflows.load(Ordering::SeqCst),
     }
   }
 }
@@ -553,11 +637,16 @@ struct Traces {
   reentrant_fail_in_closed_test: Vec<Step>,
   refused_call_timer_skips_body_test: Vec<Step>,
   refused_reset_stays_open_test: Vec<Step>,
+  backoff_overflow_keeps_reset_test: Vec<Step>,
+  reentrant_succeed_after_timed_failure_test: Vec<Step>,
+  reentrant_succeed_before_untimed_failure_test: Vec<Step>,
   bug_probe_twice_test: Vec<Step>,
   bug_keep_count_on_close_test: Vec<Step>,
   bug_double_settle_test: Vec<Step>,
   bug_drop_cancels_timer_test: Vec<Step>,
   bug_arms_refused_reset_test: Vec<Step>,
+  bug_notifies_quiet_open_test: Vec<Step>,
+  bug_notifies_failure_first_test: Vec<Step>,
 }
 
 fn load(text: &str) -> Traces {
@@ -583,6 +672,9 @@ fn circuit_breaker_matches_quint_spec() {
     ("reentrantFailInClosedTest", &traces.reentrant_fail_in_closed_test),
     ("refusedCallTimerSkipsBodyTest", &traces.refused_call_timer_skips_body_test),
     ("refusedResetStaysOpenTest", &traces.refused_reset_stays_open_test),
+    ("backoffOverflowKeepsResetTest", &traces.backoff_overflow_keeps_reset_test),
+    ("reentrantSucceedAfterTimedFailureTest", &traces.reentrant_succeed_after_timed_failure_test),
+    ("reentrantSucceedBeforeUntimedFailureTest", &traces.reentrant_succeed_before_untimed_failure_test),
   ];
   for (name, steps) in runs {
     assert!(!steps.is_empty(), "{name} has steps");
@@ -599,8 +691,10 @@ fn circuit_breaker_rejects_broken_mutants() {
   // Each mutant parts from the breaker at the step and on the fields its bug
   // changes: the second probe is admitted, the count survives closing, the
   // body settles a timed-out call again and trips the breaker, the dropped probe loses its timer,
-  // a refused reset is taken as armed.
-  let mutants: [Mutant; 5] = [
+  // a refused reset is taken as armed, an opening whose reset was refused
+  // notifies the open listeners, a failure listener runs before a timed call's
+  // failure is counted.
+  let mutants: [Mutant; 7] = [
     (
       "probe_twice",
       4,
@@ -635,6 +729,20 @@ fn circuit_breaker_rejects_broken_mutants() {
       "manualFail",
       &["pending_reset_timers"],
       load(include_str!("circuit_breaker_arms_refused_reset_traces.json")).bug_arms_refused_reset_test,
+    ),
+    (
+      "notifies_quiet_open",
+      1,
+      "manualFail",
+      &["opens"],
+      load(include_str!("circuit_breaker_notifies_quiet_open_traces.json")).bug_notifies_quiet_open_test,
+    ),
+    (
+      "notifies_failure_first",
+      3,
+      "completeFailReentrant(0, true)",
+      &["phase", "failure_count", "pending_reset_timers", "scheduled_reset_timeout", "opens"],
+      load(include_str!("circuit_breaker_notifies_failure_first_traces.json")).bug_notifies_failure_first_test,
     ),
   ];
   for (name, step, action, fields, steps) in mutants {

@@ -28,7 +28,8 @@ impl SteppedScheduler {
   /// Refuses, from now on, every task whose delay `refuses` answers `true`
   /// for, as a scheduler refuses a delay beyond its range.
   pub fn refuse_when(&self, refuses: impl Fn(Duration) -> bool + Send + Sync + 'static) {
-    *self.refusal.lock().unwrap() = Some(Box::new(refuses));
+    let replaced = self.refusal.lock().unwrap().replace(Arc::new(refuses));
+    drop(replaced);
   }
 
   /// Runs task `id` alone, moving the clock to its deadline if it is still

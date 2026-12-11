@@ -26,6 +26,9 @@ FIXTURE = actor_fixture(
         "reentrantFailInClosedTest",
         "refusedCallTimerSkipsBodyTest",
         "refusedResetStaysOpenTest",
+        "backoffOverflowKeepsResetTest",
+        "reentrantSucceedAfterTimedFailureTest",
+        "reentrantSucceedBeforeUntimedFailureTest",
     ),
     fields=("cb",),
     mutants=(
@@ -34,5 +37,7 @@ FIXTURE = actor_fixture(
         Mutant("double_settle", (), ("bugDoubleSettleTest",)),
         Mutant("drop_cancels_timer", (), ("bugDropCancelsTimerTest",)),
         Mutant("arms_refused_reset", (), ("bugArmsRefusedResetTest",)),
+        Mutant("notifies_quiet_open", (), ("bugNotifiesQuietOpenTest",)),
+        Mutant("notifies_failure_first", (), ("bugNotifiesFailureFirstTest",)),
     ),
 )

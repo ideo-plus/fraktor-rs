@@ -52,7 +52,7 @@ pub(super) struct State {
   pub(super) entries: Vec<Entry>,
 }
 
-pub(super) type Refusal = Box<dyn Fn(Duration) -> bool + Send + Sync>;
+pub(super) type Refusal = Arc<dyn Fn(Duration) -> bool + Send + Sync>;
 
 /// A one-shot scheduler and clock for tests: `advance` moves the clock and
 /// runs the tasks that came due, in deadline order, outside its lock.
@@ -92,13 +92,16 @@ impl Scheduler for SteppedScheduler {
     task: Arc<dyn SchedulerTask>,
     _executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
-    if self.refusal.lock().unwrap().as_ref().is_some_and(|refuses| refuses(delay)) {
+    let refusal = self.refusal.lock().unwrap().clone();
+    if refusal.is_some_and(|refuses| refuses(delay)) {
       return Err(ScheduleError::DelayTooLong(format!("{delay:?} is refused")));
     }
     let mut state = self.state.lock().unwrap();
+    let Some(deadline) = state.now.checked_add(delay) else {
+      return Err(ScheduleError::DelayTooLong(format!("{delay:?} is beyond the clock")));
+    };
     let cancel = Arc::new(Flag(AtomicBool::new(false)));
     let id = state.entries.len();
-    let deadline = state.now + delay;
     state.entries.push(Entry { id, delay, deadline, task, cancel: Arc::clone(&cancel), fired: false });
     Ok(cancel)
   }

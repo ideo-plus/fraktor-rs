@@ -35,7 +35,7 @@ use std::future::{ready, Future, Ready};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -140,7 +140,7 @@ impl Breaker {
 
   /// Moves the clock by `amount`, running the timers that come due.
   fn sleep(&self, amount: Duration) {
-    self.scheduler.advance(amount);
+    self.scheduler.advance_until(self.scheduler.monotonic() + amount);
   }
 
   fn throw_exception<T>(&self) -> Result<T, TestException> {
@@ -282,7 +282,7 @@ fn wait_for_reset(breaker: &Breaker, reset_timeout: Duration) {
     .find(|(_, delay)| *delay == reset_timeout)
     .expect("opening schedules the reset with the reset timeout");
   assert!(breaker.scheduler.is_pending(reset), "the reset waits while the breaker is open");
-  breaker.scheduler.advance_to(reset);
+  breaker.scheduler.advance_until(breaker.scheduler.deadline(reset));
   assert!(!breaker.scheduler.is_pending(reset));
 }
 
@@ -982,4 +982,37 @@ fn async_closed_invokes_on_open_if_call_fails_and_breaker_transits_to_open() {
   let breaker = short_call_timeout_cb();
   let _failed = await_result(breaker.cb().call_with_circuit_breaker(|| breaker.async_throw::<()>()));
   check_latch(&breaker.open_latch);
+}
+
+/// Counts how many times the call woke the task polling it.
+struct CountingWaker(AtomicUsize);
+
+impl Wake for CountingWaker {
+  fn wake(self: Arc<Self>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn wake_by_ref(self: &Arc<Self>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+// Not in Pekko, whose promise completes its future without a poll: a call
+// timer that fires while no one polls the call wakes the task waiting on it.
+#[test]
+fn a_call_timer_wakes_the_task_waiting_on_its_call() {
+  let breaker = Breaker::new(CircuitBreakerSettings::new(1, SHORT_CALL_TIMEOUT, LONG_RESET_TIMEOUT));
+  let wakes = Arc::new(CountingWaker(AtomicUsize::new(0)));
+  let waker = Waker::from(Arc::clone(&wakes));
+  let mut context = Context::from_waker(&waker);
+  let mut call = Box::pin(breaker.cb().call_with_circuit_breaker(std::future::pending::<Result<(), TestException>>));
+  assert!(call.as_mut().poll(&mut context).is_pending());
+
+  breaker.sleep(SHORT_CALL_TIMEOUT);
+
+  assert_eq!(wakes.0.load(Ordering::SeqCst), 1, "the timer wakes the waiting task once");
+  match call.as_mut().poll(&mut context) {
+    | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
+    | other => panic!("expected the call timeout, got {other:?}"),
+  }
 }

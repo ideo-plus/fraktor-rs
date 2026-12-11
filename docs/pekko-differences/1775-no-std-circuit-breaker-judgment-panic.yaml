@@ -1,0 +1,7 @@
+category: 環境の違い（`no_std`。写していないのではない）
+topic: '`no_std` で CircuitBreaker の失敗判定が panic したとき'
+pekko_source: '`pattern/CircuitBreaker.scala:828-834`、`:837-840`（呼び出しタイマーと判定のコールバックは `parasitic` で走り、Scala 2.13 の `Promise` の `Transformation.handleFailure` が投げた値を `reportFailure` に回して続ける）'
+current_behavior: std では原典どおり、失敗判定（`define_failure`）の panic を実行ホストの `catch` で捕まえ、ブレーカーの executor に報告し、その呼び出しを成功にも失敗にも数えず、後のタイムアウトの通知を続ける。`no_std` の実行ホストが panic を捕まえない構成では、判定の panic はタイマーを走らせたスケジューラーのティック（または呼び出しを poll した呼び手）まで巻き戻る。前例は `336-no-std-catcher.yaml`・`737-no-std-fatal-panic.yaml`・`2191-2196-no-std-receive-panic.yaml` と同じ種類の環境の違い。
+issue: '#1775'
+resolution_plan: 直さない（環境の違い）
+status: —

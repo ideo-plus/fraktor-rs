@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::{pending, poll_fn, Future};
@@ -372,8 +373,12 @@ fn a_refused_call_timer_ends_the_call_before_its_body_runs() {
   assert!(sync.unwrap_err().as_open().is_some(), "the refused probe stays taken, as in Pekko");
   breaker.succeed();
   assert!(breaker.is_closed(), "succeed() moves the breaker on");
-  let closed = breaker.call_with_sync_circuit_breaker(|| Ok::<_, ()>(()));
+  let closed = breaker.call_with_sync_circuit_breaker(|| {
+    ran.store(true, Ordering::SeqCst);
+    Ok::<_, ()>(())
+  });
   assert!(matches!(closed, Err(CircuitBreakerError::Unscheduled(_))));
+  assert!(!ran.load(Ordering::SeqCst), "a closed breaker does not run the body either");
   assert_eq!(breaker.current_failure_count(), 0, "a refused call is not counted");
 }
 
@@ -419,15 +424,228 @@ fn a_call_timer_that_fires_while_the_body_completes_wins_the_one_completion() {
 fn the_backoff_rounds_each_multiplication_to_whole_nanoseconds() {
   let settings = untimed(1).with_exponential_backoff_factor(1.5).unwrap().with_random_factor(1.0).unwrap();
   let one = Duration::from_nanos(1);
-  assert_eq!(settings.backoff_candidate(one, 0.5), Duration::from_nanos(3), "1ns * 1.5 is 2ns, 2ns * 1.5 is 3ns");
-  assert_eq!(settings.backoff_candidate(one, 0.0), Duration::from_nanos(2), "1ns * 1.5 is 2ns, 2ns * 1.0 is 2ns");
+  assert_eq!(settings.backoff_candidate(one, 0.5), Some(Duration::from_nanos(3)), "1ns * 1.5 is 2ns, 2ns * 1.5 is 3ns");
+  assert_eq!(settings.backoff_candidate(one, 0.0), Some(Duration::from_nanos(2)), "1ns * 1.5 is 2ns, 2ns * 1.0 is 2ns");
 
   let mut backoff = ResetTimeoutBackoff::new(one, Duration::from_nanos(3));
-  backoff.advance(settings.backoff_candidate(one, 0.5));
+  backoff.advance(settings.backoff_candidate(one, 0.5).unwrap());
   assert_eq!(backoff.current(), one, "a 3ns candidate is not below a 3ns maximum");
+}
+
+#[test]
+fn the_backoff_rounding_keeps_a_whole_nanosecond_count() {
+  let settings = untimed(1);
+  let odd = Duration::from_nanos((1_u64 << 52) + 1);
   assert_eq!(
-    settings.backoff_candidate(Duration::MAX, 0.0),
-    Duration::MAX,
-    "a product beyond a Pekko duration keeps the current timeout"
+    settings.backoff_candidate(odd, 0.0),
+    Some(odd),
+    "Math.round keeps 2^52 + 1, adding 0.5 would round it up"
   );
+  let limit = Duration::from_nanos(1_u64 << 62);
+  assert_eq!(
+    untimed(1).with_exponential_backoff_factor(2.0).unwrap().backoff_candidate(limit, 0.0),
+    Some(Duration::from_nanos(i64::MAX as u64)),
+    "a product of exactly 2^63 rounds to Long.MaxValue, as Scala's fromNanos does"
+  );
+}
+
+#[test]
+fn the_backoff_keeps_an_infinite_product_and_refuses_a_finite_one_beyond_range() {
+  let ten = Duration::from_secs(10);
+  let infinite = untimed(1).with_exponential_backoff_factor(f64::INFINITY).unwrap();
+  assert_eq!(infinite.backoff_candidate(ten, 0.0), Some(ten), "Pekko keeps the current timeout for Duration.Inf");
+  let huge = untimed(1).with_exponential_backoff_factor(1e9).unwrap();
+  assert_eq!(
+    huge.backoff_candidate(ten, 0.0),
+    None,
+    "1e19ns is finite and beyond Long.MaxValue, where fromNanos throws"
+  );
+  assert_eq!(untimed(1).backoff_candidate(Duration::MAX, 0.0), None, "a duration beyond Pekko's range is refused too");
+}
+
+/// Runs tasks inline and counts the failures reported to it.
+#[derive(Default)]
+struct ReportCounting {
+  reports: AtomicUsize,
+}
+
+impl TaskExecutor for ReportCounting {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    task();
+  }
+
+  fn report_failure(&self, _message: Option<&str>) {
+    self.reports.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+fn reporting_fixture(settings: CircuitBreakerSettings) -> (Fixture, Arc<ReportCounting>) {
+  let scheduler = Arc::new(RecordingScheduler::default());
+  let clock = Arc::new(ManualClock::default());
+  let executor = Arc::new(ReportCounting::default());
+  let breaker = CircuitBreaker::new(
+    Arc::clone(&scheduler) as Arc<dyn Scheduler>,
+    Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+    settings,
+    Arc::clone(&clock) as Arc<dyn Clock>,
+  );
+  (Fixture { scheduler, clock, breaker }, executor)
+}
+
+fn counting(breaker: &CircuitBreaker) -> Arc<AtomicUsize> {
+  let opened = Arc::new(AtomicUsize::new(0));
+  breaker.on_open({
+    let opened = Arc::clone(&opened);
+    move || {
+      opened.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  opened
+}
+
+fn remaining_of(breaker: &CircuitBreaker) -> Option<Duration> {
+  breaker
+    .call_with_sync_circuit_breaker(|| Ok::<_, ()>(()))
+    .unwrap_err()
+    .as_open()
+    .map(|open| open.remaining_duration())
+}
+
+#[test]
+fn a_refused_reset_leaves_the_backoff_and_the_open_listeners_alone() {
+  let settings =
+    untimed(1).with_max_reset_timeout(Duration::from_secs(60)).with_exponential_backoff_factor(2.0).unwrap();
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(settings);
+  let opened = counting(&breaker);
+  scheduler.refuse();
+
+  breaker.fail();
+
+  assert!(breaker.is_open(), "the breaker stays open, as Pekko's state swap comes before _enter");
+  assert_eq!(opened.load(Ordering::SeqCst), 0, "Pekko's _enter throws before enter notifies the listeners");
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 1, "the refusal is reported");
+  assert_eq!(remaining_of(&breaker), Some(Duration::from_secs(10)), "the reset timeout is not backed off");
+}
+
+#[test]
+fn a_backoff_beyond_range_keeps_the_reset_but_not_the_open_listeners() {
+  let settings = untimed(1).with_exponential_backoff_factor(1e9).unwrap();
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(settings);
+  let opened = counting(&breaker);
+
+  breaker.fail();
+
+  assert!(breaker.is_open());
+  assert_eq!(scheduler.delays(), [Duration::from_secs(10)], "Pekko schedules the reset before the product throws");
+  assert_eq!(opened.load(Ordering::SeqCst), 0, "the throw stops _enter before enter notifies the listeners");
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 1, "the out-of-range product is reported");
+  assert_eq!(remaining_of(&breaker), Some(Duration::from_secs(10)), "the reset timeout is not backed off");
+  scheduler.run(0);
+  assert!(breaker.is_half_open(), "the scheduled reset still moves the breaker on");
+}
+
+#[test]
+fn an_open_refusal_reads_the_time_left_after_its_listeners_ran() {
+  let Fixture { breaker, clock, .. } = fixture(untimed(1));
+  breaker.on_call_breaker_open({
+    let clock = Arc::clone(&clock);
+    move || clock.set(Duration::from_secs(3))
+  });
+  breaker.fail();
+
+  assert_eq!(remaining_of(&breaker), Some(Duration::from_secs(7)), "Pekko notifies, then computes remainingDuration");
+}
+
+#[test]
+fn a_failure_judgment_that_panics_is_reported_and_the_timer_carries_on() {
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(timed(1));
+  let timeouts = Arc::new(AtomicUsize::new(0));
+  breaker.on_call_timeout({
+    let timeouts = Arc::clone(&timeouts);
+    move |_| {
+      timeouts.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  let mut call = pin!(breaker.call_with_circuit_breaker_defining_failure(
+    pending::<Result<(), ()>>,
+    |_: &Result<(), CircuitBreakerError<()>>| -> bool { panic!("the judgment fails") },
+  ));
+  let mut context = Context::from_waker(Waker::noop());
+  assert!(call.as_mut().poll(&mut context).is_pending());
+
+  scheduler.run(0);
+
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 1, "the panic is reported to the breaker's executor");
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1, "the timer still notifies the timeout");
+  assert!(breaker.is_closed(), "a judgment that panicked counts the call neither way");
+  assert_eq!(breaker.current_failure_count(), 0);
+  match call.as_mut().poll(&mut context) {
+    | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
+    | other => panic!("expected the call timeout, got {other:?}"),
+  }
+}
+
+/// Counts its drop, so a test sees when the breaker drops the listener holding it.
+struct DropCounter(Arc<AtomicUsize>);
+
+impl Drop for DropCounter {
+  fn drop(&mut self) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+/// Registers a half-open listener holding `hold`, and returns how many times
+/// the listener was dropped.
+fn listener_holding<H: Send + Sync + 'static>(breaker: &CircuitBreaker, hold: H) -> Arc<AtomicUsize> {
+  let drops = Arc::new(AtomicUsize::new(0));
+  let counter = DropCounter(Arc::clone(&drops));
+  breaker.on_half_open(move || {
+    let _held = (&hold, &counter);
+  });
+  drops
+}
+
+#[test]
+fn a_listener_holding_a_weak_handle_lets_the_breaker_go() {
+  let Fixture { breaker, .. } = fixture(untimed(1));
+  let weak = breaker.downgrade();
+  let drops = listener_holding(&breaker, breaker.downgrade());
+
+  drop(breaker);
+
+  assert_eq!(drops.load(Ordering::SeqCst), 1, "dropping the last clone drops the breaker and its listeners");
+  assert!(weak.upgrade().is_none(), "no clone is left to upgrade to");
+}
+
+#[test]
+fn a_listener_holding_a_strong_clone_keeps_the_breaker_alive() {
+  let Fixture { breaker, .. } = fixture(untimed(1));
+  let weak = breaker.downgrade();
+  let drops = listener_holding(&breaker, breaker.clone());
+
+  drop(breaker);
+
+  assert_eq!(drops.load(Ordering::SeqCst), 0, "the listener's clone keeps the breaker and itself alive");
+  assert!(weak.upgrade().is_some(), "the cycle is never freed");
+}
+
+#[test]
+fn a_listener_calls_back_into_the_breaker_through_its_weak_handle() {
+  let Fixture { scheduler, breaker, .. } = fixture(untimed(1));
+  let weak = breaker.downgrade();
+  let probes = Arc::new(AtomicUsize::new(0));
+  breaker.on_half_open({
+    let probes = Arc::clone(&probes);
+    move || {
+      let breaker = weak.upgrade().expect("the breaker is alive while it notifies");
+      assert_eq!(breaker.call_with_sync_circuit_breaker(|| Ok::<_, ()>(7)), Ok(7), "the listener's call is the probe");
+      probes.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+
+  breaker.fail();
+  scheduler.run(0);
+
+  assert_eq!(probes.load(Ordering::SeqCst), 1);
+  assert!(breaker.is_closed(), "the probe made through the weak handle closed the breaker");
 }

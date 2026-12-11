@@ -25,7 +25,7 @@ use fraktor_actor_port::Clock;
 
 use super::{
   run_sync, CallFn, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerSettingsError,
-  CircuitBreakerShared, DefineFailureFn, TransitionFn,
+  CircuitBreakerShared, DefineFailureFn, TransitionFn, WeakCircuitBreaker,
 };
 use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::sync::Arc;
@@ -42,7 +42,9 @@ mod tests;
 /// breaker. Its reset and call timers run on `scheduler`, and its listeners
 /// run on `executor`, never while the breaker holds its lock, so a listener
 /// may call back into the breaker. The breaker keeps its listeners for as long
-/// as it lives, so a listener that holds a clone of the breaker keeps it alive.
+/// as it lives, so a listener that holds a clone of the breaker keeps it alive;
+/// a listener holds a [`WeakCircuitBreaker`] from [`downgrade`](Self::downgrade)
+/// instead.
 #[derive(Clone)]
 pub struct CircuitBreaker {
   shared: Arc<CircuitBreakerShared>,
@@ -63,6 +65,16 @@ impl CircuitBreaker {
     clock: Arc<dyn Clock>,
   ) -> Self {
     Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, clock)) }
+  }
+
+  pub(crate) const fn from_shared(shared: Arc<CircuitBreakerShared>) -> Self {
+    Self { shared }
+  }
+
+  /// Returns a handle to this breaker that does not keep it alive.
+  #[must_use]
+  pub fn downgrade(&self) -> WeakCircuitBreaker {
+    WeakCircuitBreaker::new(Arc::downgrade(&self.shared))
   }
 
   /// Returns the settings of the breaker.
@@ -149,11 +161,13 @@ impl CircuitBreaker {
   /// `withSyncCircuitBreaker`).
   ///
   /// The call ends with [`CircuitBreakerError::Timeout`] only when its call
-  /// timer runs before `body` returns: the body and the timer race for the
-  /// one completion, as Pekko's `Promise` does. Taking longer than the call
-  /// timeout is not enough on its own, since a scheduler fires the timer on
-  /// its own tick, which may come after the body returned (a scheduler with a
-  /// 10 ms tick fires a 1 ms call timer only on its next tick).
+  /// timer settles the call before the body's outcome does: the body and the
+  /// timer race for the one completion, as Pekko's `Promise` does, so a timer
+  /// that runs just after `body` returns and before its outcome is settled
+  /// still wins. Taking longer than the call timeout is not enough on its
+  /// own, since a scheduler fires the timer on its own tick, which may come
+  /// after the outcome was settled (a scheduler with a 10 ms tick fires a
+  /// 1 ms call timer only on its next tick).
   ///
   /// # Errors
   ///

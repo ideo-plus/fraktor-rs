@@ -11,7 +11,9 @@
     "crates/fraktor-actor/tests/circuit_breaker_keep_count_on_close_traces.json",
     "crates/fraktor-actor/tests/circuit_breaker_double_settle_traces.json",
     "crates/fraktor-actor/tests/circuit_breaker_drop_cancels_timer_traces.json",
-    "crates/fraktor-actor/tests/circuit_breaker_arms_refused_reset_traces.json"
+    "crates/fraktor-actor/tests/circuit_breaker_arms_refused_reset_traces.json",
+    "crates/fraktor-actor/tests/circuit_breaker_notifies_quiet_open_traces.json",
+    "crates/fraktor-actor/tests/circuit_breaker_notifies_failure_first_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py",
   "layer": "runtime",

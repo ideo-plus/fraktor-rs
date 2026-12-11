@@ -24,9 +24,14 @@ use fraktor_actor_kernel::kernel::actor::scheduler::Cancellable;
 use super::stepped_scheduler::SteppedScheduler;
 
 impl SteppedScheduler {
-  /// Moves the clock by `amount` and runs every task that comes due.
-  pub fn advance(&self, amount: Duration) {
-    let target = self.state.lock().unwrap().now + amount;
+  /// The deadline of task `id` on the scheduler's clock.
+  pub fn deadline(&self, id: usize) -> Duration {
+    self.state.lock().unwrap().entries.iter().find(|entry| entry.id == id).expect("a scheduled task").deadline
+  }
+
+  /// Runs every task due by `target`, in deadline order, then moves the
+  /// clock to `target` unless a task already moved it further.
+  pub fn advance_until(&self, target: Duration) {
     loop {
       let next = {
         let mut state = self.state.lock().unwrap();
@@ -44,7 +49,7 @@ impl SteppedScheduler {
             Some(task)
           },
           | None => {
-            state.now = target;
+            state.now = state.now.max(target);
             None
           },
         }
@@ -54,15 +59,5 @@ impl SteppedScheduler {
         | None => return,
       }
     }
-  }
-
-  /// Moves the clock to the deadline of task `id`, running every task due by then.
-  pub fn advance_to(&self, id: usize) {
-    let wait = {
-      let state = self.state.lock().unwrap();
-      let entry = state.entries.iter().find(|entry| entry.id == id).expect("a scheduled task");
-      entry.deadline.saturating_sub(state.now)
-    };
-    self.advance(wait);
   }
 }

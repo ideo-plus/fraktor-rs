@@ -29,6 +29,7 @@ use super::{CallSettlement, CircuitBreakerError, CircuitBreakerOpenException, Ci
 use crate::kernel::actor::scheduler::{
   Cancellable, FnSchedulerTask, InlineTaskExecutor, ScheduleError, SchedulerTask, TaskExecutor,
 };
+use crate::kernel::execution_host::catch_unwind;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::sync::Arc;
 
@@ -171,12 +172,7 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
         if let Some(breaker) = breaker.upgrade() {
           let timed_out: Result<T, CircuitBreakerError<E>> =
             Err(CircuitBreakerError::Timeout(call_timeout_exception()));
-          if define_failure(&timed_out) {
-            breaker.call_failed(origin);
-          } else {
-            breaker.notify_call_success(start);
-            breaker.call_succeeded(origin);
-          }
+          settle_judged(&breaker, origin, start, &*define_failure, &timed_out);
           breaker.notify_call_timeout(start);
         }
       }
@@ -214,16 +210,34 @@ impl<T, E> Attempt<T, E> {
       return Err(CircuitBreakerError::Timeout(call_timeout_exception()));
     }
     timer.cancellable.cancel();
-    if (timer.define_failure)(&result) {
-      self.breaker.call_failed(self.origin);
-    } else {
-      self.breaker.notify_call_success(self.start);
-      self.breaker.call_succeeded(self.origin);
-    }
+    settle_judged(&self.breaker, self.origin, self.start, &*timer.define_failure, &result);
     if result.is_err() {
       self.breaker.notify_call_failure(self.start);
     }
     result
+  }
+}
+
+/// Pekko's completion callback of a timed call (`CircuitBreaker.scala:828-834`):
+/// judges `result` with `define_failure` and counts it in `origin`. A
+/// judgment that panics counts the call neither way and is reported, as the
+/// promise reports a callback that throws and goes on (`Promise.scala`,
+/// `Transformation.handleFailure`), so the timer or poll that settled the
+/// call carries on. A host that cannot catch a panic lets it unwind.
+fn settle_judged<T, E>(
+  breaker: &Arc<CircuitBreakerShared>,
+  origin: CircuitBreakerPhase,
+  start: Duration,
+  define_failure: &DefineFailureFn<T, E>,
+  result: &Result<T, CircuitBreakerError<E>>,
+) {
+  match catch_unwind(|| define_failure(result)) {
+    | Ok(true) => breaker.call_failed(origin),
+    | Ok(false) => {
+      breaker.notify_call_success(start);
+      breaker.call_succeeded(origin);
+    },
+    | Err(payload) => breaker.report_judgment_panic(payload),
   }
 }
 

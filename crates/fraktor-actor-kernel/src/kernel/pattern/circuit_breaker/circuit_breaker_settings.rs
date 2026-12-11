@@ -147,30 +147,43 @@ impl CircuitBreakerSettings {
 
   /// Returns the next reset timeout Pekko computes on entering the open state:
   /// `current * exponentialBackoffFactor * rnd`, or `current` when the product
-  /// is not a finite duration (`CircuitBreaker.scala:1058-1062`). `draw` is a
-  /// number from 0 (inclusive) to 1 (exclusive).
+  /// is infinite (`CircuitBreaker.scala:1058-1062`). `draw` is a number from 0
+  /// (inclusive) to 1 (exclusive).
   ///
   /// Each multiplication rounds to whole nanoseconds, as Scala's
   /// `FiniteDuration * Double` does (`fromNanos(toNanos * factor)`, which
   /// rounds with `Math.round`): `1ns * 1.5 * 1.5` is `2ns * 1.5`, so `3ns`.
+  ///
+  /// Returns `None` when a product is finite but beyond Pekko's range of
+  /// `Long.MaxValue` nanoseconds, where Scala's `fromNanos` throws and Pekko's
+  /// `Open._enter` stops before it moves the reset timeout.
   #[must_use]
-  pub fn backoff_candidate(&self, current: Duration, draw: f64) -> Duration {
+  pub fn backoff_candidate(&self, current: Duration, draw: f64) -> Option<Duration> {
     let rnd = 1.0 + draw * self.random_factor;
-    Self::scale_nanos(current.as_nanos(), self.exponential_backoff_factor)
-      .and_then(|scaled| Self::scale_nanos(scaled, rnd))
-      .and_then(|nanos| u64::try_from(nanos).ok())
-      .map_or(current, Duration::from_nanos)
+    let Some(scaled) = Self::scale_nanos(current.as_nanos() as f64, self.exponential_backoff_factor)? else {
+      return Some(current);
+    };
+    let Some(scaled) = Self::scale_nanos(scaled as f64, rnd)? else {
+      return Some(current);
+    };
+    Some(Duration::from_nanos(scaled))
   }
 
-  /// `fromNanos(nanos * factor)`: the product rounded half up to whole
-  /// nanoseconds, or `None` when it does not fit a Pekko duration (a `Long`
-  /// of nanoseconds).
-  fn scale_nanos(nanos: u128, factor: f64) -> Option<u128> {
-    let product = nanos as f64 * factor;
-    if product.is_finite() && product < i64::MAX as f64 {
-      Some((product + 0.5) as u128)
-    } else {
-      None
+  /// Scala's `fromNanos(nanos * factor)`: `Some(None)` for an infinite
+  /// product (`0 * inf` included, which Scala also makes infinite), the
+  /// product rounded half up to whole nanoseconds, or `None` when it is finite
+  /// and beyond `Long.MaxValue`. The rounding splits off the fraction, as
+  /// `Math.round` does, so adding one half cannot round the sum up.
+  fn scale_nanos(nanos: f64, factor: f64) -> Option<Option<u64>> {
+    let product = nanos * factor;
+    if !product.is_finite() {
+      return Some(None);
     }
+    if product > i64::MAX as f64 {
+      return None;
+    }
+    let whole = product as u64;
+    let half_up = product - whole as f64 >= 0.5;
+    Some(Some((whole + u64::from(half_up)).min(i64::MAX as u64)))
   }
 }
