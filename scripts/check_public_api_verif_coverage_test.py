@@ -205,6 +205,24 @@ class CoverageGateTest(unittest.TestCase):
         )
         self.assert_rejected("[BROKEN_EVIDENCE]", "replay_counter", "does not read Quint trace", SPEC)
 
+    def test_a_char_literal_parenthesis_does_not_end_the_replay_call(self):
+        self.use_quint_connect_replay('&format!("case{}", \')\'), "specs/counter.qnt"')
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_a_spec_path_from_another_directory_than_the_package_root_does_not_count(self):
+        self.use_quint_connect_replay('"../specs/counter.qnt"')
+        self.assert_rejected("[BROKEN_EVIDENCE]", "replay_counter", "does not read Quint trace", SPEC)
+
+    def test_a_function_inside_a_raw_string_is_not_a_second_definition(self):
+        source = self.root / REPLAY
+        source.write_text(
+            source.read_text(encoding="utf-8") + 'const EXAMPLE: &str = r#"\nfn replay_counter() {}\n"#;\n',
+            encoding="utf-8",
+        )
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def test_a_test_name_defined_twice_is_ambiguous(self):
         source = self.root / REPLAY
         source.write_text(

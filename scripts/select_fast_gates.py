@@ -22,6 +22,7 @@ GATE_INPUTS = {
         "tools/*.json", "tools/*/Cargo.toml", "mbt-replays/*", "quint-verify/*",
         "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
         "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
         "scripts/*_traces.py", "scripts/*_fixtures.py", "scripts/quint_fixtures/*",
         "docs/verification/public-api-*.tsv", "docs/verification/public-api-*.json",
         "docs/verification/public-api-*.sha256", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
@@ -150,6 +151,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_public_api_verif_coverage_test.py", yaml=False, inputs=(
         "scripts/check_public_api_verif_coverage.py", "scripts/public_api_verif_evidence.py", "tools/syn-check/*",
         "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
     )),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
     PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(

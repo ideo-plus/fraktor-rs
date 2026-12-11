@@ -18,7 +18,7 @@ from check_mbt_gate import (
     check_replay_files_exist,
     check_required_schema,
 )
-from check_mbt_gate_scan import COMMENT_OR_STRING_RE, STEP_CHECK_RE, extract_brace_body, strip_comments
+from check_mbt_gate_scan import STEP_CHECK_RE, extract_brace_body
 from quint_lean_inventory import SORRY_RE, extract_lean_theorems, extract_qnt_symbols
 
 AXES = ("quint", "mbt", "pbt", "lean")
@@ -34,24 +34,71 @@ INCLUDE_TRACE = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"')
 CONNECT_TRACE = re.compile(r'\b(?:run_mbt|replay_mbt|assert_rejects_mutants)\s*\(')
 QUOTED_PATH = re.compile(r'"([^"\n]+\.qnt)"')
 CASE_ITERATION = re.compile(r"\b(?:for\s+[^;{}]+\s+in\s+|while\s+)|\.(?:for_each|all)\s*\(")
+RAW_STRING_START = re.compile(r'(?:b|c|br|cr)?r(#*)"')
+CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
 
 
-def call_arguments(code: str, call: re.Pattern[str]) -> list[str]:
+def lex_rust(text: str) -> tuple[str, str]:
+    """Return the source without comments, and the same text with literal contents blanked.
+
+    Both keep every offset of `text`, so a range found by scanning the masked text
+    can be sliced from the code text to read the literals inside it.
+    """
+    code, masked = list(text), list(text)
+
+    def blank(chars: list[str], start: int, end: int) -> None:
+        for index in range(start, end):
+            if chars[index] != "\n":
+                chars[index] = " "
+
+    index, length = 0, len(text)
+    while index < length:
+        after_ident = index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_")
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            end = length if end == -1 else end
+            blank(code, index, end)
+            blank(masked, index, end)
+        elif text.startswith("/*", index):
+            depth, end = 1, index + 2
+            while end < length and depth:
+                if text.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif text.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                else:
+                    end += 1
+            blank(code, index, end)
+            blank(masked, index, end)
+        elif not after_ident and (raw := RAW_STRING_START.match(text, index)):
+            close = text.find('"' + raw.group(1), raw.end())
+            close = length if close == -1 else close
+            blank(masked, raw.end(), close)
+            end = min(length, close + 1 + len(raw.group(1)))
+        elif text[index] == '"':
+            end = index + 1
+            while end < length and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            blank(masked, index + 1, min(end, length))
+            end += 1
+        elif text[index] == "'" and (char := CHAR_LITERAL.match(text, index)):
+            blank(masked, index + 1, char.end() - 1)
+            end = char.end()
+        else:
+            end = index + 1
+        index = end
+    return "".join(code), "".join(masked)
+
+
+def call_arguments(text: str, call: re.Pattern[str]) -> list[str]:
     """The argument text of each call that `call` matches up to its opening parenthesis."""
+    code, masked = lex_rust(text)
     arguments = []
-    for match in call.finditer(code):
-        depth, index, in_string = 1, match.end(), False
-        while index < len(code) and depth:
-            char = code[index]
-            if in_string:
-                if char == "\\":
-                    index += 1
-                elif char == '"':
-                    in_string = False
-            elif char == '"':
-                in_string = True
-            elif char in "()":
-                depth += 1 if char == "(" else -1
+    for match in call.finditer(masked):
+        depth, index = 1, match.end()
+        while index < len(masked) and depth:
+            if masked[index] in "()":
+                depth += 1 if masked[index] == "(" else -1
             index += 1
         arguments.append(code[match.end():index - 1])
     return arguments
@@ -70,11 +117,12 @@ def json_file(path: Path) -> dict:
 
 def rust_functions(path: Path) -> dict[str, tuple[str, str] | None]:
     """Map each function name to its attributes and body, or to None when the name is defined twice."""
-    source = strip_comments(path.read_text(encoding="utf-8"))
+    code, masked = lex_rust(path.read_text(encoding="utf-8"))
     functions: dict[str, tuple[str, str] | None] = {}
-    for match in RUST_FN.finditer(source):
+    for match in RUST_FN.finditer(masked):
         name = match["name"]
-        functions[name] = None if name in functions else (match["attrs"], extract_brace_body(source, match.end()))
+        end = match.end() + len(extract_brace_body(masked, match.end()))
+        functions[name] = None if name in functions else (match["attrs"], code[match.end():end])
     return functions
 
 
@@ -99,7 +147,7 @@ def reached_bodies(functions: dict[str, tuple[str, str] | None], test: str) -> s
         seen.add(name)
         body = functions[name][1]
         bodies.append(body)
-        stack.extend(RUST_CALL.findall(COMMENT_OR_STRING_RE.sub(" ", body)))
+        stack.extend(RUST_CALL.findall(lex_rust(body)[1]))
     return "\n".join(bodies)
 
 
@@ -186,17 +234,20 @@ class Evidence:
                 if fixture not in loaded:
                     raise EvidenceError(f"{entry.path}: `{name}` does not read fixture `{trace}`")
         elif not any(
-            self.names_file(source, quoted, spec)
+            (self.runner_dir(data, source) / quoted).resolve() == spec.resolve()
             for arguments in call_arguments(bodies, CONNECT_TRACE)
             for quoted in QUOTED_PATH.findall(arguments)
         ):
             raise EvidenceError(f"{entry.path}: `{name}` does not read Quint trace from `{spec.relative_to(self.root)}`")
 
-    def names_file(self, source: Path, quoted: str, target: Path) -> bool:
-        """Whether `quoted`, taken from the source directory or one of its ancestors in the repository, is `target`."""
-        start = source.resolve().parent
-        bases = [start, *start.parents]
-        return any((base / quoted).resolve() == target.resolve() for base in bases if base.is_relative_to(self.root))
+    def runner_dir(self, data: dict, source: Path) -> Path:
+        """The directory a Quint replay resolves a relative spec path from: the package root cargo runs the test in."""
+        if manifest := data.get("manifest"):
+            return (self.root / manifest).parent
+        for directory in source.parents:
+            if (directory / "Cargo.toml").is_file():
+                return directory
+        return self.root
 
     def check(self, axis: str, reference: str) -> None:
         if axis == "mbt":
@@ -215,7 +266,7 @@ class Evidence:
             path = self.file(relative, ".rs", ("crates/", "tools/"))
             functions = rust_functions(path)
             test_body(functions, name, relative)
-            code = COMMENT_OR_STRING_RE.sub(" ", reached_bodies(functions, name))
+            code = lex_rust(reached_bodies(functions, name))[1]
             if not CASE_ITERATION.search(code) or not STEP_CHECK_RE.search(code):
                 raise EvidenceError(f"`{reference}` must iterate and check property cases")
         elif axis == "lean":

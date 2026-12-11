@@ -11,13 +11,14 @@ import sys
 import subprocess
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from select_fast_gates import PYTHON_TESTS  # noqa: E402
+from select_fast_gates import GATE_INPUTS, PYTHON_TESTS  # noqa: E402
 
 SLOW_TESTS = [test for test in PYTHON_TESTS if test.inputs is not None]
 RECORDER = '#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> "$GATE_LOG"\n'
@@ -259,6 +260,9 @@ class FastGatesTest(unittest.TestCase):
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
             "scripts/public_api_verif_evidence.py": {"scripts/check_public_api_verif_coverage_test.py"},
+            "scripts/bug_pr_mbt_routes.py": {
+                "scripts/bug_pr_mbt_test.py", "scripts/check_public_api_verif_coverage_test.py",
+            },
             "tools/syn-check/Cargo.toml": {
                 "ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py",
                 "scripts/check_public_api_verif_coverage_test.py",
@@ -345,6 +349,55 @@ def local_import_closure(start: Path) -> set[str]:
                         pending.append(candidate)
                         break
     return {path.relative_to(REPO).as_posix() for path in seen}
+
+
+def local_imports(path: Path) -> set[Path]:
+    """Python files next to `path` that it imports at the top level."""
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module.split(".")[0])
+    return {path.with_name(f"{name}.py") for name in names if path.with_name(f"{name}.py").is_file()}
+
+
+def scripts_run_by(path: Path) -> set[Path]:
+    """Python files next to `path` that it names, as a test names the script it runs."""
+    return {
+        path.with_name(node.value) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        and node.value.endswith(".py") and "/" not in node.value and path.with_name(node.value).is_file()
+    }
+
+
+def python_closure(entry: Path) -> set[str]:
+    pending, seen = [entry, *scripts_run_by(entry)], set()
+    while pending:
+        path = pending.pop()
+        if path not in seen:
+            seen.add(path)
+            pending.extend(local_imports(path))
+    return {path.relative_to(REPO).as_posix() for path in seen}
+
+
+class DeclaredInputsTest(unittest.TestCase):
+    """A slow test or the public-api gate must be selected when any Python file it imports changes."""
+
+    def assert_covered(self, entry: str, patterns: tuple[str, ...]) -> None:
+        missing = sorted(
+            path for path in python_closure(REPO / entry)
+            if not any(fnmatchcase(path, pattern) for pattern in patterns)
+        )
+        self.assertEqual(missing, [], f"add these to the inputs of {entry}")
+
+    def test_slow_tests_declare_every_python_file_they_import(self) -> None:
+        for test in SLOW_TESTS:
+            with self.subTest(test=test.path):
+                self.assert_covered(test.path, (test.path, *test.inputs))
+
+    def test_public_api_gate_declares_every_python_file_it_imports(self) -> None:
+        self.assert_covered("scripts/check_public_api_verif_coverage.py", GATE_INPUTS["public-api"])
 
 
 if __name__ == "__main__":
