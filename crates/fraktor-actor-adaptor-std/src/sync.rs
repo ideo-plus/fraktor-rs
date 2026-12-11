@@ -16,7 +16,9 @@
 
 //! The std lock for the kernel's lock port.
 
-use std::sync::Mutex;
+use std::hint;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use fraktor_actor_port::sync::{LockFactory, RawLock};
 
@@ -24,42 +26,102 @@ use fraktor_actor_port::sync::{LockFactory, RawLock};
 #[path = "sync_test.rs"]
 mod tests;
 
-/// Makes locks on `std::sync::Mutex`, which put a waiting thread to sleep.
+/// Makes locks that put a thread waiting for them to sleep.
 ///
 /// A thread pool with more threads than cores needs a lock like this: a
-/// spinning waiter keeps the holder from running. `std::sync::Mutex` is chosen over `parking_lot` so that no
-/// dependency is added. A section that unwinds poisons the mutex; the lock
-/// ignores the poison, as `ChannelBoundary` does, because a section only
-/// moves values and leaves nothing half done.
-use std::sync::TryLockError;
+/// spinning waiter keeps the holder from running. A free lock is taken with
+/// one atomic operation, as a spin lock is. A taken one is tried a bounded
+/// number of times, and then the waiter sleeps on a `Condvar` until the holder
+/// lets the lock go. Only the standard library is used, so that no dependency
+/// is added. The protocol is specified in
+/// `specs/std_raw_lock.qnt`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StdLockFactory;
 
 impl LockFactory for StdLockFactory {
   fn new_lock(&self) -> Box<dyn RawLock> {
-    Box::new(StdRawLock(Mutex::new(())))
+    Box::new(StdRawLock::new())
   }
 }
 
-struct StdRawLock(Mutex<()>);
+/// No one holds the lock.
+const FREE: u8 = 0;
+/// A thread holds the lock, and no thread sleeps for it.
+const HELD: u8 = 1;
+/// A thread holds the lock, and a thread may sleep for it.
+const CONTENDED: u8 = 2;
+/// How many times a waiter tries a taken lock before it sleeps.
+const SPINS: u32 = 100;
 
-// SAFETY: `Mutex` lets one guard live at a time and runs `section` once under
-// it, and it orders the sections as any mutex does. Locking it again on the
-// same thread never returns (std documents a panic or a deadlock), and trying
-// it there fails. The guard is dropped when `section` unwinds, which unlocks, and the
-// poison that the unwind leaves is ignored.
+struct StdRawLock {
+  state: AtomicU8,
+  sleepers: Mutex<()>,
+  wake: Condvar,
+}
+
+impl StdRawLock {
+  const fn new() -> Self {
+    Self { state: AtomicU8::new(FREE), sleepers: Mutex::new(()), wake: Condvar::new() }
+  }
+
+  fn try_take(&self) -> bool {
+    self.state.compare_exchange(FREE, HELD, Ordering::Acquire, Ordering::Relaxed).is_ok()
+  }
+
+  fn take(&self) {
+    if self.try_take() {
+      return;
+    }
+    for _ in 0..SPINS {
+      hint::spin_loop();
+      if self.state.load(Ordering::Relaxed) == FREE && self.try_take() {
+        return;
+      }
+    }
+    // A waiter marks the lock contended while it holds `sleepers`, and keeps
+    // holding it until `wait` lets it go; `release` takes `sleepers` before it
+    // wakes anyone, so it never wakes before the waiter sleeps.
+    let mut sleepers = self.sleepers.lock().unwrap_or_else(PoisonError::into_inner);
+    while self.state.swap(CONTENDED, Ordering::Acquire) != FREE {
+      sleepers = self.wake.wait(sleepers).unwrap_or_else(PoisonError::into_inner);
+    }
+  }
+
+  fn release(&self) {
+    if self.state.swap(FREE, Ordering::Release) == CONTENDED {
+      drop(self.sleepers.lock().unwrap_or_else(PoisonError::into_inner));
+      self.wake.notify_one();
+    }
+  }
+}
+
+/// Lets the lock go when the section returns or unwinds.
+struct Held<'a>(&'a StdRawLock);
+
+impl Drop for Held<'_> {
+  fn drop(&mut self) {
+    self.0.release();
+  }
+}
+
+// SAFETY: `state` leaves `FREE` only through a compare-and-set or a swap that
+// reads `FREE`, so one thread at a time holds the lock and runs `section` once
+// under it. Taking it is an acquire and letting it go a release. Taking it
+// again on the same thread sleeps forever and never enters, and trying it
+// there fails. `Held` lets it go when `section` unwinds. `sleepers` guards no
+// value, so its poison is ignored.
 unsafe impl RawLock for StdRawLock {
   fn lock(&self, section: &mut dyn FnMut()) {
-    let _guard = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    self.take();
+    let _held = Held(self);
     section();
   }
 
   fn try_lock(&self, section: &mut dyn FnMut()) -> bool {
-    let _guard = match self.0.try_lock() {
-      | Ok(guard) => guard,
-      | Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-      | Err(TryLockError::WouldBlock) => return false,
-    };
+    if !self.try_take() {
+      return false;
+    }
+    let _held = Held(self);
     section();
     true
   }
