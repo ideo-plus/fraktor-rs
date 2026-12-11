@@ -23,6 +23,7 @@ import sys
 from datetime import datetime, timedelta
 from itertools import chain
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 SWITCH_FILE = "scripts/ci_quint_parts.py"
@@ -60,6 +61,21 @@ def timed_out(repo: str, job: dict) -> bool:
     return False
 
 
+def timeout_results(repo: str, jobs: list[dict]) -> tuple[set[tuple[str, str]], bool]:
+    results = set()
+    complete = True
+    for job in jobs:
+        if job.get("conclusion") != "cancelled" or not job["name"].endswith(QUINT_PARTS):
+            continue
+        try:
+            if timed_out(repo, job):
+                results.add((job["name"], "timeout"))
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            print(f"Cannot read timeout annotations for {job['name']} (job {job['id']}).", file=sys.stderr)
+            complete = False
+    return results, complete
+
+
 def pr_number(message: str) -> str | None:
     """The PR of a squash merge: the last (#N) of the commit's first line."""
     found = re.findall(r"\(#(\d+)\)", message.splitlines()[0] if message else "")
@@ -87,14 +103,14 @@ def title(sha: str) -> str:
     return f"ci：main への push で Quint の specs・fixtures が落ちた（{sha[:9]}、#1786 の網）"
 
 
-def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | None, commits: str,
-         *, timeouts: tuple[str, ...] = ()) -> str:
-    where = f"`{SWITCH_FILE}` の {line} 行目" if line else f"`{SWITCH_FILE}` の `MERGE_GROUP_SELECTIVE` の行"
-    origin = f"#{pr}" if pr else "（コミットの題から PR を読めなかった）"
-    names = parts + [f"{name}（時間切れ）" for name in timeouts]
-    jobs = "\n".join(f"- {name}" for name in names)
+def job_line(name: str, result: str) -> str:
+    return f"- {name}（時間切れ）" if result == "timeout" else f"- {name}"
+
+
+def recovery_steps(line: int | None, *, failures: bool, timeouts: bool) -> str:
     actions = []
-    if parts:
+    if failures:
+        where = f"`{SWITCH_FILE}` の {line} 行目" if line else f"`{SWITCH_FILE}` の `MERGE_GROUP_SELECTIVE` の行"
         actions += [
             f"- まず B を止める：{where} を `MERGE_GROUP_SELECTIVE = False` にする PR を出す。この1行だけで、merge group は #1786 の前と同じく毎回全部を流す。",
             "- 落ちた原因を直す。",
@@ -102,7 +118,15 @@ def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | N
         ]
     if timeouts:
         actions.append("- 時間切れになったジョブのログと実行上限を確認し、main への push の CI で完走するようにする。")
-    acceptance = "\n".join(actions)
+    return "\n".join(actions)
+
+
+def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | None, commits: str,
+         *, timeouts: tuple[str, ...] = ()) -> str:
+    origin = f"#{pr}" if pr else "（コミットの題から PR を読めなかった）"
+    jobs = "\n".join(chain((job_line(name, "failure") for name in parts),
+                           (job_line(name, "timeout") for name in timeouts)))
+    acceptance = recovery_steps(line, failures=bool(parts), timeouts=bool(timeouts))
     return f"""# 起票のきっかけ
 main への push の CI（{run_url}）で、次のジョブが落ちた。#1786 の網（merge group で Quint の入力が変わらないときに specs・fixtures を流さない代わりに、main への push で全部流す）が拾った。
 {jobs}
@@ -171,6 +195,62 @@ def commits_between(repo: str, base: str, sha: str) -> list[tuple[str, str]] | N
         return None
 
 
+def existing_issue(repo: str, sha: str) -> dict | None:
+    issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "all", "--search",
+                           f"{sha[:9]} in:title", "--json", "number,title,body"))
+    return next((issue for issue in issues
+                 if issue["title"].endswith(f"（{sha[:9]}、#1786 の網）")
+                 and f"1. コミット {sha} を取り出す。" in issue["body"].splitlines()), None)
+
+
+def receipt(run_url: str, name: str, result: str) -> str:
+    return f"<!-- quint-net {run_url} {result} {quote(name, safe='')} -->"
+
+
+def unreported(repo: str, issue: dict, run_url: str, results: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    pages = json.loads(gh("api", "--paginate", "--slurp",
+                          f"repos/{repo}/issues/{issue['number']}/comments?per_page=100"))
+    text = issue["body"]
+    recorded = set(text.splitlines())
+    for comment in chain.from_iterable(pages):
+        recorded.update(comment["body"].splitlines())
+    # Older issue bodies linked to the run without an explicit first attempt.
+    base_url = run_url.removesuffix("/attempts/1")
+    legacy = set(text.splitlines()) if base_url != run_url and f"CI（{base_url}）で" in text else set()
+    return {(name, result) for name, result in results
+            if receipt(run_url, name, result) not in recorded and job_line(name, result) not in legacy}
+
+
+def publish_results(repo: str, sha: str, run_url: str, results: set[tuple[str, str]]) -> None:
+    issue = existing_issue(repo, sha)
+    if issue:
+        results = unreported(repo, issue, run_url, results)
+        if not results:
+            print(f"Issue #{issue['number']} already reports the results of {run_url}.")
+            return
+    parts = sorted(name for name, result in results if result == "failure")
+    timeouts = tuple(sorted(name for name, result in results if result == "timeout"))
+    receipts = "\n".join(receipt(run_url, name, result) for name, result in sorted(results))
+    line = switch_line((ROOT / SWITCH_FILE).read_text(encoding="utf-8"))
+    if issue:
+        jobs = "\n".join(job_line(name, result) for name, result in sorted(results))
+        steps = recovery_steps(line, failures=bool(parts), timeouts=bool(timeouts))
+        comment = f"[main への push の CI の試行]({run_url}) で、次のジョブが落ちた。\n\n{jobs}\n\n{steps}\n\n{receipts}"
+        print(gh("issue", "comment", str(issue["number"]), "--repo", repo, "--body", comment).strip())
+        return
+    issue_title = (f"ci：main への push で Quint のジョブが時間切れになった（{sha[:9]}、#1786 の網）"
+                   if timeouts else title(sha))
+    message = gh("api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.message")
+    last_green = last_green_sha(repo, sha)
+    commits = commit_range(last_green, commits_between(repo, last_green, sha) if last_green else None)
+    report = body(sha, run_url, parts, pr_number(message), line, commits, timeouts=timeouts)
+    args = ["issue", "create", "--repo", repo, "--title", issue_title, "--body", f"{report}\n{receipts}",
+            "--milestone", MILESTONE]
+    for label in LABELS:
+        args += ["--label", label]
+    print(gh(*args).strip())
+
+
 def main() -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     run_id, run_url, sha = os.environ["RUN_ID"], os.environ["RUN_URL"], os.environ["HEAD_SHA"]
@@ -179,32 +259,14 @@ def main() -> int:
     pages = json.loads(gh("api", "--paginate", "--slurp",
                          f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))
     jobs = [job for page in pages for job in page["jobs"]]
-    parts = failed_parts(jobs)
-    timeouts = tuple(sorted(job["name"] for job in jobs
-                            if job.get("conclusion") == "cancelled"
-                            and job["name"].endswith(QUINT_PARTS)
-                            and timed_out(repo, job)))
-    if not parts and not timeouts:
+    timeouts, complete = timeout_results(repo, jobs)
+    results = {(name, "failure") for name in failed_parts(jobs)} | timeouts
+    if results:
+        attempt_url = f"{run_url.split('/attempts/', 1)[0].rstrip('/')}/attempts/{attempt}"
+        publish_results(repo, sha, attempt_url, results)
+    elif complete:
         print("No Quint failure or timeout to report.")
-        return 0
-    issue_title = (f"ci：main への push で Quint のジョブが時間切れになった（{sha[:9]}、#1786 の網）"
-                   if timeouts else title(sha))
-    existing = gh("issue", "list", "--repo", repo, "--state", "all", "--search", f"{sha[:9]} in:title",
-                  "--json", "number", "--jq", ".[].number").split()
-    if existing:
-        print(f"Issue #{existing[0]} already reports {sha[:9]}.")
-        return 0
-    message = gh("api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.message")
-    line = switch_line((ROOT / SWITCH_FILE).read_text(encoding="utf-8"))
-    last_green = last_green_sha(repo, sha)
-    commits = commit_range(last_green, commits_between(repo, last_green, sha) if last_green else None)
-    args = ["issue", "create", "--repo", repo, "--title", issue_title,
-            "--body", body(sha, run_url, parts, pr_number(message), line, commits, timeouts=timeouts),
-            "--milestone", MILESTONE]
-    for label in LABELS:
-        args += ["--label", label]
-    print(gh(*args).strip())
-    return 0
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":
