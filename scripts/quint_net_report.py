@@ -229,9 +229,9 @@ def legacy_results(text: str) -> set[JobResult]:
             if line.startswith("- ") and line.endswith(NET_PARTS)}
 
 
-def open_quint_issues(repo: str) -> Iterator[tuple[dict, set[JobResult]]]:
+def quint_issues(repo: str) -> Iterator[tuple[dict, set[JobResult]]]:
     creator = quote("github-actions[bot]", safe="")
-    query = f"state=open&creator={creator}&per_page=100&sort=created&direction=asc"
+    query = f"state=all&creator={creator}&per_page=100&sort=created&direction=asc"
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/issues?{query}"))
     for issue in chain.from_iterable(pages):
         if "pull_request" in issue or not actions_authored(issue):
@@ -251,6 +251,8 @@ def reported_in_body(text: str, run_url: str, job: JobResult) -> bool:
 
 
 def reported_in_comments(repo: str, issue: dict, run_url: str, job: JobResult) -> bool:
+    if issue["state"] == "closed" and issue.get("comments") == 0:
+        return False
     pages = json.loads(gh("api", "--paginate", "--slurp",
                           f"repos/{repo}/issues/{issue['number']}/comments?per_page=100"))
     return any(actions_authored(comment) and (run_url, job) in reported_attempts(comment["body"])
@@ -272,21 +274,27 @@ def comment_report(repo: str, issue: dict, sha: str, run_url: str, job: JobResul
     print(gh("issue", "comment", str(issue["number"]), "--repo", repo, "--body", comment).strip())
 
 
-def create_issues(repo: str, sha: str, run_url: str, jobs: list[JobResult], line: int | None) -> None:
+def create_issues(repo: str, sha: str, run_url: str, jobs: list[JobResult], line: int | None) -> bool:
     pr = pr_number(gh("api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.message"))
     last_green = last_green_sha(repo, sha)
     commits = commit_range(last_green, commits_between(repo, last_green, sha) if last_green else None)
+    complete = True
     for name, result in jobs:
         report = body(sha, run_url, (name, result), pr, line, commits)
         args = ["issue", "create", "--repo", repo, "--title", title(sha, name, result),
                 "--body", f"{report}\n{receipt(run_url, name, result)}", "--milestone", MILESTONE]
         for label in LABELS:
             args += ["--label", label]
-        print(gh(*args).strip())
+        try:
+            print(gh(*args).strip())
+        except subprocess.SubprocessError:
+            print(f"Cannot open an issue for {name} ({result}) for {run_url}.", file=sys.stderr)
+            complete = False
+    return complete
 
 
 def publish_results(repo: str, sha: str, run_url: str, results: set[JobResult]) -> bool:
-    tracked = list(open_quint_issues(repo))
+    tracked = list(quint_issues(repo))
     line = switch_line((ROOT / SWITCH_FILE).read_text(encoding="utf-8"))
     # Before #2556, the issue for this commit could have comments about other jobs.
     commit_line = f"1. コミット {sha} を取り出す。"
@@ -297,18 +305,19 @@ def publish_results(repo: str, sha: str, run_url: str, results: set[JobResult]) 
         name, reason = job
         matching = [issue for issue, jobs in tracked if job in jobs]
         candidates = matching + [issue for issue in commit_reports if issue not in matching]
+        target = next((issue for issue in matching if issue["state"] == "open"), None)
         try:
             if already_reported(repo, candidates, run_url, job):
                 print(f"Already reported {name} ({reason}) for {run_url}.")
-            elif matching:
-                comment_report(repo, matching[0], sha, run_url, job, line)
+            elif target is not None:
+                comment_report(repo, target, sha, run_url, job, line)
             else:
                 new_jobs.append(job)
         except (subprocess.SubprocessError, json.JSONDecodeError):
             print(f"Cannot check or publish {name} ({reason}) for {run_url}.", file=sys.stderr)
             complete = False
     if new_jobs:
-        create_issues(repo, sha, run_url, new_jobs, line)
+        complete = create_issues(repo, sha, run_url, new_jobs, line) and complete
     return complete
 
 

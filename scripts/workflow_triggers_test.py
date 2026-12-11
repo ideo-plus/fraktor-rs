@@ -1133,9 +1133,11 @@ class QuintNetReport(unittest.TestCase):
 
     actions_user = {"id": 41898282, "login": "github-actions[bot]"}
 
-    def report_run(self, run_id, jobs, annotations, *, issues=None, attempt=1, status=0, sha="a" * 40):
+    def report_run(self, run_id, jobs, annotations, *, issues=None, attempt=1, status=0, sha="a" * 40,
+                   create_error_part=None):
         repo = "ideo-plus/fraktor-rs"
         issues = {} if issues is None else issues
+        created = []
         responses = {
             f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs": [{"total_count": len(jobs), "jobs": jobs}],
             f"repos/{repo}/actions/workflows/ci.yml/runs": {"workflow_runs": []},
@@ -1151,10 +1153,14 @@ class QuintNetReport(unittest.TestCase):
 
         def fake_gh(*args, timeout=None):
             if args[:2] == ("issue", "create"):
+                title = args[args.index("--title") + 1]
+                if create_error_part and create_error_part in title:
+                    raise subprocess.CalledProcessError(1, "gh issue create")
                 number = max(issues, default=0) + 1
-                issues[number] = {"body": args[args.index("--body") + 1],
-                                  "title": args[args.index("--title") + 1],
+                body = args[args.index("--body") + 1]
+                issues[number] = {"body": body, "title": title,
                                   "state": "open", "user": self.actions_user, "comments": []}
+                created.append(body)
                 return f"https://github.com/{repo}/issues/{number}"
             if args[:2] == ("issue", "comment"):
                 number = int(args[2])
@@ -1164,7 +1170,9 @@ class QuintNetReport(unittest.TestCase):
                 return "Merge (#123)"
             endpoint, _, query = args[-1].partition("?")
             if endpoint == f"repos/{repo}/issues":
-                return json.dumps([[{"number": number, **issue} for number, issue in sorted(issues.items())
+                return json.dumps([[{"number": number, **issue,
+                                     "comments": len(issue.get("comments", [])) + len(issue.get("other_comments", []))}
+                                    for number, issue in sorted(issues.items())
                                     if "state=open" not in query or issue["state"] == "open"]])
             if "/issues/" in endpoint and endpoint.endswith("/comments"):
                 issue = issues[int(endpoint.split("/")[-2])]
@@ -1181,13 +1189,12 @@ class QuintNetReport(unittest.TestCase):
                "RUN_URL": f"https://github.com/{repo}/actions/runs/{run_id}", "HEAD_SHA": sha}
         with (
             patch.dict(os.environ, env),
-            patch.object(quint_net_report, "gh", side_effect=fake_gh) as gh,
+            patch.object(quint_net_report, "gh", side_effect=fake_gh),
             patch("sys.stdout"),
             patch("sys.stderr"),
         ):
             self.assertEqual(quint_net_report.main(), status)
-        return [call.args[call.args.index("--body") + 1] for call in gh.call_args_list
-                if call.args[:2] == ("issue", "create")]
+        return created
 
     def cancelled_job(self, name, job_id, runner_id, started, completed):
         return {"id": job_id, "name": name, "conclusion": "cancelled",
@@ -1297,6 +1304,41 @@ class QuintNetReport(unittest.TestCase):
         self.report_run(1, [failure], {}, issues=issues)
         issues[1]["state"] = "closed"
         self.assertEqual(len(self.report_run(2, [failure], {}, issues=issues)), 1)
+        self.assertEqual(issues[1]["comments"], [])
+
+    def test_an_already_reported_attempt_does_not_reopen_a_closed_issue(self):
+        issues = {}
+        failure = {"name": "quint (specs)", "conclusion": "failure"}
+        self.report_run(1, [failure], {}, issues=issues)
+        self.report_run(1, [failure], {}, issues=issues, attempt=2, sha="b" * 40)
+        issues[1]["state"] = "closed"
+
+        self.assertEqual(self.report_run(1, [failure], {}, issues=issues), [])
+        self.assertEqual(self.report_run(1, [failure], {}, issues=issues, attempt=2, sha="b" * 40), [])
+        self.assertEqual(issues[1]["state"], "closed")
+        self.assertEqual(len(issues[1]["comments"]), 1)
+
+    def test_reuses_the_jobs_in_the_body_of_an_open_legacy_issue(self):
+        run_url = "https://github.com/ideo-plus/fraktor-rs/actions/runs/1/attempts/1"
+        issue = {"state": "open", "user": self.actions_user, "body": (
+            f"<!-- quint-net {run_url} failure quint%20%28specs%29 -->\n"
+            f"<!-- quint-net {run_url} failure quint%20%28fixtures%29 -->"
+        )}
+        jobs = [{"name": name, "conclusion": "failure"} for name in ("quint (specs)", "quint (fixtures)")]
+
+        self.assertEqual(self.report_run(2, jobs, {}, issues={1: issue}, sha="b" * 40), [])
+        self.assertEqual(len(issue["comments"]), 2)
+
+    def test_a_failed_issue_creation_does_not_stop_creating_a_different_part(self):
+        issues = {}
+        specs = {"name": "quint (specs)", "conclusion": "failure"}
+        fixtures = {"name": "quint (fixtures)", "conclusion": "failure"}
+
+        created, = self.report_run(1, [fixtures, specs], {}, issues=issues, status=1,
+                                   create_error_part="quint (fixtures)")
+        self.assertIn("- quint (specs)\n", created)
+        retried, = self.report_run(1, [fixtures, specs], {}, issues=issues)
+        self.assertIn("- quint (fixtures)\n", retried)
         self.assertEqual(issues[1]["comments"], [])
 
     def test_a_receipt_on_any_matching_open_issue_suppresses_replay(self):
