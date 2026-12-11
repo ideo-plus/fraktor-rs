@@ -189,7 +189,6 @@ impl CircuitBreakerShared {
   }
 
   fn apply(self: &Arc<Self>, step: Step) {
-    let now = self.now();
     let draw = if step.can_open() { self.backoff_draw() } else { 0.0 };
     let entered = self.state.with(|state| {
       let phase = match step {
@@ -206,10 +205,8 @@ impl CircuitBreakerShared {
         | Step::ResetTimeoutElapsed => state.machine.reset_timeout_elapsed(),
       }?;
       let reset_delay = state.backoff.current();
-      match phase {
-        | CircuitBreakerPhase::Closed => state.backoff.reset(),
-        | CircuitBreakerPhase::Open => state.opened_at = now,
-        | CircuitBreakerPhase::HalfOpen => {},
+      if phase == CircuitBreakerPhase::Closed {
+        state.backoff.reset();
       }
       Some(Entered { phase, reset_delay })
     });
@@ -222,16 +219,23 @@ impl CircuitBreakerShared {
     self.notify_transition(entered.phase);
   }
 
-  /// The rest of Pekko's `Open._enter` once the breaker is open: schedules
-  /// the reset with `reset_delay`, then moves the reset timeout, read again
+  /// The rest of Pekko's `Open._enter` once the breaker is open: records the
+  /// time it opened, read from the clock now that it is open, schedules the
+  /// reset with `reset_delay`, then moves the reset timeout, read again
   /// after the scheduling as Pekko reads `currentResetTimeout`, to its
-  /// backed-off candidate (`CircuitBreaker.scala:1052-1065`). Returns `false`
-  /// where Pekko throws out of `_enter` before `enter` notifies the
+  /// backed-off candidate (`CircuitBreaker.scala:1052-1065`). Only this
+  /// opening's reset leaves the open state, and it is scheduled after the
+  /// time is recorded, so no other transition comes in between. A refusal
+  /// made between the transition and the recording measures against the
+  /// previous opening's time, as one made before Pekko's `set` does. Returns
+  /// `false` where Pekko throws out of `_enter` before `enter` notifies the
   /// transition listeners (`:897-899`): the scheduler refuses the reset, or
   /// the candidate is a finite duration beyond Pekko's range. Either leaves
   /// the breaker open with its reset timeout unchanged, and is reported to
   /// the executor.
   fn enter_open(self: &Arc<Self>, reset_delay: Duration, draw: f64) -> bool {
+    let opened_at = self.now();
+    self.state.with(|state| state.opened_at = opened_at);
     if let Err(error) = self.schedule_reset(reset_delay) {
       self.executor.report_failure(Some(&format!("circuit breaker could not schedule its reset timer: {error:?}")));
       return false;
