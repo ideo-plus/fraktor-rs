@@ -13,7 +13,8 @@
     "typed-supervision-dropped-without-input-mutant",
     "typed-supervision-bypassed-message-unsupervised-mutant",
     "typed-supervision-unowned-signal-swallowed-mutant",
-    "typed-supervision-start-limit-counts-from-zero-mutant"
+    "typed-supervision-start-limit-counts-from-zero-mutant",
+    "typed-supervision-unlimited-chain-restarts-mutant"
   ],
   "package": "fraktor-testkit-typed",
   "target": "typed_supervision_mbt_test",

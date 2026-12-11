@@ -141,5 +141,17 @@ FIXTURE = Fixture(
             ),
             runs=("restartLimitOneStopsAtFirstStartFailureTest",),
         ),
+        # Bug 9: an unlimited Restart restarts again when the restarted setup
+        # fails, recursing on the same stack (#1397).
+        Mutant(
+            "unlimited_chain_restarts",
+            (
+                (
+                    "  pure def unlimitedChainPropagates: bool = true",
+                    "  pure def unlimitedChainPropagates: bool = false",
+                ),
+            ),
+            runs=("unlimitedRestartSetupFailurePropagatesTest",),
+        ),
     ),
 )

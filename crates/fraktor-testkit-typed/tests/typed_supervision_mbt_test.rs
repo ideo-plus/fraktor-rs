@@ -1485,3 +1485,15 @@ fn typed_supervision_rejects_start_limit_counts_from_zero_mutant() {
     |expected, actual| !expected.escalated && actual.escalated,
   );
 }
+
+#[test]
+fn typed_supervision_rejects_unlimited_chain_restarts_mutant() {
+  // The mutant restarts again when the restarted setup fails; the real
+  // supervisor of unlimited restarts propagates.
+  rejects(
+    include_str!("typed_supervision_unlimited_chain_restarts_traces.json"),
+    2,
+    "failOnMessageWithFailingRestart(",
+    |expected, actual| !expected.escalated && actual.escalated,
+  );
+}

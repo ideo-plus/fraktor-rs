@@ -138,9 +138,10 @@ theorem decide_restart_on_failure_below_limit_restarts
 /-! ### 2b. `decide_restart_on_chained_start`
 
 A start failure inside a synchronous chain of `Restart` restarts
-(`typed_supervision.qnt` `failOnStart` after a restart): unlimited restarts
-propagate as on the first start (`Supervision.scala:305-306`), and a finite
-limit decides as `decide_restart_on_failure` with the window kept open. -/
+(`typed_supervision.qnt` `failOnMessageWithFailingRestart`, its `chainStops`):
+unlimited restarts propagate as on the first start (`Supervision.scala:305-306`,
+`unlimitedChainPropagates`), and a finite limit decides as
+`decide_restart_on_failure` with the window kept open. -/
 
 theorem decide_restart_on_chained_start_unlimited_propagates (count : Std.U32) :
     SupervisorDecision.decide_restart_on_chained_start none count = ok .Propagate := by

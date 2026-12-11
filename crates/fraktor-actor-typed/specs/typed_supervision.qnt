@@ -72,6 +72,10 @@ module typed_supervision {
   // (`(restartCount + 1) >= maxRestarts`, `Supervision.scala:306`).
   pure def startLimitCountsThisFailure: bool = true
 
+  // A start failure inside a synchronous chain of unlimited `Restart` restarts
+  // propagates, as on the first start (`Supervision.scala:305-306`).
+  pure def unlimitedChainPropagates: bool = true
+
   action initWith(strat: str, target: str, maxR: int, stopCh: bool, catcher: bool): bool = all {
     strategy' = strat,
     targetErr' = target,
@@ -514,7 +518,8 @@ module typed_supervision {
     val limitReached =
       (maxRestarts == 0) or (maxRestarts > 0 and windowActive and (restartCount >= maxRestarts))
     val firstCount = if (windowActive) restartCount + 1 else 1
-    val chainStops = maxRestarts == -1 or firstCount >= maxRestarts
+    val chainStops =
+      (maxRestarts == -1 and unlimitedChainPropagates) or (maxRestarts >= 0 and firstCount >= maxRestarts)
     all {
       phase == "Running",
       strategy == "Restart",
