@@ -44,7 +44,6 @@ mod failure_catcher_replacement_mbt_test;
 
 use crate::kernel::actor::supervision::ActorError;
 use core::mem;
-use std::env;
 use std::sync::mpsc;
 use std::sync::Mutex as StdMutex;
 use std::thread;
@@ -1232,15 +1231,6 @@ impl WakeSignalFactory for CondvarSignals {
   fn new_signal(&self) -> Box<dyn WakeSignal> {
     Box::new(CondvarSignal::new())
   }
-}
-
-fn dilated(duration: Duration) -> Duration {
-  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
-    .ok()
-    .and_then(|text| text.trim().parse::<f64>().ok())
-    .filter(|factor| factor.is_finite() && *factor > 0.0)
-    .unwrap_or(1.0);
-  duration.mul_f64(factor)
 }
 
 /// What the scheduler logged, by kind.
