@@ -411,7 +411,7 @@ impl FakeClock {
 }
 fn make() -> FakeClock { FakeClock }
 #[test]
-fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>) {
+fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>, rx: std::sync::mpsc::Receiver<()>, pick: Option<std::sync::mpsc::Receiver<()>>, ready: bool) {
   fn make() -> std::sync::mpsc::Receiver<()> { todo!() }
   let c = make();
   c.recv_timeout(Duration::from_millis(41));
@@ -419,12 +419,16 @@ fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>) {
   f.clone().recv_timeout(Duration::from_millis(42));
   let y = FakeClock;
   match pair { Some((y, _)) => y.recv_timeout(Duration::from_millis(43)), None => {} }
+  let make = || rx;
+  let d = make();
+  d.recv_timeout(Duration::from_millis(44));
+  match pick { None => if ready { () } else { () } Some(y) => { y.recv_timeout(Duration::from_millis(45)); } }
 }
 """)
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stderr.count("unscaled"), 3, result.stderr)
-        for ms in (41, 42, 43):
+        self.assertEqual(result.stderr.count("unscaled"), 5, result.stderr)
+        for ms in (41, 42, 43, 44, 45):
             self.assertIn(f"Duration::from_millis({ms})", result.stderr)
 
 

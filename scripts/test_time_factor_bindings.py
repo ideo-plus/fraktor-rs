@@ -171,7 +171,8 @@ def _innermost_fns(candidates: list[LocalFn], pos: int) -> list[LocalFn]:
 
 
 def resolve_expr_type(
-    expr: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers, pos: int | None = None,
+    expr: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers,
+    pos: int | None = None, local_names: set[str] | frozenset[str] = frozenset(),
 ) -> str | None:
     call_pos = fn.body[0] if pos is None else pos
     text = strip_parens(expr).rstrip("?").strip()
@@ -181,20 +182,25 @@ def resolve_expr_type(
     if text == "self":
         return fn.owner
     if text.isidentifier():
-        return bindings.get(text) or (text if (fn.mod_span, text) in helpers.known_types else None)
+        if text in bindings:
+            return bindings[text]
+        if text in local_names:
+            return None
+        return text if (fn.mod_span, text) in helpers.known_types else None
     if text.endswith("}"):
         brace = matching_open(text, "{", "}")
         return unwrap_type(text[:brace], fn.owner) if brace > 0 else None
     if text.endswith(")"):
-        return _resolve_call_expr_type(text, bindings, fn, helpers, call_pos)
+        return _resolve_call_expr_type(text, bindings, fn, helpers, call_pos, local_names)
     dot = find_top_level(text, ".", reverse=True)
-    if dot > 0 and (recv_type := resolve_expr_type(text[:dot], bindings, fn, helpers, call_pos)):
+    if dot > 0 and (recv_type := resolve_expr_type(text[:dot], bindings, fn, helpers, call_pos, local_names)):
         return helpers.struct_fields.get((fn.mod_span, recv_type, text[dot + 1:].strip()))
     return None
 
 
 def _resolve_call_expr_type(
-    text: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers, call_pos: int,
+    text: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers,
+    call_pos: int, local_names: set[str] | frozenset[str],
 ) -> str | None:
     paren = matching_open(text, "(", ")")
     if paren <= 0:
@@ -202,7 +208,7 @@ def _resolve_call_expr_type(
     prefix = TURBOFISH_RE.sub("", text[:paren].rstrip()).strip()
     dot = find_top_level(prefix, ".", reverse=True)
     if dot > 0:
-        recv_type = resolve_expr_type(prefix[:dot], bindings, fn, helpers, call_pos)
+        recv_type = resolve_expr_type(prefix[:dot], bindings, fn, helpers, call_pos, local_names)
         method = prefix[dot + 1:].strip()
         key = (fn.mod_span, recv_type or "", method)
         if recv_type and key in helpers.methods:
@@ -210,11 +216,13 @@ def _resolve_call_expr_type(
         return recv_type if method in PASSTHROUGH_METHODS else None
     if "::" in prefix:
         if prefix.endswith(("Arc::clone", "Rc::clone")):
-            return resolve_expr_type(text[paren + 1:-1].strip(), bindings, fn, helpers, call_pos)
+            return resolve_expr_type(text[paren + 1:-1].strip(), bindings, fn, helpers, call_pos, local_names)
         owner_raw, func = prefix.rsplit("::", 1)
         owner = unwrap_type(owner_raw, fn.owner)
         key = (fn.mod_span, owner or "", func.strip())
         return _unique_return(helpers.methods[key]) if owner and key in helpers.methods else None
+    if prefix in local_names or "*" in local_names:
+        return None
     if (fn.mod_span, prefix) in helpers.free_fns:
         return _unique_return(_innermost_fns(helpers.free_fns[(fn.mod_span, prefix)], call_pos))
     return prefix if (fn.mod_span, prefix) in helpers.known_types else None
@@ -256,7 +264,9 @@ def _handle_let(ctx: _BindCtx, cursor: int) -> int:
             return match.end()
         end_pos = find_at_depth(ctx.code, ctx.close, (match.end(), ctx.pos), ";")
         if end_pos >= 0:
-            if rhs_type := resolve_expr_type(ctx.code[match.end():end_pos], ctx.bindings, ctx.fn, ctx.helpers, cursor):
+            if rhs_type := resolve_expr_type(
+                ctx.code[match.end():end_pos], ctx.bindings, ctx.fn, ctx.helpers, cursor, ctx.local_names,
+            ):
                 ctx.bindings[var] = rhs_type
             else:
                 ctx.bindings.pop(var, None)
@@ -303,6 +313,10 @@ def _find_arm_pattern_start(code: str, floor: int, cursor: int) -> int:
     depth = 0
     for idx in range(cursor - 1, floor - 1, -1):
         ch = code[idx]
+        if ch == "}" and depth == 0:
+            after = code[idx + 1:cursor].strip()
+            if after and not re.match(r"^(?:if\b|\|)", after):
+                return idx + 1
         if ch in ")]}":
             depth += 1
         elif ch in "([{":
