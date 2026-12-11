@@ -27,9 +27,20 @@ reviews:
       enabled: false
     unit_tests:
       enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
   labeling_instructions: []
   path_filters:
     - "!**/Generated.lean"
+    - "!**/Types.lean"
+    - "!**/Funs.lean"
+    - "!**/TypesExternal_Template.lean"
+    - "!**/FunsExternal_Template.lean"
+    - "!tools/lean/syn-check/SynCheck/Judge.lean"
     - "!**/lake-manifest.json"
     - "!Cargo.lock"
     - "!target/**"
@@ -48,7 +59,7 @@ reviews:
     - path: "crates/**/src/**/*.rs"
       instructions: |-
         - Pekko v2.0.0 の意味論・境界条件との互換性を最優先で確認すること。
-        - `kernel` 層では `no_std`（`thumbv7em-none-eabihf`）互換性を維持し、`std` 直接依存や `parking_lot` の導入を禁止すること。
+        - `kernel` 層の非テスト本番コード（`*_test.rs`・`tests/`・`#[cfg(test)]` を除く）では `no_std`（`thumbv7em-none-eabihf`）互換性を維持し、`std` 直接依存や `parking_lot` の導入を禁止すること。
         - `syn-check: allow` コメントの追加、後方互換シム、親子関係のない不要な再エクスポートを禁止すること。
         - エラー表現は、回復不能エラー（プログラムバグ・不変条件違反）は panic、回復可能エラーは `Result`、値の欠如（nullable）は `Option` とすること。
         - `Arc` 循環参照やロック保持中の外部 `drop`・コールバック実行がないか確認すること。
@@ -59,16 +70,27 @@ reviews:
         - Apalache の探索が 48 秒目安に収まるモデル規模・状態空間になっているか確認すること。
     - path: "tools/lean/**/*.lean"
       instructions: |-
-        - `Generated.lean` 等の自動生成物を除き、`sorry`・`omega`・非標準公理（`axiom` の安易な追加）の使用を禁止すること（機械整数・配列長には `scalar_tac` や `agrind` を使う）。
+        - `Generated.lean`・`Types.lean`・`Funs.lean`・`*_Template.lean`・`SynCheck/Judge.lean` 等の Aeneas 自動生成物を除き、`sorry`・`omega`・非標準公理（`axiom` の安易な追加）の使用を禁止すること（機械整数・配列長には `scalar_tac` や `agrind` を使う）。
         - 定理の主張（`Spec.lean` / `Proofs.lean`）と Rust 抽出コードおよび元となる `.qnt` の不変条件・action の対応漏れがないか確認すること。
     - path: "crates/**/tests/**/*.rs"
       instructions: |-
         - テストが実装の細部ではなく公開振る舞い・Pekko v2.0.0 互換性を検証しているか確認すること。
         - typed `ActorContext` や actor 機能の試験では `BehaviorTestKit` のみのスタブ試験にとどまらず、実際の `ActorTestKit` / 実システム経路を通る試験があるか確認すること。
-    - path: "**/*_mbt_test.rs"
+    - path: "crates/**/src/**/*_test.rs"
+      instructions: |-
+        - テストが実装の細部ではなく公開振る舞い・Pekko v2.0.0 互換性を検証しているか確認すること。
+        - typed `ActorContext` や actor 機能の試験では `BehaviorTestKit` のみのスタブ試験にとどまらず、実際の `ActorTestKit` / 実システム経路を通る試験があるか確認すること。
+    - path: "**/*_mbt*.rs"
       instructions: |-
         - 負の対照テストが単なる `is_err()` 確認に終わらず、最初の発散段（ステップ）と期待・実測のモデル状態を照合しているか確認すること。
         - Quint トレース再生が `BehaviorTestKit` 等のスタブだけでなく実システム経路で実行されているか確認すること。
+    - path: "**/*_replay*.rs"
+      instructions: |-
+        - 負の対照テストが単なる `is_err()` 確認に終わらず、最初の発散段（ステップ）と期待・実測のモデル状態を照合しているか確認すること。
+        - Quint トレース再生が `BehaviorTestKit` 等のスタブだけでなく実システム経路で実行されているか確認すること。
+    - path: "mbt-replays/**"
+      instructions: |-
+        - 登録エントリが実際に Quint トレースを再生する試験を指し、対応する負の対照（`negative_controls`）を備えているか確認すること。
     - path: ".github/workflows/**"
       instructions: |-
         - `pull_request` の `edited` トリガがある場合は全ジョブの `if:` で `github.event.changes.base` を検査しているか確認すること。
@@ -103,10 +125,14 @@ knowledge_base:
     filePatterns:
       - "AGENTS.md"
       - "CLAUDE.md"
-      - "docs/guides/porting-and-design.md"
-      - "docs/guides/testing-and-verification.md"
-      - "docs/guides/lean-aeneas.md"
-      - "docs/guides/github-workflow.md"
+      - files: "docs/guides/porting-and-design.md"
+        applyTo: "**/*"
+      - files: "docs/guides/testing-and-verification.md"
+        applyTo: "**/*"
+      - files: "docs/guides/lean-aeneas.md"
+        applyTo: "**/*"
+      - files: "docs/guides/github-workflow.md"
+        applyTo: "**/*"
 
 chat:
   auto_reply: true
