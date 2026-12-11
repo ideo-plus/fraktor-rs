@@ -387,7 +387,9 @@ jobs:
   # their step took a median 6.9 and at most 9.9 minutes on GitHub's runners
   # (pushes to main) and 7.9 to 8.5 minutes on the self-hosted ones (merge
   # groups), and 6 push runs were cut at the 10-minute bound (#1921).
-  # The bound is 15 minutes; it stops a runaway, and what the part runs and
+  # On 2026-12-11 the last 4 finished fixtures jobs took 12.9 to 14.8 of
+  # their 15 minutes on the self-hosted runners (#2453).
+  # The bound is 25 minutes; it stops a runaway, and what the part runs and
   # what makes it pass are unchanged.
   #
   # A PR to main that changes no Quint input runs only the MBT part (#1457):
