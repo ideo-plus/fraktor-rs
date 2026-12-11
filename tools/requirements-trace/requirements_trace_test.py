@@ -519,6 +519,9 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(trace_snapshot.spec_cases(PEKKO_SPEC),
                          [{"line": 3, "name": "never goes negative"}, {"line": 6, "name": "logs the bump"},
                           {"line": 8, "name": "uses the JVM"}])
+        intercept = '  "creating a top-level actor" in EventFilter[Ex](occurrences = 1).intercept {\n  }\n'
+        self.assertEqual(trace_snapshot.spec_cases(intercept),
+                         [{"line": 1, "name": "creating a top-level actor"}])
 
 
 class ChangedTests(unittest.TestCase):
