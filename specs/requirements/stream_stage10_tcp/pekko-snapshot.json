@@ -88,6 +88,10 @@
           "name": "work with a chain of echoes"
         },
         {
+          "line": 696,
+          "name": "bind and unbind correctly"
+        },
+        {
           "line": 729,
           "name": "not shut down connections after the connection stream cancelled"
         },
@@ -102,6 +106,10 @@
         {
           "line": 872,
           "name": "not thrown on unbind after system has been shut down"
+        },
+        {
+          "line": 892,
+          "name": "show host and port in bind exception message"
         },
         {
           "line": 915,

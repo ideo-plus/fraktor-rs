@@ -168,7 +168,9 @@ impl Behaviors {
   /// Java DSL's `Behaviors.receive(onMessage, onSignal)`. A signal
   /// `on_signal` does not handle is left unhandled by returning
   /// [`Behaviors::unhandled`], as a partial function of the Scala DSL that is
-  /// not defined at it.
+  /// not defined at it. A [`Signal::MessageAdaptionFailure`] left unhandled
+  /// fails the behavior with its cause, as Pekko's `unhandledSignal` throws
+  /// it.
   pub fn receive_with_signal<T, F, G>(on_message: F, on_signal: G) -> Behavior<T>
   where
     T: 'static,

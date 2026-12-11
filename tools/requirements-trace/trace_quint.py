@@ -73,7 +73,10 @@ def _split_top_level(body: str, sep: str) -> list[str]:
 
 def _val_rhs(text: str, name: str) -> str | None:
     """`val <name> = ...` の右辺（次のトップレベル宣言または閉じた波括弧まで）。"""
-    match = re.search(rf"^\s*val\s+{re.escape(name)}\s*=", text, re.M)
+    declaration = rf"val\s+{re.escape(name)}(?:\s*:\s*bool)?\s*="
+    match = re.search(rf"\b{declaration}(?=\s*(?:and|all)\s*\{{)", text)
+    if not match:
+        match = re.search(rf"^\s*{declaration}", text, re.M)
     if not match:
         return None
     rest = text[match.end():]
@@ -93,22 +96,25 @@ def _val_rhs(text: str, name: str) -> str | None:
 
 
 def _extract_invariants(text: str, root: str, seen: set[str] | None = None) -> set[str] | None:
-    """`val <root> = and { ... }` または `val <root> = a and b ...` から不変条件の名を拾う。"""
+    """`and`・`all` のブロックまたは中置の `and` から不変条件の名を拾う。"""
     seen = set() if seen is None else seen
     if root in seen:
         return None
     seen.add(root)
-    block = _block_after(text, re.compile(rf"\bval\s+{re.escape(root)}\s*=\s*and\s*\{{"))
-    if block is not None:
-        raw_terms = [t.strip() for t in _split_top_level(block, ",") if t.strip()]
+    rhs = _val_rhs(text, root)
+    if rhs is None:
+        return None
+    block = _block_after(rhs, re.compile(r"^\s*(?:and|all)\s*\{"))
+    if block is None:
+        raw_terms = _split_top_level(rhs, "and")
     else:
-        rhs = _val_rhs(text, root)
-        if rhs is None:
-            return None
-        raw_terms = [t.strip() for t in _split_top_level(rhs, "and") if t.strip()]
+        raw_terms = _split_top_level(block, ",")
+        _, _, suffix = rhs.partition("{" + block + "}")
+        if re.match(r"^\s*and\b", suffix):
+            raw_terms.extend(_split_top_level(suffix, "and"))
     result: set[str] = set()
     has_inline = False
-    for term in raw_terms:
+    for term in filter(None, map(str.strip, raw_terms)):
         if _IDENT.fullmatch(term):
             sub_rhs = _val_rhs(text, term)
             sub_terms = [s.strip() for s in _split_top_level(sub_rhs, "and") if s.strip()] if sub_rhs else []

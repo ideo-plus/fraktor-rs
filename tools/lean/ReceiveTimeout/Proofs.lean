@@ -31,7 +31,7 @@ computable deadline (excluding the zero-timeout immediate-firing branch and the 
 rejection / uncomputable-deadline error paths that return before `check`; for `restart`, further
 scoped to restarts whose `post_restart` hook does not change the receive timeout setting,
 matching `Spec.restart` in `receive_timeout.qnt`).
-Layer 3 proves all 7 pure state-machine invariants hold on `initState`, are preserved by
+Layer 3 proves all 8 pure state-machine invariants hold on `initState`, are preserved by
 every `Spec.Step`, and therefore hold on every `Spec.Reachable` state.
 -/
 import ReceiveTimeout.Funs
@@ -496,12 +496,12 @@ theorem rust_stop_clears_entry_refines (entry : Option ReceiveTimeoutState) (st 
     entryTask entry' = .Empty := by
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-! ## Layer 3: Inductive invariants of `ReceiveTimeout.Spec` (all 7 pure invariants) -/
+/-! ## Layer 3: Inductive invariants of `ReceiveTimeout.Spec` (all 8 pure invariants) -/
 
 /- Informal: `initState` has `task = empty`, `firesThisEpoch = 0`, `alive = true`, `lastAction = init`,
-so every invariant holds trivially. -/
+`armed = false` with no setting, so every invariant holds trivially. -/
 theorem init_satisfies_invariant : Spec.InductiveInvariant Spec.initState := by
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
   · intro h; cases h
   · simp [Spec.OneMessagePerFiring, Spec.initState]
   · intro h; cases h
@@ -509,146 +509,57 @@ theorem init_satisfies_invariant : Spec.InductiveInvariant Spec.initState := by
   · trivial
   · exact Or.inl rfl
   · trivial
+  · intro _; exact ⟨rfl, rfl, rfl⟩
   · intro h; cases h
 
-/- Informal: every `Spec.Step` preserves `Spec.InductiveInvariant`. Each of the 7 transitions is
-checked by splitting on the setting and/or task. -/
+/- Informal: every `Spec.Step` preserves `Spec.InductiveInvariant`. Each transition is checked by
+splitting on the record `armed`, the setting, and the task: an actor that is not armed has no
+setting and no task (`UnarmedHasNoState`), so its gated check changes nothing, and an armed one
+takes the cancel and check of `receive_timeout.qnt`. -/
 theorem step_preserves_invariant {st st' : Spec.State}
     (hinv : Spec.InductiveInvariant st) (hstep : Spec.Step st st') :
     Spec.InductiveInvariant st' := by
-  rcases hinv with ⟨⟨hI1, hI4, _hI2a, _hI2b, _hI3, _hStop, _hI5⟩, hZero⟩
+  rcases st with ⟨setting, task, epoch, fires, alive, last, prevTask, prevEpoch, unchecked, armed⟩
+  rcases hinv with ⟨⟨hI1, hI4, _hI2a, _hI2b, _hI3, _hStop, _hI5, hU⟩, hZero⟩
+  simp only [Spec.ScheduledOnlyWhenFinite, Spec.OneMessagePerFiring, Spec.UnarmedHasNoState,
+    Spec.ScheduledMeansZeroFires] at hI1 hI4 hU hZero
   cases hstep with
   | setTimeout s halive =>
-    cases s with
-    | undefined =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.setTimeout, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.setTimeout, Spec.checked] using hI4
-      · intro h; cases h
-      · intro h; cases h
-      · simp [Spec.SetTimeoutMatchesTask, Spec.setTimeout, Spec.checked]
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.setTimeout, Spec.checked] at h
-    | infinite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.setTimeout, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.setTimeout, Spec.checked] using hI4
-      · intro h; cases h
-      · intro h; cases h
-      · simp [Spec.SetTimeoutMatchesTask, Spec.setTimeout, Spec.checked]
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.setTimeout, Spec.checked] at h
-    | finite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro _; exact Or.inl rfl
-      · simp [Spec.OneMessagePerFiring, Spec.setTimeout, Spec.checked]
-      · intro h; cases h
-      · intro h; cases h
-      · simp [Spec.SetTimeoutMatchesTask, Spec.setTimeout, Spec.checked]
-      · exact Or.inl halive
-      · trivial
-      · intro _; simp [Spec.setTimeout, Spec.checked]
+    cases armed <;> cases setting <;> cases task <;> cases s <;>
+      simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+        Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+        Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+        Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.setTimeout, Spec.setTimeoutIn,
+        Spec.checked]
+  | setTimeoutNotInfluencing s halive =>
+    cases armed <;> cases setting <;> cases task <;> cases s <;>
+      simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+        Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+        Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+        Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.setTimeoutNotInfluencing,
+        Spec.setTimeoutIn, Spec.checked]
   | processInfluencing halive =>
-    cases hs : st.setting with
-    | undefined =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.processInfluencing, hs, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.processInfluencing, hs, Spec.checked] using hI4
-      · intro h; cases h
-      · intro _ hfin; simp [Spec.processInfluencing, hs] at hfin
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.processInfluencing, hs, Spec.checked] at h
-    | infinite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.processInfluencing, hs, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.processInfluencing, hs, Spec.checked] using hI4
-      · intro h; cases h
-      · intro _ hfin; simp [Spec.processInfluencing, hs] at hfin
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.processInfluencing, hs, Spec.checked] at h
-    | finite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro _; exact Or.inl hs
-      · simp [Spec.OneMessagePerFiring, Spec.processInfluencing, hs, Spec.checked]
-      · intro h; cases h
-      · intro _ _; simp [Spec.processInfluencing, hs, Spec.checked]
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro _; simp [Spec.processInfluencing, hs, Spec.checked]
+    cases armed <;> cases setting <;> cases task <;>
+      simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+        Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+        Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+        Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.processInfluencing,
+        Spec.gatedCheck, Spec.checked]
   | processNotInfluencing halive =>
-    cases hs : st.setting with
-    | undefined =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.processNotInfluencing, hs, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.processNotInfluencing, hs, Spec.checked] using hI4
-      · intro _ _ hfin; simp [Spec.processNotInfluencing, hs] at hfin
-      · intro h; cases h
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.processNotInfluencing, hs, Spec.checked] at h
-    | infinite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.processNotInfluencing, hs, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.processNotInfluencing, hs, Spec.checked] using hI4
-      · intro _ _ hfin; simp [Spec.processNotInfluencing, hs] at hfin
-      · intro h; cases h
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.processNotInfluencing, hs, Spec.checked] at h
-    | finite =>
-      cases ht : st.task with
-      | empty =>
-        refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-        · intro _; exact Or.inl hs
-        · simp [Spec.OneMessagePerFiring, Spec.processNotInfluencing, hs, ht, Spec.checked]
-        · intro _ hne _; exact absurd ht hne
-        · intro h; cases h
-        · trivial
-        · exact Or.inl halive
-        · trivial
-        · intro _; simp [Spec.processNotInfluencing, hs, ht, Spec.checked]
-      | scheduled =>
-        refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-        · intro _; exact Or.inl hs
-        · simpa [Spec.OneMessagePerFiring, Spec.processNotInfluencing, hs, ht, Spec.checked] using hI4
-        · intro _ _ _; simp [Spec.processNotInfluencing, hs, ht, Spec.checked]
-        · intro h; cases h
-        · trivial
-        · exact Or.inl halive
-        · trivial
-        · intro _; simpa [Spec.processNotInfluencing, hs, ht, Spec.checked] using hZero ht
-      | fired =>
-        refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-        · intro h; simp [Spec.processNotInfluencing, hs, ht, Spec.checked] at h
-        · simpa [Spec.OneMessagePerFiring, Spec.processNotInfluencing, hs, ht, Spec.checked] using hI4
-        · intro _ _ _; simp [Spec.processNotInfluencing, hs, ht, Spec.checked]
-        · intro h; cases h
-        · trivial
-        · exact Or.inl halive
-        · trivial
-        · intro h; simp [Spec.processNotInfluencing, hs, ht, Spec.checked] at h
+    cases armed <;> cases setting <;> cases task <;>
+      simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+        Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+        Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+        Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.processNotInfluencing,
+        Spec.gatedCheck, Spec.checked]
   | deadlineComes halive hsched =>
-    have hf0 : st.firesThisEpoch = 0 := hZero hsched
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-    · intro h; simp [Spec.deadlineComes] at h
-    · simp [Spec.OneMessagePerFiring, Spec.deadlineComes, hf0]
-    · intro h; cases h
-    · intro h; cases h
-    · trivial
-    · exact Or.inl halive
-    · trivial
-    · intro h; simp [Spec.deadlineComes] at h
+    cases armed <;> cases setting <;> cases task <;>
+      simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+        Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+        Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+        Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.deadlineComes]
   | childTerminated change s halive =>
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
+    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
     · intro hsched
       have hprev := hI1 hsched
       simp only [Spec.childTerminated] at hsched ⊢
@@ -659,7 +570,7 @@ theorem step_preserves_invariant {st st' : Spec.State}
         · exact Or.inr (by simp [hunch])
       | true =>
         rcases hprev with hfin | hunch
-        · by_cases hsame : s = st.setting
+        · by_cases hsame : s = setting
           · exact Or.inl (hsame.trans hfin)
           · exact Or.inr (by simp [hsame])
         · exact Or.inr (by simp [hunch])
@@ -669,51 +580,27 @@ theorem step_preserves_invariant {st st' : Spec.State}
     · trivial
     · exact Or.inl halive
     · exact ⟨rfl, rfl⟩
+    · intro ha
+      simp only [Spec.childTerminated, Bool.or_eq_false_iff] at ha ⊢
+      obtain ⟨ha1, hc⟩ := ha
+      subst hc
+      obtain ⟨h1, h2, h3⟩ := hU ha1
+      simp [h1, h2, h3]
     · exact hZero
   | restart halive =>
-    cases hs : st.setting with
-    | undefined =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.restart, hs, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.restart, hs, Spec.checked] using hI4
-      · intro h; cases h
-      · intro h; cases h
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.restart, hs, Spec.checked] at h
-    | infinite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro h; simp [Spec.restart, hs, Spec.checked] at h
-      · simpa [Spec.OneMessagePerFiring, Spec.restart, hs, Spec.checked] using hI4
-      · intro h; cases h
-      · intro h; cases h
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro h; simp [Spec.restart, hs, Spec.checked] at h
-    | finite =>
-      refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-      · intro _; exact Or.inl hs
-      · simp [Spec.OneMessagePerFiring, Spec.restart, hs, Spec.checked]
-      · intro h; cases h
-      · intro h; cases h
-      · trivial
-      · exact Or.inl halive
-      · trivial
-      · intro _; simp [Spec.restart, hs, Spec.checked]
+    cases armed <;> cases setting <;> cases task <;>
+      simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+        Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+        Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+        Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.restart, Spec.gatedCheck,
+        Spec.checked]
   | stop _halive =>
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-    · intro h; simp [Spec.stop] at h
-    · exact hI4
-    · intro h; cases h
-    · intro h; cases h
-    · trivial
-    · exact Or.inr rfl
-    · trivial
-    · intro h; simp [Spec.stop] at h
+    simp_all [Spec.InductiveInvariant, Spec.Invariant, Spec.ScheduledOnlyWhenFinite,
+      Spec.OneMessagePerFiring, Spec.NotInfluencingKeepsDeadline, Spec.InfluencingReschedules,
+      Spec.SetTimeoutMatchesTask, Spec.StoppedHasNoDeadline, Spec.ChildTerminatedKeepsTask,
+      Spec.UnarmedHasNoState, Spec.ScheduledMeansZeroFires, Spec.stop]
 
-/-- Every state reachable from `initState` satisfies all 7 pure state-machine invariants. -/
+/-- Every state reachable from `initState` satisfies all 8 pure state-machine invariants. -/
 theorem reachable_invariant {st : Spec.State} (hr : Spec.Reachable st) :
     Spec.Invariant st := by
   have h : Spec.InductiveInvariant st := by
@@ -748,6 +635,20 @@ theorem reachable_stopped_has_no_deadline {st : Spec.State} (hr : Spec.Reachable
 
 theorem reachable_child_terminated_keeps_task {st : Spec.State} (hr : Spec.Reachable st) :
     Spec.ChildTerminatedKeepsTask st :=
-  (reachable_invariant hr).2.2.2.2.2.2
+  (reachable_invariant hr).2.2.2.2.2.2.1
+
+/-- I7: a reachable actor that is not armed has nothing for a skipped cancel and check to
+change (#2322). -/
+theorem reachable_unarmed_has_no_state {st : Spec.State} (hr : Spec.Reachable st) :
+    Spec.UnarmedHasNoState st :=
+  (reachable_invariant hr).2.2.2.2.2.2.2
+
+/-- The skip is the check itself: for an actor without state, the gated check of a message that
+left the setting alone gives what the ungated `checked` gives. -/
+theorem gated_check_of_unarmed (s : Spec.Setting) (t : Spec.Task) (reschedule : Bool)
+    (hs : s = .undefined) (ht : t = .empty) :
+    Spec.gatedCheck false s t reschedule = Spec.checked s (if reschedule then .empty else t) reschedule := by
+  subst hs; subst ht
+  cases reschedule <;> simp [Spec.gatedCheck, Spec.checked]
 
 end ReceiveTimeout.Proofs
