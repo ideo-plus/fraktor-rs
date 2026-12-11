@@ -1,0 +1,19 @@
+{
+  "issue": 2279,
+  "tracking_issue": 2279,
+  "behavior": "同じ系の同じ ID は同じ回路遮断器を返す。ID の設定は default にフォールバックし、許可例外は既定の失敗判定で成功として数える。",
+  "spec": "crates/fraktor-actor/specs/circuit_breaker_registry.qnt",
+  "module": "circuit_breaker_registry",
+  "run": "sameIdSameSystemTest",
+  "replay": "circuit-breaker-registry",
+  "evidence": {
+    "operation": "Quint の正の 3 トレースと 2 変異を CircuitBreaker::lookup から再生する。",
+    "observation": "ID 再作成の変異は lookup(0) の開閉状態で、許可例外を失敗に数える変異は call(0, \"allowed\", false) の開閉状態と成功通知で退ける。",
+    "pending": {
+      "reach": "CI のジョブ URL は PR 起票後に確定する。",
+      "quint": "CI のジョブ URL は PR 起票後に確定する。",
+      "rust": "CI のジョブ URL は PR 起票後に確定する。",
+      "before_fix": "同じ ID で毎回作り直す変異と許可例外を失敗に数える変異を同梱した。"
+    }
+  }
+}

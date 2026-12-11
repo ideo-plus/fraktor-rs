@@ -24,9 +24,11 @@
 //! the elapsed times the listeners report are above zero as in Pekko.
 
 mod support {
+  mod circuit_breaker_identified_cases;
   mod stepped_scheduler;
   mod stepped_scheduler_advance;
 
+  pub(super) use circuit_breaker_identified_cases::identified_cases;
   pub(super) use stepped_scheduler::SteppedScheduler;
 }
 
@@ -46,7 +48,7 @@ use fraktor_actor_kernel::kernel::pattern::circuit_breaker::{
   CircuitBreaker, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings,
 };
 use fraktor_actor_port::Clock;
-use support::SteppedScheduler;
+use support::{identified_cases, SteppedScheduler};
 
 const TICK: Duration = Duration::from_millis(1);
 const SHORT_CALL_TIMEOUT: Duration = Duration::from_millis(50);
@@ -981,4 +983,34 @@ fn async_closed_invokes_on_open_if_call_fails_and_breaker_transits_to_open() {
   let breaker = short_call_timeout_cb();
   let _failed = await_result(breaker.cb().call_with_circuit_breaker(|| breaker.async_throw::<()>()));
   check_latch(&breaker.open_latch);
+}
+
+// An identified asynchronous circuit breaker must: be closed after success result
+#[test]
+fn identified_closed_after_success() {
+  assert!(identified_cases().closed_after_success);
+}
+
+// An identified asynchronous circuit breaker must: be closed after throw allowable exception
+#[test]
+fn identified_closed_after_allowable_exception() {
+  assert!(identified_cases().closed_after_allowable_exception);
+}
+
+// An identified asynchronous circuit breaker must: be open after throw exception and half-open after reset timeout
+#[test]
+fn identified_half_open_after_reset() {
+  assert!(identified_cases().half_open_after_reset);
+}
+
+// An identified asynchronous circuit breaker must: be closed again after success result
+#[test]
+fn identified_reclosed_after_success() {
+  assert!(identified_cases().reclosed_after_success);
+}
+
+// An identified asynchronous circuit breaker must: be open after pass custom failure function and throw allowable exception
+#[test]
+fn identified_open_after_custom_failure() {
+  assert!(identified_cases().open_after_custom_failure);
 }

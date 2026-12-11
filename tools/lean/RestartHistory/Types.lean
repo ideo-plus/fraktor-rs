@@ -273,6 +273,19 @@ structure fsm.fsm_transition_decision.FsmTransitionDecision where
   clears_stop_reason : Bool
   clears_next_state_data : Bool
 
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 24:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+  where
+| Direct :
+  Str →
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+| Completion :
+  Option Str →
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+
 /-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase]
     Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 24:0-31:1
     Visibility: public -/

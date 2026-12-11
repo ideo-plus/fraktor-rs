@@ -17,6 +17,8 @@
 //! The handle of a circuit breaker.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
+use alloc::string::String;
 use core::future::Future;
 use core::time::Duration;
 
@@ -25,9 +27,11 @@ use fraktor_actor_port::Clock;
 
 use super::{
   run_sync, CallFn, CircuitBreakerCall, CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerShared,
-  DefineFailureFn, TransitionFn, WeakCircuitBreaker,
+  CircuitBreakersRegistryId, DefineFailureFn, TransitionFn, WeakCircuitBreaker,
 };
+use crate::kernel::actor::extension::{ExtensionError, ExtensionId};
 use crate::kernel::actor::scheduler::{Scheduler, TaskExecutor};
+use crate::kernel::actor::ClassicActorSystemProvider;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -64,7 +68,34 @@ impl CircuitBreaker {
     settings: CircuitBreakerSettings,
     clock: Arc<dyn Clock>,
   ) -> Self {
-    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, clock)) }
+    Self::configured(scheduler, executor, settings, clock, BTreeSet::new())
+  }
+
+  /// Looks up an identified breaker in the classic system behind `system`,
+  /// creating it from that system's configuration on first use. Lookups of
+  /// the same ID in one system share state and listeners.
+  ///
+  /// # Errors
+  ///
+  /// Returns an extension error when the registry cannot be created, for
+  /// example if the system has no monotonic clock.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the effective section contains an invalid duration or backoff
+  /// factor, as Pekko's configuration and constructor require.
+  pub fn lookup(id: &str, system: &mut dyn ClassicActorSystemProvider) -> Result<Self, ExtensionError> {
+    Ok(CircuitBreakersRegistryId.get(system)?.breaker(id))
+  }
+
+  pub(crate) fn configured(
+    scheduler: Arc<dyn Scheduler>,
+    executor: Arc<dyn TaskExecutor>,
+    settings: CircuitBreakerSettings,
+    clock: Arc<dyn Clock>,
+    exception_allowlist: BTreeSet<String>,
+  ) -> Self {
+    Self { shared: Arc::new(CircuitBreakerShared::new(settings, scheduler, executor, clock, exception_allowlist)) }
   }
 
   pub(crate) const fn from_shared(shared: Arc<CircuitBreakerShared>) -> Self {
@@ -104,25 +135,26 @@ impl CircuitBreaker {
   }
 
   fn with_settings(&self, settings: CircuitBreakerSettings) -> Self {
-    Self {
-      shared: Arc::new(CircuitBreakerShared::new(
-        settings,
-        self.shared.scheduler(),
-        self.shared.executor(),
-        self.shared.clock(),
-      )),
-    }
+    Self::configured(
+      self.shared.scheduler(),
+      self.shared.executor(),
+      settings,
+      self.shared.clock(),
+      self.shared.exception_allowlist().clone(),
+    )
   }
 
-  /// Calls `body` through the breaker. A failed body or a call timeout counts
-  /// as a failure (Pekko's `withCircuitBreaker`).
+  /// Calls `body` through the breaker (Pekko's `withCircuitBreaker`).
+  /// With a call timeout an allowlisted exception is returned to the caller
+  /// and counted as a success. Other failed bodies or timeouts count as
+  /// failures. A zero call timeout counts all failed bodies as failures.
   pub fn call_with_circuit_breaker<T, E, F>(&self, body: impl FnOnce() -> F) -> CircuitBreakerCall<T, E>
   where
     T: Send + 'static,
     E: Send + 'static,
     F: Future<Output = Result<T, E>> + Send + 'static,
   {
-    self.call_with_circuit_breaker_defining_failure(body, Result::is_err)
+    self.call(body, default_failure)
   }
 
   /// Calls `body` through the breaker, counting the outcomes for which
@@ -141,6 +173,19 @@ impl CircuitBreaker {
     &self,
     body: impl FnOnce() -> F,
     define_failure: impl Fn(&Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static,
+  ) -> CircuitBreakerCall<T, E>
+  where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+  {
+    self.call(body, move |_, outcome| define_failure(outcome))
+  }
+
+  fn call<T, E, F>(
+    &self,
+    body: impl FnOnce() -> F,
+    define_failure: impl Fn(&CircuitBreakerShared, &Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static,
   ) -> CircuitBreakerCall<T, E>
   where
     T: Send + 'static,
@@ -182,7 +227,7 @@ impl CircuitBreaker {
     T: 'static,
     E: 'static,
   {
-    self.call_with_sync_circuit_breaker_defining_failure(body, Result::is_err)
+    self.call_sync(body, default_failure)
   }
 
   /// Runs `body` on the calling thread through the breaker, counting the
@@ -205,6 +250,14 @@ impl CircuitBreaker {
     T: 'static,
     E: 'static,
   {
+    self.call_sync(body, move |_, outcome| define_failure(outcome))
+  }
+
+  fn call_sync<T: 'static, E: 'static>(
+    &self,
+    body: impl FnOnce() -> Result<T, E>,
+    define_failure: impl Fn(&CircuitBreakerShared, &Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync + 'static,
+  ) -> Result<T, CircuitBreakerError<E>> {
     match self.shared.admit() {
       | Ok(origin) => {
         run_sync(&self.shared, origin, body, Arc::from(Box::new(define_failure) as Box<DefineFailureFn<T, E>>))
@@ -298,4 +351,8 @@ impl CircuitBreaker {
     self.shared.add_breaker_open_listener(Arc::from(Box::new(callback) as Box<TransitionFn>));
     self
   }
+}
+
+fn default_failure<T, E: 'static>(breaker: &CircuitBreakerShared, result: &Result<T, CircuitBreakerError<E>>) -> bool {
+  result.as_ref().err().is_some_and(|error| !breaker.ignores_failure(error))
 }

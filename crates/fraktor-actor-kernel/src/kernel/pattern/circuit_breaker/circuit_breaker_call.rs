@@ -35,7 +35,8 @@ use crate::kernel::sync::Arc;
 type Body<T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send>>;
 
 /// The judgment of `defineFailureFn`: whether an outcome counts as a failure.
-pub(crate) type DefineFailureFn<T, E> = dyn Fn(&Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync;
+pub(crate) type DefineFailureFn<T, E> =
+  dyn Fn(&CircuitBreakerShared, &Result<T, CircuitBreakerError<E>>) -> bool + Send + Sync;
 
 type DefineFailure<T, E> = Arc<DefineFailureFn<T, E>>;
 
@@ -50,6 +51,7 @@ struct CallTimer<T, E> {
   settlement: Arc<CallSettlement>,
   cancellable: Arc<dyn Cancellable>,
   define_failure: DefineFailure<T, E>,
+  ignores_failure: fn(&CircuitBreakerShared, &CircuitBreakerError<E>) -> bool,
 }
 
 /// One admitted call: where it runs through, when it started, and its call
@@ -188,7 +190,7 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
     });
     let parasitic: Arc<dyn TaskExecutor> = Arc::from(Box::new(InlineTaskExecutor::new()) as Box<dyn TaskExecutor>);
     let cancellable = breaker.schedule_call_timeout(Box::new(task) as Box<dyn SchedulerTask>, parasitic)?;
-    Ok(CallTimer { settlement, cancellable, define_failure })
+    Ok(CallTimer { settlement, cancellable, define_failure, ignores_failure: CircuitBreakerShared::ignores_failure })
   }
 }
 
@@ -222,7 +224,7 @@ impl<T, E> Attempt<T, E> {
     }
     timer.cancellable.cancel();
     settle_judged(&self.breaker, self.origin, self.start, &*timer.define_failure, &result);
-    if result.is_err() {
+    if result.as_ref().err().is_some_and(|error| !(timer.ignores_failure)(&self.breaker, error)) {
       self.breaker.settle_reported(|| self.breaker.notify_call_failure(self.start));
     }
     result
@@ -251,7 +253,7 @@ fn settle_judged<T, E>(
   result: &Result<T, CircuitBreakerError<E>>,
 ) {
   breaker.settle_reported(|| {
-    if define_failure(result) {
+    if define_failure(breaker, result) {
       breaker.call_failed(origin);
     } else {
       breaker.notify_call_success(start);
