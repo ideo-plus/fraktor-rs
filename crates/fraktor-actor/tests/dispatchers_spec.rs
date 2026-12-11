@@ -26,6 +26,7 @@
 //! chosen for the actor changes.
 
 use core::error::Error;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -358,7 +359,8 @@ fn assert_thread_name(dispatcher: Option<&str>, expected: &str) {
   };
   let echo = system.actor_of(props);
   echo.tell("what's the name?", system.dead_letters());
-  let name = named.recv_timeout(Duration::from_secs(10)).expect("the echo answered");
+  let name =
+    named.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10))).expect("the echo answered");
   let prefix = format!("DispatchersSpec-{expected}-");
   let number = name.strip_prefix(&prefix).unwrap_or_else(|| panic!("{name:?} does not start with {prefix:?}"));
   assert!(
@@ -403,8 +405,10 @@ fn use_pool_dispatcher_router_of_deployment_config() {
   let pool = system
     .try_actor_of(routee_props.with_from_config(FromConfig::default()), Some("pool1"))
     .expect("the pool router with pool-dispatcher is created");
-  let identity =
-    pool.ask(Identify::new(None::<()>)).try_await_result(Duration::from_secs(10)).expect("the pool answered");
+  let identity = pool
+    .ask(Identify::new(None::<()>))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("the pool answered");
   let routee = identity
     .downcast_ref::<ActorIdentity>()
     .expect("the answer is an ActorIdentity")
@@ -412,7 +416,8 @@ fn use_pool_dispatcher_router_of_deployment_config() {
     .expect("a routee replied")
     .clone();
   routee.tell("what's the name?", system.dead_letters());
-  let name = named.recv_timeout(Duration::from_secs(10)).expect("the routee answered");
+  let name =
+    named.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10))).expect("the routee answered");
   let prefix = "DispatchersSpec-pekko.actor.deployment./pool1.pool-dispatcher-";
   let number = name.strip_prefix(prefix).unwrap_or_else(|| panic!("{name:?} does not start with {prefix:?}"));
   assert!(

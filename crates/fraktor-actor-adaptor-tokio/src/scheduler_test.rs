@@ -17,6 +17,7 @@
 //! Unit tests for [`TokioTickDriver`](super::TokioTickDriver) on a paused
 //! clock.
 
+use crate::tests::dilated;
 use core::future::{poll_fn, Future};
 use core::pin::pin;
 use core::task::Poll;
@@ -87,7 +88,7 @@ fn the_driver_sleeps_on_the_runtime_timer_so_a_paused_clock_skips_the_sleep() {
   driver.close();
 
   assert!(slept >= SLEEP, "the runtime's clock moved past the wheel's sleep");
-  assert!(started.elapsed() < Duration::from_secs(60), "the thread did not sleep the wheel's sleep");
+  assert!(started.elapsed() < dilated(Duration::from_secs(60)), "the thread did not sleep the wheel's sleep");
   assert!(wheel.is_closed());
 }
 
@@ -117,7 +118,7 @@ impl SchedulerTick for ControlledStep {
     let entered = self.entered.lock().unwrap().take().expect("the step runs once");
     let release = self.release.lock().unwrap().take().expect("the step has a release channel");
     entered.send(()).expect("the test receives the entry");
-    release.recv_timeout(Duration::from_secs(5)).ok();
+    release.recv_timeout(dilated(Duration::from_secs(5))).ok();
     drop(release);
     self.completed.store(true, Ordering::Release);
     TickOutcome::Stopped

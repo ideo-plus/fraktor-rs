@@ -41,7 +41,7 @@ use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
 use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
 use fraktor_actor_kernel::kernel::timing::timeout::Timeout;
 use fraktor_actor_port::Clock;
-use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe};
+use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe, test_kit_extension::TestTimeFactor};
 use quint_connect::{quint_test, runner, Config, Driver, Result, State, Step};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
@@ -108,7 +108,7 @@ impl PendingAsk {
   }
 
   fn expire(&mut self) -> Result {
-    self.observed = match self.future.try_await_result(Duration::from_secs(1)) {
+    self.observed = match self.future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))) {
       | Err(AskError::AskTimedOut(_)) => {
         assert!(self.future.is_completed(), "an expired ask must be completed");
         AskResult::DeadlineExpired

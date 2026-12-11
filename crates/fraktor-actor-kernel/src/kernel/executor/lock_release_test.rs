@@ -20,6 +20,7 @@
 //! returns; each scenario runs on its own thread and fails when it does not
 //! finish in time.
 
+use crate::kernel::tests::dilated;
 use alloc::boxed::Box;
 use core::{
   any::Any,
@@ -47,7 +48,7 @@ use crate::kernel::actor::supervision::FailureKind;
 /// `released` re-entered the lock it was released under.
 use core::any;
 fn finishes(released: &str, scenario: impl FnOnce() + Send + 'static) {
-  finishes_within(Duration::from_secs(20), released, scenario);
+  finishes_within(dilated(Duration::from_secs(20)), released, scenario);
 }
 
 type CauseSlot = LockCell<Option<Box<dyn Any + Send>>>;

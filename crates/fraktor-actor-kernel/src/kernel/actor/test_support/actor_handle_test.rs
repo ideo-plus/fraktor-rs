@@ -18,6 +18,7 @@
 //! return (#1285). Pekko's `TestActorRef.underlyingActor` reads the actor's
 //! field without a lock, so the value's code may read it again.
 
+use crate::kernel::tests::dilated;
 use alloc::boxed::Box;
 use core::time::Duration;
 use std::sync::mpsc;
@@ -72,7 +73,7 @@ fn returns<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
   thread::spawn(move || {
     let _sent = tx.send(call());
   });
-  rx.recv_timeout(RETURN_TIMEOUT).expect("the handle did not return while the snapshot read it")
+  rx.recv_timeout(dilated(RETURN_TIMEOUT)).expect("the handle did not return while the snapshot read it")
 }
 
 #[test]

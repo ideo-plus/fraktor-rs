@@ -22,6 +22,7 @@
 //! naming the address, and one that finds the promise already complete to
 //! `deadLetters` as it is. Either way one dead letter is published.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,15 +142,19 @@ fn a_reply_that_discovers_a_passed_deadline_does_not_go_to_dead_letters() {
   }));
   system.run_until_idle();
 
-  let future = askee.ask_with_timeout("question", Timeout::new(Duration::from_millis(1)));
+  let future =
+    askee.ask_with_timeout("question", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(1))));
   system.run_until_idle();
   let address = kept.lock().unwrap().take().expect("the question reached the askee");
-  thread::sleep(Duration::from_millis(10));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
 
   address.tell("first-past-deadline", askee.clone());
   system.run_until_idle();
   assert!(
-    matches!(future.try_await_result(Duration::from_millis(50)), Err(AskError::AskTimedOut(_))),
+    matches!(
+      future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_millis(50))),
+      Err(AskError::AskTimedOut(_))
+    ),
     "the ask ends as timed out when the reply discovers the passed deadline"
   );
   assert!(

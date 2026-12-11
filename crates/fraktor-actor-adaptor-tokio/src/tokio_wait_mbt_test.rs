@@ -18,6 +18,7 @@
 //! [`deadline_after`](crate::wait::deadline_after) against
 //! `crates/fraktor-actor/specs/tokio_wait.qnt`.
 
+use crate::tests::dilated;
 use core::{
   future::Future,
   pin::Pin,
@@ -160,14 +161,14 @@ impl Driver {
       } else if deadline_ticks == 0 {
         Some(Instant::now())
       } else if deadline_ticks == 1 {
-        deadline_after(TIMEOUT_TICK_DURATION)
+        deadline_after(dilated(TIMEOUT_TICK_DURATION))
       } else {
-        deadline_after(LONG_DEADLINE_DURATION)
+        deadline_after(dilated(LONG_DEADLINE_DURATION))
       };
       let outcome = block_until(ControlledFuture { shared }, deadline);
       result_tx.send(outcome).expect("result channel open");
     });
-    self.worker_thread = Some(thread_rx.recv_timeout(SYNC_TIMEOUT).expect("worker started"));
+    self.worker_thread = Some(thread_rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("worker started"));
     self.result_rx = Some(result_rx);
     self.join_handle = Some(handle);
   }
@@ -189,7 +190,7 @@ impl Driver {
   }
 
   fn wait_for_poll_or_return(&mut self, target_polls: usize) {
-    let deadline = Instant::now() + SYNC_TIMEOUT;
+    let deadline = Instant::now() + dilated(SYNC_TIMEOUT);
     loop {
       if let Some(rx) = self.result_rx.as_ref() {
         if let Ok(outcome) = rx.try_recv() {
@@ -199,7 +200,7 @@ impl Driver {
       }
       while let Ok((count, is_ready)) = self.poll_rx.try_recv() {
         if count >= target_polls && !is_ready {
-          thread::sleep(Duration::from_millis(5));
+          thread::sleep(dilated(Duration::from_millis(5)));
           if let Some(rx) = self.result_rx.as_ref() {
             if let Ok(outcome) = rx.try_recv() {
               self.finish(outcome);
@@ -211,9 +212,9 @@ impl Driver {
         }
       }
       assert!(Instant::now() < deadline, "timed out waiting for poll count {target_polls}");
-      if let Ok((count, is_ready)) = self.poll_rx.recv_timeout(Duration::from_millis(10)) {
+      if let Ok((count, is_ready)) = self.poll_rx.recv_timeout(dilated(Duration::from_millis(10))) {
         if count >= target_polls && !is_ready {
-          thread::sleep(Duration::from_millis(5));
+          thread::sleep(dilated(Duration::from_millis(5)));
           if let Some(rx) = self.result_rx.as_ref() {
             if let Ok(outcome) = rx.try_recv() {
               self.finish(outcome);
@@ -232,7 +233,7 @@ impl Driver {
       .result_rx
       .as_ref()
       .expect("result receiver exists")
-      .recv_timeout(SYNC_TIMEOUT)
+      .recv_timeout(dilated(SYNC_TIMEOUT))
       .expect("block_until returned");
     self.finish(outcome);
   }
@@ -262,7 +263,7 @@ impl Driver {
         if next_action.is_none() {
           self.wait_for_return();
         } else {
-          let (count, is_ready) = self.poll_rx.recv_timeout(SYNC_TIMEOUT).expect("self-wake poll observed");
+          let (count, is_ready) = self.poll_rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("self-wake poll observed");
           assert_eq!(count, 1);
           assert!(!is_ready);
           self.phase = "Running";
@@ -292,7 +293,7 @@ impl Driver {
         }
       },
       | "advanceTime" => {
-        thread::sleep(TIMEOUT_TICK_DURATION + Duration::from_millis(40));
+        thread::sleep(dilated(TIMEOUT_TICK_DURATION + Duration::from_millis(40)));
         self.phase = "Running";
       },
       | "idle" => {},

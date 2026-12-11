@@ -16,6 +16,7 @@
 
 use core::any::Any;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -112,7 +113,7 @@ fn supervisor_props(strategy: SupervisorStrategy) -> Props {
 fn spawn_child(supervisor: &ActorRef, props: Props) -> ActorRef {
   supervisor
     .ask(props)
-    .await_result(default_timeout())
+    .await_result(TestTimeFactor::from_env().dilated(default_timeout()))
     .downcast_ref::<ActorRef>()
     .cloned()
     .expect("the supervisor returns a child handle")
@@ -179,7 +180,7 @@ fn counter_props(counts: &Arc<LifecycleCounts>) -> Props {
 fn ask_usize(target: &ActorRef, command: &'static str) -> usize {
   target
     .ask(command)
-    .await_result(default_timeout())
+    .await_result(TestTimeFactor::from_env().dilated(default_timeout()))
     .downcast_ref::<usize>()
     .copied()
     .expect("the counter actor answers with its value")
@@ -593,7 +594,7 @@ fn resume_falls_back_on_initialization_and_post_restart_failures() {
 
   assert!(!system.is_actor_terminated(&init_child));
   assert_eq!(init_attempts.load(Ordering::SeqCst), 2);
-  let init_reply = init_child.ask("ping").await_result(default_timeout());
+  let init_reply = init_child.ask("ping").await_result(TestTimeFactor::from_env().dilated(default_timeout()));
   assert_eq!(init_reply.downcast_ref::<&'static str>().copied(), Some("pong"));
 
   let post_counts = LifecycleCounts::new();
@@ -621,7 +622,7 @@ fn resume_falls_back_on_initialization_and_post_restart_failures() {
   assert_eq!(post_counts.pre_restart.load(Ordering::SeqCst), 1);
   assert_eq!(post_counts.post_restart.load(Ordering::SeqCst), 2);
   assert_eq!(post_counts.post_stop.load(Ordering::SeqCst), 0);
-  let post_reply = post_child.ask("ping").await_result(default_timeout());
+  let post_reply = post_child.ask("ping").await_result(TestTimeFactor::from_env().dilated(default_timeout()));
   assert_eq!(post_reply.downcast_ref::<&'static str>().copied(), Some("pong"));
 
   system.terminate();

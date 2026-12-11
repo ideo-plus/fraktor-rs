@@ -25,6 +25,7 @@
 // uptime, and gets no time.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -123,7 +124,12 @@ struct CrashingEmployee;
 
 fn employee_under(boss: &ActorRef, make: impl Fn() -> CrashingEmployee + Send + Sync + 'static) -> ActorRef {
   let props = Props::new(make);
-  boss.ask(props).await_result(default_timeout()).downcast_ref::<ActorRef>().cloned().expect("the employee handle")
+  boss
+    .ask(props)
+    .await_result(TestTimeFactor::from_env().dilated(default_timeout()))
+    .downcast_ref::<ActorRef>()
+    .cloned()
+    .expect("the employee handle")
 }
 
 #[test]

@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::kernel::tests::dilated;
 use alloc::string::String;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::panic;
@@ -100,7 +101,7 @@ fn reentering_reporting_panics_with_the_name_and_both_places() {
   });
 
   let (message, line) =
-    done_rx.recv_timeout(Duration::from_secs(10)).expect("the re-entry returned instead of hanging");
+    done_rx.recv_timeout(dilated(Duration::from_secs(10))).expect("the re-entry returned instead of hanging");
   let message = message.expect_err("the re-entry panicked");
   assert!(message.contains("lock `DispatchFailureReporting::reporting` taken again at"), "{message}");
   assert!(message.contains(&std::format!("dispatch_failure_reporting_test.rs:{line}:")), "{message}");

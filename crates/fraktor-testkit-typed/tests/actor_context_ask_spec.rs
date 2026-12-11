@@ -20,6 +20,7 @@
 //! Covers all 8 upstream cases (5 `context.ask` cases from #1942 and 3
 //! `context.askWithStatus` cases from #1981).
 
+use fraktor_testkit_typed::TestKitSettings;
 use std::{error::Error, fmt, sync::Arc, time::Duration};
 
 use fraktor_actor_kernel::kernel::{pattern::ErrorMessage, routing::TimeoutException};
@@ -351,7 +352,7 @@ fn actor_context_ask_must_unwrap_successful_status_reply_messages_using_ask_with
   kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<Pong>| {
     ctx.ask_with_status(
       &probe_ref,
-      Duration::from_secs(3),
+      TestKitSettings::new().dilated(Duration::from_secs(3)),
       |reply_to| ProbeMsg::Ping(Ping { reply_to }),
       |res: Result<Pong, Arc<dyn Error + Send + Sync>>| match res {
         | Ok(Pong) => Pong,
@@ -402,7 +403,7 @@ fn actor_context_ask_must_unwrap_error_message_status_reply_messages_using_ask_w
   kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<Arc<dyn Error + Send + Sync>>| {
     ctx.ask_with_status(
       &probe_ref,
-      Duration::from_secs(3),
+      TestKitSettings::new().dilated(Duration::from_secs(3)),
       |reply_to| ProbeMsg::Ping(Ping { reply_to }),
       |res: Result<Pong, Arc<dyn Error + Send + Sync>>| match res {
         | Err(ex) => ex,
@@ -470,7 +471,7 @@ fn actor_context_ask_must_unwrap_error_with_custom_exception_status_reply_messag
   kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<Arc<dyn Error + Send + Sync>>| {
     ctx.ask_with_status(
       &probe_ref,
-      Duration::from_secs(3),
+      TestKitSettings::new().dilated(Duration::from_secs(3)),
       |reply_to| ProbeMsg::Ping(Ping { reply_to }),
       |res: Result<Pong, Arc<dyn Error + Send + Sync>>| match res {
         | Err(ex) => ex,

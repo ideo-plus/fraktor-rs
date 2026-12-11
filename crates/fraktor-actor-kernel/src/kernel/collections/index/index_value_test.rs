@@ -24,6 +24,7 @@
 //! index calls (the comparator and the keys' and values' trait
 //! implementations) may read the same index (#1283).
 
+use crate::kernel::tests::dilated;
 use alloc::{string::String, vec::Vec};
 
 mod index_mbt_test;
@@ -114,7 +115,7 @@ fn removed_values_are_dropped_after_the_lock_is_released() {
     index.clear();
     let _ = sender.send(());
   });
-  receiver.recv_timeout(Duration::from_secs(30)).expect("a removed value was dropped under the lock");
+  receiver.recv_timeout(dilated(Duration::from_secs(30))).expect("a removed value was dropped under the lock");
 }
 
 /// Runs `scenario` on a thread of its own and fails when it does not finish
@@ -132,7 +133,7 @@ fn finishes(scenario: impl FnOnce() + Send + 'static) {
     let outcome = panic::catch_unwind(panic::AssertUnwindSafe(scenario));
     let _ = sender.send(outcome);
   });
-  match receiver.recv_timeout(Duration::from_secs(30)) {
+  match receiver.recv_timeout(dilated(Duration::from_secs(30))) {
     | Ok(Ok(())) => {},
     | Ok(Err(payload)) => panic::resume_unwind(payload),
     | Err(RecvTimeoutError::Timeout) => panic!("the index did not return within 30 seconds"),

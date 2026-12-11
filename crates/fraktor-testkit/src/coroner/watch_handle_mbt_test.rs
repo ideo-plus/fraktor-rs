@@ -36,6 +36,7 @@
 //! The negative control replays a copy of the spec whose cancel overrides an
 //! outcome that is already decided.
 
+use crate::test_kit_extension::TestTimeFactor;
 use core::time::Duration;
 use std::{
   io::{self, Write},
@@ -158,7 +159,7 @@ impl Watch {
       if self.handle.lock().outcome.is_some() {
         return Ok(());
       }
-      thread::sleep(Duration::from_millis(1));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
     }
     Err(io::Error::other("the cancel decided no outcome").into())
   }

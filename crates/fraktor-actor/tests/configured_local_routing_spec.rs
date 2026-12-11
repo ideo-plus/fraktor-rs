@@ -20,6 +20,7 @@
 //! cell; the port observes the routees `GetRoutees` reports instead.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -136,7 +137,8 @@ fn system() -> ActorSystem {
 fn routees_of(system: &mut ActorSystem, router: &ActorRef) -> Vec<Routee> {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  let reply =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the router answers");
   reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().to_vec()
 }
 
@@ -232,7 +234,9 @@ fn support_custom_router() {
 
   let reply = myrouter.ask("foo");
   system.run_until_idle();
-  let reply = reply.try_await_result(Duration::from_secs(1)).expect("the router's routee answers");
+  let reply = reply
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("the router's routee answers");
   assert_eq!(reply.downcast_ref::<String>().map(String::as_str), Some("bar"));
 }
 
@@ -294,7 +298,8 @@ fn load_settings_from_config_for_local_child_router_of_system_actor() {
   let parent = system.system_actor_of(Props::new(|| Parent), "sys-parent").unwrap();
   let ask = parent.ask((Props::new(|| Echo).with_from_config(FromConfig::default()), "round"));
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the parent answers");
+  let reply =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the parent answers");
   let router = reply.downcast_ref::<ActorRef>().expect("the reply is the router").clone();
 
   let replies = Arc::new(Mutex::new(Vec::new()));
@@ -330,7 +335,10 @@ fn be_overridable_in_config() {
   let reply = actor.ask("hello");
   system.run_until_idle();
   assert_eq!(
-    reply.try_await_result(Duration::from_secs(1)).expect("a routee answers").downcast_ref::<&str>(),
+    reply
+      .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .expect("a routee answers")
+      .downcast_ref::<&str>(),
     Some(&"hello")
   );
   system.stop(&actor);

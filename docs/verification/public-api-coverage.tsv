@@ -3595,6 +3595,7 @@ pub fn fraktor_testkit::test_kit_extension::TestKitSettings::from_system(_system
 pub fn fraktor_testkit::test_kit_extension::TestKitSettings::single_expect_default_timeout(&self) -> Duration	gap-testkit-state
 pub fn fraktor_testkit::test_kit_extension::TestKitSettings::test_event_filter_leeway(&self) -> Duration	gap-testkit-state
 pub fn fraktor_testkit::test_kit_extension::TestKitSettings::test_time_factor(&self) -> f64	gap-testkit-state
+pub fn fraktor_testkit::test_kit_extension::TestTimeFactor::dilated(self, duration: Duration) -> Duration	testkit-time-factor
 pub fn fraktor_testkit::test_kit_extension::TestTimeFactor::from_env() -> Self	gap-testkit-state
 pub fn fraktor_testkit::test_kit_extension::TestTimeFactor::new(factor: f64) -> Self	gap-testkit-state
 pub fn fraktor_testkit_typed::TestException::message(&self) -> &str	gap-testkit-state

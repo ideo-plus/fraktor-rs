@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::env;
 use std::io::{self, Write};
 use std::process::Command;
@@ -42,6 +43,15 @@ use tokio::time::timeout;
 
 const JITTER_CHILD: &str = "FRAKTOR_TEST_TOKIO_JITTER_CHILD";
 
+const RECEIVE_LIMIT: Duration = Duration::from_secs(1);
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+
+// A factor below 1 must not shrink a wait under the scheduler tick or the
+// shutdown work, or the wait expires before what it waits for can happen.
+fn upper_bound(limit: Duration) -> Duration {
+  TestTimeFactor::from_env().dilated(limit).max(limit)
+}
+
 #[test]
 fn spawned_system_seeds_retry_jitter_per_process() {
   if env::var_os(JITTER_CHILD).is_none() {
@@ -54,7 +64,7 @@ fn spawned_system_seeds_retry_jitter_per_process() {
     [0, 1, 2, 3].map(|count| calculate_delay(count, Duration::from_secs(1), Duration::from_secs(10), 1.0))
   });
   runtime.block_on(async {
-    timeout(Duration::from_secs(5), running.shutdown())
+    timeout(upper_bound(SHUTDOWN_LIMIT), running.shutdown())
       .await
       .expect("shutdown completes")
       .expect("the driver joins")
@@ -103,15 +113,15 @@ fn an_idle_system_wakes_for_mail_and_for_a_new_timer() {
   runtime.block_on(async {
     yield_now().await;
     actor.tell(1_u32, sender.clone());
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1), delivered.recv()).await.unwrap(), Some(1));
+    assert_eq!(tokio::time::timeout(upper_bound(RECEIVE_LIMIT), delivered.recv()).await.unwrap(), Some(1));
     yield_now().await;
 
-    let delay = Duration::from_millis(40);
+    let delay = TestTimeFactor::from_env().dilated(Duration::from_millis(40));
     let since = time::Instant::now();
     scheduler
       .schedule_once_message(delay, actor, Message::new(2_u32), sender, executor)
       .expect("the wheel accepts the timer");
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1), delivered.recv()).await.unwrap(), Some(2));
+    assert_eq!(tokio::time::timeout(upper_bound(RECEIVE_LIMIT), delivered.recv()).await.unwrap(), Some(2));
     assert!(since.elapsed() >= delay);
     running.shutdown().await.expect("the driver joins").expect("the system terminates");
   });
@@ -166,7 +176,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
       notice.recv().await.expect("the hook receives its notice");
       hook.tell("release", sender);
     });
-    timeout(Duration::from_secs(5), running.shutdown())
+    timeout(upper_bound(SHUTDOWN_LIMIT), running.shutdown())
       .await
       .expect("the driver delivers the answer")
       .expect("the driver joins")
@@ -178,6 +188,13 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
 
 const BLOCKING_STEP: Duration = Duration::from_millis(100);
 const PROBE_PERIOD: Duration = Duration::from_millis(10);
+const PROBE_WINDOW: Duration = Duration::from_secs(1);
+
+// A factor below 1 must not shrink the step under `LATE_LIMIT`, or a step that
+// blocks the runtime worker would go unseen.
+fn blocking_step() -> Duration {
+  TestTimeFactor::from_env().dilated(BLOCKING_STEP).max(BLOCKING_STEP)
+}
 const LATE_LIMIT: Duration = Duration::from_millis(50);
 
 async fn worst_wake_delay(
@@ -188,7 +205,9 @@ async fn worst_wake_delay(
     let start = Instant::now();
     trigger();
     let mut worst = Duration::ZERO;
-    for tick in 1..=100 {
+    let window = TestTimeFactor::from_env().dilated(PROBE_WINDOW).max(PROBE_WINDOW);
+    let ticks = u32::try_from(window.as_nanos() / PROBE_PERIOD.as_nanos()).expect("the probe has a u32 count of ticks");
+    for tick in 1..=ticks {
       let due = start + PROBE_PERIOD * tick;
       sleep_until(due).await;
       worst = worst.max(due.elapsed());
@@ -204,7 +223,7 @@ struct BlockingActor(mpsc::UnboundedSender<()>);
 
 impl Actor for BlockingActor {
   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
-    thread::sleep(BLOCKING_STEP);
+    thread::sleep(blocking_step());
     self.0.send(()).expect("the probe is waiting");
     Ok(())
   }
@@ -236,7 +255,7 @@ fn blocking_scheduler_callbacks_leave_the_runtime_worker_free() {
       (system.scheduler(), system.default_task_executor())
     });
   let callback = FnSchedulerTask::new(move || {
-    thread::sleep(BLOCKING_STEP);
+    thread::sleep(blocking_step());
     done.send(()).expect("the probe is waiting");
   });
 

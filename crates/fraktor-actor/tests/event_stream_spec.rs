@@ -60,6 +60,7 @@
 
 use core::any::Any;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::logging::{
@@ -314,12 +315,12 @@ fn an_event_stream_must_remove_one_unrelated_subscription_or_all_subscriptions_f
   bus.publish(String::from("remaining subscription"));
   let received: String = listener.expect_msg_type();
   assert_eq!(received, "remaining subscription");
-  listener.expect_no_message(Duration::from_millis(100));
+  listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
 
   bus.unsubscribe_all(Some(listener.ref_handle()));
   bus.publish(M(3));
   bus.publish(String::from("no subscriptions"));
-  listener.expect_no_message(Duration::from_millis(100));
+  listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   spec.terminate();
 }
 
@@ -337,7 +338,7 @@ fn an_event_stream_must_manage_subscriptions() {
     expect_event(spec, &M(42));
     bus.unsubscribe_all(Some(subscriber.clone()));
     bus.publish(M(13));
-    spec.test_kit_mut().expect_no_message(default_timeout());
+    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(default_timeout()));
   });
   spec.terminate();
 }
@@ -472,7 +473,7 @@ fn an_event_stream_must_manage_sub_channels_using_classes() {
     bus.publish(a);
     expect_event(spec, &b3);
     expect_event(spec, &a);
-    spec.test_kit_mut().expect_no_message(default_timeout());
+    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(default_timeout()));
   });
   spec.terminate();
 }
@@ -542,7 +543,7 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_u
   assert_eq!(received, tm2);
   let received: CcAtBt = a2.expect_msg_type();
   assert_eq!(received, tm2);
-  a3.expect_no_message(one_second());
+  a3.expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
   let received: CcAtBt = a4.expect_msg_type();
   assert_eq!(received, tm2);
 
@@ -576,7 +577,7 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_update_on_u
   assert_eq!(received, tm2);
   let received: CcAtBt = a2.expect_msg_type();
   assert_eq!(received, tm2);
-  a3.expect_no_message(one_second());
+  a3.expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
   let received: CcAtBt = a4.expect_msg_type();
   assert_eq!(received, tm2);
 
@@ -660,7 +661,7 @@ fn an_event_stream_must_manage_sub_channels_using_classes_and_traits_subscribe_a
   bus.publish(tm1);
   let received: CcAtBt = a1.expect_msg_type();
   assert_eq!(received, tm1);
-  a2.expect_no_message(one_second());
+  a2.expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
   assert!(bus.subscribe(Some(a2.ref_handle()), EventClass::of::<Btt>()));
   bus.publish(tm1);
   let received: CcAtBt = a1.expect_msg_type();
@@ -694,7 +695,7 @@ fn an_event_stream_must_unsubscribe_an_actor_on_its_termination() {
   fish_for_debug_message(&mut a2, &format!("unwatching {}", target.path()));
 
   stream.publish(tm);
-  a1.expect_no_message(one_second());
+  a1.expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
   let received: A = a2.expect_msg_type();
   assert_eq!(received, tm);
   spec.terminate();
@@ -719,7 +720,7 @@ fn an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_term
   fish_for_debug_message(&mut probe, &format!("unsubscribing {} from all channels", terminated.path()));
 
   // Once unsubscribed, the same terminated actor can subscribe again.
-  let resubscribed = spec.await_assert(default_timeout(), poll_interval(), || {
+  let resubscribed = spec.await_assert(default_timeout(), TestTimeFactor::from_env().dilated(poll_interval()), || {
     stream.subscribe(Some(terminated.clone()), EventClass::of::<A>())
   });
   assert!(resubscribed);
@@ -776,7 +777,7 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
 
   assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<A>()));
   fish_for_debug_message(&mut a1, &format!("unsubscribing {} from channel {}", a2_ref.path(), EventClass::of::<A>()));
-  a1.expect_no_message(one_second());
+  a1.expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
 
   assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<T>()));
   // The two entries are produced on different paths, so their order is not
@@ -788,7 +789,7 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
   let unwatching = format!("unwatching {}, since has no subscriptions", a2_ref.path());
   assert!(entries.iter().any(|entry| entry.starts_with(&channel_t)));
   assert!(entries.iter().any(|entry| entry.starts_with(&unwatching)));
-  a1.expect_no_message(one_second());
+  a1.expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
 
   assert!(!stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<T>()));
   spec.terminate();

@@ -17,6 +17,7 @@
 //! Ports all 8 cases of Pekko v2.0.0
 //! `actor-tests/src/test/scala/org/apache/pekko/pattern/BackoffOnRestartSupervisorSpec.scala`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -351,7 +352,7 @@ fn accept_commands_while_child_is_terminating() {
   let child_fut = supervisor.ask(GetCurrentChild);
   system.run_until_idle();
   let child = child_fut
-    .await_result(Duration::from_secs(1))
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .downcast_ref::<CurrentChild>()
     .unwrap()
     .actor_ref()
@@ -360,14 +361,26 @@ fn accept_commands_while_child_is_terminating() {
 
   let pong = child.ask("PING");
   system.run_until_idle();
-  assert_eq!(*pong.await_result(Duration::from_secs(1)).downcast_ref::<&'static str>().unwrap(), "PONG");
+  assert_eq!(
+    *pong
+      .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .downcast_ref::<&'static str>()
+      .unwrap(),
+    "PONG"
+  );
 
   let thrown = supervisor.ask("THROW");
   // Drive one step at a time until THROWN is received, before Terminated reaches supervisor.
   while !thrown.is_completed() {
     assert!(system.run_one());
   }
-  assert_eq!(*thrown.await_result(Duration::from_secs(1)).downcast_ref::<&'static str>().unwrap(), "THROWN");
+  assert_eq!(
+    *thrown
+      .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .downcast_ref::<&'static str>()
+      .unwrap(),
+    "THROWN"
+  );
 
   let limbo_pong = child.ask("PING");
 
@@ -381,10 +394,10 @@ fn accept_commands_while_child_is_terminating() {
   // The asks are ahead of the child's `Terminated` in the supervisor's
   // mailbox, so the supervisor answers them while it still waits for the
   // child to terminate, as Pekko's latch in `postStop` holds it there.
-  let answered_child = mid_child.await_result(Duration::from_secs(1));
+  let answered_child = mid_child.await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   let answered_child = answered_child.downcast_ref::<CurrentChild>().expect("CurrentChild");
   assert_eq!(answered_child.actor_ref(), Some(&child), "the terminating child is still the current one");
-  let answered_count = mid_count.await_result(Duration::from_secs(1));
+  let answered_count = mid_count.await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   assert_eq!(answered_count.downcast_ref::<RestartCount>().expect("RestartCount").count(), 0);
   assert!(!limbo_pong.is_completed(), "the terminating child must not answer PING");
 
@@ -396,7 +409,7 @@ fn accept_commands_while_child_is_terminating() {
   let new_child_fut = supervisor.ask(GetCurrentChild);
   system.run_until_idle();
   let new_child = new_child_fut
-    .await_result(Duration::from_secs(1))
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .downcast_ref::<CurrentChild>()
     .unwrap()
     .actor_ref()

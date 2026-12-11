@@ -19,6 +19,7 @@
 //! (Pekko v2.0.0 `ActorRefProvider.scala:691-708`).
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -248,7 +249,8 @@ fn a_routee_the_pool_adds_is_deployed_by_its_generated_path() {
   head.tell(AdjustPoolSize::new(1), system.dead_letters());
   let ask = head.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the pool answers");
+  let reply =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the pool answers");
   assert_eq!(reply.downcast_ref::<Routees>().unwrap().routees().len(), 2);
   for _ in 0..2 {
     for text in BURST {

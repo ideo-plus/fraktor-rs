@@ -523,6 +523,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(trace_snapshot.spec_cases(intercept),
                          [{"line": 1, "name": "creating a top-level actor"}])
 
+    def test_cases_with_multiline_tagged_as_are_read(self):
+        spec = 'class S {\n  "wrapped case" taggedAs\n  TimingTest in {\n  }\n}\n'
+        self.assertEqual(trace_snapshot.spec_cases(spec), [{"line": 2, "name": "wrapped case"}])
+        three_lines = 'class S {\n  "split case" taggedAs(\n    TimingTest\n  ) in {\n  }\n  "next" in {\n  }\n}\n'
+        self.assertEqual(trace_snapshot.spec_cases(three_lines),
+                         [{"line": 2, "name": "split case"}, {"line": 6, "name": "next"}])
+
 
 class ChangedTests(unittest.TestCase):
     """PR ごとの検査は base と head の差だけで落とす。"""
@@ -599,6 +606,38 @@ class MultiSpecAndSyntaxTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
+
+    def test_guarded_step_and_conjunction_invariant_are_parsed(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  action step = all {
+    guard,
+    any {
+      nondet x = Set(1).oneOf()
+      actA(x),
+      actB,
+    },
+  }
+  val invariant = invA
+    and invB
+    and invC
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.missing_roots, [])
+        self.assertEqual(sym.invariants, {"invA", "invB", "invC"})
+        self.assertEqual(sym.actions, {"actA", "actB"})
+
+    def test_typed_all_invariant_is_parsed(self):
+        from trace_quint import quint_symbols
+        qnt = """module m {
+  action step = any { actA }
+  val invariant: bool = all { invA, invB }
+}
+"""
+        sym = quint_symbols(qnt, "invariant", "step")
+        self.assertEqual(sym.missing_roots, [])
+        self.assertEqual(sym.invariants, {"invA", "invB"})
 
     def test_and_chain_and_block_any_syntax_are_parsed(self):
         from trace_quint import quint_symbols

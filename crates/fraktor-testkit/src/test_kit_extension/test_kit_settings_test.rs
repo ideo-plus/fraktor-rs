@@ -95,3 +95,25 @@ fn dilated_scales_a_duration_by_the_time_factor() {
 
   assert_eq!(settings.dilated(Duration::from_secs(3)), Duration::from_secs(9));
 }
+
+#[test]
+fn standalone_waits_use_the_same_factor_as_system_settings() {
+  let factor = TestTimeFactor::from_env();
+  let settings = settings();
+
+  for millis in [0, 1, 50, 1000] {
+    let duration = Duration::from_millis(millis);
+    assert_eq!(factor.dilated(duration), settings.dilated(duration));
+  }
+}
+
+#[test]
+fn standalone_dilation_preserves_whole_and_half_milliseconds() {
+  for half_units in [1_u32, 2, 3, 4, 6] {
+    let factor = TestTimeFactor::new(f64::from(half_units) / 2.0);
+    for millis in 0..=100 {
+      let expected = Duration::from_micros(millis * u64::from(half_units) * 500);
+      assert_eq!(factor.dilated(Duration::from_millis(millis)), expected);
+    }
+  }
+}

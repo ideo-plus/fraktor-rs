@@ -18,7 +18,7 @@
 //! (written by `scripts/quint_fixtures/dispatcher_execution_context.py`) against
 //! a real [`ActorSystem`] and its [`ActorSystem::execution_context`] (#1913).
 
-use std::env;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,17 +44,6 @@ use fraktor_actor::adaptor;
 #[cfg(feature = "tokio")]
 use tokio::runtime::{Builder, Handle};
 const WAIT: Duration = Duration::from_secs(5);
-
-/// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
-/// clock down.
-fn dilated(duration: Duration) -> Duration {
-  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
-    .ok()
-    .and_then(|text| text.trim().parse::<f64>().ok())
-    .filter(|factor| factor.is_finite() && *factor > 0.0)
-    .unwrap_or(1.0);
-  duration.mul_f64(factor)
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,7 +301,8 @@ impl Harness {
     }
     if action == "reportFailure" {
       self.system.execution_context().report_failure(Some("report-failure"));
-      let (source, message) = self.errors.recv_timeout(WAIT).expect("reportFailure emits Error");
+      let (source, message) =
+        self.errors.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("reportFailure emits Error");
       self.caller_blocked = false;
       self.caller_panicked = false;
       self.last_log_source = source;
@@ -335,13 +325,14 @@ impl Harness {
         | Err(_) => {
           self.caller_panicked = true;
           self.last_ran_off_caller = false;
-          let (source, message) = self.errors.recv_timeout(WAIT).expect("double rejection emits Error");
+          let (source, message) =
+            self.errors.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("double rejection emits Error");
           self.last_log_source = source;
           self.last_log_message = message;
         },
         | Ok(()) => {
           self.caller_panicked = false;
-          let worker = ran_rx.recv_timeout(WAIT).expect("task ran");
+          let worker = ran_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("task ran");
           self.last_ran_off_caller = worker != caller;
           if mode == "pool" {
             let id = self.accepted.load(Ordering::Acquire);
@@ -355,7 +346,8 @@ impl Harness {
             self.last_ran_on = i64::try_from(position + 1).expect("a small count");
           }
           if should_panic {
-            let (source, message) = self.errors.recv_timeout(WAIT).expect("task panic emits Error");
+            let (source, message) =
+              self.errors.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("task panic emits Error");
             self.last_log_source = source;
             self.last_log_message = message;
           } else {
@@ -485,7 +477,7 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
   // must never happen is a task running inline on the caller.
   let caller = thread::current().id();
   let inline = Arc::new(AtomicUsize::new(0));
-  let deadline = Instant::now() + dilated(WAIT);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(WAIT);
   let rejected = loop {
     let flag = Arc::clone(&inline);
     let exec = Arc::clone(&exec);
@@ -499,11 +491,12 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
     if result.is_err() || Instant::now() >= deadline {
       break result.is_err();
     }
-    thread::sleep(dilated(Duration::from_millis(10)));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
   };
   assert!(rejected, "execution_context must reject once the pooled system is gone");
   assert_eq!(inline.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");
-  let (source, message) = rx.recv_timeout(WAIT).expect("double rejection emits Error");
+  let (source, message) =
+    rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("double rejection emits Error");
   assert_eq!(source, "org.apache.pekko.dispatch.Dispatcher");
   assert_eq!(message, "executeTask was rejected twice!");
 }
@@ -526,18 +519,19 @@ fn tokio_spawn_system_with_empty_setup_runs_execution_context_off_caller() {
       let worker = thread::current().id();
       let name = thread::current().name().unwrap_or("").to_string();
       started_tx.send((worker, name)).expect("send worker info");
-      release_rx.recv_timeout(WAIT).expect("caller releases gate");
+      release_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("caller releases gate");
       done_tx.send(()).expect("send completion");
     }));
 
-    let (worker, name) = started_rx.recv_timeout(WAIT).expect("task started off caller thread");
+    let (worker, name) =
+      started_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("task started off caller thread");
     assert_ne!(worker, caller, "TokioBoundary execution_context must not run on caller thread");
     assert!(
       name.starts_with("tokio-ec-default-pekko.actor.default-dispatcher-"),
       "unexpected worker thread name: {name:?}"
     );
     release_tx.send(()).expect("release worker");
-    done_rx.recv_timeout(WAIT).expect("task finished");
+    done_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("task finished");
     spawned.shutdown().await.expect("driver joined").expect("system terminated");
   });
 }

@@ -18,6 +18,7 @@
 //! robin pool whose parent restarts every failure that reaches it.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{
   atomic::{AtomicBool, AtomicUsize, Ordering},
   Arc,
@@ -120,7 +121,7 @@ impl Actor for Routed {
 fn ask(system: &mut ActorSystem, target: &ActorRef, message: impl Any + Send + Sync) -> Message {
   let reply = target.ask(message);
   system.run_until_idle();
-  reply.try_await_result(Duration::from_secs(1)).expect("the actor answers")
+  reply.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the actor answers")
 }
 
 fn routees(system: &mut ActorSystem, router: &ActorRef) -> Vec<ActorRef> {

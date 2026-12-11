@@ -17,6 +17,7 @@
 //! Unit tests for [`TokioChannel`](super::TokioChannel) beyond the port's
 //! contract.
 
+use crate::tests::dilated;
 use core::time::Duration;
 
 use fraktor_actor_port::Transport;
@@ -30,9 +31,9 @@ fn a_post_raises_the_wake_signal() {
   let channel = TokioChannel::<u32>::new();
   let signal = channel.wake_signal();
 
-  assert!(!signal.wait(Duration::from_millis(1)), "a new channel's signal is not raised");
+  assert!(!signal.wait(dilated(Duration::from_millis(1))), "a new channel's signal is not raised");
   channel.post(7);
-  assert!(signal.wait(Duration::from_millis(1)), "the post raised the signal");
+  assert!(signal.wait(dilated(Duration::from_millis(1))), "the post raised the signal");
 }
 
 #[test]
@@ -42,7 +43,7 @@ fn a_post_to_a_closed_channel_does_not_raise_the_wake_signal() {
 
   channel.close();
   channel.post(7);
-  assert!(!signal.wait(Duration::from_millis(1)));
+  assert!(!signal.wait(dilated(Duration::from_millis(1))));
   assert!(!channel.has_pending());
 }
 

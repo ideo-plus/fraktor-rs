@@ -24,6 +24,7 @@
 //! - `"bounded-capacity:N"` refuses immediately (`pushTimeOut = 0`) regardless of `default-mailbox`.
 //! - Negative (`PushTimeout::INFINITE`) waits until room opens or the mailbox closes.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -122,10 +123,12 @@ fn gated_props(
 
 #[test]
 fn bounded_mailbox_waits_for_room_and_delivers_when_actor_drains_in_time() {
+  let factor = TestTimeFactor::from_env();
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(
     "wait-500ms",
-    MailboxDefinition::bounded(1, 0).with_push_timeout(PushTimeout::from_duration(Duration::from_millis(500))),
+    MailboxDefinition::bounded(1, 0)
+      .with_push_timeout(PushTimeout::from_duration(factor.dilated(Duration::from_millis(500)))),
   );
   let mut system = pooled_system(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
@@ -138,7 +141,7 @@ fn bounded_mailbox_waits_for_room_and_delivers_when_actor_drains_in_time() {
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("block", sender.clone());
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("block"));
 
   target.tell("queued", sender.clone());
   let waiting_sender = {
@@ -151,20 +154,20 @@ fn bounded_mailbox_waits_for_room_and_delivers_when_actor_drains_in_time() {
     })
   };
 
-  thread::sleep(Duration::from_millis(40));
+  thread::sleep(factor.dilated(Duration::from_millis(40)));
   release_tx.send(()).unwrap();
   let elapsed = waiting_sender.join().expect("waiting sender returned");
-  assert!(elapsed < Duration::from_millis(450), "sender woke when room opened, took {elapsed:?}");
+  assert!(elapsed < factor.dilated(Duration::from_millis(450)), "sender woke when room opened, took {elapsed:?}");
 
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("queued"));
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("waited"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("queued"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("waited"));
   assert!(dead_letters.lock().unwrap().is_empty(), "no dead letters when room opened in time");
   assert_eq!(*received.lock().unwrap(), ["block", "queued", "waited"]);
 }
 
 #[test]
 fn bounded_mailbox_routes_overflow_to_dead_letters_on_sender_thread_after_push_timeout() {
-  let push_timeout = Duration::from_millis(100);
+  let push_timeout = TestTimeFactor::from_env().dilated(Duration::from_millis(100));
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(
     "wait-100ms",
@@ -181,7 +184,7 @@ fn bounded_mailbox_routes_overflow_to_dead_letters_on_sender_thread_after_push_t
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("block", sender.clone());
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("block"));
   target.tell("fill", sender.clone());
 
   let (sender_thread_id, elapsed) = {
@@ -211,12 +214,12 @@ fn bounded_mailbox_routes_overflow_to_dead_letters_on_sender_thread_after_push_t
   );
 
   release_tx.send(()).unwrap();
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("fill"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("fill"));
 }
 
 #[test]
 fn builtin_bounded_mailbox_inherits_default_mailbox_push_timeout() {
-  let push_timeout = Duration::from_millis(80);
+  let push_timeout = TestTimeFactor::from_env().dilated(Duration::from_millis(80));
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(
     DEFAULT_MAILBOX_ID,
@@ -232,7 +235,7 @@ fn builtin_bounded_mailbox_inherits_default_mailbox_push_timeout() {
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("block", sender.clone());
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("block"));
   target.tell("fill", sender.clone());
 
   let started = Instant::now();
@@ -247,7 +250,7 @@ fn builtin_bounded_mailbox_inherits_default_mailbox_push_timeout() {
   assert_eq!(records[0].thread_id, caller_thread);
 
   release_tx.send(()).unwrap();
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("fill"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("fill"));
 }
 
 #[test]
@@ -266,7 +269,7 @@ fn bounded_capacity_id_refuses_immediately_even_when_default_mailbox_waits() {
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("block", sender.clone());
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("block"));
   target.tell("fill", sender.clone());
 
   let started = Instant::now();
@@ -274,14 +277,15 @@ fn bounded_capacity_id_refuses_immediately_even_when_default_mailbox_waits() {
   target.tell("overflow-immediate", sender.clone());
   let elapsed = started.elapsed();
 
-  assert!(elapsed < Duration::from_secs(1), "bounded-capacity:N must not wait 10s, took {elapsed:?}");
+  let limit = TestTimeFactor::from_env().dilated(Duration::from_secs(1));
+  assert!(elapsed < limit, "bounded-capacity:N must refuse immediately, took {elapsed:?}");
   let records = dead_letters.lock().unwrap().clone();
   assert_eq!(records.len(), 1);
   assert_eq!(records[0].payload, Some("overflow-immediate"));
   assert_eq!(records[0].thread_id, caller_thread);
 
   release_tx.send(()).unwrap();
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("fill"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("fill"));
 }
 
 #[test]
@@ -299,7 +303,10 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("block-then-stop", sender.clone());
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block-then-stop"));
+  assert_eq!(
+    entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))),
+    Ok("block-then-stop")
+  );
   target.tell("fill", sender.clone());
 
   let (started_tx, started_rx) = mpsc::channel();
@@ -317,8 +324,8 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
     })
   };
 
-  assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)), Ok(()));
-  let hold = Duration::from_millis(50);
+  assert_eq!(started_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok(()));
+  let hold = TestTimeFactor::from_env().dilated(Duration::from_millis(50));
   thread::sleep(hold);
   assert!(
     !tell_finished.load(Ordering::Acquire),
@@ -329,7 +336,7 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
   let elapsed = waiting_sender.join().expect("waiting sender woken by close");
   assert!(elapsed >= hold / 2, "infinite pushTimeOut must wait until mailbox closes, took {elapsed:?}");
 
-  let deadline = Instant::now() + Duration::from_secs(2);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(2));
   let found = loop {
     let records = dead_letters.lock().unwrap().clone();
     if records.iter().any(|r| r.payload == Some("blocked-until-stop") && r.sender == sender && r.recipient == target) {
@@ -338,7 +345,7 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
     if Instant::now() >= deadline {
       break false;
     }
-    thread::sleep(Duration::from_millis(5));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(5)));
   };
   assert!(
     found,
@@ -349,7 +356,7 @@ fn infinite_push_timeout_waits_until_mailbox_closes_and_dead_letters() {
 
 #[test]
 fn bounded_control_aware_mailbox_honors_push_timeout_on_overflow() {
-  let push_timeout = Duration::from_millis(80);
+  let push_timeout = TestTimeFactor::from_env().dilated(Duration::from_millis(80));
   let mut settings = DispatchSettings::new();
   settings.define_mailbox(
     "pekko.actor.mailbox.bounded-control-aware-queue-based",
@@ -367,7 +374,7 @@ fn bounded_control_aware_mailbox_honors_push_timeout_on_overflow() {
   let sender = system.function_ref("sender", |_: Option<&ActorRef>, _: Message| {});
 
   target.tell("block", sender.clone());
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("block"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("block"));
   target.tell("fill", sender.clone());
 
   let started = Instant::now();
@@ -382,5 +389,5 @@ fn bounded_control_aware_mailbox_honors_push_timeout_on_overflow() {
   assert_eq!(records[0].thread_id, caller_thread);
 
   release_tx.send(()).unwrap();
-  assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)), Ok("fill"));
+  assert_eq!(entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(2))), Ok("fill"));
 }

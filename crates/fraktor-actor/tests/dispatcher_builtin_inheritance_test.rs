@@ -18,6 +18,7 @@
 //! (`pekko.actor.internal-dispatcher`, `pekko.actor.default-blocking-io-dispatcher`)
 //! and parent dispatcher inheritance (`..`, `Deploy.DispatcherSameAsParent`) (#1511).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::{mpsc, Arc, Mutex};
@@ -86,7 +87,7 @@ fn pooled_setup(sections: Vec<(String, DeploymentSection)>) -> ActorSystemSetup 
 fn thread_name_of(system: &ActorSystem, actor: &ActorRef) -> String {
   let (tx, rx) = mpsc::channel();
   actor.tell(ProbeThread(Arc::new(Mutex::new(tx))), system.dead_letters());
-  rx.recv_timeout(TIMEOUT).expect("actor replied with thread name")
+  rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("actor replied with thread name")
 }
 
 fn spawn_under(
@@ -97,7 +98,7 @@ fn spawn_under(
 ) -> Result<ActorRef, ActorCreationError> {
   let (tx, rx) = mpsc::channel();
   parent.tell(SpawnChild { props, name, reply: Arc::new(Mutex::new(tx)) }, system.dead_letters());
-  rx.recv_timeout(TIMEOUT).expect("parent replied to spawn")
+  rx.recv_timeout(TestTimeFactor::from_env().dilated(TIMEOUT)).expect("parent replied to spawn")
 }
 
 #[test]

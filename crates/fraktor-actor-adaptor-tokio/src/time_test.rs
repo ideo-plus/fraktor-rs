@@ -16,6 +16,7 @@
 
 //! Unit tests for the clock of tokio.
 
+use crate::tests::dilated;
 use core::time::Duration;
 use std::thread;
 
@@ -48,7 +49,7 @@ fn every_thread_reads_the_paused_clock_of_the_runtime() {
   runtime.block_on(advance(Duration::from_secs(5)));
   let read_elsewhere =
     thread::scope(|scope| scope.spawn(|| clock.monotonic()).join().expect("the reader does not panic"));
-  thread::sleep(Duration::from_millis(20));
+  thread::sleep(dilated(Duration::from_millis(20)));
 
   assert_eq!(read_elsewhere, Duration::from_secs(5), "a thread outside the runtime reads the runtime's clock");
   assert_eq!(clock.monotonic(), Duration::from_secs(5), "the real time that passed does not move it");

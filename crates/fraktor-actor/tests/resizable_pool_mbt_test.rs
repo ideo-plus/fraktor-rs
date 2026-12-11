@@ -27,6 +27,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -198,7 +199,7 @@ impl Actor for Watcher {
 fn routees(system: &mut ActorSystem, router: &ActorRef) -> Vec<ActorRef> {
   let reply = router.ask(GetRoutees);
   system.run_until_idle();
-  let Ok(reply) = reply.try_await_result(Duration::from_secs(1)) else {
+  let Ok(reply) = reply.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))) else {
     return Vec::new();
   };
   let routees = reply.downcast_ref::<Routees>().expect("the reply is Routees").routees();

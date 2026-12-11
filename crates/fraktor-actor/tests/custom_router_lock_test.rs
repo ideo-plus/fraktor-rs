@@ -19,6 +19,7 @@
 
 use core::mem::ManuallyDrop;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -137,8 +138,10 @@ fn a_selection_that_tells_its_own_router_routes_both_messages() {
   assert!(router_ref.set(router.downgrade()).is_ok(), "set once");
   let teller = thread::spawn(move || router.tell("outer", router.clone()));
   let mut seen = vec![
-    received.recv_timeout(Duration::from_secs(5)).expect("a message is routed"),
-    received.recv_timeout(Duration::from_secs(5)).expect("both messages are routed"),
+    received.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5))).expect("a message is routed"),
+    received
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("both messages are routed"),
   ];
   teller.join().unwrap();
   seen.sort_unstable();

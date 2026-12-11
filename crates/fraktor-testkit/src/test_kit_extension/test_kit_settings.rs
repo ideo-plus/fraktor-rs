@@ -100,6 +100,6 @@ impl TestKitSettings {
   /// Mirrors `org.apache.pekko.testkit.TestKitSettings.dilated`, used by the
   /// test kit to scale every waiting time.
   pub fn dilated(&self, duration: Duration) -> Duration {
-    self.test_time_factor.dilate(duration)
+    self.test_time_factor.dilated(duration)
   }
 }

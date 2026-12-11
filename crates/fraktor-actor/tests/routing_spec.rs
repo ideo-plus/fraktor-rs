@@ -22,6 +22,7 @@
 
 use core::error::Error;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{
   atomic::{AtomicUsize, Ordering},
   Arc, Mutex,
@@ -99,7 +100,8 @@ fn test_actor() -> Props {
 fn routee_count(system: &mut ActorSystem, router: &ActorRef) -> usize {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  let reply =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the router answers");
   reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().len()
 }
 
@@ -434,7 +436,8 @@ fn not_terminate_when_resizer_is_used() {
   assert_eq!(latch.load(Ordering::SeqCst), 1);
   let reply = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = reply.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  let reply =
+    reply.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the router answers");
   let routees = reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().to_vec();
   assert_eq!(routees.len(), 2);
   for routee in &routees {

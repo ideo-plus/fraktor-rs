@@ -17,6 +17,7 @@
 //! The wait of a sender on a full [`BlockingBoundedQueue`], on the test host's
 //! clock and signals, with the sender on a thread of its own.
 
+use crate::kernel::tests::dilated;
 use std::boxed::Box;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -80,7 +81,7 @@ fn a_full_queue_refuses_an_envelope_without_waiting() {
 fn a_waiting_sender_wakes_when_a_dequeue_makes_room() {
   let queue = full_queue(LONG);
   let waiter = wait_in_thread(&queue);
-  thread::sleep(SETTLE);
+  thread::sleep(dilated(SETTLE));
   assert!(queue.dequeue().is_some());
   let (room, took) = waiter.join().expect("the waiter returns");
   assert!(room, "the waiter found room");
@@ -91,7 +92,7 @@ fn a_waiting_sender_wakes_when_a_dequeue_makes_room() {
 fn a_waiting_sender_wakes_when_a_closing_mailbox_wakes_the_drained_queue() {
   let queue = full_queue(LONG);
   let waiter = wait_in_thread(&queue);
-  thread::sleep(SETTLE);
+  thread::sleep(dilated(SETTLE));
   assert_eq!(queue.drain().len(), 1);
   queue.wake_waiting_senders();
   let (room, took) = waiter.join().expect("the waiter returns");
@@ -122,7 +123,7 @@ fn a_push_time_out_of_zero_never_waits() {
   let mut spent = Duration::ZERO;
   let started = Instant::now();
   assert!(!queue.wait_for_room(&mut spent));
-  assert!(started.elapsed() < LONG / 2);
+  assert!(started.elapsed() < dilated(LONG) / 2);
 }
 
 /// A signal that records whether it was raised.
@@ -179,12 +180,12 @@ fn a_sender_that_finds_room_is_not_put_among_the_waiters() {
 
 #[test]
 fn a_queue_of_capacity_zero_never_waits() {
-  let queue = BlockingBoundedQueue::new(0, LONG, &SpinLockFactory);
+  let queue = BlockingBoundedQueue::new(0, dilated(LONG), &SpinLockFactory);
   assert!(queue.enqueue(envelope(1)).is_err());
   let mut spent = Duration::ZERO;
   let started = Instant::now();
   assert!(!queue.wait_for_room(&mut spent), "a queue of capacity 0 never has room");
-  assert!(started.elapsed() < LONG / 2);
+  assert!(started.elapsed() < dilated(LONG) / 2);
 }
 
 #[test]
@@ -198,7 +199,7 @@ fn infinite_push_timeout_waits_until_woken_even_after_long_spent() {
       queue.wait_for_room(&mut spent)
     })
   };
-  thread::sleep(Duration::from_millis(30));
+  thread::sleep(dilated(Duration::from_millis(30)));
   assert!(queue.dequeue().is_some());
   assert!(waiter.join().expect("waiter finished"), "infinite timeout retries once woken");
 }

@@ -23,6 +23,7 @@
 //! throughput still hands the fast actor its turn between the slow actor's
 //! runs. Stage 5c (#1224) lets the runs overlap.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -63,7 +64,9 @@ impl CountDownLatch {
 
   fn await_zero(&self) {
     let (count, zero) = &*self.0;
-    let (count, timeout) = zero.wait_timeout_while(count.lock().unwrap(), AWAIT_LIMIT, |count| *count > 0).unwrap();
+    let (count, timeout) = zero
+      .wait_timeout_while(count.lock().unwrap(), TestTimeFactor::from_env().dilated(AWAIT_LIMIT), |count| *count > 0)
+      .unwrap();
     assert!(!timeout.timed_out(), "the latch stayed at {}", *count);
   }
 }
@@ -73,7 +76,7 @@ struct SlowActor(CountDownLatch);
 impl Actor for SlowActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<i32>().is_some() {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
       self.0.count_down();
     };
     Ok(())
