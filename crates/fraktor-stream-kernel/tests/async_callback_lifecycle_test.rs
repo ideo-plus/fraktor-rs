@@ -220,3 +220,25 @@ fn a_handler_dropped_by_the_stop_may_invoke_the_callback_again() {
   assert_eq!(reentered.load(Ordering::SeqCst), 1, "the handler's guard re-entered the stopped callback once");
   assert_eq!(interpreter.async_inputs().len(), 0);
 }
+
+#[test]
+fn a_panicking_handler_fails_its_feedback_and_the_stage_and_keeps_its_handler() {
+  // Review of #2533: a panic of the handler fails the feedback with the panic and fails the
+  // stage, as an exception of the handler does in Pekko (`GraphInterpreter.scala:597-603`).
+  let ran = Arc::new(AtomicUsize::new(0));
+  let counted = ran.clone();
+  let (mut interpreter, callback) = interpreter_with(move |_cx, event: u8| {
+    counted.fetch_add(1, Ordering::SeqCst);
+    assert!(event != 0, "handler panicked on zero");
+    Ok(())
+  });
+  interpreter.init();
+  let feedback = callback.invoke_with_feedback(0);
+  assert_eq!(interpreter.run_async_inputs(usize::MAX, EVENT_LIMIT), 1);
+  match feedback.value() {
+    | Some(Err(error)) => assert!(error.to_string().contains("handler panicked on zero"), "{error}"),
+    | other => panic!("expected the handler's panic, got {other:?}"),
+  }
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+  assert_eq!(callback.phase(), AsyncCallbackPhase::Stopped, "the failed stage stopped its callback");
+}

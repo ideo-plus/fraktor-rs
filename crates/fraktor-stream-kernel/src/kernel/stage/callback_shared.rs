@@ -162,14 +162,16 @@ impl<T: Send + 'static> CallbackShared<T> {
   }
 
   /// Runs the handler on `event` in the stage (`runAsyncInput`): the feedback succeeds when the
-  /// handler returns, and fails with its error, which also fails the stage.
+  /// handler returns, and fails with its error, which also fails the stage. A panic of the handler
+  /// is such an error (`case NonFatal(ex)`, `GraphInterpreter.scala:597-603`): the handler is put
+  /// back and the feedback fails with the panic.
   fn run(&self, cx: &mut StageContext<'_>, event: T, promise: Option<FeedbackPromise>) -> Result<(), StreamError> {
     let handler = if self.phase().runs_handler() { self.handler.with(Option::take) } else { None };
     let Some(mut handler) = handler else {
       drop(event);
       return Ok(());
     };
-    let result = handler(cx, event);
+    let result = StreamError::catching(|| handler(cx, event)).and_then(|outcome| outcome);
     let stale =
       if self.phase().runs_handler() { self.handler.with(|slot| slot.replace(handler)) } else { Some(handler) };
     drop(stale);
