@@ -8,6 +8,8 @@
 //! - Handling account opening, deposits, withdrawals, insufficient-funds rejection, balance inquiry, and closure
 //! - Verifying stateful behaviors with `BehaviorTestKit` and `ActorTestKit` / `TestProbe`
 //!
+//! The actors live in `fraktor_examples::typed_mini_bank_account`, so this example and its tests run the same code.
+//!
 //! Origin:
 //! No Pekko counterpart (fraktor extension) - no direct non-persistent actor-only counterpart exists in Pekko v2.0.0.
 //!
@@ -27,86 +29,10 @@ use fraktor_actor_typed::{
   actor_system::ActorSystem,
   behavior::{Behavior, Behaviors, Signal},
 };
-use fraktor_examples::run_example;
-
-/// Commands accepted by the bank coordinator actor.
-#[derive(Debug)]
-enum BankCommand {
-  /// Opens a new in-memory account child actor with an initial balance.
-  OpenAccount { account_id: String, initial_balance: u64, reply_to: ActorRef<BankReply> },
-}
-
-/// Replies emitted by the bank coordinator actor.
-#[derive(Clone, Debug, PartialEq)]
-enum BankReply {
-  /// Confirms that an account actor was spawned.
-  AccountOpened { account_id: String, account: ActorRef<AccountCommand>, balance: u64 },
-}
-
-/// Commands accepted by an individual bank account actor.
-#[derive(Debug)]
-enum AccountCommand {
-  /// Adds `amount` to the account balance.
-  Deposit { amount: u64, reply_to: ActorRef<AccountReply> },
-  /// Subtracts `amount` when sufficient funds exist.
-  Withdraw { amount: u64, reply_to: ActorRef<AccountReply> },
-  /// Queries the current balance.
-  GetBalance { reply_to: ActorRef<AccountReply> },
-  /// Closes the account and stops the actor.
-  Close { reply_to: ActorRef<AccountReply> },
-}
-
-/// Replies emitted by an individual bank account actor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AccountReply {
-  /// Confirms a deposit and reports the updated balance.
-  Deposited { amount: u64, balance: u64 },
-  /// Confirms a withdrawal and reports the updated balance.
-  Withdrawn { amount: u64, balance: u64 },
-  /// Rejects a withdrawal when `requested` exceeds `available`.
-  InsufficientFunds { requested: u64, available: u64 },
-  /// Reports the current account balance.
-  Balance { balance: u64 },
-  /// Confirms account closure with its final balance.
-  Closed { account_id: String, final_balance: u64 },
-}
-
-fn bank_behavior() -> Behavior<BankCommand> {
-  Behaviors::receive(|ctx, command| match command {
-    | BankCommand::OpenAccount { account_id, initial_balance, reply_to } => {
-      let account = ctx.spawn(open_account(account_id.clone(), initial_balance), &account_id);
-      reply_to.tell(BankReply::AccountOpened { account_id, account, balance: initial_balance });
-      Behaviors::same()
-    },
-  })
-}
-
-fn open_account(account_id: String, balance: u64) -> Behavior<AccountCommand> {
-  Behaviors::receive_message(move |command| match command {
-    | AccountCommand::Deposit { amount, reply_to } => {
-      let next_balance = balance.saturating_add(amount);
-      reply_to.tell(AccountReply::Deposited { amount, balance: next_balance });
-      open_account(account_id.clone(), next_balance)
-    },
-    | AccountCommand::Withdraw { amount, reply_to } => {
-      if let Some(next_balance) = balance.checked_sub(amount) {
-        reply_to.tell(AccountReply::Withdrawn { amount, balance: next_balance });
-        open_account(account_id.clone(), next_balance)
-      } else {
-        reply_to.tell(AccountReply::InsufficientFunds { requested: amount, available: balance });
-        Behaviors::same()
-      }
-    },
-    | AccountCommand::GetBalance { reply_to } => {
-      reply_to.tell(AccountReply::Balance { balance });
-      Behaviors::same()
-    },
-    | AccountCommand::Close { reply_to } => {
-      reply_to.tell(AccountReply::Closed { account_id: account_id.clone(), final_balance: balance });
-      Behaviors::stopped()
-    },
-  })
-}
+use fraktor_examples::{
+  run_example,
+  typed_mini_bank_account::{AccountCommand, AccountReply, Bank, BankCommand, BankReply},
+};
 
 fn record_line(log: &Arc<Mutex<Vec<String>>>, line: String) {
   if let Ok(mut lines) = log.lock() {
@@ -151,7 +77,7 @@ fn account_driver(account: ActorRef<AccountCommand>, log: Arc<Mutex<Vec<String>>
 
 fn main_behavior(log: Arc<Mutex<Vec<String>>>) -> Behavior<BankReply> {
   Behaviors::setup(move |ctx| {
-    let bank = ctx.spawn(bank_behavior(), "bank");
+    let bank = ctx.spawn(Bank::behavior(), "bank");
     bank.tell(BankCommand::OpenAccount {
       account_id: String::from("acct-001"),
       initial_balance: 100,

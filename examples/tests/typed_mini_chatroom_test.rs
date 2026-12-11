@@ -7,141 +7,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor_typed::behavior::{Behavior, Behaviors};
+use fraktor_examples::typed_mini_chatroom::{ChatRoom, Gabbler, RoomCommand, SessionCommand, SessionEvent};
 use fraktor_testkit_typed::{
   actor_test_kit::ActorTestKit,
   behavior_test_kit::{BehaviorTestKit, TestInbox},
 };
 
-mod chat_room {
-  use std::fmt::Write as _;
-
-  use fraktor_actor_typed::{
-    actor_ref::ActorRef,
-    behavior::{Behavior, Behaviors},
-  };
-
-  #[derive(Debug)]
-  pub(super) enum RoomCommand {
-    GetSession { screen_name: String, reply_to: ActorRef<SessionEvent> },
-    PublishSessionMessage(PublishPayload),
-  }
-
-  #[derive(Debug)]
-  pub(super) struct PublishPayload {
-    screen_name: String,
-    message: String,
-  }
-
-  #[derive(Clone, Debug, PartialEq)]
-  pub(super) enum SessionEvent {
-    SessionGranted { handle: ActorRef<SessionCommand> },
-    SessionDenied { reason: String },
-    MessagePosted { screen_name: String, message: String },
-  }
-
-  #[derive(Clone, Debug, PartialEq)]
-  pub(super) enum SessionCommand {
-    PostMessage { message: String },
-    NotifyClient(NotifyPayload),
-  }
-
-  #[derive(Clone, Debug, PartialEq)]
-  pub(super) struct NotifyPayload {
-    screen_name: String,
-    message: String,
-  }
-
-  pub(super) fn behavior() -> Behavior<RoomCommand> {
-    chat_room(Vec::new())
-  }
-
-  fn chat_room(sessions: Vec<ActorRef<SessionCommand>>) -> Behavior<RoomCommand> {
-    Behaviors::receive(move |ctx, command| match command {
-      | RoomCommand::GetSession { screen_name, reply_to } => {
-        if screen_name.trim().is_empty() {
-          reply_to.tell(SessionEvent::SessionDenied { reason: String::from("screen name must not be empty") });
-          return Behaviors::same();
-        }
-        let encoded_name = encode_actor_name(&screen_name);
-        let session_ref = ctx.spawn(session(ctx.self_ref(), screen_name, reply_to.clone()), &encoded_name);
-        reply_to.tell(SessionEvent::SessionGranted { handle: session_ref.clone() });
-        let mut next_sessions = sessions.clone();
-        next_sessions.push(session_ref);
-        chat_room(next_sessions)
-      },
-      | RoomCommand::PublishSessionMessage(payload) => {
-        let notification =
-          SessionCommand::NotifyClient(NotifyPayload { screen_name: payload.screen_name, message: payload.message });
-        for session_ref in &sessions {
-          session_ref.tell(notification.clone());
-        }
-        Behaviors::same()
-      },
-    })
-  }
-
-  fn session(
-    room: ActorRef<RoomCommand>,
-    screen_name: String,
-    client: ActorRef<SessionEvent>,
-  ) -> Behavior<SessionCommand> {
-    Behaviors::receive_message(move |command| match command {
-      | SessionCommand::PostMessage { message } => {
-        room.tell(RoomCommand::PublishSessionMessage(PublishPayload { screen_name: screen_name.clone(), message }));
-        Behaviors::same()
-      },
-      | SessionCommand::NotifyClient(payload) => {
-        client.tell(SessionEvent::MessagePosted { screen_name: payload.screen_name, message: payload.message });
-        Behaviors::same()
-      },
-    })
-  }
-
-  fn encode_actor_name(screen_name: &str) -> String {
-    let mut encoded = String::with_capacity(screen_name.len());
-    for byte in screen_name.as_bytes() {
-      match byte {
-        | b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => encoded.push(*byte as char),
-        | b' ' => encoded.push('+'),
-        | other => {
-          let _written = write!(&mut encoded, "%{other:02X}");
-        },
-      }
-    }
-    encoded
-  }
-}
-
-use chat_room::{RoomCommand, SessionCommand, SessionEvent};
-
-fn record_line(log: &Arc<Mutex<Vec<String>>>, line: String) {
-  if let Ok(mut lines) = log.lock() {
-    lines.push(line);
-  }
-}
-
-fn gabbler(log: Arc<Mutex<Vec<String>>>) -> Behavior<SessionEvent> {
-  Behaviors::receive_message(move |event| match event {
-    | SessionEvent::SessionDenied { reason } => {
-      record_line(&log, format!("cannot start chat room session: {reason}"));
-      Behaviors::stopped()
-    },
-    | SessionEvent::SessionGranted { handle } => {
-      handle.tell(SessionCommand::PostMessage { message: String::from("Hello World!") });
-      Behaviors::same()
-    },
-    | SessionEvent::MessagePosted { screen_name, message } => {
-      record_line(&log, format!("message has been posted by '{screen_name}': {message}"));
-      Behaviors::stopped()
-    },
-  })
-}
-
 #[test]
 fn gabbler_posts_on_grant_and_stops_after_message_posted() {
   let log = Arc::new(Mutex::new(Vec::new()));
-  let mut kit = BehaviorTestKit::new(gabbler(Arc::clone(&log)));
+  let mut kit = BehaviorTestKit::new(Gabbler::behavior(Arc::clone(&log)));
   let session_inbox = TestInbox::<SessionCommand>::new();
 
   kit.run(SessionEvent::SessionGranted { handle: session_inbox.actor_ref().clone() });
@@ -159,7 +34,7 @@ fn gabbler_posts_on_grant_and_stops_after_message_posted() {
 #[test]
 fn gabbler_stops_when_session_is_denied() {
   let log = Arc::new(Mutex::new(Vec::new()));
-  let mut kit = BehaviorTestKit::new(gabbler(Arc::clone(&log)));
+  let mut kit = BehaviorTestKit::new(Gabbler::behavior(Arc::clone(&log)));
 
   kit.run(SessionEvent::SessionDenied { reason: String::from("room is full") });
   assert!(!kit.is_alive());
@@ -169,7 +44,7 @@ fn gabbler_stops_when_session_is_denied() {
 #[test]
 fn chat_room_broadcasts_posted_message_to_all_sessions() {
   let kit = ActorTestKit::new("ChatRoomMiniAppTest");
-  let room = kit.spawn(chat_room::behavior());
+  let room = kit.spawn(ChatRoom::behavior());
   let alice = kit.create_test_probe::<SessionEvent>();
   let bob = kit.create_test_probe::<SessionEvent>();
 
@@ -188,4 +63,29 @@ fn chat_room_broadcasts_posted_message_to_all_sessions() {
     SessionEvent::MessagePosted { screen_name: String::from("alice"), message: String::from("hello from alice") };
   alice.expect_message(expected.clone());
   bob.expect_message(expected);
+}
+
+#[test]
+fn chat_room_grants_session_for_blank_screen_name() {
+  let kit = ActorTestKit::new("ChatRoomBlankNameTest");
+  let room = kit.spawn(ChatRoom::behavior());
+  let client = kit.create_test_probe::<SessionEvent>();
+
+  room.tell(RoomCommand::GetSession { screen_name: String::from(" "), reply_to: client.actor_ref().clone() });
+
+  match client.receive_message() {
+    | SessionEvent::SessionGranted { handle } => assert_eq!(handle.path().name(), "+"),
+    | other => panic!("expected SessionGranted for a blank screen name, got {other:?}"),
+  }
+}
+
+#[test]
+fn chat_room_fails_on_empty_screen_name() {
+  let kit = ActorTestKit::new("ChatRoomEmptyNameTest");
+  let room = kit.spawn(ChatRoom::behavior());
+  let client = kit.create_test_probe::<SessionEvent>();
+
+  room.tell(RoomCommand::GetSession { screen_name: String::new(), reply_to: client.actor_ref().clone() });
+
+  client.expect_terminated(&room);
 }

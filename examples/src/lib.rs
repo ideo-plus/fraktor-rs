@@ -3,6 +3,8 @@
 //! Shared helpers for runnable `fraktor-examples` binaries and output verification.
 
 pub mod adaptor_greeter;
+pub mod typed_mini_bank_account;
+pub mod typed_mini_chatroom;
 
 use std::io::{self, Write};
 
