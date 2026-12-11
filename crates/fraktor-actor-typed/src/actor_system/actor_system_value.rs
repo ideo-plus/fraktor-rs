@@ -34,7 +34,7 @@ use fraktor_actor_port::ThreadFactory;
 use crate::{
   actor_ref::ActorRef,
   actor_system::{ActorSystemView, Settings},
-  adapter::ClassicSchedulerOps,
+  adapter::{ClassicSchedulerOps, PropsAdapter},
   behavior::Behavior,
   internal::adapter::{ActorAdapter, ClassicRef},
   props::Props,
@@ -236,7 +236,14 @@ impl<T: Send + 'static> ActorSystem<T> {
   /// Starts an actor below `/system` named `name` that runs `behavior`.
   ///
   /// Mirrors `ActorSystem.systemActorOf`, which libraries and the test kit
-  /// use for the actors they own, such as a test probe.
+  /// use for the actors they own, such as a test probe. The default typed
+  /// supervision logs a failure and stops the actor.
+  ///
+  /// Use [`Behaviors::supervise`](crate::behavior::Behaviors::supervise) with
+  /// [`SupervisorStrategy::restart`](crate::behavior::SupervisorStrategy::restart) to
+  /// opt into restart. Typed restart stops children by default. To keep the
+  /// child references that survived a classic guardian restart, set
+  /// [`with_stop_children(false)`](crate::behavior::RestartSupervisorStrategy::with_stop_children).
   ///
   /// # Errors
   ///
@@ -248,7 +255,7 @@ impl<T: Send + 'static> ActorSystem<T> {
     name: &str,
   ) -> Result<ActorRef<U>, ActorCreationError> {
     let system = self.classic.downgrade();
-    let actor = system.system_actor_of(ActorAdapter::props(behavior), name)?;
+    let actor = system.system_actor_of(PropsAdapter::system_actor_props(behavior), name)?;
     Ok(ActorRef::new(Arc::new(ClassicRef::new(actor, system.dead_letters()))))
   }
 

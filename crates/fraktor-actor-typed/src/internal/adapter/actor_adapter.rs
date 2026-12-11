@@ -91,17 +91,22 @@ fn classic_message<T: Clone + 'static>(message: &Message) -> Option<T> {
 impl<T: Send + 'static> ActorAdapter<T> {
   /// Returns the kernel recipe of an actor that runs `behavior`.
   pub(crate) fn props(behavior: Behavior<T>) -> Props {
-    Self::props_from(behavior, None, true)
+    Self::props_from(move || behavior.clone(), None, true)
+  }
+
+  /// Builds the system actor's behavior on start and stops it on typed failure.
+  pub(crate) fn system_actor_props(make_behavior: impl Fn() -> Behavior<T> + Send + Sync + 'static) -> Props {
+    Self::props_from(make_behavior, None, false)
   }
 
   fn props_from(
-    behavior: Behavior<T>,
+    make_behavior: impl Fn() -> Behavior<T> + Send + Sync + 'static,
     classic_message: Option<fn(&Message) -> Option<T>>,
     rethrow_typed_failure: bool,
   ) -> Props {
     let registry = SupervisionRegistry::new();
     Props::with_context(move |classic: &mut ClassicActorContext<'_>| Self {
-      behavior: behavior.clone(),
+      behavior: make_behavior(),
       on_failure: None,
       state: ActorAdapterState::new(registry.incarnation(&classic.self_ref())),
       logger: OnceCell::new(),
@@ -123,7 +128,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
   where
     T: Clone + Sync,
   {
-    Self::apply_typed_props(Self::props_from(behavior, Some(classic_message::<T>), false), props)
+    Self::apply_typed_props(Self::props_from(move || behavior.clone(), Some(classic_message::<T>), false), props)
   }
 
   /// Returns the kernel recipe of an actor that runs `behavior` as `props`

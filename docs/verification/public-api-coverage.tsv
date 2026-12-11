@@ -2534,7 +2534,7 @@ pub fn fraktor_actor_typed::actor_system::ActorSystem::path(&self) -> &ActorPath
 pub fn fraktor_actor_typed::actor_system::ActorSystem::run_until_idle(&mut self)	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::scheduler(&self) -> Arc<dyn Scheduler>	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::settings(&self) -> Settings	gap-typed-runtime
-pub fn fraktor_actor_typed::actor_system::ActorSystem::system_actor_of<U: Send + 'static>(&self, behavior: Behavior<U>, name: &str) -> Result<ActorRef<U>, ActorCreationError>	gap-typed-runtime
+pub fn fraktor_actor_typed::actor_system::ActorSystem::system_actor_of<U: Send + 'static>(&self, behavior: Behavior<U>, name: &str) -> Result<ActorRef<U>, ActorCreationError>	typed-system-actor-supervision
 pub fn fraktor_actor_typed::actor_system::ActorSystem::tell(&self, message: T)	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::terminate(&self) -> TerminationFuture	typed-adapter-terminate
 pub fn fraktor_actor_typed::actor_system::ActorSystem::thread_factory(&self) -> Option<Arc<dyn ThreadFactory>>	gap-typed-runtime
