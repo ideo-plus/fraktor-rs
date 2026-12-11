@@ -658,6 +658,37 @@
     "exclude": "pure-dto-accessor",
     "reason": "保存した値をそのまま返す getter。委譲先の getter を含む。値を決めるコンストラクタと状態を更新する操作は個別の台帳行で扱う。"
   },
+  "stream-async-callback": {
+    "mbt": [
+      "stream-async-callback-lifecycle",
+      "stream-async-callback-map"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/async_callback_lifecycle.qnt#invariant",
+      "crates/fraktor-stream-kernel/specs/async_callback_map.qnt#invariant"
+    ],
+    "scope": "開始前の事象を順に保持して開始時に流し、実行中は届け、handler の失敗でその feedback を失敗させてステージを止め、止まるときは積まれた入力を走らせずに feedback を失敗させ、停止後は handler を呼ばずに invokeWithFeedback を StreamDetachedError で失敗させる。インタプリタの 1 本の入力の列から流す。"
+  },
+  "stream-async-slots": {
+    "lean": [
+      "tools/lean/StreamAsyncSlots/Proofs.lean#validate_ok_implies_at_least_one",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#validate_rejects_below_one",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#new_budget_is_empty",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#take_never_exceeds_parallelism",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#take_refused_when_full",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#release_keeps_bound",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#pre_start_queues",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#running_dispatches",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#stopped_rejects_every_invoke",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#stop_is_final",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#stopped_never_runs_handler",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#pending_head_never_emits",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#emit_requires_succeeded_head",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#decider_answer_is_cached",
+      "tools/lean/StreamAsyncSlots/Proofs.lean#resolved_cache_needs_no_evaluation"
+    ],
+    "scope": "parallelism の検証、保持数の上限、callback の段階ごとの判定、未完了の先頭の行の止め、decider の答えの保持を示す。"
+  },
   "stream-bidi-coupled-runtime": {
     "mbt": [
       "stream-bidi-coupled-flow"
@@ -953,6 +984,10 @@
     "exclude": "pending-issue:#1900",
     "reason": "長さプレフィックスを書き出すエンコーダ。フレームを受信するモデルに加え、実出力の長さ表現と最大長を送信側で照合する。"
   },
+  "stream-future-test-harness": {
+    "exclude": "test-harness",
+    "reason": "試験の中で Future を外から完了させる、または 1 回の wake の後に完了させる道具と、probe が非同期の入力を流し切る入口。実行した stage の公開経路は個別に記録する。"
+  },
   "stream-graph-fragment-composition": {
     "exclude": "pending-issue:#1891",
     "reason": "型付きの部分グラフの組み立て、逆方向の配線、BidiFlow の合成・反転・join と Framing の往復アダプターは、Pekko の移植試験だけが確かめる。合成の結合則と物化値の組み合わせの照合は段 5 で決める。"
@@ -996,6 +1031,15 @@
       "tools/lean/StreamDomain/Proofs.lean#length_field_accept_iff"
     ],
     "scope": "長さ欄の大きさで最大長と最小チャンクを判定する。計算関数がある場合の負の長さも扱う。"
+  },
+  "stream-map-async": {
+    "mbt": [
+      "stream-async-callback-map"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/async_callback_map.qnt#invariant"
+    ],
+    "scope": "mapAsync は入力順に放出し（MBT は放出した値を照合）、mapAsyncUnordered はステージが完了を観測した順に放出し（MBT は各放出が 1 件でその値が最初に完了した要素であることを照合）、保持数を parallelism 以下に保ち、失敗した要素ごとに decider を 1 回だけ問う。"
   },
   "stream-or-else-input-decision": {
     "lean": [

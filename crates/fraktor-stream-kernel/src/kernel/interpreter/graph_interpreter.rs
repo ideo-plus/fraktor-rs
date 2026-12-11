@@ -29,7 +29,8 @@ use super::{Connection, ConnectionSnapshotState, RunningInterpreterSnapshot};
 use crate::kernel::{
   error::StreamError,
   shape::{InletId, OutletId},
-  stage::{StageContext, StageLogic},
+  stage::{AsyncBinding, AsyncInputQueue, StageContext, StageLogic},
+  sync::Arc,
 };
 
 const DEFAULT_CHASE_LIMIT: u32 = 16;
@@ -53,6 +54,7 @@ pub struct GraphInterpreter {
   finished: bool,
   fuzzing_state: Option<u64>,
   push_hook: Option<PushInstrumentationHook>,
+  async_inputs: Arc<AsyncInputQueue>,
 }
 
 impl GraphInterpreter {
@@ -76,6 +78,7 @@ impl GraphInterpreter {
       finished: false,
       fuzzing_state: None,
       push_hook: None,
+      async_inputs: Arc::new(AsyncInputQueue::new()),
     }
   }
 
@@ -108,6 +111,8 @@ impl GraphInterpreter {
     self.initialized = true;
     self.chase_budget = ChaseBudget::new(0, 0);
     for stage_id in 0..self.stages.len() {
+      // beforePreStart: the stage's async callbacks start before its preStart (GraphStage.scala:1647-1650).
+      self.stages[stage_id].bind_async(AsyncBinding::new(Arc::downgrade(&self.async_inputs), stage_id));
       self.stages[stage_id].mark_started();
       self.initialized_stages = stage_id + 1;
       if let Some(hook) = self.stages[stage_id].take_pre_start() {
@@ -118,6 +123,41 @@ impl GraphInterpreter {
       }
       self.after_stage_has_run(stage_id);
     }
+  }
+
+  /// Returns the queue of the async inputs that the stages' async callbacks delivered.
+  #[must_use]
+  pub fn async_inputs(&self) -> &AsyncInputQueue {
+    &self.async_inputs
+  }
+
+  /// Takes up to `input_limit` queued async inputs in arrival order, runs each in its stage followed
+  /// by up to `event_limit` events of the work it caused, and returns how many handlers ran
+  /// (`ActorGraphInterpreter`'s `AsyncInput`, `GraphInterpreter.runAsyncInput`). An input of a stage
+  /// that has stopped is dropped without running and is not counted.
+  pub fn run_async_inputs(&mut self, input_limit: usize, event_limit: usize) -> usize {
+    let mut taken = 0;
+    let mut ran = 0;
+    while taken < input_limit {
+      let Some(input) = self.async_inputs.pop() else {
+        break;
+      };
+      taken += 1;
+      let stage = input.stage;
+      if !self.initialized || self.finished || self.stages[stage].is_finalized() {
+        drop(input);
+        continue;
+      }
+      ran += 1;
+      self.invoke_stage_callback(stage, input.action);
+      self.execute(event_limit);
+    }
+    ran
+  }
+
+  fn discard_async_inputs(&self, stage: usize) {
+    let discarded = self.async_inputs.discard_stage(stage);
+    drop(discarded);
   }
 
   /// Processes up to `event_limit` queued events (plus bounded chasing) and returns the number of
@@ -151,6 +191,9 @@ impl GraphInterpreter {
     for stage_id in 0..self.stages.len() {
       self.stages[stage_id].force_finalize();
     }
+    // Every stage stopped: the queued inputs are dropped at once, outside the queue's lock.
+    let discarded = self.async_inputs.take_all();
+    drop(discarded);
     self.active_stage = None;
     self.pending_finalizations = 0;
     self.chased_push = None;
@@ -586,6 +629,7 @@ impl GraphInterpreter {
       self.stages[stage_id].finalize();
       self.running_stages = self.running_stages.saturating_sub(1);
       self.release_stage_connections(stage_id);
+      self.discard_async_inputs(stage_id);
     }
     while self.pending_finalizations > 0 {
       self.pending_finalizations = 0;
@@ -597,6 +641,7 @@ impl GraphInterpreter {
           self.stages[idx].finalize();
           self.running_stages = self.running_stages.saturating_sub(1);
           self.release_stage_connections(idx);
+          self.discard_async_inputs(idx);
         }
       }
     }

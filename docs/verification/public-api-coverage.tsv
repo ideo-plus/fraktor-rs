@@ -476,6 +476,22 @@ pub const fn fraktor_stream_kernel::kernel::traversal::TraversalBuilder::linear(
 pub const fn fraktor_stream_kernel::kernel::traversal::TraversalBuilder::linear_default_offset(&self) -> isize	gap-stream-runtime
 pub const fn fraktor_stream_kernel::kernel::traversal::TraversalBuilder::new(unwired_outs: usize) -> Self	gap-stream-runtime
 pub const fn fraktor_stream_kernel::kernel::traversal::TraversalBuilder::unwired_outs(&self) -> usize	gap-stream-runtime
+pub const fn fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::on_invoke(self) -> AsyncInvokeDecision	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::on_start(self) -> Self	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::on_stop(self) -> Self	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::runs_handler(self) -> bool	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::DirectiveCache::needs_evaluation(self) -> bool	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::DirectiveCache::new() -> Self	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::DirectiveCache::resolve(self, fresh: SupervisionDirective) -> (Self, SupervisionDirective)	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::InFlightBudget::has_room(self) -> bool	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::InFlightBudget::held(self) -> u32	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::InFlightBudget::new(parallelism: MapAsyncParallelism) -> Self	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::InFlightBudget::parallelism(self) -> u32	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::InFlightBudget::release(self) -> Self	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::InFlightBudget::take(self) -> Option<Self>	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::MapAsyncParallelism::get(self) -> u32	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::MapAsyncParallelism::validate(parallelism: i32) -> Result<Self, MapAsyncParallelismError>	stream-async-slots
+pub const fn fraktor_stream_kernel_domain::async_slots::OrderedEmitDecision::decide(head: HeadSlot, out_available: bool) -> Self	stream-async-slots
 pub const fn fraktor_stream_kernel_domain::async_time::BackpressureDeadline::is_expired(self, now: i64) -> bool	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::async_time::BackpressureDeadline::is_waiting_demand(self) -> bool	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::async_time::BackpressureDeadline::on_pull(self) -> Self	gap-stream-domain
@@ -662,6 +678,9 @@ pub const fn fraktor_stream_port::PortIoError::kind(&self) -> IoErrorKind	data-v
 pub const fn fraktor_stream_testkit::testkit::AsyncTimeChain::registry(&self) -> &StageTimerRegistry	gap-testkit-state
 pub const fn fraktor_stream_testkit::testkit::AsyncTimeProbe::interpreter(&self) -> &GraphInterpreter	gap-testkit-state
 pub const fn fraktor_stream_testkit::testkit::AsyncTimeProbe::registry(&self) -> &StageTimerRegistry	gap-testkit-state
+pub const fn fraktor_stream_testkit::testkit::DispatchedFuture::failed(error: StreamError) -> Self	stream-future-test-harness
+pub const fn fraktor_stream_testkit::testkit::DispatchedFuture::of(outcome: Result<T, StreamError>) -> Self	stream-future-test-harness
+pub const fn fraktor_stream_testkit::testkit::DispatchedFuture::successful(element: T) -> Self	stream-future-test-harness
 pub const fn fraktor_stream_testkit::testkit::GraphInterpreterSpecKit::interpreter(&self) -> &GraphInterpreter	gap-testkit-state
 pub const fn fraktor_stream_testkit::testkit::GraphTerminalSource::completed(lazy: bool) -> Self	gap-testkit-state
 pub const fn fraktor_stream_testkit::testkit::GraphTerminalSource::failed(error: StreamError, lazy: bool) -> Self	gap-testkit-state
@@ -907,6 +926,11 @@ pub enum fraktor_stream_kernel::kernel::materializer::InterpreterSnapshot	gap-st
 pub enum fraktor_stream_kernel::kernel::operators::OverflowStrategy	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::stage::CancellationStrategy	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::traversal::TraversalStep	gap-stream-runtime
+pub enum fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase	data-value
+pub enum fraktor_stream_kernel_domain::async_slots::AsyncInvokeDecision	data-value
+pub enum fraktor_stream_kernel_domain::async_slots::HeadSlot	data-value
+pub enum fraktor_stream_kernel_domain::async_slots::MapAsyncParallelismError	data-value
+pub enum fraktor_stream_kernel_domain::async_slots::OrderedEmitDecision	data-value
 pub enum fraktor_stream_kernel_domain::async_time::KeepAliveDecision	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::async_time::ThrottleDecision	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::async_time::ThrottleMode	gap-stream-domain
@@ -2912,6 +2936,25 @@ pub fn fraktor_stream_adaptor_std::StdBlockingByteSource::new(reader: impl Read 
 pub fn fraktor_stream_adaptor_zstd::ZstdCompressContext::new() -> Self	stream-compression-codec-adaptor
 pub fn fraktor_stream_adaptor_zstd::ZstdDecompressContext::new() -> Self	stream-compression-codec-adaptor
 pub fn fraktor_stream_adaptor_zstd::ZstdDictCompress::new(dictionary: &[u8], level: i32) -> Self	stream-compression-codec-adaptor
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::build_stage_logic(self, in_conn: usize, out_conn: usize) -> StageLogic	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Out, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::status(&self) -> MapAsyncStatus	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::with_failure_log_level(mut self, level: LogLevel) -> Self	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::with_logger(mut self, log: LogPublisher) -> Self	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::with_supervision_decider(mut self, decider: SupervisionDecider) -> Self	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStatus::held(&self) -> usize	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStatus::slots(&self) -> Vec<HeadSlot>	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::build_stage_logic(self, in_conn: usize, out_conn: usize) -> StageLogic	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Out, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::status(&self) -> MapAsyncUnorderedStatus	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::with_failure_log_level(mut self, level: LogLevel) -> Self	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::with_logger(mut self, log: LogPublisher) -> Self	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::with_supervision_decider(mut self, decider: SupervisionDecider) -> Self	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStatus::buffered(&self) -> usize	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStatus::held(&self) -> usize	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStatus::in_flight(&self) -> usize	stream-map-async
 pub fn fraktor_stream_kernel::async_time::BackpressureTimeoutStage::build_stage_logic(self, stage_id: usize, in_conn: usize, out_conn: usize, registry: &StageTimerRegistry) -> StageLogic	gap-stream-runtime
 pub fn fraktor_stream_kernel::async_time::CompletionTimeoutStage::build_stage_logic(self, stage_id: usize, in_conn: usize, out_conn: usize, registry: &StageTimerRegistry) -> StageLogic	gap-stream-runtime
 pub fn fraktor_stream_kernel::async_time::FlowWithContext::as_flow_with_context<U>(mut flow: impl FnMut(U) -> V + Send + 'static, mut collapse_context: impl FnMut(In, CtxIn) -> U + Send + 'static, mut extract_context: impl FnMut(&V) -> CtxOut + Send + 'static) -> Self	gap-stream-runtime
@@ -3322,6 +3365,7 @@ pub fn fraktor_stream_kernel::kernel::interpreter::Connection::set_slot(&mut sel
 pub fn fraktor_stream_kernel::kernel::interpreter::Connection::take_cancel_cause(&mut self) -> Option<StreamError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::Connection::take_delivered_slot(&mut self) -> Option<Box<dyn Any + Send>>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::Connection::take_failure(&mut self) -> Option<StreamError>	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::async_inputs(&self) -> &AsyncInputQueue	stream-async-callback
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::connection(&self, conn_id: usize) -> &Connection	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::execute(&mut self, event_limit: usize) -> usize	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::finish(&mut self)	gap-stream-runtime
@@ -3333,6 +3377,7 @@ pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::is_suspende
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::new(stages: Vec<StageLogic>, connections: Vec<Connection>) -> Self	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::pending_cancellation_timers(&self) -> Vec<(usize, InletId)>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::port_state(&self, conn_id: usize) -> PortState	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::run_async_inputs(&mut self, input_limit: usize, event_limit: usize) -> usize	stream-async-callback
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::set_push_instrumentation_hook(&mut self, hook: impl FnMut(usize) + Send + 'static)	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::stage(&self, stage_id: usize) -> &StageLogic	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::interpreter::GraphInterpreter::to_snapshot(&self) -> RunningInterpreterSnapshot	gap-stream-runtime
@@ -3446,12 +3491,20 @@ pub fn fraktor_stream_kernel::kernel::operators::SinkStage::create_logic(self: B
 pub fn fraktor_stream_kernel::kernel::operators::SourceStage::create_logic(self: Box<Self>, out_conn: usize, inherited: &Attributes) -> StageLogic	stream-source-stage-contract
 pub fn fraktor_stream_kernel::kernel::operators::WireTapStage::new(f: impl FnMut(&T) + Send + 'static) -> Self	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::operators::WireTapStage::with_attributes(mut self, attributes: Attributes) -> Self	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::stage::AsyncCallback::invoke(&self, event: T)	stream-async-callback
+pub fn fraktor_stream_kernel::kernel::stage::AsyncCallback::invoke_with_feedback(&self, event: T) -> AsyncFeedback	stream-async-callback
+pub fn fraktor_stream_kernel::kernel::stage::AsyncCallback::phase(&self) -> AsyncCallbackPhase	stream-async-callback
+pub fn fraktor_stream_kernel::kernel::stage::AsyncCallback::queued_before_start(&self) -> usize	stream-async-callback
+pub fn fraktor_stream_kernel::kernel::stage::AsyncFeedback::value(&self) -> Option<Result<(), StreamError>>	stream-async-callback
+pub fn fraktor_stream_kernel::kernel::stage::AsyncInputQueue::is_empty(&self) -> bool	stream-async-callback
+pub fn fraktor_stream_kernel::kernel::stage::AsyncInputQueue::len(&self) -> usize	stream-async-callback
 pub fn fraktor_stream_kernel::kernel::stage::InHandler::on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::InHandler::on_upstream_failure(&mut self, cx: &mut StageContext<'_>, error: StreamError) -> Result<(), StreamError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::InHandler::on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::OutHandler::on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::OutHandler::on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::abort_emitting(&mut self, outlet: OutletId)	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::stage::StageContext::async_callback<T: Send + 'static>(&mut self, handler: impl FnMut(&mut StageContext<'_>, T) -> Result<(), StreamError> + Send + 'static) -> AsyncCallback<T>	stream-async-callback
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::cancel(&mut self, inlet: InletId, cause: Option<StreamError>)	stream-port-protocol
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::cancel_cause_kind(cause: Option<&StreamError>) -> CancelCauseKind	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::cancel_stage(&mut self, cause: Option<StreamError>)	gap-stream-runtime
@@ -3473,6 +3526,7 @@ pub fn fraktor_stream_kernel::kernel::stage::StageContext::pull(&mut self, inlet
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::push<T: Send + 'static>(&mut self, outlet: OutletId, element: T) -> Result<(), PortProtocolError>	stream-port-protocol
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::push_any(&mut self, outlet: OutletId, element: Box<dyn Any + Send>) -> Result<(), PortProtocolError>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::StageContext::set_keep_going(&mut self, enabled: bool)	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::stage::StageLogic::async_callback<T: Send + 'static>(&mut self, handler: impl FnMut(&mut StageContext<'_>, T) -> Result<(), StreamError> + Send + 'static) -> AsyncCallback<T>	stream-async-callback
 pub fn fraktor_stream_kernel::kernel::stage::StageLogic::emitting_state(&self, index: usize) -> EmittingLifecycleState	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::StageLogic::has_in_handler(&self, index: usize) -> bool	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::stage::StageLogic::has_out_handler(&self, index: usize) -> bool	gap-stream-runtime
@@ -3641,6 +3695,7 @@ pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::request_next(&mut self, 
 pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::send_complete(&mut self) -> &mut Self	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::send_error(&mut self, error: StreamError) -> &mut Self	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::send_next(&mut self, element: S) -> &mut Self	gap-testkit-state
+pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::settle(&mut self) -> &mut Self	stream-future-test-harness
 pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::upstream_cancellation(&self) -> Option<Option<String>>	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::upstream_has_room(&self) -> bool	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::AsyncTimeProbe::upstream_requests(&self) -> u64	gap-testkit-state
@@ -3700,6 +3755,11 @@ pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::send_error(&mut self,
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::send_next(&mut self, element: S) -> &mut Self	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::shutdown(&mut self)	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::upstream_cancelled(&self) -> bool	gap-testkit-state
+pub fn fraktor_stream_testkit::testkit::TestPromise::failure(&self, error: StreamError)	stream-future-test-harness
+pub fn fraktor_stream_testkit::testkit::TestPromise::future(&self) -> TestPromiseFuture<T>	stream-future-test-harness
+pub fn fraktor_stream_testkit::testkit::TestPromise::is_completed(&self) -> bool	stream-future-test-harness
+pub fn fraktor_stream_testkit::testkit::TestPromise::new() -> Self	stream-future-test-harness
+pub fn fraktor_stream_testkit::testkit::TestPromise::success(&self, element: T)	stream-future-test-harness
 pub fn fraktor_stream_testkit::testkit::TestPublisher::expect_event(&self) -> PublisherEvent	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::TestPublisher::expect_event_pf<R>(&self, pf: impl FnOnce(&PublisherEvent) -> Option<R>) -> R	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::TestPublisher::expect_request(&self) -> i64	gap-testkit-state
@@ -4694,6 +4754,21 @@ pub fraktor_stream_kernel::kernel::traversal::TraversalStep::PopAttributes	gap-s
 pub fraktor_stream_kernel::kernel::traversal::TraversalStep::PushAttributes(Attributes)	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::traversal::TraversalStep::PushNotUsed	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::traversal::TraversalStep::Transform(TransformFn)	gap-stream-runtime
+pub fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::PreStart	data-value
+pub fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::Running	data-value
+pub fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase::Stopped	data-value
+pub fraktor_stream_kernel_domain::async_slots::AsyncInvokeDecision::Dispatch	data-value
+pub fraktor_stream_kernel_domain::async_slots::AsyncInvokeDecision::Queue	data-value
+pub fraktor_stream_kernel_domain::async_slots::AsyncInvokeDecision::Reject	data-value
+pub fraktor_stream_kernel_domain::async_slots::HeadSlot::Empty	data-value
+pub fraktor_stream_kernel_domain::async_slots::HeadSlot::Failed	data-value
+pub fraktor_stream_kernel_domain::async_slots::HeadSlot::Pending	data-value
+pub fraktor_stream_kernel_domain::async_slots::HeadSlot::Succeeded	data-value
+pub fraktor_stream_kernel_domain::async_slots::MapAsyncParallelismError::MustBeAtLeastOne	data-value
+pub fraktor_stream_kernel_domain::async_slots::OrderedEmitDecision::Emit	data-value
+pub fraktor_stream_kernel_domain::async_slots::OrderedEmitDecision::PullIfNeeded	data-value
+pub fraktor_stream_kernel_domain::async_slots::OrderedEmitDecision::Supervise	data-value
+pub fraktor_stream_kernel_domain::async_slots::OrderedEmitDecision::Wait	data-value
 pub fraktor_stream_kernel_domain::async_time::KeepAliveDecision::Inject	gap-stream-domain
 pub fraktor_stream_kernel_domain::async_time::KeepAliveDecision::Reschedule { nanos: i64 }	gap-stream-domain
 pub fraktor_stream_kernel_domain::async_time::ThrottleDecision::Delay { nanos: i64 }	gap-stream-domain
@@ -5096,6 +5171,7 @@ pub mod fraktor_actor_typed::stash	namespace
 pub mod fraktor_actor_typed::timer	namespace
 pub mod fraktor_actor_typed_domain::behavior	namespace
 pub mod fraktor_stream::dsl	namespace
+pub mod fraktor_stream_kernel::async_map	namespace
 pub mod fraktor_stream_kernel::async_time	namespace
 pub mod fraktor_stream_kernel::kernel	namespace
 pub mod fraktor_stream_kernel::kernel::attributes	namespace
@@ -5116,6 +5192,7 @@ pub mod fraktor_stream_kernel::kernel::stage	namespace
 pub mod fraktor_stream_kernel::kernel::supervision	namespace
 pub mod fraktor_stream_kernel::kernel::sync	namespace
 pub mod fraktor_stream_kernel::kernel::traversal	namespace
+pub mod fraktor_stream_kernel_domain::async_slots	namespace
 pub mod fraktor_stream_kernel_domain::async_time	namespace
 pub mod fraktor_stream_kernel_domain::attributes	namespace
 pub mod fraktor_stream_kernel_domain::boundary	namespace
@@ -5524,6 +5601,10 @@ pub struct fraktor_stream_adaptor_zstd::ZstdCodecFactory	stream-compression-code
 pub struct fraktor_stream_adaptor_zstd::ZstdCompressContext	stream-compression-codec-adaptor
 pub struct fraktor_stream_adaptor_zstd::ZstdDecompressContext	stream-compression-codec-adaptor
 pub struct fraktor_stream_adaptor_zstd::ZstdDictCompress	stream-compression-codec-adaptor
+pub struct fraktor_stream_kernel::async_map::MapAsyncStage<In, Out>	stream-map-async
+pub struct fraktor_stream_kernel::async_map::MapAsyncStatus	stream-map-async
+pub struct fraktor_stream_kernel::async_map::MapAsyncUnorderedStage<In, Out>	stream-map-async
+pub struct fraktor_stream_kernel::async_map::MapAsyncUnorderedStatus	stream-map-async
 pub struct fraktor_stream_kernel::async_time::BackpressureTimeoutStage	gap-stream-runtime
 pub struct fraktor_stream_kernel::async_time::CompletionTimeoutStage	gap-stream-runtime
 pub struct fraktor_stream_kernel::async_time::FlowWithContext<I, Out, Ctx>	gap-stream-runtime
@@ -5660,6 +5741,9 @@ pub struct fraktor_stream_kernel::kernel::shape::InletId	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::shape::OutletId	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::shape::SinkShape	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::shape::SourceShape	gap-stream-runtime
+pub struct fraktor_stream_kernel::kernel::stage::AsyncCallback<T>	stream-async-callback
+pub struct fraktor_stream_kernel::kernel::stage::AsyncFeedback	stream-async-callback
+pub struct fraktor_stream_kernel::kernel::stage::AsyncInputQueue	stream-async-callback
 pub struct fraktor_stream_kernel::kernel::stage::StageContext<'a>	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::stage::StageLogic	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::supervision::SupervisionDecider	gap-stream-runtime
@@ -5670,6 +5754,9 @@ pub struct fraktor_stream_kernel::kernel::traversal::MatValue	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::traversal::NotUsed	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::traversal::Traversal	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::traversal::TraversalBuilder	gap-stream-runtime
+pub struct fraktor_stream_kernel_domain::async_slots::DirectiveCache	data-value
+pub struct fraktor_stream_kernel_domain::async_slots::InFlightBudget	data-value
+pub struct fraktor_stream_kernel_domain::async_slots::MapAsyncParallelism	data-value
 pub struct fraktor_stream_kernel_domain::async_time::BackoffDelay	gap-stream-domain
 pub struct fraktor_stream_kernel_domain::async_time::BackpressureDeadline	gap-stream-domain
 pub struct fraktor_stream_kernel_domain::async_time::IdleDeadline	gap-stream-domain
@@ -5730,6 +5817,7 @@ pub struct fraktor_stream_port::ZstdDecompressProgress	stream-compression-port
 pub struct fraktor_stream_testkit::testkit::AsyncTimeChain	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::AsyncTimeProbe<S, T>	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::CoderSpecTexts	data-value
+pub struct fraktor_stream_testkit::testkit::DispatchedFuture<T>	stream-future-test-harness
 pub struct fraktor_stream_testkit::testkit::GraphInterpreterSpecKit	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::GraphSeqSink<T>	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::GraphSinkProbe<T>	gap-testkit-state
@@ -5738,6 +5826,8 @@ pub struct fraktor_stream_testkit::testkit::GraphTerminalSource<T>	gap-testkit-s
 pub struct fraktor_stream_testkit::testkit::GraphTwoStreamsSetup	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::GraphVecSource<T>	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::LinearStreamProbe<S, T>	gap-testkit-state
+pub struct fraktor_stream_testkit::testkit::TestPromise<T>	stream-future-test-harness
+pub struct fraktor_stream_testkit::testkit::TestPromiseFuture<T>	stream-future-test-harness
 pub struct fraktor_stream_testkit::testkit::TestPublisher<T>	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::TestSink	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::TestSubscriber<T>	gap-testkit-state
@@ -5914,6 +6004,7 @@ pub type fraktor_actor_typed::context::ErasedAskRequestSender = Box<dyn FnOnce(A
 pub type fraktor_actor_typed::context::ErasedAskResponseMapper<T> = Arc<dyn Fn(Result<Box<dyn Any + Send>, TimeoutException>) -> T + Send + Sync>	gap-typed-runtime
 pub type fraktor_actor_typed::context::ErasedMessageAdapter<T> = Arc<dyn Fn(Box<dyn Any + Send>) -> T + Send + Sync>	gap-typed-runtime
 pub type fraktor_actor_typed::internal::context::RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any + Send>	gap-typed-runtime
+pub type fraktor_stream_kernel::async_map::StageFuture<Out> = Pin<Box<dyn Future<Output = Result<Out, StreamError>> + Send>>	stream-map-async
 pub type fraktor_stream_kernel::async_time::SourceWithContext<T, Out, Ctx> = FlowWithContext<T, Out, Ctx>	gap-stream-runtime
 pub type fraktor_stream_kernel::kernel::graph_ops::BidiFlow<I1, O1, I2, O2, M> = GraphFragment<BidiShape<I1, O1, I2, O2>, M>	stream-graph-fragment-composition
 pub type fraktor_stream_kernel::kernel::graph_ops::GraphFlow<I, O, M> = GraphFragment<FlowShape<I, O>, M>	stream-graph-fragment-composition
