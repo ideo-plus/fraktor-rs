@@ -139,17 +139,17 @@ impl Breaker {
   }
 
   /// Moves the clock by `amount`, running the timers that come due.
-  fn sleep(&self, amount: Duration) {
+  fn advance(&self, amount: Duration) {
     self.scheduler.advance_until(self.scheduler.monotonic() + amount);
   }
 
   fn throw_exception<T>(&self) -> Result<T, TestException> {
-    self.sleep(TICK);
+    self.advance(TICK);
     Err(TestException)
   }
 
   fn say_hi(&self) -> &'static str {
-    self.sleep(TICK);
+    self.advance(TICK);
     "hi"
   }
 
@@ -468,7 +468,7 @@ fn sync_half_open_invokes_on_call_timeout_on_timeout() {
   let breaker = short_call_timeout_cb();
   sync_half_open(&breaker, Duration::from_millis(500));
   let outcome = breaker.cb().call_with_sync_circuit_breaker(|| {
-    breaker.sleep(Duration::from_millis(200));
+    breaker.advance(Duration::from_millis(200));
     Ok::<_, TestException>(())
   });
   assert!(is_timeout(&outcome));
@@ -594,7 +594,7 @@ fn sync_closed_resets_failure_count_after_success_method() {
 fn sync_closed_throws_timeout_exception_on_call_timeout() {
   let breaker = short_call_timeout_cb();
   let outcome = breaker.cb().call_with_sync_circuit_breaker(|| {
-    breaker.sleep(Duration::from_millis(200));
+    breaker.advance(Duration::from_millis(200));
     Ok::<_, TestException>(())
   });
   assert!(is_timeout(&outcome));
@@ -606,9 +606,9 @@ fn sync_closed_throws_timeout_exception_on_call_timeout() {
 fn sync_closed_increments_failure_count_on_call_timeout_before_call_finishes() {
   let breaker = short_call_timeout_cb();
   let outcome = breaker.cb().call_with_sync_circuit_breaker(|| {
-    breaker.sleep(Duration::from_millis(100));
+    breaker.advance(Duration::from_millis(100));
     assert_eq!(breaker.cb().current_failure_count(), 1, "the timeout counts while the body still runs");
-    breaker.sleep(Duration::from_millis(900));
+    breaker.advance(Duration::from_millis(900));
     Ok::<_, TestException>(())
   });
   assert!(is_timeout(&outcome));
@@ -631,7 +631,7 @@ fn sync_closed_invokes_on_call_success_if_call_succeeds() {
 fn sync_closed_invokes_on_call_timeout_if_call_timeouts() {
   let breaker = short_call_timeout_cb();
   let outcome = breaker.cb().call_with_sync_circuit_breaker(|| {
-    breaker.sleep(Duration::from_millis(250));
+    breaker.advance(Duration::from_millis(250));
     Ok::<_, TestException>(())
   });
   assert!(is_timeout(&outcome));
@@ -689,7 +689,7 @@ fn async_open_increases_the_reset_timeout_after_it_transits_to_open_again() {
   let short_remaining_duration =
     remaining(&breaker.cb().call_with_sync_circuit_breaker(|| Ok::<_, TestException>(breaker.say_hi())));
 
-  breaker.sleep(Duration::from_millis(1000));
+  breaker.advance(Duration::from_millis(1000));
   check_latch(&breaker.half_open_latch);
 
   reset_latch(&breaker.open_latch);
@@ -706,7 +706,7 @@ fn async_open_increases_the_reset_timeout_after_it_transits_to_open_again() {
 fn async_open_invokes_on_half_open_during_transition_to_half_open() {
   let breaker = short_reset_timeout_cb();
   assert!(is_test_exception(&await_result(breaker.cb().call_with_circuit_breaker(|| breaker.async_throw::<()>()))));
-  breaker.sleep(SHORT_RESET_TIMEOUT);
+  breaker.advance(SHORT_RESET_TIMEOUT);
   check_latch(&breaker.half_open_latch);
 }
 
@@ -824,7 +824,7 @@ fn async_half_open_invokes_on_call_timeout_on_timeout() {
   async_half_open(&breaker, Duration::from_millis(500));
   let mut call = Box::pin(breaker.cb().call_with_circuit_breaker(|| breaker.async_sleep(Duration::from_millis(200))));
   assert!(poll(&mut call).is_pending());
-  breaker.sleep(Duration::from_millis(200));
+  breaker.advance(Duration::from_millis(200));
   check_latch(&breaker.call_timeout_latch);
   assert!(matches!(breaker.expect_msg(), ProbeMessage::Failure(_)));
   match breaker.expect_msg() {
@@ -929,7 +929,7 @@ fn async_closed_increments_failure_count_on_call_timeout() {
   let breaker = short_call_timeout_cb();
   let mut fut = Box::pin(breaker.cb().call_with_circuit_breaker(|| breaker.async_sleep(Duration::from_millis(150))));
   assert!(poll(&mut fut).is_pending());
-  breaker.sleep(Duration::from_millis(150));
+  breaker.advance(Duration::from_millis(150));
   check_latch(&breaker.open_latch);
   assert_eq!(breaker.cb().current_failure_count(), 1);
   match poll(&mut fut) {
@@ -956,7 +956,7 @@ fn async_closed_invokes_on_call_timeout_if_call_timeouts() {
   let breaker = short_call_timeout_cb();
   let mut call = Box::pin(breaker.cb().call_with_circuit_breaker(|| breaker.async_sleep(Duration::from_millis(250))));
   assert!(poll(&mut call).is_pending());
-  breaker.sleep(Duration::from_millis(250));
+  breaker.advance(Duration::from_millis(250));
   check_latch(&breaker.call_timeout_latch);
   match breaker.expect_msg() {
     | ProbeMessage::Timeout(value) => assert_between(value, SHORT_CALL_TIMEOUT * 2),
