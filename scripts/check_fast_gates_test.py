@@ -138,6 +138,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),
             "scripts/quint_lean_inventory.py": ("public-api", "python", "ledger", "aislop"),
             "docs/design/quint-lean-coverage.md": ("python", "ledger"),
+            "docs/goals/g0a.md": ("python", "ledger"),
             "tools/kernel-source-tests/src/lib.rs": ("public-api", "hygiene", "aislop"),
             "docs/verification/public-api-coverage.tsv": ("public-api", "ledger"),
             "docs/verification/public-api-evidence.json": ("public-api", "ledger"),
@@ -286,6 +287,7 @@ class FastGatesTest(unittest.TestCase):
             },
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
+            "docs/goals/g0a.md": {"ledger/tools/goal_complete_gate_test.py"},
             "scripts/public_api_verif_evidence.py": {"scripts/check_public_api_verif_coverage_test.py"},
             "scripts/lean_proof_source.py": {
                 "scripts/check_public_api_verif_coverage_test.py", "scripts/select_fast_gates_audit_test.py",
@@ -370,6 +372,55 @@ class FastGatesTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
                 self.assertIn("uv run --with pyyaml python3 ledger/tools/relocate_nodes.py check", calls)
+
+    def test_ledger_registered_crate_files_select_ledger_gate(self) -> None:
+        self.write(
+            "ledger/nodes.yaml",
+            "nodes:\n"
+            "- id: actor-tests/Spec.scala\n"
+            "  rust:\n"
+            "    test_file: crates/fraktor-actor/tests/registered_spec.rs\n"
+            "    cases_outside_test_file:\n"
+            "    - case: foo\n"
+            "      file: crates/fraktor-actor-kernel/src/kernel/sketch_test.rs\n"
+            "      test: bar\n"
+            "  cases:\n"
+            "    carried:\n"
+            "    - name: baz\n"
+            "      rust_test: crates/fraktor-actor/tests/carried_spec.rs\n",
+        )
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        registered_cases = (
+            "crates/fraktor-actor/tests/registered_spec.rs",
+            "crates/fraktor-actor/tests/carried_spec.rs",
+            "crates/fraktor-actor-kernel/src/kernel/sketch_test.rs",
+            "crates/fraktor-actor-kernel/src/lib.rs",
+        )
+        for path in registered_cases:
+            with self.subTest(registered=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                self.assert_gates("public-api", "ledger", "license", "hygiene", "aislop")
+        unregistered_cases = (
+            "crates/fraktor-actor/src/lib.rs",
+            "crates/fraktor-actor/tests/unregistered_spec.rs",
+            "crates/fraktor-stream/src/lib.rs",
+        )
+        for path in unregistered_cases:
+            with self.subTest(unregistered=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                self.assert_gates("public-api", "license", "hygiene", "aislop")
+
+    def test_docs_goals_change_selects_python_and_goal_complete_gate_test(self) -> None:
+        self.write("docs/goals/g0a.md", "# goal\n")
+        self.assert_gates("python", "ledger")
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("uv run --with pyyaml python3 ledger/tools/goal_complete_gate_test.py", calls)
+        self.assertNotIn("uv run --with pyyaml python3 ledger/tools/verify_red_test.py", calls)
 
 def local_import_closure(start: Path) -> set[str]:
     """Return the repo files a test imports, directly or not, from its own directory or scripts/."""
