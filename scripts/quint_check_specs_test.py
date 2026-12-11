@@ -37,11 +37,14 @@ def fake_quint(command, *args):
     marker = Path(spec).read_text().splitlines()[0]
     if command == "test" and marker == "module evaluator { run readyTest = true }":
         return 0
-    # uutils tee splice(2)s into a non-append file at a stale offset, over a line quint wrote.
+    # uutils cat splice(2)s into a non-append file at a stale offset, over a line quint wrote.
     if stat.S_ISREG(os.fstat(2).st_mode) and not fcntl.fcntl(2, fcntl.F_GETFL) & os.O_APPEND:
-        sys.exit("the log that quint's stderr shares with tee is not opened for append")
+        sys.exit("the log that quint's stderr shares with cat is not opened for append")
     mode = marker.removeprefix("// ")
     print(f"stdout {command} {spec}", flush=True)
+    # Node writes to a pipe without blocking, and quint's process.exit drops what the pipe has not taken yet.
+    if stat.S_ISFIFO(os.fstat(1).st_mode):
+        sys.stdout = open(os.devnull, "w")
     print(f"stderr {command} {spec}", file=sys.stderr, flush=True)
     if command == "typecheck":
         if mode == "barrier":

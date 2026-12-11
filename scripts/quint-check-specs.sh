@@ -26,6 +26,17 @@ main_module() {
       else empty end' "$1"
 }
 
+# Runs quint with stdout in the regular file $1, then copies it to the log.
+# Node writes to a pipe without blocking, and quint calls process.exit right
+# after printing, which drops whatever a full pipe has not taken yet (#2452).
+quint_to() {
+  local out=$1 status=0
+  shift
+  "$quint" "$@" >"$out" || status=$?
+  cat "$out"
+  return "$status"
+}
+
 check_spec() {
   local spec=$1 dir=$2 base ir main out runs=() bad=() name passing max
   base=$(basename "$spec" .qnt)
@@ -46,7 +57,7 @@ check_spec() {
   [ ${#runs[@]} -gt 0 ] || fail "$spec" "module $main defines no run; every spec needs at least one" || return 1
   [ ${#bad[@]} -eq 0 ] || fail "$spec" "quint test skips these runs because their names do not end in Test: ${bad[*]}" || return 1
 
-  "$quint" test "$spec" | tee "$out" || return 1
+  quint_to "$out" test "$spec" || return 1
   passing=$(sed -nE 's/^ *([0-9]+) passing.*/\1/p' "$out")
   [ "$passing" = "${#runs[@]}" ] || fail "$spec" "quint test passed ${passing:-0} test(s) but module $main defines ${#runs[@]} run(s)" || return 1
 
@@ -54,8 +65,7 @@ check_spec() {
   # 10000 traces (quint's default) cost about one second for three specs. The
   # seed is random on each run; a violation prints the seed that reproduces it.
   # The worker pool shares CPUs across specs. Each simulation uses one thread.
-  "$quint" run --invariant=invariant --max-steps=20 --max-samples=10000 --verbosity=2 --n-threads=1 "$spec" \
-    | tee "$out" || return 1
+  quint_to "$out" run --invariant=invariant --max-steps=20 --max-samples=10000 --verbosity=2 --n-threads=1 "$spec" || return 1
   # max=1 means no trace took a step, so `invariant` was checked on initial states only.
   max=$(sed -nE 's/^Trace length statistics: max=([0-9]+),.*/\1/p' "$out")
   [ -n "$max" ] || fail "$spec" "quint run printed no trace length statistics" || return 1
@@ -65,7 +75,7 @@ check_spec() {
 check_job() {
   local spec=$1 dir=$2 status=0
   mkdir "$dir" || return 1
-  # Append only: quint's stderr and tee's stdout share this file, and uutils tee
+  # Append only: quint's stderr and cat's stdout share this file, and uutils cat
   # splice(2)s into a non-append file at an offset another writer may reuse.
   check_spec "$spec" "$dir" >>"$dir/log" 2>&1 || status=$?
   printf '%s\n' "$status" >"$dir/status"
@@ -104,7 +114,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 export quint
-export -f check_job check_spec fail main_module
+export -f check_job check_spec fail main_module quint_to
 
 # Give the pool and all its children one process group for signal cleanup.
 set -m
