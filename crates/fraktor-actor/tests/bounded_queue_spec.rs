@@ -186,6 +186,12 @@ fn offer_waiting(queue: &BlockingBoundedQueue, mut envelope: Envelope) -> Result
   }
 }
 
+// A sender's `took` counts the settle, and a waiting sender gives up after the
+// queue's `LONG`, so the settle stays under `WOKEN` at any factor.
+fn settle() -> Duration {
+  TestTimeFactor::from_env().dilated(SETTLE).min(WOKEN / 2)
+}
+
 type Sender = JoinHandle<(Result<(), Envelope>, Duration)>;
 
 // Runs `offer_waiting` on a thread of its own and returns once the thread
@@ -200,8 +206,7 @@ fn offer_in_thread(queue: &Arc<BlockingBoundedQueue>, envelope: Envelope) -> Sen
     (offered, begun.elapsed())
   });
   has_started.recv().expect("the sender started");
-  // The sender's `took` counts this settle, so it stays under `WOKEN` at any factor.
-  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE).min(WOKEN / 2));
+  thread::sleep(settle());
   sender
 }
 
@@ -275,7 +280,7 @@ fn put_checks_the_queue_size_again_after_a_wake_up() {
   let sender = offer_in_thread(&queue, probe.envelope("b"));
 
   queue.wake_waiting_senders();
-  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE));
+  thread::sleep(settle());
   assert!(!sender.is_finished(), "the queue is still full, so the sender waits again");
   assert_eq!(queue.number_of_messages(), 1);
 
@@ -365,7 +370,7 @@ fn offer_with_timeout_checks_the_queue_size_again_after_a_wake_up() {
   let sender = offer_in_thread(&queue, probe.envelope("World"));
 
   queue.wake_waiting_senders();
-  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE));
+  thread::sleep(settle());
   assert!(!sender.is_finished(), "the queue is still full, so the sender waits again");
   assert_eq!(queue.number_of_messages(), 1);
 

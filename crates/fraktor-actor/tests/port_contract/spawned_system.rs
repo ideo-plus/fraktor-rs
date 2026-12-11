@@ -186,6 +186,12 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
 const BLOCKING_STEP: Duration = Duration::from_millis(100);
 const PROBE_PERIOD: Duration = Duration::from_millis(10);
 const PROBE_WINDOW: Duration = Duration::from_secs(1);
+
+// A factor below 1 must not shrink the step under `LATE_LIMIT`, or a step that
+// blocks the runtime worker would go unseen.
+fn blocking_step() -> Duration {
+  TestTimeFactor::from_env().dilated(BLOCKING_STEP).max(BLOCKING_STEP)
+}
 const LATE_LIMIT: Duration = Duration::from_millis(50);
 
 async fn worst_wake_delay(
@@ -196,7 +202,7 @@ async fn worst_wake_delay(
     let start = Instant::now();
     trigger();
     let mut worst = Duration::ZERO;
-    let window = TestTimeFactor::from_env().dilated(PROBE_WINDOW);
+    let window = TestTimeFactor::from_env().dilated(PROBE_WINDOW).max(PROBE_WINDOW);
     let ticks = u32::try_from(window.as_nanos() / PROBE_PERIOD.as_nanos()).expect("the probe has a u32 count of ticks");
     for tick in 1..=ticks {
       let due = start + PROBE_PERIOD * tick;
@@ -214,7 +220,7 @@ struct BlockingActor(mpsc::UnboundedSender<()>);
 
 impl Actor for BlockingActor {
   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) -> Result<(), ActorError> {
-    thread::sleep(TestTimeFactor::from_env().dilated(BLOCKING_STEP));
+    thread::sleep(blocking_step());
     self.0.send(()).expect("the probe is waiting");
     Ok(())
   }
@@ -246,7 +252,7 @@ fn blocking_scheduler_callbacks_leave_the_runtime_worker_free() {
       (system.scheduler(), system.default_task_executor())
     });
   let callback = FnSchedulerTask::new(move || {
-    thread::sleep(TestTimeFactor::from_env().dilated(BLOCKING_STEP));
+    thread::sleep(blocking_step());
     done.send(()).expect("the probe is waiting");
   });
 
