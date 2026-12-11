@@ -277,31 +277,31 @@ source_cases:
     case: Will cancel receive timeout task if stopped
     scenarios: [SCN-RT-007]
 
-# 結べない理由。Quint モデル補完・負の対照追加は #2306 で追跡する。
+# 結べない理由。Quint モデル補完・負の対照追加は #2436（#2306 の子）で追跡する。
 gaps:
   - id: GAP-RT-001
     kind: missing-in-quint
-    issue: "#2306"
-    note: Identify と NotInfluenceReceiveTimeout の分類判定（ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout）は receive_timeout.qnt に無い（Rust 側は receive_timeout_spec.rs::classifies_messages_that_do_not_influence_the_timeout が見る）。#2306 で追跡する
+    issue: "#2436"
+    note: Identify と NotInfluenceReceiveTimeout の分類判定（ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout）は receive_timeout.qnt に無い（Rust 側は receive_timeout_spec.rs::classifies_messages_that_do_not_influence_the_timeout が見る）。#2436（#2306 の子）で追跡する
   - id: GAP-RT-002
     kind: missing-in-quint
-    issue: "#2306"
-    note: ReceiveTimeout(timeout) が設定された Duration 値を保持・伝搬することは receive_timeout.qnt で抽象化されており仕様に無い（Rust 側は receive_timeout_spec.rs::receive_timeout_carries_the_configured_duration が見る）。#2306 で追跡する
+    issue: "#2436"
+    note: ReceiveTimeout(timeout) が設定された Duration 値を保持・伝搬することは receive_timeout.qnt で抽象化されており仕様に無い（Rust 側は receive_timeout_spec.rs::receive_timeout_carries_the_configured_duration が見る）。#2436（#2306 の子）で追跡する
   - id: GAP-RT-003
     kind: missing-in-quint
-    issue: "#2306"
-    note: Actor with Timers で定期送信される NotInfluenceReceiveTimeout メッセージ（Identify 含む）と ReceiveTimeout 維持の組み合わせは receive_timeout.qnt にも actor_timers.qnt にも無い（Rust 側は receive_timeout_spec.rs::gets_timeout_while_receiving_not_influence_messages_scheduled_with_timers が見る）。#2306 で追跡する
+    issue: "#2436"
+    note: Actor with Timers で定期送信される NotInfluenceReceiveTimeout メッセージ（Identify 含む）と ReceiveTimeout 維持の組み合わせは receive_timeout.qnt にも actor_timers.qnt にも無い（Rust 側は receive_timeout_spec.rs::gets_timeout_while_receiving_not_influence_messages_scheduled_with_timers が見る）。#2436（#2306 の子）で追跡する
   - id: GAP-RT-004
     ears_ids: [EARS-RT-002]
     kind: negative-control-gap
-    issue: "#2306"
-    note: 未指定または無限設定でも期限を予約してしまう壊した版（scheduledOnlyWhenFinite を破る bug action と負の対照 run）が無い。#2306 で追跡する
+    issue: "#2436"
+    note: 未指定または無限設定でも期限を予約してしまう壊した版（scheduledOnlyWhenFinite を破る bug action と負の対照 run）が無い。#2436（#2306 の子）で追跡する
   - id: GAP-RT-005
     ears_ids: [EARS-RT-008]
     kind: negative-control-gap
-    issue: "#2306"
-    note: 停止時に予約済みタスクや残留 ReceiveTimeout を残してしまう壊した版（stoppedHasNoDeadline / droppedOnlyWhenStopped を破る bug action と負の対照 run）が無い。#2306 で追跡する
+    issue: "#2436"
+    note: 停止時に予約済みタスクや残留 ReceiveTimeout を残してしまう壊した版（stoppedHasNoDeadline / droppedOnlyWhenStopped を破る bug action と負の対照 run）が無い。#2436（#2306 の子）で追跡する
   - id: GAP-RT-007
     kind: missing-in-quint
-    issue: "#2306"
-    note: 1 つの NotInfluenceReceiveTimeout ハンドラの中で設定を複数回変え、最後の設定で期限が予約されること（ReceiveTimeoutSpec.scala:297-327）は receive_timeout.qnt に無い。setTimeout は 1 回のハンドラで 1 回の変更だけを表し、twoDeliveriesAreAllowedTest は発火済みの通知を残した再設定と二配送を見る（Rust 側は receive_timeout_spec.rs::changing_timeout_multiple_times_in_not_influence_handler_uses_the_last_setting が見る）。#2306 で追跡する
+    issue: "#2436"
+    note: 1 つの NotInfluenceReceiveTimeout ハンドラの中で設定を複数回変え、最後の設定で期限が予約されること（ReceiveTimeoutSpec.scala:297-327）は receive_timeout.qnt に無い。setTimeout は 1 回のハンドラで 1 回の変更だけを表し、twoDeliveriesAreAllowedTest は発火済みの通知を残した再設定と二配送を見る（Rust 側は receive_timeout_spec.rs::changing_timeout_multiple_times_in_not_influence_handler_uses_the_last_setting が見る）。#2436（#2306 の子）で追跡する
