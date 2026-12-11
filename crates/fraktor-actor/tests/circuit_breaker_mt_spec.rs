@@ -30,6 +30,7 @@ mod support {
 }
 
 use std::collections::BTreeSet;
+use std::env;
 use std::future::{ready, Future};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,7 +56,7 @@ const AWAIT: Duration = Duration::from_secs(5);
 
 /// Pekko's `5.seconds.dilated`: `AWAIT` times `FRAKTOR_TEST_TIME_FACTOR`.
 fn await_limit() -> Duration {
-  let factor = std::env::var("FRAKTOR_TEST_TIME_FACTOR")
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
     .ok()
     .and_then(|text| text.trim().parse::<f64>().ok())
     .filter(|factor| factor.is_finite() && *factor > 0.0)

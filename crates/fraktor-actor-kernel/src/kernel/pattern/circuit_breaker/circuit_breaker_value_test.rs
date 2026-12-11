@@ -17,6 +17,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::{sync, task};
 use core::future::{pending, poll_fn, Future};
 use core::mem;
 use core::pin::pin;
@@ -653,12 +654,12 @@ fn a_listener_calls_back_into_the_breaker_through_its_weak_handle() {
 /// Counts how many times the call woke the task polling it.
 struct CountingWaker(AtomicUsize);
 
-impl alloc::task::Wake for CountingWaker {
-  fn wake(self: alloc::sync::Arc<Self>) {
+impl task::Wake for CountingWaker {
+  fn wake(self: sync::Arc<Self>) {
     self.0.fetch_add(1, Ordering::SeqCst);
   }
 
-  fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+  fn wake_by_ref(self: &sync::Arc<Self>) {
     self.0.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -666,8 +667,8 @@ impl alloc::task::Wake for CountingWaker {
 #[test]
 fn a_call_timer_wakes_the_task_waiting_on_its_call() {
   let Fixture { scheduler, breaker, .. } = fixture(timed(1));
-  let wakes = alloc::sync::Arc::new(CountingWaker(AtomicUsize::new(0)));
-  let waker = Waker::from(alloc::sync::Arc::clone(&wakes));
+  let wakes = sync::Arc::new(CountingWaker(AtomicUsize::new(0)));
+  let waker = Waker::from(sync::Arc::clone(&wakes));
   let mut context = Context::from_waker(&waker);
   let mut call = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
   assert!(call.as_mut().poll(&mut context).is_pending());
