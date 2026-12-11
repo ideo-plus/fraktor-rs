@@ -288,7 +288,8 @@ impl CircuitBreakerShared {
 
   /// Reports a call settlement that panicked. A report that panics in turn,
   /// or whose cause panics when dropped, ends the report and not the
-  /// settlement that made it.
+  /// settlement that made it; a report that panics while it still holds a
+  /// cause that panics when dropped panics twice and aborts.
   fn report_settlement_panic(&self, payload: PanicPayload) {
     let message = payload
       .downcast_ref::<&'static str>()

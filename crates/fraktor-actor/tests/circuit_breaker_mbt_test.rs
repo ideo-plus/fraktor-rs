@@ -217,6 +217,8 @@ enum Judged {
   Succeeded,
   Failed,
   TimedOut,
+  /// A refusal, which never reaches a failure judgment.
+  Refused,
 }
 
 impl Judged {
@@ -224,7 +226,8 @@ impl Judged {
     match result {
       | Ok(()) => Self::Succeeded,
       | Err(error) if error.is_timeout() => Self::TimedOut,
-      | Err(_) => Self::Failed,
+      | Err(CircuitBreakerError::Failed(())) => Self::Failed,
+      | Err(_) => Self::Refused,
     }
   }
 }

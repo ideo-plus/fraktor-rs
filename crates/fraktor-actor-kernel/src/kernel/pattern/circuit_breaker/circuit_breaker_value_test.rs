@@ -611,11 +611,18 @@ fn a_failure_judgment_that_panics_is_reported_and_the_timer_carries_on() {
   }
 }
 
-/// A waker that panics when woken.
-struct PanicsOnWake;
+/// A waker that panics when woken, after recording whether the breaker it
+/// watches was open by then.
+#[derive(Default)]
+struct PanicsOnWake {
+  breaker: Mutex<Option<Weak<CircuitBreakerShared>>>,
+  open_when_woken: Mutex<Option<bool>>,
+}
 
 impl task::Wake for PanicsOnWake {
   fn wake(self: sync::Arc<Self>) {
+    let breaker = self.breaker.lock().as_ref().and_then(Weak::upgrade);
+    *self.open_when_woken.lock() = breaker.map(|shared| CircuitBreaker { shared }.is_open());
     panic!("the waker fails");
   }
 }
@@ -645,13 +652,15 @@ fn a_waker_that_panics_is_reported_after_the_timer_counted_the_timeout() {
   let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(timed(1));
   let timeouts = count_timeouts(&breaker);
   let mut call = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
-  let waker = Waker::from(sync::Arc::new(PanicsOnWake));
+  let wake = sync::Arc::new(PanicsOnWake::default());
+  *wake.breaker.lock() = Some(Arc::downgrade(&breaker.shared));
+  let waker = Waker::from(sync::Arc::clone(&wake));
   assert!(call.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
 
   scheduler.run(0);
 
-  assert!(breaker.is_open(), "the timeout was counted before the waker ran");
-  assert_eq!(timeouts.load(Ordering::SeqCst), 1);
+  assert_eq!(*wake.open_when_woken.lock(), Some(true), "the timeout was counted before the waker ran");
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1, "the waker's panic does not stop the timeout listeners");
   assert_eq!(executor.reports.load(Ordering::SeqCst), 1, "the waker's panic is reported");
   match call.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
     | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
@@ -665,12 +674,18 @@ fn a_timeout_listener_that_panics_leaves_the_next_call_timer_to_run() {
   breaker.on_call_timeout(|_| panic!("the timeout listener fails"));
   let mut first = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
   let mut second = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
-  let mut context = Context::from_waker(Waker::noop());
-  assert!(first.as_mut().poll(&mut context).is_pending());
-  assert!(second.as_mut().poll(&mut context).is_pending());
+  let wakes = [sync::Arc::new(CountingWaker(AtomicUsize::new(0))), sync::Arc::new(CountingWaker(AtomicUsize::new(0)))];
+  let wakers = wakes.each_ref().map(|wake| Waker::from(sync::Arc::clone(wake)));
+  assert!(first.as_mut().poll(&mut Context::from_waker(&wakers[0])).is_pending());
+  assert!(second.as_mut().poll(&mut Context::from_waker(&wakers[1])).is_pending());
 
   scheduler.run(0);
   scheduler.run(1);
+
+  for wake in &wakes {
+    assert_eq!(wake.0.load(Ordering::SeqCst), 1, "each timer wakes its call although its listener panics");
+  }
+  let mut context = Context::from_waker(Waker::noop());
 
   assert_eq!(executor.reports.load(Ordering::SeqCst), 2, "each timer reports its listener's panic and returns");
   assert_eq!(breaker.current_failure_count(), 2, "both timeouts were counted");
@@ -720,7 +735,7 @@ fn a_panic_whose_value_panics_on_drop_still_lets_the_timer_notify_the_timeout() 
 fn a_dropped_call_lets_go_of_its_waker_and_still_times_out() {
   let Fixture { scheduler, breaker, .. } = fixture(timed(1));
   let timeouts = count_timeouts(&breaker);
-  let wake = sync::Arc::new(PanicsOnWake);
+  let wake = sync::Arc::new(PanicsOnWake::default());
   let waker = Waker::from(sync::Arc::clone(&wake));
   let mut call = Box::pin(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
   assert!(call.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());

@@ -175,12 +175,15 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
         };
         let timed_out: Result<T, CircuitBreakerError<E>> = Err(CircuitBreakerError::Timeout(call_timeout_exception()));
         settle_judged(&breaker, origin, start, &*define_failure, &timed_out);
-        breaker.settle_reported(|| breaker.notify_call_timeout(start));
+        // The caller's future completes before the timeout listeners run, as
+        // Pekko's `tryFailure` completes it before
+        // `notifyCallTimeoutListeners` (`CircuitBreaker.scala:837-840`).
         breaker.settle_reported(|| {
           if let Some(waker) = settlement.take_waker() {
             waker.wake();
           }
         });
+        breaker.settle_reported(|| breaker.notify_call_timeout(start));
       }
     });
     let parasitic: Arc<dyn TaskExecutor> = Arc::from(Box::new(InlineTaskExecutor::new()) as Box<dyn TaskExecutor>);
