@@ -245,7 +245,12 @@ class DomainLeanCoverageTest(unittest.TestCase):
             '  let _ := describe! "{(by sorry : Nat)}"\n'
             '  trivial\n'
         )
-        for opened in ("open scoped Proof.Notation\n", "open Proof.Notation\n", "open scoped Proof.Notation in\nprivate "):
+        for opened in (
+            "open scoped Proof.Notation\n",
+            "open Proof.Notation\n",
+            "open Proof\nopen scoped Notation\n",
+            "open scoped Proof.Notation in\nprivate ",
+        ):
             with self.subTest(opened=opened):
                 self.write(PROOFS, f"import Proof.Notation\n{opened}{body}")
                 code, err = self.run_main(self.root)
@@ -260,6 +265,34 @@ class DomainLeanCoverageTest(unittest.TestCase):
                 self.write(PROOFS, f"import Proof.Notation\n{opened}def describe! (s : String) : String := s\n{body}")
                 self.assertEqual(self.run_main(self.root), (0, ""))
 
+        for invocation in (
+            'open scoped Proof.Notation in describe! "{(by sorry : Nat)}"',
+            '(open scoped Proof.Notation in describe! "{(by sorry : Nat)}")',
+            'open Proof in open scoped Notation in describe! "{(by sorry : Nat)}"',
+            'open scoped Proof.Notation in by let _ := 0; exact describe! "{(by sorry : Nat)}"',
+        ):
+            with self.subTest(invocation=invocation):
+                self.write(
+                    PROOFS,
+                    f"import Proof.Notation\ntheorem drains_idle : True := by\n  let _ : String := {invocation}\n  trivial\n",
+                )
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorry`", err)
+
+        self.write(
+            PROOFS,
+            'import Proof.Notation\n'
+            'def describe! (s : String) : String := s\n'
+            'theorem drains_idle : True := by\n'
+            '  let _ := (open scoped Proof.Notation in describe! "{0}", describe! "{(by sorry : Nat)}")\n'
+            '  let _ := open scoped Proof.Notation in describe! "{0}"; let _ := describe! "{(by sorry : Nat)}"\n'
+            '  let _ := open scoped Proof.Notation in describe! "{0}"\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  trivial\n',
+        )
+        self.assertEqual(self.run_main(self.root), (0, ""))
+
     def test_local_interpolation_ends_with_its_scope(self) -> None:
         macro = '  local macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
         body = (
@@ -269,7 +302,7 @@ class DomainLeanCoverageTest(unittest.TestCase):
         )
         for label in ("", " Example"):
             with self.subTest(label=label):
-                declaration = f"import Lean\nsection{label}\n{macro}"
+                declaration = f"import Lean\nsection{label}\n{macro}mutual\n  def first := 0\n  def second := 1\nend\n"
                 self.write(PROOFS, f"{declaration}{body}end{label}\n")
                 code, err = self.run_main(self.root)
                 self.assertEqual(code, 1)

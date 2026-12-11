@@ -24,13 +24,13 @@ NAME_RE = re.compile(rf"`?{NAME}")
 SECTION_TOKEN_RE = re.compile(rf"tactic\||{NAME_RE.pattern}|:=|[^\s]")
 TERM_DECLARATIONS = {"abbrev", "def", "example", "instance", "lemma", "theorem"}
 PARENTHESIZED_TERMS = {":", ":=", "from", "apply", "exact", "refine", "refine'"}
-SCOPE_COMMANDS = {"section", "namespace", "end", "open"}
+SCOPE_COMMANDS = {"section", "namespace", "end", "open", "mutual"}
 SYNTAX_DECLARATIONS = {"elab", "macro", "syntax"}
 COMMAND_MODIFIER = r"@\[[^\]]*\]|public|noncomputable|meta|private|protected|local|scoped"
 COMMAND_MODIFIERS_RE = re.compile(rf"\s*(?:(?:{COMMAND_MODIFIER})\s+)*#?")
 COMMAND_MODIFIER_RE = re.compile(rf"(?:{COMMAND_MODIFIER})(?![{CONTINUATION}])")
 SCOPE_ARGUMENT_END = TERM_DECLARATIONS | SCOPE_COMMANDS | SYNTAX_DECLARATIONS | {
-    "axiom", "attribute", "local", "mutual", "scoped", "set_option", "variable",
+    "axiom", "attribute", "local", "scoped", "set_option", "variable",
 }
 PRECEDENCE_RE = re.compile(r":\w+")
 DECLARATION_OPTION_RE = re.compile(r"\(\s*(?:name|priority)\s*:=\s*[^)]+\)")
@@ -40,7 +40,7 @@ INTERPOLATED_STR_RE = re.compile(r"interpolatedStr(?=\()")
 TOKEN_RE = re.compile(
     rf"""(?P<line>--)|(?P<block>/-)|r(?P<hashes>\#*)"|(?P<string>")
     |(?P<char>'(?:\\(?:x[0-9a-fA-F]{{2}}|.)|[^\\'\n])')
-    |(?P<name>{NAME_RE.pattern})|(?P<delimiter>[()\[\]{{}}])""",
+    |(?P<name>{NAME_RE.pattern})|(?P<delimiter>[()\[\]{{}}⟨⟩,;])""",
     re.VERBOSE,
 )
 THEOREM_RE = re.compile(
@@ -67,6 +67,7 @@ class _SyntaxScope:
     namespace: _Namespace = ()
     local: set[str] = field(default_factory=set)
     opened: set[_Namespace] = field(default_factory=set)
+    names_opened: set[_Namespace] = field(default_factory=set)
 
 
 @dataclass
@@ -74,6 +75,19 @@ class _OpenIn:
     body_line: int
     column: int
     namespaces: set[_Namespace]
+    opens_names: bool
+    context: int
+    term_depth: int | None
+    has_sequence: bool = False
+
+    def covers(self, line: int, column: int, token: str, depth: int, at_command: bool) -> bool:
+        if self.term_depth is None:
+            return not at_command or line <= self.body_line or column > self.column
+        # A semicolon can belong to a tactic or term sequence inside the opened term.
+        boundary = token in ")]}⟩," or (token == ";" and not self.has_sequence)
+        if depth <= self.term_depth and boundary:
+            return False
+        return depth > self.term_depth or line <= self.body_line or column > self.column
 
 
 @dataclass
@@ -100,15 +114,23 @@ class _InterpolationSyntax:
         else:
             self.global_names.add(prefix)
 
-    def resolve_namespace(self, name: _Namespace) -> _Namespace:
+    def resolve_namespaces(self, name: _Namespace) -> set[_Namespace]:
         if name[0] == "_root_":
-            return name[1:]
+            return {name[1:]}
+
+        def known(namespace: _Namespace) -> bool:
+            return any(scope[:len(namespace)] == namespace for scope in self.scoped_names)
+
+        opened = {ns for scope in self.scopes for ns in scope.names_opened}
+        opened.update(ns for temporary in self.open_in if temporary.opens_names for ns in temporary.namespaces)
+        resolved = {ns + name for ns in opened if known(ns + name)}
         namespace = self.scopes[-1].namespace
-        for size in range(len(namespace), 0, -1):
+        for size in range(len(namespace), -1, -1):
             qualified = namespace[:size] + name
-            if qualified in self.scoped_names:
-                return qualified
-        return name
+            if known(qualified):
+                resolved.add(qualified)
+                break
+        return resolved or {name}
 
 
 def _blank(code: list[str], start: int, end: int) -> None:
@@ -159,37 +181,64 @@ def _command_body(text: str, index: int) -> int:
     return index
 
 
-def _open_namespaces(text: str, index: int, column: int, syntax: _InterpolationSyntax) -> None:
+def _open_namespaces(
+    text: str, index: int, column: int, syntax: _InterpolationSyntax
+) -> tuple[set[_Namespace], bool, int | None]:
     namespaces: set[_Namespace] = set()
     modifier = NAME_RE.match(text, index)
-    if modifier and modifier[0] == "scoped":
+    scoped_only = modifier is not None and modifier[0] == "scoped"
+    if scoped_only:
         index = _skip_trivia(text, modifier.end())
     while name := NAME_RE.match(text, index):
         if _column(text, index) <= column or name[0] in SCOPE_ARGUMENT_END or name[0] in {"in", "hiding", "renaming"}:
             break
-        namespaces.add(syntax.resolve_namespace(tuple(NAME_PART_RE.findall(name[0]))))
+        namespaces.update(syntax.resolve_namespaces(tuple(NAME_PART_RE.findall(name[0]))))
         index = _skip_trivia(text, name.end())
     if name and name[0] == "in" and _column(text, index) > column:
-        body = _command_body(text, name.end())
-        syntax.open_in.append(_OpenIn(body - _column(text, body), column, namespaces))
-    elif not text.startswith("(", index) and (name is None or name[0] != "renaming"):
-        syntax.scopes[-1].opened.update(namespaces)
+        return namespaces, not scoped_only, _command_body(text, name.end())
+    if text.startswith("(", index) or (name and name[0] == "renaming"):
+        return set(), False, None
+    return namespaces, not scoped_only, None
 
 
-def _syntax_command(text: str, code: list[str], syntax: _InterpolationSyntax, token: re.Match[str]) -> None:
+def _track_syntax(
+    text: str, code: list[str], syntax: _InterpolationSyntax, token: re.Match[str], position: tuple[int, int]
+) -> None:
     start, end = token.span()
     line = start - _column(text, start)
     leading = "".join(code[line:start])
-    if not COMMAND_MODIFIERS_RE.fullmatch(leading):
-        return
     column = len(leading) - len(leading.lstrip())
-    syntax.open_in = [scoped for scoped in syntax.open_in if line <= scoped.body_line or column > scoped.column]
+    context, depth = position
+    at_command = context == 0 and depth == 0 and COMMAND_MODIFIERS_RE.fullmatch(leading) is not None
     command = token[0]
-    if command not in SCOPE_COMMANDS:
-        return
-    index = _skip_trivia(text, end)
+    syntax.open_in = [
+        opened for opened in syntax.open_in
+        if opened.context != context or opened.covers(line, column, command, depth, at_command)
+    ]
+    if command in {"by", "do", "let"}:
+        for opened in syntax.open_in:
+            if opened.context == context and opened.term_depth == depth:
+                opened.has_sequence = True
     if command == "open":
-        _open_namespaces(text, index, column, syntax)
+        names, opens_names, body = _open_namespaces(text, _skip_trivia(text, end), column, syntax)
+        if body is not None:
+            term_depth = None if at_command else depth
+            body_line = body - _column(text, body)
+            for opened in syntax.open_in:
+                if opened.context == context and opened.body_line == line and opened.term_depth == term_depth:
+                    opened.body_line = body_line
+            syntax.open_in.append(_OpenIn(body_line, column, names, opens_names, context, term_depth))
+        elif at_command:
+            syntax.scopes[-1].opened.update(names)
+            if opens_names:
+                syntax.scopes[-1].names_opened.update(names)
+        return
+    if not at_command or command not in SCOPE_COMMANDS:
+        return
+
+    index = _skip_trivia(text, end)
+    if command == "mutual":
+        syntax.scopes.append(_SyntaxScope(namespace=syntax.scopes[-1].namespace))
         return
 
     name = NAME_RE.match(text, index)
@@ -241,10 +290,13 @@ def _mask_string(text: str, code: list[str], start: int, syntax: _InterpolationS
 
 
 def _mask_code(text: str, code: list[str], syntax: _InterpolationSyntax, index: int = 0, in_hole: bool = False) -> int:
+    context = index
     depth = 0
     previous = None
     while token := TOKEN_RE.search(text, index):
         start, index = token.span()
+        if token.lastgroup in {"name", "delimiter"} and (token[0] in SCOPE_COMMANDS or syntax.open_in):
+            _track_syntax(text, code, syntax, token, (context, depth))
         match token.lastgroup:
             case "line":
                 index = _line_end(text, index)
@@ -268,8 +320,6 @@ def _mask_code(text: str, code: list[str], syntax: _InterpolationSyntax, index: 
                 index = _mask_string(text, code, index, syntax if interpolated else None)
             case "name":
                 if not in_hole and depth == 0:
-                    if token[0] in SCOPE_COMMANDS or syntax.open_in:
-                        _syntax_command(text, code, syntax, token)
                     if token[0] in SYNTAX_DECLARATIONS and (prefix := _interpolation_prefix(text, index)):
                         syntax.declare(prefix, previous[0] if previous is not None else "")
                 if "«" in token[0]:
@@ -278,10 +328,14 @@ def _mask_code(text: str, code: list[str], syntax: _InterpolationSyntax, index: 
                 _blank(code, start + 1, index - 1)
             case "delimiter":
                 if in_hole and token[0] == "}" and depth == 0:
-                    return index
-                depth = max(0, depth + (1 if token[0] in "([{" else -1))
+                    break
+                if token[0] in "([{⟨":
+                    depth += 1
+                elif token[0] in ")]}⟩":
+                    depth = max(0, depth - 1)
         previous = token
-    return len(text)
+    syntax.open_in = [opened for opened in syntax.open_in if opened.context != context]
+    return index if token else len(text)
 
 
 def _anonymous_receiver(code: str, end: int) -> bool:
