@@ -72,8 +72,11 @@
 
 全 3 仕様について `heavy-queue run --kind apalache -- timeout 300 quint verify --max-steps=6 --invariant=invariant` および `--step=mutantStep` を実測した。
 
+`stream_typed_actor_flow.qnt` は失敗遷移を含む全遷移で深さ 10 を探索すると Quint Verify の打ち切り（90 秒）を超える（Spark で 94 秒）。そこで本体は `full_max_steps=8` で全遷移を検査する。3 件目の放出には最低 9 遷移が要るため、失敗遷移を除いた遷移（投入・パーティション待ち・再入つき応答・遅延応答・放出・上流完了・ドレイン完了）を同じ `invariant` で深さ 10 まで探索する `stream_typed_actor_flow_ordering.qnt` を別に登録した。ordering 側で `--invariant="flow::emittedCount < 3"` を検査すると State 9 で反例が出るので、3 件目の放出に到達していることを確かめた。
+
 | `.qnt` 仕様 | `quint test` | Apalache `[ok]` (`max_steps=6`) | Apalache ミュータント (`--step=mutantStep`) | 破綻不変条件・反例ステップ |
 |---|---:|---:|---:|---|
-| `stream_typed_actor_flow.qnt` | 17 passing | `[ok]` 10.57s（`full_max_steps=10`: 57.43s） | `[violation]` 5.91s (5912ms) | `bugExceedParallelism` → State 2 で `inFlightWithinParallelism` 破綻 |
+| `stream_typed_actor_flow.qnt` | 17 passing | `[ok]` 10.57s（`full_max_steps=8`: Spark で 32.04s） | `[violation]` 5.91s (5912ms) | `bugExceedParallelism` → State 2 で `inFlightWithinParallelism` 破綻 |
+| `stream_typed_actor_flow_ordering.qnt` | （`run` なし） | `full_max_steps=10`: Spark で `[ok]` 25.13s | `[violation]` 6.12s（Spark、`max_steps=10`） | `bugExceedParallelism` → State 2 で `inFlightWithinParallelism` 破綻 |
 | `stream_typed_actor_source_sink.qnt` | 14 passing | `[ok]` 4.19s (4187ms) | `[violation]` 3.87s (3867ms) | `bugSinkSendBeforeInitOrAck` → State 1 で `sinkInitPrecedesElements` / `sinkBackpressureAckObeyed` 破綻 |
 | `stream_typed_materializer_pubsub.qnt` | 10 passing | `[ok]` 3.89s (3887ms) | `[violation]` 3.61s (3614ms) | `bugKeepBoundStreamsAliveAfterActorStop` → State 2 で `deadBoundActorStopsMaterializerAndStreams` 破綻 |
