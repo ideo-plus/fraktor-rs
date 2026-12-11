@@ -113,6 +113,14 @@ impl<'a> ActorContext<'a> {
     self.self_ref.clone()
   }
 
+  /// Returns a handle to the parent that supervises this actor, or dead letters
+  /// when no parent is registered.
+  ///
+  /// Mirrors `org.apache.pekko.actor.ActorContext.parent`.
+  pub fn parent(&self) -> ActorRef {
+    self.shared.parent_of(self.self_ref).unwrap_or_else(|| self.dead_letters())
+  }
+
   /// Returns a selection for `path`, anchored at the root guardian of its
   /// address.
   ///

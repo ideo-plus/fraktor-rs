@@ -18,45 +18,16 @@
 //!
 //! The traces come from `tests/death_watch_traces.json`, written by
 //! `scripts/quint_run_fixtures.py`; each state keeps the action that led to
-//! it. The cells of the model are actors of two executors, each the executor
-//! of one actor system: `p` and its child `c`, the outside watcher `w`, and
-//! `x`, stopped before the run starts, are of the first; `o` is of the other
-//! (#449). `d` is the first one's dead letters. The inputs of the model are
-//! driven here, on the executor of the actor that acts: `watch` and `unwatch`
-//! go through `Executor::watch` and `Executor::unwatch`, `beginStop` through
-//! `Executor::stop`, and `restart` is a failure of `p` in `receive`, which its
-//! supervisor answers with a restart that runs the default `pre_restart`
-//! (#400). The deliveries, the end of a stop, and the answers of closed
-//! mailboxes are the executors' own work, so the replay compares the model
-//! with the executors wherever they have nothing left to do: before each
-//! input and at the end of the run.
+//! it. Actors `p`, its child `c`, watcher `w`, stopped actor `x`, and
+//! dead letters `d` belong to the first executor. Actor `o` belongs to the
+//! second. Watch, unwatch, spawn, and stop use the executor. Failed messages
+//! run through supervision, with a two-restart limit for `c`.
 //!
-//! What is compared: which cells have ended, whom each live cell watches,
-//! whether `p` still holds the name of `c`, the `Terminated` notices each cell
-//! received (watcher and watchee, in order), and the dead letters, by the kind
-//! of message.
-//!
-//! Replayed are the runs from `init` that end with nothing left to deliver
-//! (`closedWatchWitnessTest`, `parentT4WitnessTest`,
-//! `parentNotWatchingWitnessTest`, `crossSystemWatchWitnessTest`,
-//! `preRestartWitnessTest`, `uidClashRecreatedChildIsWatchedAfreshTest`
-//! (where `p` creates `c` again under its old name after its restart and the
-//! replay drives that as `Executor::spawn_child`, #1542),
-//! `externalDwnIgnoredWhenNotWatchingTest`, `unwatchRewatchWitnessTest`,
-//! `externalWatcherNotifiedOnStopTest`, and
-//! `externalDwnIgnoredWhileTerminatedQueuedTest`). `allActionsWitnessTest` is not replayed: it lets
-//! an input in between a delivery and the handling of what it queued, which
-//! the executor does in one run.
-//!
-//! The negative controls replay runs of the model's broken modes, which the
-//! executors must reject at the state after the action each control names,
-//! on the difference it names (#969): `parentNotWatchingWitnessTest` with
-//! `init` in the mode `IgnoreDWNIfNotWatching`, the spec's own runs of
-//! the modes before #449 (`foreignWatchAnsweredAsClosedTest`), before #400
-//! (`preRestartKeepsWatchTest`), before #1166 (`dropExternalWatchersOnStopTest`),
-//! before #1309 (`externalDwnWhenNotWatchingTest`), and #1916
-//! (`deliverExternalDwnWhileTerminatedQueuedTest`, comparing queued normal
-//! `Terminated` counts while the watcher's normal mailbox is suspended).
+//! The replay compares quiescent executor turns. A run can suspend a watcher's
+//! normal mailbox while its system messages still run. This allows notices for
+//! two child incarnations to queue before either reaches the actor. The replay
+//! compares the number of pending notices and records the target generation of
+//! each delivered `Terminated` using its ActorRef key.
 
 use alloc::{
   boxed::Box,
@@ -64,25 +35,27 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
+use std::{format, sync::Mutex};
 
 use serde::Deserialize;
 
 use super::death_watch_executor;
 use crate::kernel::{
-  actor::actor_ref::ActorRef,
-  actor::supervision::SupervisorStrategy,
-  actor::{Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter, Terminated},
+  actor::{
+    actor_ref::ActorRef,
+    supervision::{ActorError, FailureCause, SupervisorStrategy},
+    Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter, Terminated,
+  },
   dispatch::{Mailbox, SystemMessage},
   event::{EventClass, EventStreamBus},
-  executor::Executor,
+  executor::{actor_cell::WatchKey, Executor},
   message::Message,
   sync::Arc,
   tests::{assert_all_rejected, UnwindCatcher},
 };
 
-use crate::kernel::actor::supervision::ActorError;
-use std::format;
-use std::sync::Mutex;
+type Delivered = Vec<(String, String, u32)>;
+
 #[derive(Debug, Deserialize)]
 struct Tag {
   tag: String,
@@ -101,8 +74,9 @@ struct Step {
   phase: BTreeMap<String, Tag>,
   watching: BTreeMap<String, BTreeSet<String>>,
   child_held: bool,
+  child_restarts: usize,
   normal: BTreeMap<String, usize>,
-  delivered: Vec<(String, String, bool)>,
+  delivered: Vec<(String, String, bool, u32)>,
   dead_letters: Vec<DeadEvent>,
 }
 
@@ -121,6 +95,11 @@ struct Traces {
   unwatch_rewatch_witness_test: Vec<Step>,
   external_watcher_notified_on_stop_test: Vec<Step>,
   external_dwn_ignored_while_terminated_queued_test: Vec<Step>,
+  restart_silent_until_retry_limit_test: Vec<Step>,
+  recreated_child_terminates_test: Vec<Step>,
+  queued_child_incarnations_both_deliver_test: Vec<Step>,
+  queued_child_incarnations_unwatch_old_test: Vec<Step>,
+  watch_dead_letters_silent_test: Vec<Step>,
   ignore_dwn_if_not_watching_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
   pre_restart_keeps_watch_test: Vec<Step>,
@@ -128,6 +107,9 @@ struct Traces {
   external_dwn_when_not_watching_test: Vec<Step>,
   deliver_external_dwn_while_terminated_queued_test: Vec<Step>,
   drop_terminated_on_deliver_dwn_test: Vec<Step>,
+  restart_child_notifies_test: Vec<Step>,
+  receive_terminated_by_name_test: Vec<Step>,
+  dead_letters_watch_answer_test: Vec<Step>,
 }
 
 impl Traces {
@@ -147,6 +129,11 @@ impl Traces {
       ("unwatchRewatchWitnessTest", self.unwatch_rewatch_witness_test),
       ("externalWatcherNotifiedOnStopTest", self.external_watcher_notified_on_stop_test),
       ("externalDwnIgnoredWhileTerminatedQueuedTest", self.external_dwn_ignored_while_terminated_queued_test),
+      ("restartSilentUntilRetryLimitTest", self.restart_silent_until_retry_limit_test),
+      ("recreatedChildTerminatesTest", self.recreated_child_terminates_test),
+      ("queuedChildIncarnationsBothDeliverTest", self.queued_child_incarnations_both_deliver_test),
+      ("queuedChildIncarnationsUnwatchOldTest", self.queued_child_incarnations_unwatch_old_test),
+      ("watchDeadLettersSilentTest", self.watch_dead_letters_silent_test),
       ("ignoreDwnIfNotWatchingTest", self.ignore_dwn_if_not_watching_test),
       ("foreignWatchAnsweredAsClosedTest", self.foreign_watch_answered_as_closed_test),
       ("preRestartKeepsWatchTest", self.pre_restart_keeps_watch_test),
@@ -154,6 +141,9 @@ impl Traces {
       ("externalDwnWhenNotWatchingTest", self.external_dwn_when_not_watching_test),
       ("deliverExternalDwnWhileTerminatedQueuedTest", self.deliver_external_dwn_while_terminated_queued_test),
       ("dropTerminatedOnDeliverDwnTest", self.drop_terminated_on_deliver_dwn_test),
+      ("restartChildNotifiesTest", self.restart_child_notifies_test),
+      ("receiveTerminatedByNameTest", self.receive_terminated_by_name_test),
+      ("deadLettersWatchAnswerTest", self.dead_letters_watch_answer_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -169,8 +159,9 @@ struct Observed {
   closed: BTreeSet<String>,
   watching: BTreeMap<String, BTreeSet<String>>,
   child_held: bool,
+  child_restarts: usize,
   queued_terminated: BTreeMap<String, usize>,
-  delivered: Vec<(String, String)>,
+  delivered: Delivered,
   dead_letters: Vec<String>,
 }
 
@@ -185,19 +176,23 @@ impl Observed {
         .map(|cell| (cell.to_string(), step.watching.get(*cell).cloned().unwrap_or_default()))
         .collect(),
       child_held: step.child_held,
+      child_restarts: step.child_restarts,
       queued_terminated: CELLS
         .iter()
         .filter(|cell| live(cell))
         .map(|cell| (cell.to_string(), step.normal.get(*cell).copied().unwrap_or(0)))
         .collect(),
-      delivered: step.delivered.iter().map(|(watcher, watchee, _)| (watcher.clone(), watchee.clone())).collect(),
+      delivered: step
+        .delivered
+        .iter()
+        .map(|(watcher, watchee, _, uid)| (watcher.clone(), watchee.clone(), *uid))
+        .collect(),
       dead_letters: step.dead_letters.iter().map(|event| format!("{}({})", event.tag, event.value)).collect(),
     }
   }
 
-  /// Whether `watcher` received the `Terminated` of `watchee`.
-  fn received(&self, watcher: &str, watchee: &str) -> bool {
-    self.delivered.iter().any(|(by, of)| by == watcher && of == watchee)
+  fn received(&self, watcher: &str, watchee: &str, uid: u32) -> bool {
+    self.delivered.iter().any(|(by, of, generation)| by == watcher && of == watchee && *generation == uid)
   }
 
   /// Number of queued normal messages (pending `Terminated`) in `watcher`.
@@ -225,42 +220,43 @@ impl Divergence {
   }
 }
 
-type Names = Arc<Mutex<Vec<(ActorRef, &'static str)>>>;
-type Delivered = Arc<Mutex<Vec<(String, String)>>>;
-
-fn name_of(names: &Names, target: &ActorRef) -> String {
-  names
-    .lock()
-    .unwrap()
-    .iter()
-    .find_map(|(actor, name)| (actor == target).then(|| name.to_string()))
-    .unwrap_or_else(|| String::from("unknown"))
+#[derive(Default)]
+struct ActorEvents {
+  names: BTreeMap<WatchKey, (&'static str, u32)>,
+  delivered: Delivered,
+  child_restarts: usize,
 }
 
 /// A cell of the model: records each `Terminated` it receives.
 struct Cell {
   name: &'static str,
-  names: Names,
-  delivered: Delivered,
+  events: Arc<Mutex<ActorEvents>>,
 }
 
-/// The message that makes a cell fail, for the model's `restart`.
 const FAIL: &str = "fail";
 
 impl Actor for Cell {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
     assert!(message != FAIL, "{} fails (expected)", self.name);
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      let watchee = name_of(&self.names, terminated.target());
-      self.delivered.lock().unwrap().push((self.name.to_string(), watchee));
-    };
+      let mut events = self.events.lock().unwrap();
+      let (watchee, uid) = events.names.get(&terminated.target().watch_key()).copied().unwrap_or(("unknown", 0));
+      events.delivered.push((self.name.to_string(), watchee.to_string(), uid));
+    }
+    Ok(())
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &FailureCause) -> Result<(), ActorError> {
+    if self.name == "c" {
+      self.events.lock().unwrap().child_restarts += 1;
+    }
     Ok(())
   }
 }
 
-fn cell(name: &'static str, names: &Names, delivered: &Delivered) -> Props {
-  let (names, delivered) = (names.clone(), delivered.clone());
-  Props::new(move || Cell { name, names: names.clone(), delivered: delivered.clone() })
+fn cell(name: &'static str, events: &Arc<Mutex<ActorEvents>>) -> Props {
+  let events = events.clone();
+  Props::new(move || Cell { name, events: events.clone() })
 }
 
 /// The kind of a dead letter, in the model's words.
@@ -283,8 +279,8 @@ struct World {
   other: Executor,
   _bus: EventStreamBus,
   refs: BTreeMap<&'static str, ActorRef>,
-  names: Names,
-  delivered: Delivered,
+  children: Vec<ActorRef>,
+  events: Arc<Mutex<ActorEvents>>,
   dead_letters: Arc<Mutex<Vec<String>>>,
 }
 
@@ -296,20 +292,20 @@ impl World {
     let bus = EventStreamBus::new();
     executor.set_dead_letter_bus(bus.downgrade());
     other.set_dead_letter_bus(bus.downgrade());
-    let names = Names::default();
-    let delivered = Delivered::default();
-    let p = executor.try_spawn_user(cell("p", &names, &delivered), Some("p")).unwrap();
-    let c = executor.spawn_child(&p, cell("c", &names, &delivered), Some("c"), SupervisorStrategy::default_strategy());
-    let w = executor.try_spawn_user(cell("w", &names, &delivered), Some("w")).unwrap();
-    let x = executor.try_spawn_user(cell("x", &names, &delivered), Some("x")).unwrap();
-    let o = other.try_spawn_user(cell("o", &names, &delivered), Some("o")).unwrap();
+    let events = Arc::<Mutex<ActorEvents>>::default();
+    let p = executor.try_spawn_user(cell("p", &events), Some("p")).unwrap();
+    let c = executor.spawn_child(&p, cell("c", &events), Some("c"), SupervisorStrategy::one_for_one(2));
+    let w = executor.try_spawn_user(cell("w", &events), Some("w")).unwrap();
+    let x = executor.try_spawn_user(cell("x", &events), Some("x")).unwrap();
+    let o = other.try_spawn_user(cell("o", &events), Some("o")).unwrap();
     executor.run_until_idle();
     other.run_until_idle();
     executor.stop(&x);
     executor.run_until_idle();
     let d = executor.dead_letters();
+    let children = Vec::from([c.clone()]);
     let refs: BTreeMap<_, _> = [("p", p), ("c", c), ("w", w), ("x", x), ("d", d), ("o", o)].into_iter().collect();
-    names.lock().unwrap().extend(refs.iter().map(|(name, actor)| (actor.clone(), *name)));
+    events.lock().unwrap().names.extend(refs.iter().map(|(name, actor)| (actor.watch_key(), (*name, 1))));
 
     let dead_letters = Arc::new(Mutex::new(Vec::new()));
     let collector = executor.function_ref("deathWatchDeadLetters", {
@@ -318,7 +314,7 @@ impl World {
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>());
     bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
-    Self { executor, other, _bus: bus, refs, names, delivered, dead_letters }
+    Self { executor, other, _bus: bus, refs, children, events, dead_letters }
   }
 
   /// The executor of the actor system `name` is in.
@@ -342,6 +338,22 @@ impl World {
 
   fn actor(&self, name: &str) -> &ActorRef {
     self.refs.get(name).unwrap_or_else(|| panic!("no actor {name}"))
+  }
+
+  fn recreate_child(&mut self) {
+    let child = self.executor.spawn_child(
+      self.actor("p"),
+      cell("c", &self.events),
+      Some("c"),
+      SupervisorStrategy::one_for_one(2),
+    );
+    self.children.push(child.clone());
+    let uid = u32::try_from(self.children.len()).expect("child UID fits in u32");
+    let key = child.watch_key();
+    self.refs.insert("c", child);
+    let mut events = self.events.lock().unwrap();
+    assert!(events.names.insert(key, ("c", uid)).is_none(), "new child reuses an ActorRef key");
+    events.child_restarts = 0;
   }
 
   /// The quoted names in an action, as in `watch("w", "x")`.
@@ -369,24 +381,23 @@ impl World {
       | "watch" | "watchForeignClosedFault" => {
         self.executor_of(args[0]).watch(self.actor(args[0]), self.actor(args[1]))
       },
-      | "unwatch" => self.executor_of(args[0]).unwatch(self.actor(args[0]), self.actor(args[1])),
+      | "unwatch" => {
+        let target = if args[1] == "c" {
+          let (_, uid) = action.rsplit_once(", ").expect("unwatch has a UID argument");
+          let uid = uid.trim_end_matches(')').parse::<usize>().expect("child UID is a positive integer");
+          &self.children[uid - 1]
+        } else {
+          self.actor(args[1])
+        };
+        self.executor_of(args[0]).unwatch(self.actor(args[0]), target);
+      },
       | "beginStop" => self.executor_of(args[0]).stop(self.actor(args[0])),
       | "restart" | "restartKeepWatchFault" => self.actor(args[0]).tell(FAIL, self.actor("d").clone()),
+      | "failChild" | "restartChildNotifiesFault" => self.actor("c").tell(FAIL, self.actor("d").clone()),
       | "injectExternalDWN" => {
         self.actor(args[0]).send_death_watch_notification(self.actor(args[1]), true, false);
       },
-      // `p` creates `c` again under its old name (#1542, UidClashTest): a new
-      // incarnation, which the model numbers with a new UID.
-      | "recreateChild" => {
-        let child = self.executor.spawn_child(
-          self.actor("p"),
-          cell("c", &self.names, &self.delivered),
-          Some("c"),
-          SupervisorStrategy::default_strategy(),
-        );
-        self.names.lock().unwrap().push((child.clone(), "c"));
-        self.refs.insert("c", child);
-      },
+      | "recreateChild" => self.recreate_child(),
       | "init"
       | "deliverWatch"
       | "deliverUnwatch"
@@ -395,9 +406,11 @@ impl World {
       | "deliverDwnWhenNotWatchingFault"
       | "deliverDwnDropTerminatedFault"
       | "receiveTerminated"
+      | "receiveTerminatedByNameFault"
       | "finishStop"
       | "finishStopDropExternalWatchersFault"
-      | "routeClosed" => return false,
+      | "routeClosed"
+      | "routeDeadLettersWatchAnswerFault" => return false,
       | other => panic!("unknown death watch action {other}"),
     }
     self.settle();
@@ -432,12 +445,15 @@ impl World {
         (cell.to_string(), queued)
       })
       .collect();
+    let child_held = self.executor.child_of(self.actor("p"), "c").is_some();
+    let events = self.events.lock().unwrap();
     Observed {
       closed,
       watching,
-      child_held: self.executor.child_of(self.actor("p"), "c").is_some(),
+      child_held,
+      child_restarts: events.child_restarts,
       queued_terminated,
-      delivered: self.delivered.lock().unwrap().clone(),
+      delivered: events.delivered.clone(),
       dead_letters: self.dead_letters.lock().unwrap().clone(),
     }
   }
@@ -451,6 +467,8 @@ fn is_input(action: &str) -> bool {
     "beginStop(",
     "restart(",
     "restartKeepWatchFault(",
+    "failChild",
+    "restartChildNotifiesFault",
     "recreateChild",
     "injectExternalDWN(",
   ]
@@ -471,6 +489,12 @@ fn suspended_watcher_for(steps: &[Step], index: usize) -> Option<&str> {
   CELLS.into_iter().find(|cell| last.normal.get(*cell).copied().unwrap_or(0) > 0)
 }
 
+fn receives_terminated(step: &Step, watcher: &str) -> bool {
+  let action = &step.action;
+  (action.starts_with("receiveTerminated(") || action.starts_with("receiveTerminatedByNameFault("))
+    && World::arguments(action).first() == Some(&watcher)
+}
+
 /// Replays one run and returns the first point where the executors and the
 /// model differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
@@ -486,16 +510,13 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
     let driven = world.drive(&step.action);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
     if let Some(watcher) = suspended {
-      if step.action.starts_with("receiveTerminated(") && World::arguments(&step.action).first() == Some(&watcher) {
+      if receives_terminated(step, watcher) {
         world.resume_normal(watcher);
         suspended = None;
       }
     }
-    let next_resumes = suspended.is_some_and(|watcher| {
-      steps.get(index + 1).is_some_and(|next| {
-        next.action.starts_with("receiveTerminated(") && World::arguments(&next.action).first() == Some(&watcher)
-      })
-    });
+    let next_resumes =
+      suspended.is_some_and(|watcher| steps.get(index + 1).is_some_and(|next| receives_terminated(next, watcher)));
     if !next_resumes && steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
       continue;
     }
@@ -511,7 +532,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
 #[test]
 fn death_watch_runs_replay_on_the_executor() {
   let runs = Traces::load(include_str!("../../../../fraktor-actor/tests/death_watch_traces.json")).runs();
-  assert_eq!(runs.len(), 10, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 15, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|divergence| panic!("{}", divergence.describe()));
   }
@@ -566,7 +587,7 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
       name: "foreign_watch",
       traces: include_str!("../../../../fraktor-actor/tests/death_watch_foreign_watch_traces.json"),
       at: r#"receiveTerminated("w")"#,
-      differs: |model, executor| model.received("w", "o") && !executor.received("w", "o"),
+      differs: |model, executor| model.received("w", "o", 1) && !executor.received("w", "o", 1),
     },
     // Before #400 the default pre_restart stopped a watched child without
     // unwatching it; the restarted parent gets no Terminated of that child.
@@ -574,7 +595,7 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
       name: "no_unwatch",
       traces: include_str!("../../../../fraktor-actor/tests/death_watch_no_unwatch_traces.json"),
       at: r#"receiveTerminated("p")"#,
-      differs: |model, executor| model.received("p", "c") && !executor.received("p", "c"),
+      differs: |model, executor| model.received("p", "c", 1) && !executor.received("p", "c", 1),
     },
   ];
   assert_all_rejected(controls.iter().map(Control::verdict));
@@ -588,7 +609,7 @@ fn death_watch_replay_rejects_drop_external_watchers_on_stop() {
     name: "drop_external_watchers_on_stop",
     traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_external_watchers_on_stop_traces.json"),
     at: r#"deliverDWN("w")"#,
-    differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
+    differs: |model, executor| !model.received("w", "c", 1) && executor.received("w", "c", 1),
   };
   assert_all_rejected([control.verdict()]);
 }
@@ -601,7 +622,7 @@ fn death_watch_replay_rejects_external_dwn_when_not_watching() {
     name: "external_dwn_when_not_watching",
     traces: include_str!("../../../../fraktor-actor/tests/death_watch_external_dwn_when_not_watching_traces.json"),
     at: r#"receiveTerminated("w")"#,
-    differs: |model, executor| model.received("w", "x") && !executor.received("w", "x"),
+    differs: |model, executor| model.received("w", "x", 1) && !executor.received("w", "x", 1),
   };
   assert_all_rejected([control.verdict()]);
 }
@@ -631,7 +652,47 @@ fn death_watch_replay_rejects_drop_terminated_on_deliver_dwn() {
     name: "drop_terminated_on_deliver_dwn",
     traces: include_str!("../../../../fraktor-actor/tests/death_watch_drop_terminated_on_deliver_dwn_traces.json"),
     at: r#"deliverDwnDropTerminatedFault("w")"#,
-    differs: |model, executor| !model.received("w", "c") && executor.received("w", "c"),
+    differs: |model, executor| !model.received("w", "c", 1) && executor.received("w", "c", 1),
+  };
+  assert_all_rejected([control.verdict()]);
+}
+
+#[test]
+fn death_watch_replay_rejects_notice_on_restart() {
+  let control = Control {
+    name: "restart_child_notifies",
+    traces: include_str!("../../../../fraktor-actor/tests/death_watch_restart_child_notifies_traces.json"),
+    at: r#"receiveTerminated("w")"#,
+    differs: |model, executor| {
+      executor.child_restarts == 1 && model.received("w", "c", 1) && !executor.received("w", "c", 1)
+    },
+  };
+  assert_all_rejected([control.verdict()]);
+}
+
+#[test]
+fn death_watch_replay_rejects_consuming_queued_notices_by_name() {
+  let control = Control {
+    name: "receive_terminated_by_name",
+    traces: include_str!("../../../../fraktor-actor/tests/death_watch_receive_terminated_by_name_traces.json"),
+    at: r#"receiveTerminated("w")"#,
+    differs: |model, executor| {
+      model.received("w", "c", 1)
+        && executor.received("w", "c", 1)
+        && !model.received("w", "c", 2)
+        && executor.received("w", "c", 2)
+    },
+  };
+  assert_all_rejected([control.verdict()]);
+}
+
+#[test]
+fn death_watch_replay_rejects_answering_dead_letters_watch() {
+  let control = Control {
+    name: "dead_letters_watch_answer",
+    traces: include_str!("../../../../fraktor-actor/tests/death_watch_dead_letters_watch_answer_traces.json"),
+    at: r#"receiveTerminated("w")"#,
+    differs: |model, executor| model.received("w", "d", 1) && !executor.received("w", "d", 1),
   };
   assert_all_rejected([control.verdict()]);
 }

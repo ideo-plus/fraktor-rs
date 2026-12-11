@@ -634,3 +634,36 @@ fn with_log_filter_suppresses_matching_causes_and_respects_logging_enabled() {
   let disabled = filtered.with_logging_enabled(false);
   assert!(!disabled.should_log_failure(&other_cause));
 }
+
+#[test]
+fn a_retry_limit_on_the_default_strategy_keeps_the_default_decider() {
+  let strategy = SupervisorStrategy::default_strategy().with_max_nr_of_retries(RestartLimit::new(1));
+  let child = child_ref("retry-limited-default");
+
+  assert_eq!(strategy.max_nr_of_retries(), Some(1));
+  assert!(strategy.has_custom_decider(), "the governing path must consult the kept decider");
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Restart);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::Killed)), Directive::Stop);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::DeathPact)), Directive::Stop);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::Initialization)), Directive::Stop);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::NonException)), Directive::Escalate);
+}
+
+#[test]
+fn a_retry_limit_keeps_a_callers_decider() {
+  let strategy = SupervisorStrategy::default_strategy()
+    .with_decider(|_child, _cause| Directive::Resume)
+    .with_max_nr_of_retries(RestartLimit::new(1));
+  let child = child_ref("retry-limited-custom");
+
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::Killed)), Directive::Resume);
+}
+
+#[test]
+fn a_retry_limit_on_the_stopping_strategy_keeps_stopping() {
+  let strategy = SupervisorStrategy::stopping_strategy().with_max_nr_of_retries(RestartLimit::new(1));
+  let child = child_ref("retry-limited-stopping");
+
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::MessageHandling)), Directive::Stop);
+  assert_eq!(strategy.decide_for_child(&child, &cause_of(FailureKind::NonException)), Directive::Escalate);
+}

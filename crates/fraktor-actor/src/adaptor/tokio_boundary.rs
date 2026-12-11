@@ -16,17 +16,18 @@
 
 use core::time::Duration;
 use std::io::{self, Write};
+use std::process;
 use std::sync::Arc;
 
-use fraktor_actor_adaptor_std::{StdThreadFactory, SystemClock, ThreadPoolExecutorFactory, UnwindCatcher};
+use fraktor_actor_adaptor_std::{user_name, StdThreadFactory, SystemClock, ThreadPoolExecutorFactory, UnwindCatcher};
 use fraktor_actor_adaptor_tokio::{TokioChannel, TokioSignal};
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::{Clock, DispatcherExecutorFactory, ThreadFactory, Transport, WakeSignal};
 
-use fraktor_actor_adaptor_std::user_name;
-use std::process;
+use super::channel_boundary::seed_retry_jitter;
+
 pub(super) struct TokioBoundary {
   transport: TokioChannel<Envelope>,
   wait_clock: SystemClock,
@@ -34,6 +35,7 @@ pub(super) struct TokioBoundary {
 
 impl TokioBoundary {
   pub(super) fn new() -> Self {
+    seed_retry_jitter();
     Self { transport: TokioChannel::new(), wait_clock: SystemClock::new() }
   }
 
