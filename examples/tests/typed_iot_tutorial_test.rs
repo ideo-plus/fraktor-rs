@@ -277,12 +277,16 @@ fn device_group_registers_lists_and_removes_passivated_devices() {
   dev1.tell(DeviceCommand::Passivate);
   registered_probe.expect_terminated(&dev1);
 
-  group_actor.tell(DeviceGroupCommand::RequestDeviceList {
-    request_id: 1,
-    group_id: String::from("group"),
-    reply_to: list_probe.actor_ref().clone(),
+  // The group may see its own `DeviceTerminated` after the probe's, so the list
+  // request is retried until the group has dropped `device1`.
+  registered_probe.await_assert_default(|| {
+    group_actor.tell(DeviceGroupCommand::RequestDeviceList {
+      request_id: 1,
+      group_id: String::from("group"),
+      reply_to: list_probe.actor_ref().clone(),
+    });
+    list_probe.expect_message(ReplyDeviceList { request_id: 1, ids: BTreeSet::from([String::from("device2")]) });
   });
-  list_probe.expect_message(ReplyDeviceList { request_id: 1, ids: BTreeSet::from([String::from("device2")]) });
 
   kit.shutdown_test_kit();
 }
@@ -372,27 +376,21 @@ fn device_group_query_returns_temperature_value_for_working_devices() {
 }
 
 #[test]
-fn device_group_query_handles_no_reading_stopped_before_and_after_and_timeout() {
-  let mut kit = ActorTestKit::new("query-edge-cases");
+fn device_group_query_returns_temperature_not_available_for_devices_with_no_readings() {
+  let mut kit = ActorTestKit::new("query-no-reading");
   let requester = kit.create_test_probe::<RespondAllTemperatures>();
   let device1 = kit.create_test_probe::<DeviceCommand>();
   let device2 = kit.create_test_probe::<DeviceCommand>();
-  let device3 = kit.create_test_probe::<DeviceCommand>();
-  let device4 = kit.create_test_probe::<DeviceCommand>();
 
   let devices = BTreeMap::from([
     (String::from("device1"), device1.actor_ref().clone()),
     (String::from("device2"), device2.actor_ref().clone()),
-    (String::from("device3"), device3.actor_ref().clone()),
-    (String::from("device4"), device4.actor_ref().clone()),
   ]);
-  let timeout = kit.test_kit_settings().dilated(Duration::from_millis(80));
-  let query_actor = kit.spawn(DeviceGroupQuery::behavior(devices, 7, requester.actor_ref().clone(), timeout));
+  let timeout = kit.test_kit_settings().dilated(Duration::from_secs(3));
+  let query_actor = kit.spawn(DeviceGroupQuery::behavior(devices, 1, requester.actor_ref().clone(), timeout));
 
   assert!(matches!(device1.receive_message(), DeviceCommand::ReadTemperature { .. }));
   assert!(matches!(device2.receive_message(), DeviceCommand::ReadTemperature { .. }));
-  assert!(matches!(device3.receive_message(), DeviceCommand::ReadTemperature { .. }));
-  assert!(matches!(device4.receive_message(), DeviceCommand::ReadTemperature { .. }));
 
   query_actor.tell(DeviceGroupQueryCommand::WrappedRespondTemperature(RespondTemperature {
     request_id: 0,
@@ -404,16 +402,121 @@ fn device_group_query_handles_no_reading_stopped_before_and_after_and_timeout() 
     device_id: String::from("device2"),
     value: Some(2.0),
   }));
-  device2.stop();
-  device3.stop();
 
   requester.expect_message(RespondAllTemperatures {
-    request_id: 7,
+    request_id: 1,
     temperatures: BTreeMap::from([
       (String::from("device1"), TemperatureReading::TemperatureNotAvailable),
       (String::from("device2"), TemperatureReading::Temperature(2.0)),
-      (String::from("device3"), TemperatureReading::DeviceNotAvailable),
-      (String::from("device4"), TemperatureReading::DeviceTimedOut),
+    ]),
+  });
+
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn device_group_query_returns_device_not_available_if_device_stops_before_answering() {
+  let mut kit = ActorTestKit::new("query-stopped");
+  let requester = kit.create_test_probe::<RespondAllTemperatures>();
+  let device1 = kit.create_test_probe::<DeviceCommand>();
+  let device2 = kit.create_test_probe::<DeviceCommand>();
+
+  let devices = BTreeMap::from([
+    (String::from("device1"), device1.actor_ref().clone()),
+    (String::from("device2"), device2.actor_ref().clone()),
+  ]);
+  let timeout = kit.test_kit_settings().dilated(Duration::from_secs(3));
+  let query_actor = kit.spawn(DeviceGroupQuery::behavior(devices, 1, requester.actor_ref().clone(), timeout));
+
+  assert!(matches!(device1.receive_message(), DeviceCommand::ReadTemperature { .. }));
+  assert!(matches!(device2.receive_message(), DeviceCommand::ReadTemperature { .. }));
+
+  query_actor.tell(DeviceGroupQueryCommand::WrappedRespondTemperature(RespondTemperature {
+    request_id: 0,
+    device_id: String::from("device1"),
+    value: Some(2.0),
+  }));
+  device2.stop();
+
+  requester.expect_message(RespondAllTemperatures {
+    request_id: 1,
+    temperatures: BTreeMap::from([
+      (String::from("device1"), TemperatureReading::Temperature(2.0)),
+      (String::from("device2"), TemperatureReading::DeviceNotAvailable),
+    ]),
+  });
+
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn device_group_query_returns_temperature_reading_even_if_device_stops_after_answering() {
+  let mut kit = ActorTestKit::new("query-stopped-later");
+  let requester = kit.create_test_probe::<RespondAllTemperatures>();
+  let device1 = kit.create_test_probe::<DeviceCommand>();
+  let device2 = kit.create_test_probe::<DeviceCommand>();
+
+  let devices = BTreeMap::from([
+    (String::from("device1"), device1.actor_ref().clone()),
+    (String::from("device2"), device2.actor_ref().clone()),
+  ]);
+  let timeout = kit.test_kit_settings().dilated(Duration::from_secs(3));
+  let query_actor = kit.spawn(DeviceGroupQuery::behavior(devices, 1, requester.actor_ref().clone(), timeout));
+
+  assert!(matches!(device1.receive_message(), DeviceCommand::ReadTemperature { .. }));
+  assert!(matches!(device2.receive_message(), DeviceCommand::ReadTemperature { .. }));
+
+  query_actor.tell(DeviceGroupQueryCommand::WrappedRespondTemperature(RespondTemperature {
+    request_id: 0,
+    device_id: String::from("device1"),
+    value: Some(1.0),
+  }));
+  query_actor.tell(DeviceGroupQueryCommand::WrappedRespondTemperature(RespondTemperature {
+    request_id: 0,
+    device_id: String::from("device2"),
+    value: Some(2.0),
+  }));
+  device2.stop();
+
+  requester.expect_message(RespondAllTemperatures {
+    request_id: 1,
+    temperatures: BTreeMap::from([
+      (String::from("device1"), TemperatureReading::Temperature(1.0)),
+      (String::from("device2"), TemperatureReading::Temperature(2.0)),
+    ]),
+  });
+
+  kit.shutdown_test_kit();
+}
+
+#[test]
+fn device_group_query_returns_device_timed_out_if_device_does_not_answer_in_time() {
+  let mut kit = ActorTestKit::new("query-timeout");
+  let requester = kit.create_test_probe::<RespondAllTemperatures>();
+  let device1 = kit.create_test_probe::<DeviceCommand>();
+  let device2 = kit.create_test_probe::<DeviceCommand>();
+
+  let devices = BTreeMap::from([
+    (String::from("device1"), device1.actor_ref().clone()),
+    (String::from("device2"), device2.actor_ref().clone()),
+  ]);
+  let timeout = kit.test_kit_settings().dilated(Duration::from_millis(200));
+  let query_actor = kit.spawn(DeviceGroupQuery::behavior(devices, 1, requester.actor_ref().clone(), timeout));
+
+  assert!(matches!(device1.receive_message(), DeviceCommand::ReadTemperature { .. }));
+  assert!(matches!(device2.receive_message(), DeviceCommand::ReadTemperature { .. }));
+
+  query_actor.tell(DeviceGroupQueryCommand::WrappedRespondTemperature(RespondTemperature {
+    request_id: 0,
+    device_id: String::from("device1"),
+    value: Some(1.0),
+  }));
+
+  requester.expect_message(RespondAllTemperatures {
+    request_id: 1,
+    temperatures: BTreeMap::from([
+      (String::from("device1"), TemperatureReading::Temperature(1.0)),
+      (String::from("device2"), TemperatureReading::DeviceTimedOut),
     ]),
   });
 
