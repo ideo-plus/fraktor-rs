@@ -1131,6 +1131,8 @@ class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
 class QuintNetReport(unittest.TestCase):
     """The push net names the failed part, the PR and the switch (#1786)."""
 
+    actions_user = {"id": 41898282, "login": "github-actions[bot]"}
+
     def report_run(self, run_id, jobs, annotations, *, issue=None, attempt=1, status=0):
         repo = "ideo-plus/fraktor-rs"
         issue = {} if issue is None else issue
@@ -1139,11 +1141,15 @@ class QuintNetReport(unittest.TestCase):
             f"repos/{repo}/actions/workflows/ci.yml/runs": {"workflow_runs": []},
         }
         for job_id, messages in annotations.items():
-            responses[f"repos/{repo}/check-runs/{job_id}/annotations"] = None if messages is None else [[
-                {"path": ".github", "annotation_level": "failure", "message": message} for message in messages
-            ]]
+            endpoint = f"repos/{repo}/check-runs/{job_id}/annotations"
+            if isinstance(messages, subprocess.SubprocessError):
+                responses[endpoint] = messages
+            else:
+                responses[endpoint] = [[
+                    {"path": ".github", "annotation_level": "failure", "message": message} for message in messages
+                ]]
 
-        def fake_gh(*args):
+        def fake_gh(*args, timeout=None):
             if args[:2] == ("issue", "list"):
                 if "--jq" in args:
                     return "1" if issue else ""
@@ -1151,6 +1157,7 @@ class QuintNetReport(unittest.TestCase):
             if args[:2] == ("issue", "create"):
                 issue["body"] = args[args.index("--body") + 1]
                 issue["title"] = args[args.index("--title") + 1]
+                issue["user"] = self.actions_user
                 return f"https://github.com/{repo}/issues/1"
             if args[:2] == ("issue", "comment"):
                 issue.setdefault("comments", []).append(args[args.index("--body") + 1])
@@ -1158,11 +1165,14 @@ class QuintNetReport(unittest.TestCase):
             if args[-2:] == ("--jq", ".commit.message"):
                 return "Merge (#123)"
             endpoint = args[-1].split("?", 1)[0]
+            if endpoint.endswith("/issues/1"):
+                return json.dumps({"number": 1, **issue})
             if endpoint.endswith("/issues/1/comments"):
-                return json.dumps([[{"body": comment}] for comment in issue.get("comments", [])])
+                own = [{"body": comment, "user": self.actions_user} for comment in issue.get("comments", [])]
+                return json.dumps([own + issue.get("other_comments", [])])
             response = responses[endpoint]
-            if response is None:
-                raise subprocess.CalledProcessError(1, args)
+            if isinstance(response, subprocess.SubprocessError):
+                raise response
             return json.dumps(response)
 
         env = {"GITHUB_REPOSITORY": repo, "RUN_ID": str(run_id), "RUN_ATTEMPT": str(attempt),
@@ -1257,7 +1267,8 @@ class QuintNetReport(unittest.TestCase):
         failure = {"name": "quint (fixtures)", "conclusion": "failure"}
         timeout = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
         jobs = [failure, timeout]
-        created = self.report_run(run_id, jobs, {job_id: None}, issue=issue, status=1)
+        created = self.report_run(run_id, jobs, {job_id: subprocess.CalledProcessError(1, "gh api")},
+                                  issue=issue, status=1)
         self.assertEqual(len(created), 1)
         self.assertIn("- quint (fixtures)", created[0])
         self.assertNotIn("quint (specs)（時間切れ）", created[0])
@@ -1272,11 +1283,54 @@ class QuintNetReport(unittest.TestCase):
     def test_unknown_cancellation_fails_without_creating_an_issue(self):
         job_id = 149792383637
         job = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
-        self.assertEqual(self.report_run(48727941304, [job], {job_id: None}, status=1), [])
+        error = subprocess.CalledProcessError(1, "gh api")
+        self.assertEqual(self.report_run(48727941304, [job], {job_id: error}, status=1), [])
+
+    def test_annotation_timeout_preserves_a_confirmed_normal_failure(self):
+        job_id = 149792383637
+        cancelled = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        failed = {"name": "quint (fixtures)", "conclusion": "failure"}
+        error = subprocess.TimeoutExpired("gh api", 15)
+        issues = self.report_run(48727941304, [cancelled, failed], {job_id: error}, status=1)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (fixtures)\n", issues[0])
+        self.assertNotIn("quint (specs)（時間切れ）", issues[0])
+
+    def test_annotation_subprocess_has_a_short_deadline(self):
+        job = self.cancelled_job("quint (specs)", 9, 1, "2026-12-11T00:00:00Z", "2026-12-11T00:20:15Z")
+        response = subprocess.CompletedProcess(["gh", "api"], 0, stdout="[[]]")
+        with patch.object(quint_net_report.subprocess, "run", return_value=response) as run:
+            self.assertFalse(quint_net_report.timed_out("ideo-plus/fraktor-rs", job))
+        timeout = run.call_args.kwargs.get("timeout") or 0
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 30)
+
+    def test_a_comment_from_another_author_cannot_suppress_a_normal_failure(self):
+        run_id = 48727941304
+        issue = {}
+        prior = {"name": "quint (specs)", "conclusion": "failure"}
+        self.report_run(run_id, [prior], {}, issue=issue)
+        later = {"name": "quint (fixtures)", "conclusion": "failure"}
+        foreign_text, = self.report_run(run_id, [later], {}, attempt=2)
+        issue["other_comments"] = [{"body": foreign_text, "user": {"id": 123}}]
+        self.assertEqual(self.report_run(run_id, [later], {}, issue=issue, attempt=2), [])
+        comments = issue.get("comments", [])
+        self.assertEqual(len(comments), 1)
+        self.assertIn("- quint (fixtures)\n", comments[0])
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", comments[0])
+
+    def test_a_non_actions_issue_cannot_suppress_a_normal_failure(self):
+        run_id = 48727941304
+        issue = {}
+        failure = {"name": "quint (fixtures)", "conclusion": "failure"}
+        self.report_run(run_id, [failure], {}, issue=issue)
+        issue["user"] = {"id": 123}
+        self.assertEqual(len(self.report_run(run_id, [failure], {}, issue=issue)), 1)
 
     def test_first_attempt_already_named_in_a_legacy_issue_is_not_reposted(self):
         run_id = 48727941304
         issue = {"title": "ci：main への push で Quint の specs・fixtures が落ちた（aaaaaaaaa、#1786 の網）",
+                 "user": self.actions_user,
                  "body": f"main への push の CI（https://github.com/ideo-plus/fraktor-rs/actions/runs/{run_id}）で、"
                          f"次のジョブが落ちた。\n- quint (specs)\n\n1. コミット {'a' * 40} を取り出す。"}
         failure = {"name": "quint (specs)", "conclusion": "failure"}

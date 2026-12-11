@@ -33,6 +33,8 @@ LABELS = ("bug", "severity:major", "ci")
 MILESTONE = "基盤：crate 構造・CI・検証の仕組み"
 QUINT_PARTS = (*NET_PARTS, "quint (mbt)")
 TIMEOUT_ANNOTATION = re.compile(r"The job has exceeded the maximum execution time of (?:(\d+)h)?(\d+)m(\d+)s")
+ANNOTATION_TIMEOUT_SECONDS = 15
+GITHUB_ACTIONS_USER_ID = 41898282
 
 
 def failed_parts(jobs: list[dict]) -> list[str]:
@@ -48,7 +50,8 @@ def timed_out(repo: str, job: dict) -> bool:
         return False
     elapsed = datetime.fromisoformat(completed) - datetime.fromisoformat(started)
     pages = json.loads(gh("api", "--paginate", "--slurp",
-                          f"repos/{repo}/check-runs/{job['id']}/annotations?per_page=100"))
+                          f"repos/{repo}/check-runs/{job['id']}/annotations?per_page=100",
+                          timeout=ANNOTATION_TIMEOUT_SECONDS))
     for annotation in chain.from_iterable(pages):
         if annotation["path"] != ".github" or annotation["annotation_level"] != "failure":
             continue
@@ -70,7 +73,7 @@ def timeout_results(repo: str, jobs: list[dict]) -> tuple[set[tuple[str, str]], 
         try:
             if timed_out(repo, job):
                 results.add((job["name"], "timeout"))
-        except (subprocess.CalledProcessError, json.JSONDecodeError):
+        except (subprocess.SubprocessError, json.JSONDecodeError):
             print(f"Cannot read timeout annotations for {job['name']} (job {job['id']}).", file=sys.stderr)
             complete = False
     return results, complete
@@ -159,8 +162,8 @@ main への push の CI で、上に挙げたジョブが通る。
 """
 
 
-def gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+def gh(*args: str, timeout: int | None = None) -> str:
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, timeout=timeout).stdout
 
 
 def last_green_sha(repo: str, sha: str) -> str | None:
@@ -195,12 +198,20 @@ def commits_between(repo: str, base: str, sha: str) -> list[tuple[str, str]] | N
         return None
 
 
+def actions_authored(item: dict) -> bool:
+    return (item.get("user") or {}).get("id") == GITHUB_ACTIONS_USER_ID
+
+
 def existing_issue(repo: str, sha: str) -> dict | None:
-    issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "all", "--search",
-                           f"{sha[:9]} in:title", "--json", "number,title,body"))
-    return next((issue for issue in issues
-                 if issue["title"].endswith(f"（{sha[:9]}、#1786 の網）")
-                 and f"1. コミット {sha} を取り出す。" in issue["body"].splitlines()), None)
+    candidates = json.loads(gh("issue", "list", "--repo", repo, "--state", "all", "--search",
+                                f"{sha[:9]} in:title", "--json", "number,title"))
+    for candidate in candidates:
+        if not candidate["title"].endswith(f"（{sha[:9]}、#1786 の網）"):
+            continue
+        issue = json.loads(gh("api", f"repos/{repo}/issues/{candidate['number']}"))
+        if actions_authored(issue) and f"1. コミット {sha} を取り出す。" in issue["body"].splitlines():
+            return issue
+    return None
 
 
 def receipt(run_url: str, name: str, result: str) -> str:
@@ -213,7 +224,8 @@ def unreported(repo: str, issue: dict, run_url: str, results: set[tuple[str, str
     text = issue["body"]
     recorded = set(text.splitlines())
     for comment in chain.from_iterable(pages):
-        recorded.update(comment["body"].splitlines())
+        if actions_authored(comment):
+            recorded.update(comment["body"].splitlines())
     # Older issue bodies linked to the run without an explicit first attempt.
     base_url = run_url.removesuffix("/attempts/1")
     legacy = set(text.splitlines()) if base_url != run_url and f"CI（{base_url}）で" in text else set()
