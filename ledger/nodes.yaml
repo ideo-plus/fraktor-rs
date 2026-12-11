@@ -4703,7 +4703,7 @@ nodes:
     module: actor-tests
     class: LoggingVariantActorsTest
     test_cases_approx: 22
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -4714,14 +4714,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 22
+    ported: 22
+    passing: 22
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/logging_variant_actors_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/MailboxConfigSpec.scala
   name: actor-tests:MailboxConfigSpec
   kind: test
