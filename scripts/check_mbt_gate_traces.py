@@ -29,7 +29,7 @@ TRACE_CODES = ("TRACE_NOT_LOADED", "MBT_FILE_WITHOUT_TRACE", "SPEC_WITHOUT_NEGAT
 BASELINE_CEILING = 151
 BASELINE_ISSUES = frozenset({"#1889", "#1891", "#1893", "#1895", "#1896", "#1898", "#1900", "#1901", "#2175"})
 QUINT_ATTRIBUTES = frozenset({"quint_run", "quint_test"})
-ITEM_MODIFIERS = frozenset({"pub", "(", ")", "crate", "super", "self", "in", "async", "unsafe", "const", "extern"})
+ITEM_MODIFIERS = frozenset({"pub", "async", "unsafe", "const", "extern"})
 ISSUE_RE = re.compile(r"^#[1-9][0-9]*$")
 
 
@@ -56,8 +56,10 @@ class TraceSource:
         test = entry.data.get("test")
         return self.parsed.test_path(test) if isinstance(test, str) and test else None
 
-    def test_reads_trace(self, test: RustPath) -> bool:
-        return self.reads_trace(*self.parsed.reachable(test))
+    def test_reads_quint_trace(self, test: RustPath) -> bool:
+        """A fixture-less registration: its test is a quint attribute test or reaches a quint-connect runner call."""
+        bodies, calls_quint = self.parsed.reachable(test)
+        return calls_quint or bool(self.quint_tests & bodies.keys())
 
     def unread_fixtures(self, entry: ReplayEntry, test: RustPath) -> list[str]:
         """Registered fixtures that the registered test and the helpers it calls never read."""
@@ -65,20 +67,32 @@ class TraceSource:
         return sorted(str(missing) for missing in fixture_paths(entry) - fixture_references(entry, self.parsed, bodies))
 
 
+def matching_opening(tokens: list[str], closing: int, opener: str, closer: str) -> int | None:
+    depth = 0
+    for index in range(closing, -1, -1):
+        depth += {closer: 1, opener: -1}.get(tokens[index], 0)
+        if depth == 0:
+            return index
+    return None
+
+
 def attributes_before(tokens: list[str], index: int) -> list[list[str]]:
     """The outer attributes `#[...]` right before the item at `index`, each as its tokens inside the brackets."""
     attributes: list[list[str]] = []
     end = index
-    while end > 0 and tokens[end - 1] in ITEM_MODIFIERS:
-        end -= 1
-    while end > 0 and tokens[end - 1] == "]":
-        depth, start = 0, end - 1
-        while start >= 0:
-            depth += {"]": 1, "[": -1}.get(tokens[start], 0)
-            if depth == 0:
+    while end > 0:
+        if tokens[end - 1] == ")":
+            opening = matching_opening(tokens, end - 1, "(", ")")
+            if opening is None or tokens[opening - 1:opening] != ["pub"]:
                 break
-            start -= 1
-        if start < 1 or tokens[start - 1] != "#":
+            end = opening
+        elif tokens[end - 1] in ITEM_MODIFIERS:
+            end -= 1
+        else:
+            break
+    while end > 0 and tokens[end - 1] == "]":
+        start = matching_opening(tokens, end - 1, "[", "]")
+        if start is None or start < 1 or tokens[start - 1] != "#":
             break
         attributes.append(tokens[start + 1:end - 1])
         end = start - 1
@@ -113,7 +127,9 @@ def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evid
             missing = found.unread_fixtures(entry, test)
             if missing:
                 fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` does not load registered fixture(s) {missing}")
-        elif not found.test_reads_trace(test):
+        elif entry.data.get("mode") == "quint-connect" and not found.test_reads_quint_trace(test):
+            fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` neither calls a quint-connect runner nor carries a quint attribute")
+        elif not found.reads_trace(*found.parsed.reachable(test)):
             fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` reads neither a trace fixture nor quint-connect traces")
 
 

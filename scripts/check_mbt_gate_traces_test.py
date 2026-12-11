@@ -124,15 +124,19 @@ class TraceRulesOnSyntheticRepo(unittest.TestCase):
                 text = "use quint_connect::{Driver, quint_run};\n" + no_trace.replace("fn sample_rejects_mutant() {", "fn sample_rejects_mutant() {\n  " + mention)
                 write_text(self.root, SAMPLE_SOURCE, text)
                 self.assert_trace_failure("TRACE_NOT_LOADED", "mbt-replays/sample-mutants.json")
-        test_fn = "#[test]\nfn sample_rejects_mutant() {"
+        test_fn = "fn sample_rejects_mutant() {"
         for reader, attribute, reads in (
             ("use quint_connect::runner::run_test;\n", "", True),
             ("", '#[quint_connect::quint_test(spec = "s.qnt")]\n', True),
             ("use quint_connect::quint_test as qt;\n", '#[qt(spec = "s.qnt", test = "happyPathTest")]\n', True),
             ('#[quint_connect::quint_test(spec = "s.qnt")]\nfn generated() {}\n', "", False),
+            ("", '#[quint_connect::quint_test(spec = "s.qnt")]\npub(in crate::m) ', True),
+            ("", '#[quint_connect::quint_test(spec = "s.qnt")]\npub(crate) async ', True),
+            ('const SETTINGS: &str = include_str!("settings.json");\n', "", False),
         ):
             with self.subTest(reader=reader, attribute=attribute):
                 call = "\n  run_test(driver(), config());" if reader.startswith("use quint_connect::runner") else ""
+                call += "\n  let _ = SETTINGS;" if reader.startswith("const SETTINGS") else ""
                 text = reader + no_trace.replace(test_fn, attribute + test_fn + call)
                 write_text(self.root, SAMPLE_SOURCE, text)
                 violations, _ = check_trace_rules(self.root, gate.load_replays(self.root, []))
