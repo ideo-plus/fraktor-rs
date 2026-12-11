@@ -1799,10 +1799,10 @@ nodes:
     module: actor-tests
     class: AsyncSerializeSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: 'W6 (#1759) で 114・124 行の 2 件を移植。130 行の Java API は作らない区分（J1 E14、元帥項目 3047 e57571）。blocking-api の無い構成で待たない違いは J2（元帥項目 3047 e57571）で docs/pekko-differences/1759-async-serializer-no-blocking-wait.yaml に記録。設計は元帥裁定 msg_16314c89d028。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'event-filter']
     premise_flags: []
@@ -1810,14 +1810,31 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 2
+    passing: 2
     excluded: []
+    not_built:
+      - name: 'SerializationExtension: have Java API for async serializers that delegate to the CS methods'
+        reason: 'Java の CompletionStage の API。Rust の future の型は 1 つで、AsyncSerializerWithStringManifestCS に当たる型を作らない（J1 E14、元帥項目 3047 e57571）。'
+        alternative: 'crates/fraktor-actor/tests/async_serialize_spec.rs::sync_round_trip_through_the_async_operations_warns_once_per_call で、同期の serialize と deserialize の往復が警告を 2 回出し、等しいメッセージを返すことを確かめる。'
+        approved_by: 'オーナー（元帥項目 3047 e57571）'
+        approved_at: '2026-12-11'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/async_serialize_spec.rs
+    tests_not_counted:
+    - test: sync_round_trip_through_the_async_operations_warns_once_per_call
+      kind: auxiliary
+      reason: "#1759 W6 で足した、作らない区分の 130 行（Java API、J1 E14）の代わり（docs/pekko-differences/1759-async-serializer-completion-stage.yaml）。件数に含めない。"
+    - test: async_and_sync_operations_round_trip_every_payload
+      kind: auxiliary
+      reason: "#1759 W6 で足した、公開 API の証拠の性質の試験（docs/verification/public-api-evidence.json の serialization-async-interface）。原典のケースではない。"
+    - test: the_serializer_does_not_keep_its_system_alive
+      kind: auxiliary
+      reason: "#1759 W6 で足した、直列化器がイベントストリームを弱く持ち系を生かし続けないことの試験（CLAUDE.md の Arc 循環参照の行）。原典のケースではない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/BackoffOnRestartSupervisorSpec.scala
   name: actor-tests:BackoffOnRestartSupervisorSpec
   kind: test
