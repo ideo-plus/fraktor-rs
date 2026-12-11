@@ -5,8 +5,10 @@
 //! No Pekko counterpart (fraktor extension).
 //!
 //! Teaches:
-//! - Implementing `Clock`, `DeadlineTimer`, `ExecutionHost`, `TaskSpawner`, `Transport`,
-//!   `WakeSignal`, and `WakeSignalFactory` without `fraktor-actor-adaptor-std`
+//! - Implementing `Clock`, `ExecutionHost`, `TaskSpawner`, `Transport`, `WakeSignal`, and
+//!   `WakeSignalFactory` without `fraktor-actor-adaptor-std`
+//! - Satisfying `DeadlineTimer` with a placeholder that never fires its deadlines, which is enough
+//!   here only because this example sends no `ask`, the path that arms a deadline
 //! - Wiring a custom `ShardBoundary` and virtual `Clock` into `ActorSystem`
 //! - Driving actors in a deterministic single-threaded loop
 //!
@@ -154,7 +156,10 @@ impl FailureCatcher for InlineFailureCatcher {
     match catch_unwind(AssertUnwindSafe(body)) {
       | Ok(()) => RunOutcome::Completed,
       | Err(payload) => RunOutcome::Failed {
-        message: payload.downcast_ref::<&str>().map(|text| (*text).to_string()),
+        message: payload
+          .downcast_ref::<&'static str>()
+          .map(|text| (*text).to_string())
+          .or_else(|| payload.downcast_ref::<String>().cloned()),
         cause_type: "panic",
         payload: Some(payload),
       },
@@ -184,6 +189,12 @@ impl ExecutionHost for CustomExecutionHost {
   }
 }
 
+/// Holds each decision until it is cancelled and never fires it.
+///
+/// This is the smallest shape that lets `define_execution_host!` accept the host, and it is
+/// enough here only because this example sends no `ask`, the path that arms a deadline. A real
+/// port must run the decision once its delay elapses unless the returned job cancelled it first.
+/// See `crates/fraktor-actor-adaptor-std/src/deadline.rs` for an implementation that does.
 impl DeadlineTimer for CustomExecutionHost {
   fn schedule_after(&self, _delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
     let pending = Arc::new(Mutex::new(Some(decide)));
