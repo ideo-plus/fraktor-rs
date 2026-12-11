@@ -631,7 +631,7 @@ OTHER_PATHS = [
     "scripts/check_pr.sh",
     ".github/workflows/security.yml",
 ]
-ALL_PARTS = ["specs", "mbt", "fixtures"]
+ALL_PARTS = ["specs", "mbt", "fixtures", "mutants"]
 # Fraktor CI Gate's step on main before #1457, kept as the negative control.
 BEFORE_GATE = """if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
   exit 1
@@ -754,8 +754,9 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
 
     def test_each_spec_part_runs_its_checks(self):
         job = load("ci.yml")["jobs"]["quint"]
-        self.assertTrue({"quint typecheck, test, and a short run", "quint mutants of condition_one_clones.qnt"}
-                        <= set(steps_of_part(job, "specs")))
+        self.assertIn("quint typecheck, test, and a short run", steps_of_part(job, "specs"))
+        self.assertTrue({"quint mutants of condition_one_clones.qnt", "quint mutants of actor_termination.qnt"}
+                        <= set(steps_of_part(job, "mutants")))
         self.assertTrue({"execution permit traces are current", "condition_one_clones sections are current",
                          "quint run fixtures match the specs"} <= set(steps_of_part(job, "fixtures")))
 
