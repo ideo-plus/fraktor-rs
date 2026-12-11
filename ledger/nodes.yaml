@@ -4187,10 +4187,10 @@ nodes:
     module: actor-tests
     class: JavaAPI
     test_cases_approx: 9
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）。9件中 Java 固有の 3件を承認除外記録済み、残り 6件は未移植
+    reason: classic Java API 53件監査（元帥項目 2339・項目 2830）で Java 固有の 3件を承認除外記録済み。残り 6件を crates/fraktor-actor/tests/java_api_test.rs へ移植し通過したため green。
   needs:
     testkit:
     - pekko-spec
@@ -4201,20 +4201,20 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 6
+    passing: 6
     excluded:
     - name: mustBeAbleToCreateActorRefFromErasedFactory
       reason: v2.0.0 JavaAPI.java:86-90。目的：Java の型消去された raw Creator から Props.create でアクターを生成できることを保証する。Rust
-        での達成：Props::new<F, A>（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:233）は静的型付きクロージャを要求し型消去自体が存在しない。工場からの生成は既存試験で検証済み
-      alternative: crates/fraktor-actor/tests/props_creation_spec.rs:207（props_work_with_creator）、crates/fraktor-actor/tests/actor_creation_test.rs:103,121
+        での達成：Props::new<F, A>（crates/fraktor-actor-kernel/src/kernel/actor/props.rs:234）は静的型付きクロージャを要求し型消去自体が存在しない。工場からの生成は既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/props_creation_spec.rs:194（props_work_with_creator）、crates/fraktor-actor/tests/actor_creation_test.rs:96,114
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: mustBeAbleToCreateActorWIthBoxedAndUnBoxedConstructorParams
       reason: v2.0.0 JavaAPI.java:102-110。目的：Java リフレクションのコンストラクタ解決で int と Integer が混在しても正しく生成できることを保証する。Rust
-        での達成：リフレクション・ボクシング区別が存在せず Props::new クロージャが静的型で捕捉する（props.rs:233）。引数捕捉は既存試験で検証済み
-      alternative: crates/fraktor-actor/tests/props_creation_spec.rs:291（creator_captured_arguments_agree_with_the_actors_records）
+        での達成：リフレクション・ボクシング区別が存在せず Props::new クロージャが静的型で捕捉する（props.rs:234）。引数捕捉は既存試験で検証済み
+      alternative: crates/fraktor-actor/tests/props_creation_spec.rs:278（creator_captured_arguments_agree_with_the_actors_records）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
     - name: mustCompileTupleCreation
@@ -4224,9 +4224,10 @@ nodes:
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/java_api_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/japi/JavaAPITestBase.java
   name: actor-tests:JavaAPITestBase
   kind: test
