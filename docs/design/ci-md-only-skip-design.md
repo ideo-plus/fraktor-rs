@@ -191,10 +191,10 @@ merge_group・push: main：判定ジョブは流れない。出力は空なの�
 - `runs-on: ubuntu-latest`。自前ランナーを使わない。
 - 流すステップ（`check` から写す）：
   1. `Verify PR test merge parents`（`ci.yml:98-106`）。PR でしか流れないので、ここでも流す。
-  2. `setup-uv`、`Pekko source`、`Fast gates (python, ledger, license, hygiene)`（`bash scripts/check_fast_gates.sh --skip-aislop`。`GITHUB_ACTIONS=true` で全部のゲートと python の試験が流れる）。2 節の段 1・段 2 の読み手は、syn-check の legacy_ui を除いて全部ここに入る。legacy_ui の md は 3 節で `docs-only` から外した。
+  2. `setup-uv`、`setup-node` と `npm ci`、`Pekko source`、`Fast gates (python, ledger, license, hygiene)`（`bash scripts/check_fast_gates.sh --skip-aislop`。`GITHUB_ACTIONS=true` で全部のゲートと python の試験が流れる）。2 節の段 1・段 2 の読み手は、syn-check の legacy_ui を除いて全部ここに入る。legacy_ui の md は 3 節で `docs-only` から外した。
 - 流さないもの：`check:aislop`（md は aislop の入力に無い。`scripts/select_fast_gates.py:64-71`。aislop は cargo clippy を呼ぶ。#1847）と cargo の全ステップ。
 - 入れないもの：`Ignored tests name no issue this PR closes (#1557)`。この step は `scripts/check_ignored_tests.py --annotate pr` を呼ぶが、`check_pr.sh` はこの形で流さないので、`docs-check` を LOCAL の行にすると `check_workflows.py` が落ちる。md だけの PR でこの検査が落ちるのは、`#[ignore]` が名指しする issue を閉じるときだけである。merge group の `check` で同じ検査が流れる（6 節）。
-- 前提：`check_fast_gates.sh:38-41` は uv を要る。`--skip-aislop` なら node_modules は要らない（`check_fast_gates.sh:43-53` は aislop を選んだときだけ見る）。`ledger/tools/verify_green_test.py` などは cargo で syn-check を組むが、`ubuntu-latest` には rustup があり、`rust-toolchain.toml` の版を入れる。ledger と license のゲートは Pekko の原典を読む（`check_fast_gates.sh:55-59`）。`check` にある `setup-node`・`npm ci`・`rust-cache`・aislop の bootstrap は入れない。
+- 前提：`check_fast_gates.sh:38-41` は uv を要る。`--skip-aislop` なら node_modules は要らない（`check_fast_gates.sh:43-53` は aislop を選んだときだけ見る）。`ledger/tools/verify_green_test.py` などは cargo で syn-check を組むが、`ubuntu-latest` には rustup があり、`rust-toolchain.toml` の版を入れる。ledger と license のゲートは Pekko の原典を読む（`check_fast_gates.sh:55-59`）。`scripts/check_pr_scope_test.py` は `node_modules/aislop/dist/cli.js` を流すので、`setup-node` と `npm ci` は入れる。`check` にある `rust-cache` と aislop の bootstrap の確かめは入れない。
 - 所要と上限：`timeout-minutes: 30`。所要は、作業ブランチの `workflow_dispatch`（`jobs=docs-check`）でキャッシュなしの `ubuntu-latest` に流して測り、run の URL と所要を #2427 の PR 本文に書く。所要が上限の 80%（24 分）を超えるなら入れない（規則 B）。`check` の中の fast gates は 410 秒だった（run 48453735898、キャッシュの効いた自前ランナー）。
 
 ci.yml にジョブを足すと、`scripts/check_workflows_check_pr.py` の `JOBS` に行が無ければ `check_workflows.py` が落ちる。`docs-check` の行は LOCAL（check_pr.sh の fast gates で同じ検査が流れる）にする。行を足すことは元帥承認済み（msg_f6aaa0e1b015）。

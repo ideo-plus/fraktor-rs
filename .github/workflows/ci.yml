@@ -570,6 +570,13 @@ jobs:
           bash scripts/verify_pr_test_merge.sh "$GITHUB_SHA" "$GITHUB_BASE_REF" "$BASE_SHA" "$HEAD_SHA"
           bash scripts/verify_pr_test_merge_test.sh
       - uses: astral-sh/setup-uv@v6
+      # check_pr_scope_test.py runs node_modules/aislop/dist/cli.js.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: npm ci
+        run: npm ci
       - name: Pekko source
         run: bash tools/pekko-source/prepare_pekko_source.sh
       - name: Fast gates (python, ledger, license, hygiene)
