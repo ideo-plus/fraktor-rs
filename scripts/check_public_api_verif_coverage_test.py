@@ -64,7 +64,7 @@ class CoverageGateTest(unittest.TestCase):
         self.write_replays()
         self.write(PBT, "#[test]\nfn count_stays_bounded() { for _ in 0..50 { assert!(demo::count() <= 1); } }\n")
         self.write(LEAN, "theorem count_eq_zero : 0 = 0 := rfl\n")
-        self.write("tools/lean/targets.json", json.dumps({"targets": [{"lean_paths": [LEAN]}]}))
+        self.write("tools/lean/targets/Counter.json", json.dumps({"rust_paths": [], "lean_paths": [LEAN]}))
         self.profile = {
             "scope": "The public counter observes zero in the initial state.",
             "quint": [f"{SPEC}#step"], "mbt": ["counter"],
@@ -130,6 +130,14 @@ class CoverageGateTest(unittest.TestCase):
                 artifact.unlink()
                 self.assert_rejected("[BROKEN_EVIDENCE]", path)
                 artifact.write_text(contents, encoding="utf-8")
+
+    def test_lean_file_outside_every_target_file_fails(self):
+        self.write("tools/lean/targets/Counter.json", json.dumps({"rust_paths": [], "lean_paths": ["tools/lean/Other.lean"]}))
+        self.assert_rejected("[BROKEN_EVIDENCE]", f"`{LEAN}` is in no lean_paths of tools/lean/targets/<Name>.json")
+
+    def test_unreadable_target_file_fails(self):
+        self.write("tools/lean/targets/Counter.json", json.dumps({"lake_target": "Counter", "rust_paths": [], "lean_paths": [LEAN]}))
+        self.assert_rejected("[BROKEN_EVIDENCE]", "tools/lean/targets/Counter.json: unknown keys ['lake_target']")
 
     def test_missing_named_evidence_fails_even_if_files_exist(self):
         for axis, reference in {

@@ -131,7 +131,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
             "scripts/check_domain_lean_coverage.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_domain_lean_coverage_test.py": ("python", "ledger", "aislop"),
-            "tools/lean/targets.json": ("public-api", "python", "hygiene"),
+            "tools/lean/targets/PoolDrain.json": ("public-api", "python", "hygiene"),
             "tools/lean/PoolDrain/Proofs.lean": ("public-api", "python", "hygiene"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
             "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),

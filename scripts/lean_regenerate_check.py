@@ -6,15 +6,16 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lean_verify_ci  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS_PATH = Path("tools/lean/targets.json")
 
 
 def find_aeneas_dir(root: Path) -> Path:
@@ -77,7 +78,7 @@ def regenerate_target(root: Path, build_sh: Path, target: dict) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 scripts/lean_regenerate_check.py", allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("targets", nargs="+", help="target names from tools/lean/targets.json")
+    parser.add_argument("targets", nargs="+", help="target names from tools/lean/targets/<Name>.json")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -90,14 +91,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    manifest = json.loads((root / TARGETS_PATH).read_text(encoding="utf-8"))
-    by_name = {t["name"]: t for t in manifest.get("targets", [])}
+    try:
+        targets = lean_verify_ci.resolve_targets(lean_verify_ci.load_targets(root), args.targets)
+    except ValueError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
     all_drifts: list[str] = []
-    for name in args.targets:
-        target = by_name.get(name)
-        if not target:
-            sys.stderr.write(f"error: unknown Lean target '{name}' in {TARGETS_PATH}\n")
-            return 2
+    for target in targets:
         all_drifts.extend(regenerate_target(root, build_sh, target))
 
     if all_drifts:

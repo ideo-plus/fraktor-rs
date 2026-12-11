@@ -1217,6 +1217,9 @@ pub(crate) struct SharedTables {
   boundary_poll_owner: AtomicUsize,
   termination: TerminationFuture,
   pub(super) reservations: Arc<ReservationTracker>,
+  /// Makes the locks of the system's mailboxes and queues, as the setup's
+  /// `DispatcherPrerequisites` names them.
+  pub(super) locks: Arc<dyn LockFactory>,
   pub(super) inner: LockCell<ExecutorState>,
 }
 
@@ -1304,7 +1307,11 @@ impl Executor {
       .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
-    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory);
+    let locks = setup.get::<DispatcherPrerequisites>().map_or_else(
+      || Arc::from(Box::new(SpinLockFactory) as Box<dyn LockFactory>),
+      |prerequisites| Arc::clone(prerequisites.locks()),
+    );
+    let manual = ManualExecutor::new(key, signal.clone(), &*locks);
     let manual = if user_guardian_provided { manual } else { manual.with_user_guardian(user_guardian.key()) };
     let manual = manual.with_owner(Arc::clone(&owner));
     let manual = manual.with_dead_letters(Arc::downgrade(&dead_letters));
@@ -1318,7 +1325,7 @@ impl Executor {
       Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
-    let event_sink = Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SharedTables::event_sink", None));
+    let event_sink = Arc::new(LockCell::new(locks.new_lock(), "SharedTables::event_sink", None));
     let dispatcher_task_executor = Arc::new(DispatcherTaskExecutor::new(Arc::clone(&event_sink)));
     let default_task_executor: Arc<dyn TaskExecutor> = dispatcher_task_executor.clone();
     let default_pool_name = format!("{}-{DEFAULT_DISPATCHER_ID}", root.root().address().system());
@@ -1412,7 +1419,7 @@ impl Executor {
       #[cfg(feature = "test-support")]
       ids_drawn_ahead: Vec::new(),
     };
-    let tree = Arc::new(ActorTree::new(&SpinLockFactory));
+    let tree = Arc::new(ActorTree::new(&*locks));
     tree.insert_guardian(None, None, root_guardian.clone());
     if !user_guardian_provided {
       tree.insert_guardian(Some(&root), Some(String::from("user")), user_guardian.clone());
@@ -1456,11 +1463,7 @@ impl Executor {
         boundary_poll_owner: AtomicUsize::new(0),
         root,
         event_sink,
-        control_messages: Arc::new(LockCell::new(
-          SpinLockFactory.new_lock(),
-          "SharedTables::control_messages",
-          BTreeSet::new(),
-        )),
+        control_messages: Arc::new(LockCell::new(locks.new_lock(), "SharedTables::control_messages", BTreeSet::new())),
         dead_letters,
         dead_letters_shared,
         scheduler,
@@ -1487,7 +1490,8 @@ impl Executor {
         self_handle,
         termination,
         reservations: Arc::new(ReservationTracker::new()),
-        inner: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::inner", state),
+        inner: LockCell::new(locks.new_lock(), "SharedTables::inner", state),
+        locks,
       };
       if let Some(settings) = setup.get::<DispatchSettings>() {
         shared.set_dispatch_settings(settings.clone());

@@ -9,8 +9,8 @@ use std::{
   },
 };
 
-use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_adaptor_std::{CondvarSignalFactory, ThreadPoolExecutorFactory};
+use fraktor_actor::adaptor::{std_dispatcher_prerequisites, ChannelBoundary};
+use fraktor_actor_adaptor_std::ThreadPoolExecutorFactory;
 use fraktor_actor_adaptor_tokio::TokioSpawner;
 use fraktor_actor_kernel::kernel::{
   actor::{
@@ -19,7 +19,7 @@ use fraktor_actor_kernel::kernel::{
     supervision::{ActorError, SupervisorStrategy},
     Actor, ActorContext, Props,
   },
-  dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID},
+  dispatch::{Dispatchers, Throughput, DEFAULT_DISPATCHER_ID},
   message::Message,
 };
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, TaskSpawner};
@@ -68,7 +68,7 @@ fn setup(tokio: Option<TokioSpawner>) -> ActorSystemSetup {
   };
   let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, dispatcher, Throughput::new(5));
   ActorSystemSetup::empty()
-    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(std_dispatcher_prerequisites())
     .with_setup(dispatchers)
 }
 
