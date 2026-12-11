@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = "crates/fraktor-actor-kernel-domain/src"
 DECISION = f"{SRC}/executor/pool_drain_decision.rs"
 PROOFS = "tools/lean/PoolDrain/Proofs.lean"
+TARGETS_DIR = "tools/lean/targets"
 GOOD_PROOFS = "/- not a sorry -/\ntheorem drains_idle : True := trivial -- admit nothing\n"
 
 
@@ -37,7 +38,7 @@ class DomainLeanCoverageTest(unittest.TestCase):
         self.write(DECISION, "pub enum PoolDrainDecision { Drain }\n")
         self.write(f"{SRC}/executor/pool_drain_decision_test.rs", "fn untested() {}\n")
         self.write(PROOFS, GOOD_PROOFS)
-        self.targets = [{"name": "PoolDrain", "lake_target": "PoolDrain", "rust_paths": [DECISION]}]
+        self.targets = {"PoolDrain": {"rust_paths": [DECISION], "lean_paths": ["tools/lean/PoolDrain/*"]}}
         self.save_targets()
 
     def write(self, rel: str, text: str) -> None:
@@ -46,7 +47,9 @@ class DomainLeanCoverageTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def save_targets(self) -> None:
-        self.write("tools/lean/targets.json", json.dumps({"schema_version": 1, "targets": self.targets}))
+        shutil.rmtree(self.root / TARGETS_DIR, ignore_errors=True)
+        for name, body in self.targets.items():
+            self.write(f"{TARGETS_DIR}/{name}.json", json.dumps(body))
 
     def run_main(self, root: Path) -> tuple[int, str]:
         stderr = io.StringIO()
@@ -67,15 +70,45 @@ class DomainLeanCoverageTest(unittest.TestCase):
         self.assertIn(f"{SRC}: directory not found", err)
 
     def test_unregistered_domain_file_fails_and_names_it(self) -> None:
-        self.targets[0]["rust_paths"] = []
+        self.targets["PoolDrain"]["rust_paths"] = []
         self.save_targets()
         code, err = self.run_main(self.root)
         self.assertEqual(code, 1)
-        self.assertIn(f"{DECISION}: no target in tools/lean/targets.json", err)
+        self.assertIn(f"{DECISION}: no target in {TARGETS_DIR} lists this domain file", err)
+        self.assertIn(f'expected: "{DECISION}" in rust_paths of {TARGETS_DIR}/<Name>.json', err)
         self.assertIn("fix:", err)
 
+    def test_registration_in_any_target_file_counts(self) -> None:
+        self.targets = {
+            "Another": {"rust_paths": [], "lean_paths": ["tools/lean/Another/*"]},
+            "PoolDrain": {"rust_paths": [DECISION], "lean_paths": ["tools/lean/PoolDrain/*"]},
+        }
+        self.save_targets()
+        self.assertEqual(self.run_main(self.root), (0, ""))
+
+    def test_proofs_are_looked_up_under_the_target_file_name(self) -> None:
+        self.targets = {"Renamed": self.targets["PoolDrain"]}
+        self.save_targets()
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{DECISION}: target 'Renamed' in {TARGETS_DIR}/Renamed.json", err)
+        self.assertIn("has no Lean proof file tools/lean/Renamed/Proofs.lean", err)
+
+    def test_unreadable_target_files_fail(self) -> None:
+        for body in ({"lake_target": "PoolDrain", "rust_paths": [DECISION], "lean_paths": []}, {"lean_paths": []}):
+            with self.subTest(body=body):
+                self.targets = {"PoolDrain": body}
+                self.save_targets()
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{TARGETS_DIR}: cannot read targets", err)
+        shutil.rmtree(self.root / TARGETS_DIR)
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{TARGETS_DIR}: cannot read targets", err)
+
     def test_glob_entry_does_not_count_as_registration(self) -> None:
-        self.targets[0]["rust_paths"] = ["crates/fraktor-actor-kernel-domain/*"]
+        self.targets["PoolDrain"]["rust_paths"] = ["crates/fraktor-actor-kernel-domain/*"]
         self.save_targets()
         code, err = self.run_main(self.root)
         self.assertEqual(code, 1)
@@ -85,7 +118,7 @@ class DomainLeanCoverageTest(unittest.TestCase):
         (self.root / PROOFS).unlink()
         code, err = self.run_main(self.root)
         self.assertEqual(code, 1)
-        self.assertIn(f"{DECISION}: target 'PoolDrain'", err)
+        self.assertIn(f"{DECISION}: target 'PoolDrain' in {TARGETS_DIR}/PoolDrain.json", err)
         self.assertIn(f"has no Lean proof file {PROOFS}", err)
 
     def test_sorry_in_proofs_fails(self) -> None:
@@ -209,7 +242,7 @@ class DomainLeanCoverageTest(unittest.TestCase):
     def test_new_file_in_real_tree_without_registration_fails(self) -> None:
         tree = self.root / "real"
         shutil.copytree(ROOT / SRC, tree / SRC)
-        for source in (ROOT / "tools/lean/targets.json", *(ROOT / "tools/lean").glob("*/Proofs.lean")):
+        for source in (*(ROOT / TARGETS_DIR).glob("*.json"), *(ROOT / "tools/lean").glob("*/Proofs.lean")):
             dest = tree / source.relative_to(ROOT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source, dest)

@@ -61,6 +61,7 @@ def project(work):
     for name in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "CoreTime.lean", "RestartHistory.lean",
                  "HeavyQueueGuard.lean"):
         shutil.copy(os.path.join(LEAN, name), root)
+    shutil.copytree(os.path.join(LEAN, "targets"), os.path.join(root, "targets"))
     # extract.sh checks its ticket through scripts/build.sh beside it (#1697).
     os.makedirs(os.path.join(root, "scripts"))
     shutil.copy(os.path.join(LEAN, "scripts", "build.sh"), os.path.join(root, "scripts"))

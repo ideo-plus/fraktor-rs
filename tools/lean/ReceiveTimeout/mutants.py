@@ -60,6 +60,7 @@ def project(work):
     for name in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "CoreTime.lean",
                  "ReceiveTimeout.lean", "HeavyQueueGuard.lean"):
         shutil.copy(os.path.join(LEAN, name), root)
+    shutil.copytree(os.path.join(LEAN, "targets"), os.path.join(root, "targets"))
     os.makedirs(os.path.join(root, "scripts"))
     shutil.copy(os.path.join(LEAN, "scripts", "build.sh"), os.path.join(root, "scripts"))
     shutil.copytree(HERE, os.path.join(root, "ReceiveTimeout"),
