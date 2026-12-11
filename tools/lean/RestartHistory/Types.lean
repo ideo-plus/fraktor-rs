@@ -31,6 +31,15 @@ inductive dispatch.actor_executor_placement.ActorExecutorPlacement where
   dispatch.actor_executor_placement.ActorExecutorPlacement
 | Manual : dispatch.actor_executor_placement.ActorExecutorPlacement
 
+/-- [fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 29:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.creation_join.CreationJoin where
+| Refuse : dispatch.creation_join.CreationJoin
+| Wait : dispatch.creation_join.CreationJoin
+| Race : dispatch.creation_join.CreationJoin
+
 /-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 30:0-30:35
     Visibility: public -/
@@ -48,6 +57,33 @@ inductive dispatch.dispatcher_kind_tag.DispatcherKindTag where
 | Balancing : dispatch.dispatcher_kind_tag.DispatcherKindTag
 | Manual : dispatch.dispatcher_kind_tag.DispatcherKindTag
 | CallingThread : dispatch.dispatcher_kind_tag.DispatcherKindTag
+
+/-- [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 25:0-35:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.shutdown_schedule.ShutdownSchedule where
+| Unscheduled : dispatch.shutdown_schedule.ShutdownSchedule
+| Scheduled : dispatch.shutdown_schedule.ShutdownSchedule
+| Rescheduled : dispatch.shutdown_schedule.ShutdownSchedule
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 40:0-44:1
+    Visibility: public -/
+structure dispatch.dispatcher_lifecycle.DispatcherLifecycle where
+  inhabitants : Std.U64
+  schedule : dispatch.shutdown_schedule.ShutdownSchedule
+  live : Bool
+
+/-- [fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 23:0-34:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.lifecycle_step.LifecycleStep where
+| Nothing : dispatch.lifecycle_step.LifecycleStep
+| ScheduleShutdown : dispatch.lifecycle_step.LifecycleStep
+| ShutdownExecutor : dispatch.lifecycle_step.LifecycleStep
+| CreateExecutor : dispatch.lifecycle_step.LifecycleStep
 
 /-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DispatcherLookupVerdict]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lookup_verdict.rs', lines 39:0-44:1
@@ -350,6 +386,15 @@ inductive routing.tail_chopping_step.TailChoppingStep where
 | SendTo : Std.Usize → routing.tail_chopping_step.TailChoppingStep
 | Exhausted : routing.tail_chopping_step.TailChoppingStep
 | AlreadyCompleted : routing.tail_chopping_step.TailChoppingStep
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive serialization.serializer_id_verdict.SerializerIdVerdict where
+| Insert : serialization.serializer_id_verdict.SerializerIdVerdict
+| AlreadySame : serialization.serializer_id_verdict.SerializerIdVerdict
+| Conflict : serialization.serializer_id_verdict.SerializerIdVerdict
 
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 33:0-42:1

@@ -48,6 +48,7 @@ mod non_user_guardian_failure_test;
 mod pool_drain_idle_mbt_test;
 mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
+mod run_end_attention_mbt_test;
 #[cfg(feature = "blocking-api")]
 mod temporary_reply_mbt_test;
 mod termination_drive_handoff_mbt_test;
@@ -10388,18 +10389,18 @@ mod parallel_isolation_c1_to_c4_tests {
     );
   }
 
-  /// C2 (#1224, #2197): `InRunGuard` tracks `run_returned` per execution
+  /// C2 (#1224, #2197): `InRunGuard` tracks its run frame per execution
   /// context so another thread finishing its run cannot steal an active
   /// thread's `UserGuardianFailure` completion flag.
   #[test]
-  fn c2_in_run_guard_run_returned_is_isolated_per_context() {
+  fn c2_in_run_guard_run_frames_are_isolated_per_context() {
     let executor = Arc::new(new_executor("IsolationC2"));
     let guard_a = InRunGuard::try_enter(&executor).expect("executor open");
     let ctx_a = guard_a.context;
     let flag_a = Arc::new(AtomicBool::new(false));
     executor.inner.with(|s| {
-      let slot = s.run_returned.get_mut(&ctx_a).and_then(|stack| stack.last_mut()).expect("frame A exists");
-      *slot = Some(Arc::clone(&flag_a));
+      let frame = s.run_frames.iter_mut().rev().find(|(context, _)| *context == ctx_a).expect("frame A exists");
+      frame.1 = Some(Arc::clone(&flag_a));
     });
 
     // Thread B enters and leaves its own InRunGuard while Thread A is still inside its frame.
@@ -10412,7 +10413,7 @@ mod parallel_isolation_c1_to_c4_tests {
     .join()
     .expect("thread B completed");
 
-    assert!(!b_released, "thread B must not steal thread A's run_returned flag");
+    assert!(!b_released, "thread B must not steal thread A's run frame flag");
     assert!(!flag_a.load(Ordering::Acquire), "thread A's after_run flag must remain false until A finishes");
 
     let _a_released = guard_a.finish();

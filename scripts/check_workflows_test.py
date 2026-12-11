@@ -98,12 +98,63 @@ def rules(text: str) -> list[str]:
     return [violation.rule for violation in check_workflows.lint("w.yml", text)]
 
 
+CI_BEFORE_2477 = """
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  pr-ci-jobs:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/select_pr_ci_jobs.py
+  quint-parts:
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/ci_quint_parts.py
+  quint:
+    needs: quint-parts
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/quint-check-specs.sh
+"""
+
+
 class WorkflowLintTests(unittest.TestCase):
     def test_the_workflows_on_this_branch_pass(self):
         output = io.StringIO()
         with redirect_stdout(output), redirect_stderr(output):
             code = check_workflows.main([])
         self.assertEqual(code, 0, output.getvalue())
+
+    def test_ci_before_2477_skips_quint_after_a_skipped_selector(self):
+        self.assertEqual(rules(CI_BEFORE_2477), ["skipped-needs"])
+
+    def test_not_cancelled_after_the_surviving_need_passes(self):
+        fixed = CI_BEFORE_2477.replace(
+            "    if: ${{ github.event_name != 'workflow_dispatch'",
+            "    if: ${{ !cancelled() && needs.quint-parts.result == 'success' && github.event_name != 'workflow_dispatch'",
+        )
+        self.assertEqual(rules(fixed), [])
+
+    def test_a_job_without_an_if_after_the_surviving_need_does_not_pass(self):
+        added = CI_BEFORE_2477 + """  quint-mutants:
+    needs: quint-parts
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/quint_mutants.py
+"""
+        self.assertEqual([v.message.split("`")[1] for v in check_workflows.lint("ci.yml", added)
+                          if v.rule == "skipped-needs"], ["quint", "quint-mutants"])
+
+    def test_a_job_skipped_with_its_skipped_need_passes(self):
+        # Skipped in plain sight: the need itself is skipped, as quint-verify-full is outside schedule.
+        plain = CI_BEFORE_2477.replace("    if: ${{ !cancelled() && needs.pr-ci-jobs", "    if: ${{ needs.pr-ci-jobs")
+        self.assertEqual(rules(plain), [])
 
     def test_main_pr_ci_before_694_runs_on_every_body_edit(self):
         self.assertEqual(rules(MAIN_PR_CI_BEFORE_694), ["edited", "edited"])

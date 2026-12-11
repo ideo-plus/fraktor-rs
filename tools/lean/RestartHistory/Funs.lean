@@ -138,6 +138,96 @@ impl_def
     dispatch.actor_executor_placement.ActorExecutorPlacement.Insts.CoreCmpEq
 }
 
+/-- [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:9-27:14
+    Visibility: public -/
+def dispatch.creation_join.CreationJoin.Insts.CoreCloneClone.clone
+  (self : dispatch.creation_join.CreationJoin) :
+  Result dispatch.creation_join.CreationJoin
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:9-27:14 -/
+@[reducible]
+def dispatch.creation_join.CreationJoin.Insts.CoreCloneClone : core.clone.Clone
+  dispatch.creation_join.CreationJoin := {
+  clone := dispatch.creation_join.CreationJoin.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:16-27:20 -/
+@[reducible]
+def dispatch.creation_join.CreationJoin.Insts.CoreMarkerCopy : core.marker.Copy
+  dispatch.creation_join.CreationJoin := {
+  cloneInst := dispatch.creation_join.CreationJoin.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin> for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:22-27:31
+    Visibility: public -/
+def dispatch.creation_join.CreationJoin.Insts.CoreCmpPartialEqCreationJoin.eq
+  (self : dispatch.creation_join.CreationJoin)
+  (other : dispatch.creation_join.CreationJoin) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin> for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:22-27:31 -/
+@[reducible]
+impl_def dispatch.creation_join.CreationJoin.Insts.CoreCmpPartialEqCreationJoin
+  : core.cmp.PartialEq dispatch.creation_join.CreationJoin
+  dispatch.creation_join.CreationJoin := {
+  eq :=
+    dispatch.creation_join.CreationJoin.Insts.CoreCmpPartialEqCreationJoin.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.creation_join.CreationJoin.Insts.CoreCmpPartialEqCreationJoin
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:22-27:31 -/
+@[reducible]
+def dispatch.creation_join.CreationJoin.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq dispatch.creation_join.CreationJoin := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::creation_join::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 27:33-27:35 -/
+@[reducible]
+impl_def dispatch.creation_join.CreationJoin.Insts.CoreCmpEq : core.cmp.Eq
+  dispatch.creation_join.CreationJoin := {
+  partialEqInst :=
+    dispatch.creation_join.CreationJoin.Insts.CoreCmpPartialEqCreationJoin
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.creation_join.CreationJoin.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::creation_join::{fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}::of]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 44:2-51:3
+    Visibility: public -/
+def dispatch.creation_join.CreationJoin.of
+  (owner : Option Std.Usize) (caller : Option Std.Usize) (can_block : Bool) :
+  Result dispatch.creation_join.CreationJoin
+  := do
+  match caller with
+  | none => ok dispatch.creation_join.CreationJoin.Race
+  | some caller1 =>
+    match owner with
+    | none =>
+      if can_block
+      then ok dispatch.creation_join.CreationJoin.Wait
+      else ok dispatch.creation_join.CreationJoin.Race
+    | some owner1 =>
+      if owner1 = caller1
+      then ok dispatch.creation_join.CreationJoin.Refuse
+      else
+        if can_block
+        then ok dispatch.creation_join.CreationJoin.Wait
+        else ok dispatch.creation_join.CreationJoin.Race
+
 /-- [fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::default_dispatcher_policy::DefaultDispatcherPolicy}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/default_dispatcher_policy.rs', lines 28:9-28:14
     Visibility: public -/
@@ -372,6 +462,307 @@ impl_def dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpEq :
     dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpPartialEqDispatcherKindTag
   assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
     dispatch.dispatcher_kind_tag.DispatcherKindTag.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:9-38:14
+    Visibility: public -/
+def
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCloneClone.clone
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result dispatch.dispatcher_lifecycle.DispatcherLifecycle
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:9-38:14 -/
+@[reducible]
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCloneClone :
+  core.clone.Clone dispatch.dispatcher_lifecycle.DispatcherLifecycle := {
+  clone :=
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:16-38:20 -/
+@[reducible]
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreMarkerCopy :
+  core.marker.Copy dispatch.dispatcher_lifecycle.DispatcherLifecycle := {
+  cloneInst :=
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule> for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:22-23:31
+    Visibility: public -/
+def
+  dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpPartialEqShutdownSchedule.eq
+  (self : dispatch.shutdown_schedule.ShutdownSchedule)
+  (other : dispatch.shutdown_schedule.ShutdownSchedule) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle> for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:22-38:31
+    Visibility: public -/
+def
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpPartialEqDispatcherLifecycle.eq
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  (other : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result Bool
+  := do
+  if self.inhabitants = other.inhabitants
+  then
+    if self.live = other.live
+    then
+      dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpPartialEqShutdownSchedule.eq
+        self.schedule other.schedule
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle> for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:22-38:31 -/
+@[reducible]
+impl_def
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpPartialEqDispatcherLifecycle
+  : core.cmp.PartialEq dispatch.dispatcher_lifecycle.DispatcherLifecycle
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle := {
+  eq :=
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpPartialEqDispatcherLifecycle.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpPartialEqDispatcherLifecycle
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:22-38:31 -/
+@[reducible]
+def
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle := {
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:33-38:35
+    Visibility: public -/
+def
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 38:33-38:35 -/
+@[reducible]
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpEq :
+  core.cmp.Eq dispatch.dispatcher_lifecycle.DispatcherLifecycle := {
+  partialEqInst :=
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpPartialEqDispatcherLifecycle
+  assert_fields_are_eq :=
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 49:2-51:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.new
+  : Result dispatch.dispatcher_lifecycle.DispatcherLifecycle := do
+  ok
+    {
+      inhabitants := 0#u64,
+      schedule := dispatch.shutdown_schedule.ShutdownSchedule.Unscheduled,
+      live := false
+    }
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::inhabitants]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 55:2-57:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.impl.inhabitants
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result Std.U64
+  := do
+  ok self.inhabitants
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::schedule]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 61:2-63:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.impl.schedule
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result dispatch.shutdown_schedule.ShutdownSchedule
+  := do
+  ok self.schedule
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::is_live]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 67:2-69:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.is_live
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result Bool
+  := do
+  ok self.live
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::attach]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 72:2-74:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.attach
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result dispatch.dispatcher_lifecycle.DispatcherLifecycle
+  := do
+  let i ← self.inhabitants + 1#u64
+  ok { self with inhabitants := i }
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::on_idle]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 91:2-103:3 -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.on_idle
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  match self.schedule with
+  | dispatch.shutdown_schedule.ShutdownSchedule.Unscheduled =>
+    ok (dispatch.lifecycle_step.LifecycleStep.ScheduleShutdown,
+      {
+        self
+          with
+          schedule := dispatch.shutdown_schedule.ShutdownSchedule.Scheduled
+      })
+  | dispatch.shutdown_schedule.ShutdownSchedule.Scheduled =>
+    ok (dispatch.lifecycle_step.LifecycleStep.Nothing,
+      {
+        self
+          with
+          schedule := dispatch.shutdown_schedule.ShutdownSchedule.Rescheduled
+      })
+  | dispatch.shutdown_schedule.ShutdownSchedule.Rescheduled =>
+    ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::detach]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 79:2-89:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.detach
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  if self.inhabitants = 0#u64
+  then ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+  else
+    if self.inhabitants = 1#u64
+    then
+      dispatch.dispatcher_lifecycle.DispatcherLifecycle.on_idle
+        { self with inhabitants := 0#u64 }
+    else
+      let i ← self.inhabitants - 1#u64
+      ok (dispatch.lifecycle_step.LifecycleStep.Nothing,
+        { self with inhabitants := i })
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::shut_if_idle]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 105:2-112:3 -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.shut_if_idle
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  if self.inhabitants = 0#u64
+  then
+    if self.live
+    then
+      ok (dispatch.lifecycle_step.LifecycleStep.ShutdownExecutor,
+        { self with live := false })
+    else ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+  else ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::shutdown_timer_fired]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 116:2-128:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.shutdown_timer_fired
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  match self.schedule with
+  | dispatch.shutdown_schedule.ShutdownSchedule.Unscheduled =>
+    ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+  | dispatch.shutdown_schedule.ShutdownSchedule.Scheduled =>
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.shut_if_idle
+      {
+        self
+          with
+          schedule := dispatch.shutdown_schedule.ShutdownSchedule.Unscheduled
+      }
+  | dispatch.shutdown_schedule.ShutdownSchedule.Rescheduled =>
+    ok (dispatch.lifecycle_step.LifecycleStep.ScheduleShutdown,
+      {
+        self
+          with
+          schedule := dispatch.shutdown_schedule.ShutdownSchedule.Scheduled
+      })
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::schedule_refused]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 136:2-139:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.schedule_refused
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.shut_if_idle
+    {
+      self
+        with
+        schedule := dispatch.shutdown_schedule.ShutdownSchedule.Unscheduled
+    }
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::ensure_executor]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 145:2-152:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.ensure_executor
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  if self.inhabitants = 0#u64
+  then ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+  else
+    if self.live
+    then ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+    else
+      ok (dispatch.lifecycle_step.LifecycleStep.CreateExecutor,
+        { self with live := true })
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::terminate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 156:2-163:3
+    Visibility: public -/
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.terminate
+  (self : dispatch.dispatcher_lifecycle.DispatcherLifecycle) :
+  Result (dispatch.lifecycle_step.LifecycleStep ×
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle)
+  := do
+  if self.live
+  then
+    ok (dispatch.lifecycle_step.LifecycleStep.ShutdownExecutor,
+      { self with live := false })
+  else ok (dispatch.lifecycle_step.LifecycleStep.Nothing, self)
+
+/-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::default::Default for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::default]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 167:2-169:3
+    Visibility: public -/
+def
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreDefaultDefault.default
+  : Result dispatch.dispatcher_lifecycle.DispatcherLifecycle := do
+  dispatch.dispatcher_lifecycle.DispatcherLifecycle.new
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{impl core::default::Default for fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 166:0-170:1 -/
+@[reducible]
+def dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreDefaultDefault
+  : core.default.Default dispatch.dispatcher_lifecycle.DispatcherLifecycle := {
+  default :=
+    dispatch.dispatcher_lifecycle.DispatcherLifecycle.Insts.CoreDefaultDefault.default
 }
 
 /-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lookup_verdict::DEFAULT_AND_INTERNAL_THROUGHPUT]
@@ -781,6 +1172,75 @@ def dispatch.dispatcher_selection.DispatcherSelection.resolve_for_user_guardian
   then ok dispatch.dispatcher_selection.DispatcherSelection.UseDefault
   else ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
 
+/-- [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:9-21:14
+    Visibility: public -/
+def dispatch.lifecycle_step.LifecycleStep.Insts.CoreCloneClone.clone
+  (self : dispatch.lifecycle_step.LifecycleStep) :
+  Result dispatch.lifecycle_step.LifecycleStep
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:9-21:14 -/
+@[reducible]
+def dispatch.lifecycle_step.LifecycleStep.Insts.CoreCloneClone :
+  core.clone.Clone dispatch.lifecycle_step.LifecycleStep := {
+  clone := dispatch.lifecycle_step.LifecycleStep.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:16-21:20 -/
+@[reducible]
+def dispatch.lifecycle_step.LifecycleStep.Insts.CoreMarkerCopy :
+  core.marker.Copy dispatch.lifecycle_step.LifecycleStep := {
+  cloneInst := dispatch.lifecycle_step.LifecycleStep.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep> for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:22-21:31
+    Visibility: public -/
+def
+  dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpPartialEqLifecycleStep.eq
+  (self : dispatch.lifecycle_step.LifecycleStep)
+  (other : dispatch.lifecycle_step.LifecycleStep) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep> for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:22-21:31 -/
+@[reducible]
+impl_def
+  dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpPartialEqLifecycleStep :
+  core.cmp.PartialEq dispatch.lifecycle_step.LifecycleStep
+  dispatch.lifecycle_step.LifecycleStep := {
+  eq :=
+    dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpPartialEqLifecycleStep.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpPartialEqLifecycleStep
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:22-21:31 -/
+@[reducible]
+def dispatch.lifecycle_step.LifecycleStep.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq dispatch.lifecycle_step.LifecycleStep := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::lifecycle_step::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::lifecycle_step::LifecycleStep}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/lifecycle_step.rs', lines 21:33-21:35 -/
+@[reducible]
+impl_def dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpEq : core.cmp.Eq
+  dispatch.lifecycle_step.LifecycleStep := {
+  partialEqInst :=
+    dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpPartialEqLifecycleStep
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.lifecycle_step.LifecycleStep.Insts.CoreCmpEq
+}
+
 /-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:9-33:14
     Visibility: public -/
@@ -985,6 +1445,65 @@ def dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault.default
 def dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault :
   core.default.Default dispatch.push_timeout.PushTimeout := {
   default := dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault.default
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:9-23:14
+    Visibility: public -/
+def dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCloneClone.clone
+  (self : dispatch.shutdown_schedule.ShutdownSchedule) :
+  Result dispatch.shutdown_schedule.ShutdownSchedule
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:9-23:14 -/
+@[reducible]
+def dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCloneClone :
+  core.clone.Clone dispatch.shutdown_schedule.ShutdownSchedule := {
+  clone :=
+    dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:16-23:20 -/
+@[reducible]
+def dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreMarkerCopy :
+  core.marker.Copy dispatch.shutdown_schedule.ShutdownSchedule := {
+  cloneInst := dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCloneClone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule> for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:22-23:31 -/
+@[reducible]
+impl_def
+  dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpPartialEqShutdownSchedule
+  : core.cmp.PartialEq dispatch.shutdown_schedule.ShutdownSchedule
+  dispatch.shutdown_schedule.ShutdownSchedule := {
+  eq :=
+    dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpPartialEqShutdownSchedule.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpPartialEqShutdownSchedule
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:22-23:31 -/
+@[reducible]
+def
+  dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq dispatch.shutdown_schedule.ShutdownSchedule
+  := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 23:33-23:35 -/
+@[reducible]
+impl_def dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpEq :
+  core.cmp.Eq dispatch.shutdown_schedule.ShutdownSchedule := {
+  partialEqInst :=
+    dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpPartialEqShutdownSchedule
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    dispatch.shutdown_schedule.ShutdownSchedule.Insts.CoreCmpEq
 }
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}::clone]:
@@ -4814,6 +5333,125 @@ def
   fmt :=
     routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreFmtDebug.fmt
 }
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:9-20:14
+    Visibility: public -/
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone.clone
+  (self : serialization.serializer_id_verdict.SerializerIdVerdict) :
+  Result serialization.serializer_id_verdict.SerializerIdVerdict
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:9-20:14 -/
+@[reducible]
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone
+  : core.clone.Clone serialization.serializer_id_verdict.SerializerIdVerdict
+  := {
+  clone :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::marker::Copy for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:16-20:20 -/
+@[reducible]
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreMarkerCopy
+  : core.marker.Copy serialization.serializer_id_verdict.SerializerIdVerdict
+  := {
+  cloneInst :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::fmt::Debug for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:22-20:27
+    Visibility: public -/
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreFmtDebug.fmt
+  (self : serialization.serializer_id_verdict.SerializerIdVerdict)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | serialization.serializer_id_verdict.SerializerIdVerdict.Insert =>
+    core.fmt.Formatter.write_str f (toStr "Insert")
+  | serialization.serializer_id_verdict.SerializerIdVerdict.AlreadySame =>
+    core.fmt.Formatter.write_str f (toStr "AlreadySame")
+  | serialization.serializer_id_verdict.SerializerIdVerdict.Conflict =>
+    core.fmt.Formatter.write_str f (toStr "Conflict")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::fmt::Debug for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:22-20:27 -/
+@[reducible]
+def serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreFmtDebug
+  : core.fmt.Debug serialization.serializer_id_verdict.SerializerIdVerdict := {
+  fmt :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict> for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:33-20:42
+    Visibility: public -/
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict.eq
+  (self : serialization.serializer_id_verdict.SerializerIdVerdict)
+  (other : serialization.serializer_id_verdict.SerializerIdVerdict) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict> for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:33-20:42 -/
+@[reducible]
+impl_def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict
+  : core.cmp.PartialEq serialization.serializer_id_verdict.SerializerIdVerdict
+  serialization.serializer_id_verdict.SerializerIdVerdict := {
+  eq :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::cmp::Eq for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:29-20:31 -/
+@[reducible]
+impl_def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpEq :
+  core.cmp.Eq serialization.serializer_id_verdict.SerializerIdVerdict := {
+  partialEqInst :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpEq
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:33-20:42 -/
+@[reducible]
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  serialization.serializer_id_verdict.SerializerIdVerdict := {
+}
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 34:2-40:3
+    Visibility: public -/
+def serialization.serializer_id_verdict.SerializerIdVerdict.decide
+  (same_instance : Option Bool) :
+  Result serialization.serializer_id_verdict.SerializerIdVerdict
+  := do
+  match same_instance with
+  | none => ok serialization.serializer_id_verdict.SerializerIdVerdict.Insert
+  | some b =>
+    if b
+    then ok serialization.serializer_id_verdict.SerializerIdVerdict.AlreadySame
+    else ok serialization.serializer_id_verdict.SerializerIdVerdict.Conflict
 
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14

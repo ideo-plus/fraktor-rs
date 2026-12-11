@@ -6,8 +6,12 @@
 //
 // Models `Resume`, `Stop`, `Restart`, and `Backoff` across both `std`
 // (`catcherEnabled = true`) and `no_std` (`catcherEnabled = false`,
-// `via = "ActorError"`). Finite start-failure retries count monotonically
-// and stop once `restartCount >= maxRestarts` (matching `SupervisorDecision::decide_restart_on_start`).
+// `via = "ActorError"`). The first start failure of `Restart` propagates once
+// `restartCount + 1 >= maxRestarts` (`handleExceptionOnStart`,
+// `Supervision.scala:306`). A start failure inside a synchronous chain of
+// restarts propagates once `restartCount >= maxRestarts` (`handleException`,
+// `Supervision.scala:339`); the chain keeps its window open, where Pekko
+// resets an expired one and only a fatal `StackOverflowError` ends the chain.
 
 module typed_supervision {
   pure val MaxRestarts: int = 2
@@ -28,6 +32,7 @@ module typed_supervision {
   var gotScheduledRestart: bool
   var stashLen: int
   var droppedCount: int
+  var droppedWithInput: int // Dropped events that carry the discarded input and `Stash is full in [RestartSupervisor]`
   var timersActive: bool
   var preRestartCount: int
   var escalated: bool
@@ -36,6 +41,9 @@ module typed_supervision {
   var errorLogCount: int
   var lastErrType: str       // "" | "ErrA" | "ErrB"
   var lastVia: str           // "" | "ActorError" | "Panic"
+  var unownedSignalsDelivered: int // supervisor timer signals no supervisor owned, delivered to the behavior as signals
+  var unownedSignalsReceived: int // supervisor timer signals no supervisor owned, received by the supervisor while the behavior runs
+  var lastInputBypassed: bool // the failed message was of another type than the supervisor's, delivered past `around_receive`
   var lastAction: str
 
   pure def matchesTarget(target: str, err: str): bool =
@@ -45,6 +53,28 @@ module typed_supervision {
     via == "ActorError" or catcher
 
   pure def parentLogsTypedFailed: bool = false
+
+  // `AbstractSupervisor.dropped` publishes `Dropped(input, "Stash is full in
+  // [RestartSupervisor]", self)` for each input a full restart stash discards.
+  pure def droppedCarriesInput: bool = true
+
+  // `InterceptorImpl.receive` hands a message the supervisor's
+  // `interceptMessageClass` (`Any`) covers to `aroundReceive`, so a supervisor
+  // handles the failures of messages of every type.
+  pure def bypassedMessagesSupervised: bool = true
+
+  // A supervisor passes on a `ScheduledRestart` or `ResetRestartCount` it does
+  // not own (`Supervision.scala:240-253`), so one that a replaced supervisor
+  // scheduled reaches the behavior as a signal.
+  pure def unownedSignalsReachBehavior: bool = true
+
+  // The first start failure counts itself toward the limit
+  // (`(restartCount + 1) >= maxRestarts`, `Supervision.scala:306`).
+  pure def startLimitCountsThisFailure: bool = true
+
+  // A start failure inside a synchronous chain of unlimited `Restart` restarts
+  // propagates, as on the first start (`Supervision.scala:305-306`).
+  pure def unlimitedChainPropagates: bool = true
 
   action initWith(strat: str, target: str, maxR: int, stopCh: bool, catcher: bool): bool = all {
     strategy' = strat,
@@ -60,6 +90,7 @@ module typed_supervision {
     gotScheduledRestart' = false,
     stashLen' = 0,
     droppedCount' = 0,
+    droppedWithInput' = 0,
     timersActive' = false,
     preRestartCount' = 0,
     escalated' = false,
@@ -68,6 +99,9 @@ module typed_supervision {
     errorLogCount' = 0,
     lastErrType' = "",
     lastVia' = "",
+    lastInputBypassed' = false,
+    unownedSignalsDelivered' = 0,
+    unownedSignalsReceived' = 0,
     lastAction' = "init",
   }
 
@@ -96,6 +130,7 @@ module typed_supervision {
     gotScheduledRestart' = gotScheduledRestart,
     stashLen' = stashLen,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     timersActive' = timersActive,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
@@ -104,6 +139,9 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action spawnChild: bool = all {
@@ -123,6 +161,7 @@ module typed_supervision {
     gotScheduledRestart' = gotScheduledRestart,
     stashLen' = stashLen,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     timersActive' = timersActive,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
@@ -131,6 +170,9 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action armTimer: bool = all {
@@ -151,6 +193,7 @@ module typed_supervision {
     gotScheduledRestart' = gotScheduledRestart,
     stashLen' = stashLen,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
@@ -158,6 +201,9 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action expireWindow: bool = all {
@@ -178,6 +224,7 @@ module typed_supervision {
     gotScheduledRestart' = gotScheduledRestart,
     stashLen' = stashLen,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     timersActive' = timersActive,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
@@ -186,6 +233,9 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action resetBackoffCount: bool = all {
@@ -206,6 +256,7 @@ module typed_supervision {
     gotScheduledRestart' = gotScheduledRestart,
     stashLen' = stashLen,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     timersActive' = timersActive,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
@@ -214,22 +265,31 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action failOnStart(err: str, via: str): bool = {
     val caught = canCatch(via, catcherEnabled)
     val matched = caught and matchesTarget(targetErr, err)
     val unlimitedRestartLoop = strategy == "Restart" and maxRestarts == -1
+    val firstStart = restartCount == 0
     val restartLimitReached =
-      strategy == "Restart" and maxRestarts >= 0 and restartCount >= maxRestarts
-    val backoffLimitReached =
-      strategy == "Backoff" and maxRestarts >= 0 and restartCount >= maxRestarts
+      strategy == "Restart" and maxRestarts >= 0 and
+        (if (firstStart and startLimitCountsThisFailure) restartCount + 1 >= maxRestarts else restartCount >= maxRestarts)
+    // `handleExceptionOnStart` prepares a backoff restart on every start
+    // failure; the limit is decided when a scheduled restart fails.
+    val backoffLimitReached = false
     val shouldPropagate = not(matched) or unlimitedRestartLoop or restartLimitReached
     all {
       phase == "Starting",
       caught,
       lastErrType' = err,
       lastVia' = via,
+      lastInputBypassed' = false,
+      unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
       timersActive' = false,
       if (shouldPropagate) all {
         phase' = "Stopped",
@@ -244,6 +304,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "startFailedPropagate",
       } else if (strategy == "Stop" or backoffLimitReached) all {
@@ -259,6 +320,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "startFailedStop",
       } else if (strategy == "Resume") all {
@@ -274,6 +336,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "startFailedResumeInvalid",
       } else {
@@ -294,6 +357,7 @@ module typed_supervision {
           gotScheduledRestart' = (strategy == "Restart"),
           stashLen' = stashLen,
           droppedCount' = droppedCount,
+          droppedWithInput' = droppedWithInput,
           preRestartCount' = preRestartCount,
           lastAction' = "startFailedPrepareRestart",
         }
@@ -306,9 +370,12 @@ module typed_supervision {
     }
   }
 
-  action failOnMessage(err: str, via: str): bool = {
+  // A failure while handling a message. `bypassed` marks a message whose type
+  // is not the supervisor's own (`unsafeUpcast`): Pekko's supervisor is a
+  // `BehaviorInterceptor[Any, T]` and handles its failures the same way.
+  action failOnInput(err: str, via: str, bypassed: bool): bool = {
     val caught = canCatch(via, catcherEnabled)
-    val matched = caught and matchesTarget(targetErr, err)
+    val matched = caught and matchesTarget(targetErr, err) and (not(bypassed) or bypassedMessagesSupervised)
     val hasWindow = if (strategy == "Backoff") true else windowActive
     val limitReached =
       (maxRestarts == 0) or (maxRestarts > 0 and hasWindow and (restartCount >= maxRestarts))
@@ -317,6 +384,9 @@ module typed_supervision {
       caught,
       lastErrType' = err,
       lastVia' = via,
+      lastInputBypassed' = bypassed,
+      unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
       if (not(matched)) all {
         phase' = "Stopped",
         escalated' = true,
@@ -331,6 +401,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "failMismatchEscalate",
       } else if (strategy == "Resume") all {
@@ -347,6 +418,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "failResume",
       } else if (strategy == "Stop") all {
@@ -363,6 +435,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "failStop",
       } else if (limitReached and strategy == "Restart") all {
@@ -379,6 +452,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "failRestartLimitEscalate",
       } else if (limitReached and strategy == "Backoff") all {
@@ -395,6 +469,7 @@ module typed_supervision {
         gotScheduledRestart' = gotScheduledRestart,
         stashLen' = stashLen,
         droppedCount' = droppedCount,
+        droppedWithInput' = droppedWithInput,
         preRestartCount' = preRestartCount,
         lastAction' = "failBackoffLimitFailed",
       } else {
@@ -416,6 +491,7 @@ module typed_supervision {
           gotScheduledRestart' = (strategy == "Restart"),
           stashLen' = stashLen,
           droppedCount' = droppedCount,
+          droppedWithInput' = droppedWithInput,
           preRestartCount' = preRestartCount + 1,
           lastAction' = if (immediate) "failRestartImmediate" else "failPrepareRestart",
         }
@@ -428,15 +504,88 @@ module typed_supervision {
     }
   }
 
+  action failOnMessage(err: str, via: str): bool = failOnInput(err, via, false)
+
+  // A message fails and a plain `Restart` with no child to wait for restarts at
+  // once, in the same call, and the setup of that restart fails with
+  // `setupErr`, `setupFailures` times in a row (1 or 2) before one succeeds.
+  // Each start failure inside this synchronous chain is decided as
+  // `handleException` (`Supervision.scala:339,418`) with the window kept open:
+  // a failure the supervisor does not handle propagates, unlimited restarts
+  // propagate as on the first start (`Supervision.scala:305-306`), and a
+  // finite limit propagates once reached. Otherwise the chain restarts again.
+  action failOnMessageWithFailingRestart(err: str, via: str, setupErr: str, setupFailures: int): bool = {
+    val caught = canCatch(via, catcherEnabled)
+    val matched = caught and matchesTarget(targetErr, err)
+    val setupMatched = matchesTarget(targetErr, setupErr)
+    val limitReached =
+      (maxRestarts == 0) or (maxRestarts > 0 and windowActive and (restartCount >= maxRestarts))
+    val firstCount = if (windowActive) restartCount + 1 else 1
+    def stopsAt(count: int): bool =
+      not(setupMatched) or (maxRestarts == -1 and unlimitedChainPropagates) or (maxRestarts >= 0 and count >= maxRestarts)
+    val stopsFirst = stopsAt(firstCount)
+    val stopsSecond = not(stopsFirst) and setupFailures == 2 and stopsAt(firstCount + 1)
+    val stops = stopsFirst or stopsSecond
+    // Restarts the supervisor logged after a failed setup it handled.
+    val retried = if (stopsFirst) 0 else if (stopsSecond) 1 else setupFailures
+    all {
+      phase == "Running",
+      strategy == "Restart",
+      matched,
+      not(limitReached),
+      not(stopChildren) or activeChildren == 0,
+      setupFailures == 1 or setupFailures == 2,
+      lastErrType' = setupErr,
+      lastVia' = "ActorError",
+      lastInputBypassed' = false,
+      unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
+      timersActive' = false,
+      windowActive' = true,
+      activeChildren' = activeChildren,
+      waitingChildren' = 0,
+      gotScheduledRestart' = true,
+      stashLen' = 0,
+      droppedCount' = droppedCount,
+      droppedWithInput' = droppedWithInput,
+      preRestartCount' = preRestartCount + 1,
+      errorLogCount' = errorLogCount + 1 + retried + (if (stops) 1 else 0),
+      restartCount' = firstCount + retried,
+      if (stops) all {
+        phase' = "Stopped",
+        escalated' = true,
+        childFailedSent' = true,
+        parentErrorLogged' = true,
+        lastAction' = "failRestartSetupEscalate",
+      } else all {
+        phase' = "Running",
+        escalated' = false,
+        childFailedSent' = false,
+        parentErrorLogged' = false,
+        lastAction' = "failRestartSetupRetried",
+      },
+      strategy' = strategy,
+      targetErr' = targetErr,
+      maxRestarts' = maxRestarts,
+      stopChildren' = stopChildren,
+      catcherEnabled' = catcherEnabled,
+    }
+  }
+
+
+  action failOnBypassedMessage(err: str, via: str): bool = failOnInput(err, via, true)
+
   action receiveWhileRestarting: bool = all {
     phase == "WaitingRestart",
     if (stashLen < StashCap) all {
       stashLen' = stashLen + 1,
       droppedCount' = droppedCount,
+      droppedWithInput' = droppedWithInput,
       lastAction' = "stashMessage",
     } else all {
       stashLen' = stashLen,
       droppedCount' = droppedCount + 1,
+      droppedWithInput' = if (droppedCarriesInput) droppedWithInput + 1 else droppedWithInput,
       lastAction' = "dropOverflowMessage",
     },
     strategy' = strategy,
@@ -458,6 +607,9 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action childTerminated: bool = all {
@@ -482,6 +634,7 @@ module typed_supervision {
     activeChildren' = activeChildren,
     gotScheduledRestart' = gotScheduledRestart,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
@@ -489,6 +642,9 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
   action scheduledRestartFired: bool = all {
@@ -513,6 +669,7 @@ module typed_supervision {
     activeChildren' = activeChildren,
     waitingChildren' = waitingChildren,
     droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
     preRestartCount' = preRestartCount,
     escalated' = escalated,
     childFailedSent' = childFailedSent,
@@ -520,20 +677,29 @@ module typed_supervision {
     errorLogCount' = errorLogCount,
     lastErrType' = lastErrType,
     lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    unownedSignalsDelivered' = unownedSignalsDelivered,
+    unownedSignalsReceived' = unownedSignalsReceived,
   }
 
-  action scheduledRestartSetupFailed(err: str, via: str): bool = {
+  // The setup of a backoff restart fails. The restart starts the behavior
+  // again on whichever comes last of its timer and the termination of its last
+  // child (`Supervision.scala:226-235,260-263`), so the failure follows either.
+  action restartSetupFailed(err: str, via: str, onLastChild: bool): bool = {
     val caught = canCatch(via, catcherEnabled)
     val matched = caught and matchesTarget(targetErr, err)
     val limitReached = maxRestarts >= 0 and restartCount >= maxRestarts
     all {
       phase == "WaitingRestart",
       strategy == "Backoff",
-      not(gotScheduledRestart),
-      waitingChildren == 0,
+      if (onLastChild) gotScheduledRestart and waitingChildren == 1
+      else not(gotScheduledRestart) and waitingChildren == 0,
       caught,
       lastErrType' = err,
       lastVia' = via,
+      lastInputBypassed' = false,
+      unownedSignalsDelivered' = unownedSignalsDelivered,
+      unownedSignalsReceived' = unownedSignalsReceived,
       timersActive' = false,
       if (not(matched)) all {
         phase' = "Stopped",
@@ -543,7 +709,7 @@ module typed_supervision {
         errorLogCount' = errorLogCount + 1,
         restartCount' = restartCount,
         gotScheduledRestart' = true,
-        stashLen' = stashLen,
+        stashLen' = 0,
         lastAction' = "scheduledRestartSetupMismatch",
       } else if (limitReached) all {
         phase' = "Failed",
@@ -553,7 +719,7 @@ module typed_supervision {
         errorLogCount' = errorLogCount + (if (parentLogsTypedFailed) 2 else 1),
         restartCount' = restartCount,
         gotScheduledRestart' = true,
-        stashLen' = stashLen,
+        stashLen' = 0,
         lastAction' = "scheduledRestartSetupLimitFailed",
       } else all {
         phase' = "WaitingRestart",
@@ -573,10 +739,56 @@ module typed_supervision {
       catcherEnabled' = catcherEnabled,
       windowActive' = windowActive,
       activeChildren' = activeChildren,
-      waitingChildren' = waitingChildren,
+      waitingChildren' = 0,
       droppedCount' = droppedCount,
+      droppedWithInput' = droppedWithInput,
       preRestartCount' = preRestartCount,
     }
+  }
+
+  // The timer of a backoff restart fires with no child to wait for, and the
+  // setup fails.
+  action scheduledRestartSetupFailed(err: str, via: str): bool = restartSetupFailed(err, via, false)
+
+  // The last child stops after the timer of a backoff restart has fired, and
+  // the setup fails.
+  action lastChildStoppedSetupFailed(err: str, via: str): bool = restartSetupFailed(err, via, true)
+
+  // The timer of a supervisor that a restart replaced fires: no supervisor
+  // owns its signal any longer. While the behavior runs, the supervisor passes
+  // the signal on to it (`Supervision.scala:240-243,251-253`). While it waits
+  // to restart, the supervisor's nested behavior is the empty placeholder
+  // `prepareRestart` returned (`Supervision.scala:387,392`), so the signal
+  // neither reaches the behavior nor completes or resets the restart.
+  action unownedSupervisorSignal: bool = all {
+    phase == "Running" or phase == "WaitingRestart",
+    unownedSignalsDelivered' =
+      if (phase == "Running" and unownedSignalsReachBehavior) unownedSignalsDelivered + 1 else unownedSignalsDelivered,
+    unownedSignalsReceived' = if (phase == "Running") unownedSignalsReceived + 1 else unownedSignalsReceived,
+    strategy' = strategy,
+    targetErr' = targetErr,
+    maxRestarts' = maxRestarts,
+    stopChildren' = stopChildren,
+    catcherEnabled' = catcherEnabled,
+    phase' = phase,
+    restartCount' = restartCount,
+    windowActive' = windowActive,
+    activeChildren' = activeChildren,
+    waitingChildren' = waitingChildren,
+    gotScheduledRestart' = gotScheduledRestart,
+    stashLen' = stashLen,
+    droppedCount' = droppedCount,
+    droppedWithInput' = droppedWithInput,
+    timersActive' = timersActive,
+    preRestartCount' = preRestartCount,
+    escalated' = escalated,
+    childFailedSent' = childFailedSent,
+    parentErrorLogged' = parentErrorLogged,
+    errorLogCount' = errorLogCount,
+    lastErrType' = lastErrType,
+    lastVia' = lastVia,
+    lastInputBypassed' = lastInputBypassed,
+    lastAction' = if (phase == "Running") "unownedSignalDelivered" else "unownedSignalWhileRestarting",
   }
 
   action step: bool = any {
@@ -591,12 +803,24 @@ module typed_supervision {
     nondet err = oneOf(Set("ErrA", "ErrB"))
     nondet via = oneOf(Set("ActorError", "Panic"))
     failOnMessage(err, via),
+    nondet err = oneOf(Set("ErrA", "ErrB"))
+    nondet via = oneOf(Set("ActorError", "Panic"))
+    failOnBypassedMessage(err, via),
+    nondet chainErr = oneOf(Set("ErrA", "ErrB"))
+    nondet chainVia = oneOf(Set("ActorError", "Panic"))
+    nondet chainSetupErr = oneOf(Set("ErrA", "ErrB"))
+    nondet chainSetupFailures = oneOf(Set(1, 2))
+    failOnMessageWithFailingRestart(chainErr, chainVia, chainSetupErr, chainSetupFailures),
+    unownedSupervisorSignal,
     receiveWhileRestarting,
     childTerminated,
     scheduledRestartFired,
     nondet err = oneOf(Set("ErrA", "ErrB"))
     nondet via = oneOf(Set("ActorError", "Panic"))
     scheduledRestartSetupFailed(err, via),
+    nondet lastChildErr = oneOf(Set("ErrA", "ErrB"))
+    nondet lastChildVia = oneOf(Set("ActorError", "Panic"))
+    lastChildStoppedSetupFailed(lastChildErr, lastChildVia),
   }
 
   // Invariants (blueprint §3.1)
@@ -607,8 +831,12 @@ module typed_supervision {
     (lastVia == "ActorError" and not(catcherEnabled)) implies
       (lastAction != "init")
 
+  // `Backoff` prepares a restart on every first start failure and decides the
+  // limit when a scheduled restart fails (`Supervision.scala:312-313,339`), so
+  // with `maxRestarts == 0` the count reaches 1 before the limit stops it.
   val restartLimitEnforced: bool =
-    (maxRestarts >= 0) implies (restartCount <= maxRestarts)
+    (maxRestarts >= 0) implies
+      (restartCount <= maxRestarts or (strategy == "Backoff" and restartCount <= 1))
 
   val childrenStoppedBeforeRestart: bool =
     (phase == "Running") implies (waitingChildren == 0)
@@ -618,6 +846,34 @@ module typed_supervision {
 
   val timersCancelledOnFailureAndRestart: bool =
     (phase == "WaitingRestart" or phase == "Failed" or phase == "Stopped") implies not(timersActive)
+
+  val droppedOverflowPublishesInput: bool =
+    droppedWithInput == droppedCount
+
+  // The supervisor's strategy decides a matching failure of a bypassed
+  // message, as it does any other; only a failure it does not match escalates
+  // past it.
+  val bypassedFailuresSupervised: bool =
+    (lastInputBypassed and matchesTarget(targetErr, lastErrType) and canCatch(lastVia, catcherEnabled)) implies
+      lastAction != "failMismatchEscalate"
+
+  // Every unowned supervisor signal the supervisor receives reaches the
+  // behavior, one delivery for each.
+  val unownedSupervisorSignalsReachBehavior: bool =
+    unownedSignalsDelivered == unownedSignalsReceived
+
+  // The first start failure counts itself toward the limit
+  // (`Supervision.scala:306`), so a first start that fails prepares a restart
+  // of `Restart` only when one more restart stays within the limit.
+  val firstStartFailureCountsItself: bool =
+    (lastAction == "startFailedPrepareRestart" and strategy == "Restart" and maxRestarts >= 0 and restartCount == 1)
+      implies maxRestarts > 1
+
+  // An unlimited `Restart` does not restart again when a restarted setup
+  // fails in the synchronous chain: the failure propagates
+  // (`Supervision.scala:305-306`).
+  val unlimitedChainSetupFailurePropagates: bool =
+    (lastAction == "failRestartSetupRetried" and strategy == "Restart") implies maxRestarts >= 0
 
   val typedFailedSuppressesParentErrorLog: bool =
     (phase == "Failed") implies not(parentErrorLogged)
@@ -630,6 +886,11 @@ module typed_supervision {
     stashBoundedAndPreservedOnUnstashFailure,
     timersCancelledOnFailureAndRestart,
     typedFailedSuppressesParentErrorLog,
+    droppedOverflowPublishesInput,
+    bypassedFailuresSupervised,
+    unownedSupervisorSignalsReachBehavior,
+    firstStartFailureCountsItself,
+    unlimitedChainSetupFailurePropagates,
   }
 
   // Deterministic MBT fixture runs
@@ -644,7 +905,7 @@ module typed_supervision {
       .then(receiveWhileRestarting)
       .then(childTerminated)
       .then(failOnMessage("ErrA", "ActorError"))
-      .expect(phase == "Stopped" and escalated and droppedCount == 1 and preRestartCount == 1 and invariant)
+      .expect(phase == "Stopped" and escalated and droppedCount == 1 and droppedWithInput == 1 and preRestartCount == 1 and invariant)
 
   run typeMismatchEscalatesTest =
     initWith("Resume", "ErrA", -1, true, false)
@@ -682,11 +943,83 @@ module typed_supervision {
       .then(failOnStart("ErrA", "ActorError"))
       .then(receiveWhileRestarting)
       .then(scheduledRestartSetupFailed("ErrA", "ActorError"))
-      .expect(phase == "Failed" and childFailedSent and restartCount == 1 and stashLen == 1 and not(parentErrorLogged) and errorLogCount == 2 and invariant)
+      .expect(phase == "Failed" and childFailedSent and restartCount == 1 and stashLen == 0 and not(parentErrorLogged) and errorLogCount == 2 and invariant)
 
   run stopSupervisionSuppressesParentErrorLogTest =
     initWith("Stop", "ErrA", -1, true, true)
       .then(startOk)
       .then(failOnMessage("ErrA", "Panic"))
       .expect(phase == "Failed" and childFailedSent and not(escalated) and not(parentErrorLogged) and errorLogCount == 1 and invariant)
+
+  run backoffStashOverflowPublishesInputTest =
+    initWith("Backoff", "ErrA", -1, false, false)
+      .then(startOk)
+      .then(failOnMessage("ErrA", "ActorError"))
+      .then(receiveWhileRestarting)
+      .then(receiveWhileRestarting)
+      .then(receiveWhileRestarting)
+      .then(receiveWhileRestarting)
+      .then(scheduledRestartFired)
+      .expect(phase == "Running" and stashLen == 0 and droppedCount == 2 and droppedWithInput == 2 and invariant)
+
+  run bypassedMessageFailureRestartsTest =
+    initWith("Restart", "ErrA", -1, false, false)
+      .then(startOk)
+      .then(failOnBypassedMessage("ErrA", "ActorError"))
+      .expect(phase == "Running" and not(escalated) and preRestartCount == 1 and restartCount == 1 and invariant)
+
+  run unownedSupervisorSignalReachesBehaviorTest =
+    initWith("Backoff", "ErrA", -1, false, false)
+      .then(startOk)
+      .then(unownedSupervisorSignal)
+      .then(unownedSupervisorSignal)
+      .expect(phase == "Running" and unownedSignalsDelivered == 2 and restartCount == 0 and invariant)
+
+  run restartLimitOneStopsAtFirstStartFailureTest =
+    initWith("Restart", "ErrA", 1, true, false)
+      .then(failOnStart("ErrA", "ActorError"))
+      .expect(phase == "Stopped" and escalated and restartCount == 0 and invariant)
+
+  run lastChildStoppedSetupFailureRetriesTest =
+    initWith("Backoff", "ErrA", 2, true, false)
+      .then(startOk)
+      .then(spawnChild)
+      .then(failOnMessage("ErrA", "ActorError"))
+      .then(receiveWhileRestarting)
+      .then(scheduledRestartFired)
+      .then(lastChildStoppedSetupFailed("ErrA", "ActorError"))
+      .then(scheduledRestartFired)
+      .expect(phase == "Running" and waitingChildren == 0 and restartCount == 2 and stashLen == 0 and invariant)
+
+  run unownedSignalWhileRestartingTest =
+    initWith("Backoff", "ErrA", -1, false, false)
+      .then(startOk)
+      .then(failOnMessage("ErrA", "ActorError"))
+      .then(unownedSupervisorSignal)
+      .then(scheduledRestartFired)
+      .expect(phase == "Running" and unownedSignalsDelivered == 0 and restartCount == 1 and invariant)
+
+  run restartSetupFailureThenRecoveryTest =
+    initWith("Restart", "ErrA", 2, false, false)
+      .then(startOk)
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrA", 1))
+      .expect(phase == "Running" and restartCount == 2 and preRestartCount == 1 and not(escalated) and invariant)
+
+  run restartSetupFailuresReachTheLimitTest =
+    initWith("Restart", "ErrA", 2, false, false)
+      .then(startOk)
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrA", 2))
+      .expect(phase == "Stopped" and escalated and restartCount == 2 and invariant)
+
+  run restartSetupMismatchPropagatesTest =
+    initWith("Restart", "ErrA", 2, false, false)
+      .then(startOk)
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrB", 1))
+      .expect(phase == "Stopped" and escalated and restartCount == 1 and invariant)
+
+  run unlimitedRestartSetupFailurePropagatesTest =
+    initWith("Restart", "ErrA", -1, false, false)
+      .then(startOk)
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrA", 1))
+      .expect(phase == "Stopped" and escalated and restartCount == 1 and invariant)
 }

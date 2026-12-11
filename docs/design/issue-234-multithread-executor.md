@@ -6989,6 +6989,34 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
   `corePoolSize` と `maxPoolSize` を 1 にするのに当たる）。mailbox ができる前の失敗と、表に載らずに捨てる routee の mailbox でも、
   その実行器を止める
 
+#### 11.14.9 停止の予約と実行器の作り直し（[Issue #1513](https://github.com/ideo-plus/fraktor-rs/issues/1513)、2026-12-10）
+
+§4.3 の T9〜T11 を入れる。原典は `AbstractDispatcher.scala:196-305`（住人の数、`ifSensibleToDoSoThenScheduleShutdown`、`shutdownAction`）、`Dispatcher.scala:52-56, 103-113, 146-150`（`LazyExecutorServiceDelegate`、`executeTask`、`shutdown`）、`reference.conf:617-618`（`shutdown-timeout = 1s`）である。
+
+| 置き場所 | 型・口 | 中身（原典） |
+|:---|:---|:---|
+| kernel-domain `dispatch` | `DispatcherLifecycle`、`ShutdownSchedule`、`LifecycleStep` | 住人の数、UNSCHEDULED／SCHEDULED／RESCHEDULED、実行器の有無の純粋な状態機械。手ごとに kernel がロックの外ですること（予約、停止、作成）を返す |
+| kernel `dispatch` | `LazyDispatcherExecutor` | `Dispatcher` と `LazyExecutorServiceDelegate`。判断を上の型でロックの中で取り、作る・止める・予約するはロックの外で行う |
+| kernel `dispatch` | `PoolAttachment` | mailbox が作られてから閉じる（か落とされる）までの住人（`attach`／`detach`） |
+| kernel `dispatch` | `Dispatchers::with_shutdown_timeout`、`shutdown_timeout_of`、`DEFAULT_SHUTDOWN_TIMEOUT` | dispatcher ごとの `shutdown-timeout`。無い dispatcher は既定の dispatcher の値、それも無ければ 1 秒（原典の設定は `default-dispatcher` に倒れる） |
+
+決めたこと：
+
+- **住人**：共有のプールの slot の mailbox（作ってから閉じるまで）と、`execute_default`・系の `execution_context` のタスク（渡してから終わるか落とされるまで）。mailbox の run の切符は数えない（原典も `registerForExecution` は数えない）
+- **既定の slot は系が住人を 1 つ持つ**：ガーディアンの番は既定の slot で回り、mailbox を持たない。原典ではガーディアンのアクターが既定の dispatcher に付いていて、系が動く間は止まらない。同じにするため、系はプールを作るときに既定の slot の住人を 1 つ取り、系の終了（`DispatcherPool::shutdown`）で放す
+- **実行器は最初の住人が求めたときに作る**：原典の委譲は lazy で、使われない dispatcher はスレッドを持たない。系を作るときに実行器を作らない
+- **同じ世代の実行器は 1 つずつ作る**。生成を引き受けた呼び出しは、ロックの外で factory を呼ぶ。待機中の呼び出しは、生成が終わるか世代が変わった時点で、使える実行器があるかを確かめ直す
+- **生成中の停止**では、最後の住人が去ったときと系が終了したときに世代を更新する。生成を始めたときと世代が一致する場合だけ実行器を登録する。登録できなかった実行器はロックの外で止める。系の終了後に新たに受け付けるのは `execution_context` のタスクである
+- **生成時の panic** では、生成の予約を解除して待機中の呼び出しを起こす。渡せなかった run を取り戻して mailbox を idle にする。別の切符がすでに run を取った場合は、同じ slot に切符を戻す
+- **予約が断られたとき**は、scheduler が閉じているか失われていれば、住人のいない実行器をその場で止める。scheduler の上限を超える `shutdown-timeout` は系の起動時に設定エラーになる
+- **予約が実行されずに落とされたとき**：断られたのと同じに扱う（`ShutdownTimer` の `Drop`）。予約を待ったまま止まらない dispatcher を残さないため（Rust 固有の「未実行 Drop」）
+- **系の終了**：scheduler を閉じると待っている停止が走り（`TaskRunOnClose`）、mailbox が閉じて住人が去ると予約は断られてその場で止まる。そのあと `DispatcherPool::shutdown` が既定の slot の住人を放し、残る実行器も止める（T7）。終了のあとに `execution_context` へ渡したタスクは実行器を作り直し、終わると予約が断られてその場で止まる（DispatcherShutdownSpec）
+- **scheduler の駆動**には専用の待機シグナルを使う。`DispatcherPrerequisites` があればその factory を使う。`ChannelBoundary` を使う `ActorSystem::new` では、プラットフォームの時計とスレッドを使い、実行ホストから待機シグナルを得る。この経路で `set_clock` を呼ぶと、以降は `run_one` や `run_until_idle` で wheel を進める。スレッドを持たない系も同じ方法で手動駆動する
+- **Pinned**：アクターごとの実行器は mailbox が閉じたときに止める（#1565）。既定の dispatcher が Pinned の場合、mailbox に属さない仕事の実行器はシステムの終了時に止める（#1566）
+- **`dispatcher_execution_context.qnt` の直し**：停止のあとのタスクが 2 回断られる run（`shutdownCausesDoubleRejectionTest`）は原典と違っていた。作り直して走る run（`shutdownRecreatesExecutorTest`）に替えた
+
+**形式検証**は `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` が停止予約と住人の関係を定義し、`tools/lean/DispatcherLifecycle` が Rust の状態遷移との対応と不変条件を証明する。MBT は本物の実行器と scheduler で 8 本を再生する。scheduler を破棄した後に再度アイドルになったときも、予約数と停止回数を比較する。負の対照は `noRecreate`、`ignoreInhabitants`、`forgetSchedule` の 3 本である。
+
 ### 11.15 段 7b の配送を段 6 より先に入れる（[Issue #259](https://github.com/ideo-plus/fraktor-rs/issues/259)）
 
 元帥の可否（2026-12-07、可）により、段 7b のうち CallingThread の配送だけを、段 6（#257）より先に入れる。寿命（住人の数、自動停止、作り直し、システムの終了で止める）は #257 に残す。独立レビューの担当は立てない（オーナー 2026-12-03）。代わりに、下の Quint の確かめを書く。仕様は `crates/fraktor-actor/specs/calling_thread_dispatch.qnt`。

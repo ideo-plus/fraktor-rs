@@ -544,6 +544,22 @@ class CiWorkflowWiringTests(unittest.TestCase):
         for job in (*DOCS_SKIPPED_JOBS, *mod.HEAVY_JOBS):
             self.assertFalse(self._runs(job, context), job)
 
+    def test_quint_runs_when_quint_parts_succeeded_even_after_a_skipped_selector(self) -> None:
+        # #2477: pr-ci-jobs is skipped outside pull_request, so success() is false there.
+        all_false = {job: "false" for job in mod.HEAVY_JOBS}
+        for event, outputs, docs_only in (
+            ("merge_group", None, None), ("push", None, None), ("workflow_dispatch", None, None),
+            ("pull_request", all_false, "false"),
+        ):
+            context = _context(event, outputs, "all", docs_only)
+            self.assertTrue(self._runs("quint-parts", context), event)
+            self.assertTrue(self._runs("quint", {**context, "needs.quint-parts.result": "success"}), event)
+        docs_only = _context("pull_request", all_false, docs_only="true")
+        self.assertFalse(self._runs("quint-parts", docs_only))
+        self.assertFalse(self._runs("quint", {**docs_only, "needs.quint-parts.result": "skipped"}))
+        self.assertFalse(self._runs("quint", {**_context("workflow_dispatch", None, "docs-check"),
+                                              "needs.quint-parts.result": "skipped"}))
+
     def test_docs_check_runs_only_for_docs_only_pull_request_or_its_dispatch(self) -> None:
         for docs_only in ("false", "", None):
             context = _context("pull_request", ALL_TRUE_OUTPUTS, docs_only=docs_only)
@@ -587,7 +603,7 @@ class FraktorCiGateTests(unittest.TestCase):
         env = {
             **os.environ, "CI_RESULT": ci_result, "CHECK_RESULT": "success", "EVENT": event,
             "FULL_CHECK": "true", "QUINT_SPECS": quint_specs, "GITHUB_STEP_SUMMARY": "",
-            "DOCS_ONLY": "", "DOCS_CHECK_RESULT": "", **extra,
+            "DOCS_ONLY": "", "DOCS_CHECK_RESULT": "", "QUINT_RAN": "true", **extra,
         }
         return subprocess.run(["bash", "-e", "-c", self.script], env=env, capture_output=True).returncode
 
@@ -602,8 +618,14 @@ class FraktorCiGateTests(unittest.TestCase):
         for result in ("failure", "cancelled", "skipped", ""):
             self.assertEqual(self._exit_code(result), 1, result)
 
+    def test_a_run_whose_quint_job_did_not_finish_fails(self) -> None:
+        # #2477: a skipped quint job left the workflow's result success.
+        for event, specs in (("pull_request", "false"), ("merge_group", "true"), ("merge_group", "unchanged")):
+            for ran in ("", "false"):
+                self.assertEqual(self._exit_code("success", event, specs, QUINT_RAN=ran), 1, (event, specs, ran))
+
     def test_docs_only_pull_request_passes_on_the_docs_check_alone(self) -> None:
-        skipped_check = {"CHECK_RESULT": "", "FULL_CHECK": "", "QUINT_SPECS": "", "DOCS_ONLY": "true"}
+        skipped_check = {"CHECK_RESULT": "", "FULL_CHECK": "", "QUINT_SPECS": "", "QUINT_RAN": "", "DOCS_ONLY": "true"}
         self.assertEqual(self._exit_code("success", **skipped_check, DOCS_CHECK_RESULT="success"), 0)
         for result in ("failure", "cancelled", "skipped", ""):
             self.assertEqual(self._exit_code("success", **skipped_check, DOCS_CHECK_RESULT=result), 1, result)

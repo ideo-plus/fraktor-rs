@@ -12,8 +12,8 @@ checks for each link:
 
 - that OUT_DIR holds `fraktor-ext.x`;
 - where the section of the registrations is: in FLASH after `.rodata`,
-  in the image, holding the marks of fraktor's sentinel and of the one
-  registration of src/main.rs. Without the script it must be outside FLASH,
+  in the image, holding the internal registrations required by the kernel
+  and the one registration of src/main.rs. Without the script it must be outside FLASH,
   which shows that the check of the placement can fail.
 
 Every link runs before the script exits, and the results go to stdout and,
@@ -41,8 +41,6 @@ BINARY = "embedded-link-check"
 SCRIPT = "fraktor-ext.x"
 PROFILES = ("debug", "release")
 
-# The registrations the binary holds: fraktor's sentinel and src/main.rs's.
-EXPECTED_MARKS = Counter({"FRAKTOR_MARK": 1, "LIBRARY_MARK": 1})
 # A registration is a u32 mark and a function pointer on a 32-bit target.
 ENTRY_SIZE = 8
 
@@ -97,6 +95,12 @@ class Region:
         return self.origin <= section.address and section.end <= self.origin + self.length
 
 
+@dataclass(frozen=True)
+class RegistrationMarks:
+    names: dict[int, str]
+    counts: Counter[str]
+
+
 def slice_name(source: str) -> str:
     """The name of the slice, read as build.rs reads it."""
     for line in source.splitlines():
@@ -106,15 +110,19 @@ def slice_name(source: str) -> str:
     raise SystemExit(f"{SLICE_SOURCE} declares no slice of link-time registrations")
 
 
-def marks(source: str) -> dict[int, str]:
-    """The marks a registration carries, by value."""
+def marks(source: str) -> RegistrationMarks:
+    """The kernel's required marks and the test binary's one library registration."""
+    internal = re.search(r"const EXPECTED_FROM_FRAKTOR: usize = ([1-9][0-9]*);", source)
+    if internal is None:
+        raise SystemExit(f"{SLICE_SOURCE} defines no positive EXPECTED_FROM_FRAKTOR")
+    expected = Counter({"FRAKTOR_MARK": int(internal.group(1)), "LIBRARY_MARK": 1})
     found = {}
-    for name in EXPECTED_MARKS:
+    for name in expected:
         value = re.search(rf"const {name}: u32 = (0x[0-9A-Fa-f_]+);", source)
         if value is None:
             raise SystemExit(f"{SLICE_SOURCE} defines no {name}")
         found[int(value.group(1).replace("_", ""), 16)] = name
-    return found
+    return RegistrationMarks(found, expected)
 
 
 def flash(memory_x: str) -> Region:
@@ -143,7 +151,7 @@ def read_sections(elf: bytes) -> dict[str, Section]:
     return sections
 
 
-def placement(sections: dict[str, Section], slice: str, region: Region, known: dict[int, str]) -> tuple[str, str]:
+def placement(sections: dict[str, Section], slice: str, region: Region, known: RegistrationMarks) -> tuple[str, str]:
     """Where the section of the registrations came to, and a detail."""
     section = sections.get(f"linkme_{slice}")
     if section is None:
@@ -157,9 +165,9 @@ def placement(sections: dict[str, Section], slice: str, region: Region, known: d
     if rodata is not None and section.address < rodata.end:
         return BEFORE_RODATA, f"{where}, .rodata ends at {rodata.end:#010x}"
     words = struct.unpack_from(f"<{len(section.contents) // 4}I", section.contents)
-    found = Counter(known[word] for word in words if word in known)
-    expected_size = sum(EXPECTED_MARKS.values()) * ENTRY_SIZE
-    if found != EXPECTED_MARKS or section.size != expected_size:
+    found = Counter(known.names[word] for word in words if word in known.names)
+    expected_size = sum(known.counts.values()) * ENTRY_SIZE
+    if found != known.counts or section.size != expected_size:
         return WRONG_CONTENTS, f"{where}, marks {dict(found)}"
     return IN_FLASH, f"{where}, marks {dict(found)}"
 
@@ -215,7 +223,7 @@ def clean(profile: str) -> None:
     subprocess.run(command, cwd=HERE, check=True)
 
 
-def check(scenario: Scenario, profile: str, slice: str, region: Region, known: dict[int, str]) -> tuple[bool, str, str]:
+def check(scenario: Scenario, profile: str, slice: str, region: Region, known: RegistrationMarks) -> tuple[bool, str, str]:
     """Whether OUT_DIR holds the script, where the section came to, and a detail."""
     build = link(scenario, profile)
     written = build.out_dir is not None and (build.out_dir / SCRIPT).is_file()

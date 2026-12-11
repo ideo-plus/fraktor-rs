@@ -81,6 +81,14 @@
 //   without one the listener runs before `callFails` (:818-820):
 //   `completeFailReentrant`. Their runs fix where the listener re-enters;
 //   `step` leaves them out to keep the Apalache check within its time budget.
+// - Clock read: `Open._enter` reads `System.nanoTime` once the breaker is
+//   open and before it schedules the reset (:1052-1055), so the time left a
+//   refusal reports counts from the instant the reset was scheduled. The
+//   Rust kernel reads its clock outside the state lock: a thread may be held
+//   up between reading the clock and taking the lock. `manualFailStalled`
+//   holds the failing thread up by `d` there. `now` is the clock, `openedAt`
+//   the time the breaker recorded for its opening, `enteredAt` the time it
+//   opened and scheduled its reset.
 module circuit_breaker {
   type Phase = Closed | Open | HalfOpen
 
@@ -94,6 +102,7 @@ module circuit_breaker {
     | ArmsRefusedReset
     | NotifiesQuietOpen
     | NotifiesFailureFirst
+    | StampsBeforeTransition
 
   // A call the breaker admitted. One whose call timer the scheduler refused
   // is recorded too: it ended at once, so it is neither alive nor armed.
@@ -135,6 +144,12 @@ module circuit_breaker {
     backoffOverflowReports: int,
     earlyFailureNotes: int,
     rejectedTimeout: int,
+    now: int,
+    // How long the thread taking the current action was held up between
+    // reading the clock and taking the lock; 0 outside `manualFailStalled`.
+    stall: int,
+    openedAt: int,
+    enteredAt: int,
   }
 
   var cb: Breaker
@@ -168,6 +183,10 @@ module circuit_breaker {
       val quiet = failed and b.mode != NotifiesQuietOpen
       { ...b,
         phase: Open,
+        // Fixed reads the clock once open; the negative control keeps the
+        // time read before the thread was held up.
+        openedAt: if (b.mode == StampsBeforeTransition) b.now - b.stall else b.now,
+        enteredAt: b.now,
         resetTimerArmed: not(refused) or b.mode == ArmsRefusedReset,
         scheduledResetTimeout: if (refused) b.scheduledResetTimeout else b.currentResetTimeout,
         resetRefusals: if (refused) b.resetRefusals + 1 else b.resetRefusals,
@@ -223,10 +242,14 @@ module circuit_breaker {
 
   // An open breaker reports the time left on its current reset timeout
   // (`remainingDuration`, :1025-1030), a half-open one zero (:971-972).
-  // `rejectedTimeout` is the timeout the last refusal measured against.
+  // `rejectedTimeout` is the time left plus the time since the breaker
+  // opened and scheduled its reset: the current timeout when the breaker
+  // measures from that instant.
   pure def reject(b: Breaker): Breaker = { ...b,
     breakerOpenNotes: b.breakerOpenNotes + 1,
-    rejectedTimeout: if (b.phase == Open) b.currentResetTimeout else 0,
+    rejectedTimeout:
+      if (b.phase == Open) remainingAfter(b.currentResetTimeout, b.now - b.openedAt) + (b.now - b.enteredAt)
+      else 0,
   }
 
   pure def settle(b: Breaker, i: int): Breaker = {
@@ -331,6 +354,10 @@ module circuit_breaker {
     backoffOverflowReports: 0,
     earlyFailureNotes: 0,
     rejectedTimeout: 0,
+    now: 0,
+    stall: 0,
+    openedAt: 0,
+    enteredAt: 0,
   }
 
   action initMode(mode: Mode): bool = {
@@ -350,6 +377,7 @@ module circuit_breaker {
   action initArmsRefusedReset = initMode(ArmsRefusedReset)
   action initNotifiesQuietOpen = initMode(NotifiesQuietOpen)
   action initNotifiesFailureFirst = initMode(NotifiesFailureFirst)
+  action initStampsBeforeTransition = initMode(StampsBeforeTransition)
 
   action invoke = {
     val runs = admits(cb.phase, cb.probeAvailable or cb.mode == ProbeTwice)
@@ -412,6 +440,14 @@ module circuit_breaker {
 
   action manualFail = cb' = callFails(cb, cb.phase)
 
+  // `fail()` on a thread held up for `d` after any clock read it made before
+  // taking the lock.
+  action manualFailStalled(d: int): bool = all {
+    d > 0,
+    val stalled = { ...cb, now: cb.now + d, stall: d }
+    cb' = { ...callFails(stalled, stalled.phase), stall: 0 },
+  }
+
   action step = {
     nondet i = 0.to(MAX_CALLS - 1).oneOf()
     nondet isErr = Set(true, false).oneOf()
@@ -423,7 +459,9 @@ module circuit_breaker {
       dropCall(i),
       resetTimerFires,
       manualSucceed,
-      manualFail,
+      // `manualFail` with the thread held up after its clock read; it covers
+      // every state `manualFail` reaches, with the clock moved on.
+      manualFailStalled(1),
     }
   }
 
@@ -477,6 +515,10 @@ module circuit_breaker {
     }
   }
 
+  // The breaker records the time it opened and scheduled its reset, so the
+  // time left a refusal reports counts down to that reset.
+  val openedAtMatchesReset = cb.phase == Open implies cb.openedAt == cb.enteredAt
+
   val invariant = all {
     closedBelowMax,
     resetTimerIffOpen,
@@ -486,6 +528,7 @@ module circuit_breaker {
     transitionAccounting,
     resetTimeoutBounded,
     failureNotedAfterJudgment,
+    openedAtMatchesReset,
   }
 
   run tripsAtMaxFailuresTest =
@@ -702,6 +745,28 @@ module circuit_breaker {
       .then(completeFailReentrant(0, true))
       .expect(cb.phase == Closed and cb.failureCount == 1 and cb.opens == 0 and cb.failureNotes == 1 and invariant)
 
+  run stalledOpeningTest =
+    initWith(1, false, false, 5, false, 2, Fixed)
+      .then(manualFailStalled(1))
+      .expect(all {
+        cb.phase == Open,
+        cb.now == 1,
+        cb.openedAt == 1,
+        cb.scheduledResetTimeout == 1,
+        cb.currentResetTimeout == 2,
+        invariant,
+      })
+      .then(invoke)
+      .expect(cb.rejectedTimeout == 2)
+      .then(manualFailStalled(1))
+      .then(invoke)
+      .expect(cb.now == 2 and cb.rejectedTimeout == 2 and remainingAfter(cb.currentResetTimeout, cb.now - cb.openedAt) == 1)
+      .then(resetTimerFires)
+      .then(manualFailStalled(1))
+      .expect(cb.phase == Open and cb.openedAt == 3 and cb.opens == 2 and invariant)
+      .then(invoke)
+      .expect(cb.rejectedTimeout == 4 and invariant)
+
   run bugProbeTwiceTest =
     initWith(1, true, false, 5, false, 1, ProbeTwice)
       .then(manualFail)
@@ -749,4 +814,11 @@ module circuit_breaker {
     initWith(1, false, false, 0, false, 1, ArmsRefusedReset)
       .then(manualFail)
       .expect(not(resetTimerIffOpen))
+
+  run bugStampsBeforeTransitionTest =
+    initWith(1, false, false, 5, false, 2, StampsBeforeTransition)
+      .then(manualFailStalled(1))
+      .expect(cb.phase == Open and cb.openedAt == 0 and cb.enteredAt == 1 and not(openedAtMatchesReset))
+      .then(invoke)
+      .expect(cb.rejectedTimeout == 1)
 }

@@ -16,7 +16,10 @@
 
 //! The signals a behavior receives.
 
-use crate::behavior::{ChildFailed, MessageAdaptionFailure, Terminated};
+use crate::{
+  behavior::{ChildFailed, MessageAdaptionFailure, Terminated},
+  internal::supervision::SupervisorSignal,
+};
 
 /// A notification about the life of the actor or of the actors it watches.
 ///
@@ -34,6 +37,15 @@ pub enum Signal {
   /// A message adapter failed to adapt a message, or the actor was sent a
   /// message of another type. Mirrors `MessageAdaptionFailure`.
   MessageAdaptionFailure(MessageAdaptionFailure),
+  /// A timer signal of a restarting supervisor that no supervisor around the
+  /// behavior owns any longer, such as the `ResetRestartCount` of a nested
+  /// supervisor that a restart of an outer one replaced.
+  ///
+  /// Mirrors `RestartSupervisor.ScheduledRestart` and
+  /// `RestartSupervisor.ResetRestartCount`, which are signals: a supervisor
+  /// that does not own one passes it on (`Supervision.scala:240-253`), and it
+  /// reaches the behavior, which usually leaves it unhandled.
+  Supervisor(SupervisorSignal),
 }
 
 impl Signal {
@@ -45,7 +57,7 @@ impl Signal {
     match self {
       | Self::Terminated(terminated) => Some(terminated),
       | Self::ChildFailed(child_failed) => Some(child_failed.terminated()),
-      | Self::PreRestart | Self::PostStop | Self::MessageAdaptionFailure(_) => None,
+      | Self::PreRestart | Self::PostStop | Self::MessageAdaptionFailure(_) | Self::Supervisor(_) => None,
     }
   }
 }

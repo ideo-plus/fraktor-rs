@@ -54,6 +54,18 @@
 | `crates/fraktor-actor/specs/closed_mailbox_routing.qnt` | `val` | `lettersMatchSent` | P | `crates/fraktor-actor-kernel/src/kernel/dispatch/mailbox.rs` | #1706 |
 | `crates/fraktor-testkit/specs/dead_letter_warning_subscription.qnt` | `val` | `invariant` | P | `crates/fraktor-testkit/src` | #1707（Veil カーネル証明候補 #2062） |
 | `crates/fraktor-testkit/specs/dead_letter_warning_subscription.qnt` | `action` | `publishAfterStop` | M | - | ①テストキット実行時の購読・イベント配信順序（Quint/MBT で検証） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `arrive` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::attach_refines` | Aeneas 抽出＋洗練証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `leave` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::detach_refines`, `tools/lean/DispatcherLifecycle/Proofs.lean::on_idle_refines` | Aeneas 抽出＋洗練証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `fire` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::shutdown_timer_fired_refines`, `tools/lean/DispatcherLifecycle/Proofs.lean::shut_if_idle_refines` | Aeneas 抽出＋洗練証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `dropTimer` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::schedule_refused_refines` | Aeneas 抽出＋洗練証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `use` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::ensure_executor_refines` | Aeneas 抽出＋洗練証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `terminate` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::terminate_refines` | Aeneas 抽出＋洗練証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `val` | `invariant` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::invariant_init`, `tools/lean/DispatcherLifecycle/Proofs.lean::invariant_step` | Quint の step に対する帰納的不変条件（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `val` | `noShutdownWithInhabitants` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::rust_shutdown_only_when_idle` | Aeneas 抽出＋不変条件証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `val` | `noCreateWithoutInhabitant` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::rust_creates_only_for_an_inhabitant` | Aeneas 抽出＋不変条件証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `val` | `noStranded` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::rust_inhabitant_gets_an_executor` | Aeneas 抽出＋不変条件証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `val` | `idleExecutorIsScheduled` | L | `tools/lean/DispatcherLifecycle/Proofs.lean::rust_last_detach_schedules` | Aeneas 抽出＋不変条件証明（#1513） |
+| `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` | `action` | `closeScheduler` | M | - | ①スケジューラの close と run-on-close の実行（`invariant_step` が遷移の不変条件を、MBT `lazy_dispatcher_executor_mbt_test.rs` が実 scheduler を検証） |
 
 ## Quint 外の Lean 証明モジュール
 

@@ -23,7 +23,9 @@
 //! transition listeners run inline and read the breaker back, so each
 //! transition is also a re-entry into the breaker after it released its lock;
 //! a success listener may also fail the breaker inline, and a failure
-//! listener succeed it. The spec's bug modes
+//! listener succeed it. The breaker's clock can hold up the thread that
+//! reads it before the breaker opens, as a thread preempted between reading
+//! the clock and taking the breaker's lock. The spec's bug modes
 //! are the negative controls: the replay rejects each of their runs at the
 //! step where their state first differs, on the field that differs.
 
@@ -187,6 +189,44 @@ struct Notes {
   succeed_on_failure: AtomicBool,
 }
 
+/// The breaker's clock: the scheduler's, which can hold up the next thread
+/// that reads it. A read made before the breaker opens returns the time it
+/// read, then the stall passes, as a thread preempted between reading the
+/// clock and taking the breaker's lock; a read made once the breaker is open
+/// returns after the stall passed.
+struct StallingClock {
+  scheduler: Arc<SteppedScheduler>,
+  slot: Arc<Mutex<Option<CircuitBreaker>>>,
+  stall: Mutex<Option<Duration>>,
+}
+
+impl StallingClock {
+  /// Lets a stall that no read took pass now.
+  fn settle(&self) {
+    let stall = self.stall.lock().unwrap().take();
+    if let Some(stall) = stall {
+      self.scheduler.stall(stall);
+    }
+  }
+}
+
+impl Clock for StallingClock {
+  fn monotonic(&self) -> Duration {
+    let stall = self.stall.lock().unwrap().take();
+    let Some(stall) = stall else {
+      return self.scheduler.monotonic();
+    };
+    let breaker = self.slot.lock().unwrap().clone();
+    if breaker.is_some_and(|breaker| breaker.is_open()) {
+      self.scheduler.stall(stall);
+      return self.scheduler.monotonic();
+    }
+    let read = self.scheduler.monotonic();
+    self.scheduler.stall(stall);
+    read
+  }
+}
+
 /// Runs the breaker's listeners inline and counts the failures it reports.
 struct ReportingExecutor {
   inline: InlineTaskExecutor,
@@ -282,6 +322,7 @@ impl DriverCall {
 
 struct Driver {
   scheduler: Arc<SteppedScheduler>,
+  clock: Arc<StallingClock>,
   breaker: CircuitBreaker,
   /// The breaker as its own listeners reach it; emptied on drop, so the
   /// listeners do not keep their breaker alive.
@@ -341,13 +382,16 @@ impl Driver {
     let notes = Arc::new(Notes::default());
     let executor: Arc<dyn TaskExecutor> =
       Arc::new(ReportingExecutor { inline: InlineTaskExecutor::new(), notes: Arc::clone(&notes) });
+    let slot: Arc<Mutex<Option<CircuitBreaker>>> = Arc::default();
+    let clock =
+      Arc::new(StallingClock { scheduler: Arc::clone(&scheduler), slot: Arc::clone(&slot), stall: Mutex::new(None) });
     let breaker = CircuitBreaker::new(
       Arc::clone(&scheduler) as Arc<dyn Scheduler>,
       executor,
       settings,
-      Arc::clone(&scheduler) as Arc<dyn Clock>,
+      Arc::clone(&clock) as Arc<dyn Clock>,
     );
-    let slot: Arc<Mutex<Option<CircuitBreaker>>> = Arc::new(Mutex::new(Some(breaker.clone())));
+    *slot.lock().unwrap() = Some(breaker.clone());
     let counter = |pick: fn(&Notes) -> &AtomicUsize| {
       let notes = Arc::clone(&notes);
       move || {
@@ -407,6 +451,7 @@ impl Driver {
       .on_call_timeout(timed(|notes| &notes.timeout));
     Self {
       scheduler,
+      clock,
       breaker,
       slot,
       notes,
@@ -622,6 +667,12 @@ impl Driver {
         self.breaker.fail();
         Ok(())
       },
+      | "manualFailStalled" => {
+        *self.clock.stall.lock().unwrap() = Some(RESET_UNIT * args[0].parse::<u32>().unwrap());
+        self.breaker.fail();
+        self.clock.settle();
+        Ok(())
+      },
       | other => panic!("unknown action {other}"),
     }
   }
@@ -665,6 +716,9 @@ struct Divergence {
   step: usize,
   action: String,
   fields: Vec<&'static str>,
+  /// The reset timeout the last refusal measured against, in the model and
+  /// in the breaker, when their states differ.
+  rejected_timeouts: Option<(u64, u64)>,
   detail: String,
 }
 
@@ -672,23 +726,25 @@ fn replay(steps: &[Step]) -> Result<(), Divergence> {
   let first = steps.first().expect("a run with steps");
   let mut driver = Driver::new(&first.action);
   for (index, step) in steps.iter().enumerate() {
-    let diverged = |fields: Vec<&'static str>, detail: String| Divergence {
+    let diverged = |fields: Vec<&'static str>, rejected_timeouts: Option<(u64, u64)>, detail: String| Divergence {
       step: index,
       action: step.action.clone(),
       fields,
+      rejected_timeouts,
       detail,
     };
     if !step.action.starts_with("initWith") {
-      driver.apply(&step.action).map_err(|detail| diverged(Vec::new(), detail))?;
+      driver.apply(&step.action).map_err(|detail| diverged(Vec::new(), None, detail))?;
     }
     if driver.notes.misread.load(Ordering::SeqCst) > 0 {
-      return Err(diverged(Vec::new(), "a transition listener read another state back".into()));
+      return Err(diverged(Vec::new(), None, "a transition listener read another state back".into()));
     }
     let expected = Observed::from(&step.cb);
     let observed = driver.observe();
     if observed != expected {
       let fields = observed.differing_fields(&expected);
-      return Err(diverged(fields, format!("model {expected:?}, breaker {observed:?}")));
+      let rejected_timeouts = Some((expected.rejected_timeout, observed.rejected_timeout));
+      return Err(diverged(fields, rejected_timeouts, format!("model {expected:?}, breaker {observed:?}")));
     }
   }
   Ok(())
@@ -716,6 +772,7 @@ struct Traces {
   backoff_overflow_keeps_reset_test: Vec<Step>,
   reentrant_succeed_after_timed_failure_test: Vec<Step>,
   reentrant_succeed_before_untimed_failure_test: Vec<Step>,
+  stalled_opening_test: Vec<Step>,
   bug_probe_twice_test: Vec<Step>,
   bug_keep_count_on_close_test: Vec<Step>,
   bug_double_settle_test: Vec<Step>,
@@ -723,6 +780,7 @@ struct Traces {
   bug_arms_refused_reset_test: Vec<Step>,
   bug_notifies_quiet_open_test: Vec<Step>,
   bug_notifies_failure_first_test: Vec<Step>,
+  bug_stamps_before_transition_test: Vec<Step>,
 }
 
 fn load(text: &str) -> Traces {
@@ -752,6 +810,7 @@ fn circuit_breaker_matches_quint_spec() {
     ("backoffOverflowKeepsResetTest", &traces.backoff_overflow_keeps_reset_test),
     ("reentrantSucceedAfterTimedFailureTest", &traces.reentrant_succeed_after_timed_failure_test),
     ("reentrantSucceedBeforeUntimedFailureTest", &traces.reentrant_succeed_before_untimed_failure_test),
+    ("stalledOpeningTest", &traces.stalled_opening_test),
   ];
   for (name, steps) in runs {
     assert!(!steps.is_empty(), "{name} has steps");
@@ -760,8 +819,10 @@ fn circuit_breaker_matches_quint_spec() {
 }
 
 /// A negative control: its name, the step and action where it first parts
-/// from the breaker, the fields that differ there, and its run.
-type Mutant = (&'static str, usize, &'static str, &'static [&'static str], Vec<Step>);
+/// from the breaker, the fields that differ there, the reset timeouts the
+/// model and the breaker measured a refusal against there when the control
+/// pins them, and its run.
+type Mutant = (&'static str, usize, &'static str, &'static [&'static str], Option<(u64, u64)>, Vec<Step>);
 
 #[test]
 fn circuit_breaker_rejects_broken_mutants() {
@@ -770,13 +831,15 @@ fn circuit_breaker_rejects_broken_mutants() {
   // body settles a timed-out call again and trips the breaker, the dropped probe loses its timer,
   // a refused reset is taken as armed, an opening whose reset was refused
   // notifies the open listeners, a failure listener runs before a timed call's
-  // failure is counted.
-  let mutants: [Mutant; 7] = [
+  // failure is counted, an opening keeps the time read before its thread was
+  // held up and reports too little time left.
+  let mutants: [Mutant; 8] = [
     (
       "probe_twice",
       4,
       "invoke",
       &["calls", "breaker_open_notes"],
+      None,
       load(include_str!("circuit_breaker_probe_twice_traces.json")).bug_probe_twice_test,
     ),
     (
@@ -784,6 +847,7 @@ fn circuit_breaker_rejects_broken_mutants() {
       4,
       "complete(0, false, false)",
       &["failure_count"],
+      None,
       load(include_str!("circuit_breaker_keep_count_on_close_traces.json")).bug_keep_count_on_close_test,
     ),
     (
@@ -791,6 +855,7 @@ fn circuit_breaker_rejects_broken_mutants() {
       3,
       "complete(0, true, true)",
       &["phase", "failure_count", "pending_reset_timers", "scheduled_reset_timeout", "calls", "opens", "failure_notes"],
+      None,
       load(include_str!("circuit_breaker_double_settle_traces.json")).bug_double_settle_test,
     ),
     (
@@ -798,6 +863,7 @@ fn circuit_breaker_rejects_broken_mutants() {
       4,
       "dropCall(0)",
       &["calls"],
+      None,
       load(include_str!("circuit_breaker_drop_cancels_timer_traces.json")).bug_drop_cancels_timer_test,
     ),
     (
@@ -805,6 +871,7 @@ fn circuit_breaker_rejects_broken_mutants() {
       1,
       "manualFail",
       &["pending_reset_timers"],
+      None,
       load(include_str!("circuit_breaker_arms_refused_reset_traces.json")).bug_arms_refused_reset_test,
     ),
     (
@@ -812,6 +879,7 @@ fn circuit_breaker_rejects_broken_mutants() {
       1,
       "manualFail",
       &["opens"],
+      None,
       load(include_str!("circuit_breaker_notifies_quiet_open_traces.json")).bug_notifies_quiet_open_test,
     ),
     (
@@ -819,10 +887,19 @@ fn circuit_breaker_rejects_broken_mutants() {
       3,
       "completeFailReentrant(0, true)",
       &["phase", "failure_count", "pending_reset_timers", "scheduled_reset_timeout", "opens"],
+      None,
       load(include_str!("circuit_breaker_notifies_failure_first_traces.json")).bug_notifies_failure_first_test,
     ),
+    (
+      "stamps_before_transition",
+      2,
+      "invoke",
+      &["rejected_timeout"],
+      Some((1, 2)),
+      load(include_str!("circuit_breaker_stamps_before_transition_traces.json")).bug_stamps_before_transition_test,
+    ),
   ];
-  for (name, step, action, fields, steps) in mutants {
+  for (name, step, action, fields, rejected_timeouts, steps) in mutants {
     assert!(!steps.is_empty(), "{name} has steps");
     let divergence = replay(&steps).expect_err("the breaker must reject the mutant");
     assert_eq!(
@@ -831,5 +908,8 @@ fn circuit_breaker_rejects_broken_mutants() {
       "{name}: {}",
       divergence.detail
     );
+    if rejected_timeouts.is_some() {
+      assert_eq!(divergence.rejected_timeouts, rejected_timeouts, "{name}: {}", divergence.detail);
+    }
   }
 }

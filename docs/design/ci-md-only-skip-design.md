@@ -204,7 +204,7 @@ ci.yml にジョブを足すと、`scripts/check_workflows_check_pr.py` の `JOB
 ### 5.4 飛ばすジョブの条件
 
 - `check`、`quint-parts`：`needs: pr-ci-jobs` を足し、`if:` に `!cancelled() && needs.pr-ci-jobs.outputs.docs-only != 'true'` を足す。`!cancelled()` が要る理由は #2281 と同じで、判定ジョブが skipped（`merge_group`・`push`）のとき暗黙の `success()` が偽になって黙って飛ぶのを防ぐ。比較は `!= 'true'` にして、空のときは流す。
-- `quint`：`needs: quint-parts` のままにする。`quint-parts` が skipped なら `quint` も skipped になる。`workflow_triggers_test.py` の `quint` と `quint-parts` の条件を比べる試験は、`quint-parts` の条件が `quint` の条件を含み、さらに `docs-only` を見ることを確かめる形に直す。
+- `quint`：`needs: quint-parts` のままにする。`quint-parts` が skipped なら `quint` も skipped になる。`workflow_triggers_test.py` の `quint` と `quint-parts` の条件を比べる試験は、`quint-parts` の条件が `quint` の条件を含み、さらに `docs-only` を見ることを確かめる形に直す。（#2477 で直した：GitHub は `!cancelled()` の無いジョブを、直接の need が success でも祖先が skipped なら skipped にする。この形では merge group と push で pr-ci-jobs が skipped になり、quint が丸ごと飛んだ。`quint` の `if:` に `!cancelled() && needs.quint-parts.result == 'success'` を足し、Fraktor CI Gate は quint の最後のステップが出す `quint-ran=true` を求める）
 - `windows`、`id-allocator`：同じく `needs: pr-ci-jobs` と `docs-only != 'true'` を足す。
 - 重い 6 本：`if:` は今の条件のまま。`docs-only=true` のときは判定が 6 本の出力を明示して `false` にするので飛ぶ（5.2 節）。
 - `check` に `needs` を足すと、`check` の開始が判定ジョブの分（実測で 1 回約 7 秒、ランナーの割り当て待ちは別）遅れる。md だけでない PR の待ちが少し延びる。これを避けたいなら `check` の最初の step で出力を見て抜ける形もあるが、そうすると `check` のジョブが自前ランナーを取ってしまう。本設計は `needs` を足す形にする。

@@ -64,7 +64,7 @@ use crate::kernel::actor::DebugSettings;
 use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::LoggingSettings;
 use crate::kernel::actor::SchedulerSettings;
-use crate::kernel::dispatch::ControlMessage;
+use crate::kernel::dispatch::{ControlMessage, DispatcherPrerequisites, Dispatchers};
 use crate::kernel::execution_host;
 use crate::kernel::message::Message;
 /// The protocol of the address a local ported actor system answers on.
@@ -173,8 +173,8 @@ impl ActorSystem {
   /// [`new`](Self::new) does, before anything of the system is created.
   /// Panics, after terminating the half-started system, when a configured
   /// logger fails to start (`ActorSystem.scala:1106-1110`) or when a library
-  /// extension fails. Use [`try_with_setup`](Self::try_with_setup) to receive
-  /// a logger startup failure as a value instead.
+  /// extension fails. Also panics on an invalid dispatcher shutdown timeout.
+  /// Use [`try_with_setup`](Self::try_with_setup) to receive configuration errors.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     Self::start(name, boundary, setup, None).with_library_extensions()
   }
@@ -189,8 +189,8 @@ impl ActorSystem {
   /// # Errors
   ///
   /// Returns [`ConfigurationException`] when any configured logger fails to
-  /// spawn or does not answer `InitializeLogger` with `LoggerInitialized`
-  /// within `pekko.logger-startup-timeout`.
+  /// start within `pekko.logger-startup-timeout` or a dispatcher shutdown
+  /// timeout exceeds the scheduler's range.
   ///
   /// # Panics
   ///
@@ -246,6 +246,10 @@ impl ActorSystem {
       failure_catcher.or_else(|| boundary.failure_catcher()).map(|catcher| Self::described(catcher, &setup));
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup.get::<SchedulerSettings>().copied().unwrap_or_else(SchedulerSettings::defaults);
+    if let Some(dispatchers) = setup.get::<Dispatchers>() {
+      let (verified, _, _) = scheduler_settings.verified();
+      dispatchers.validate_shutdown_timeouts(verified.tick_duration())?;
+    }
     let executor = Arc::new_cyclic(|self_handle| {
       Executor::new_for_system(
         Self::root_path(name),
@@ -341,6 +345,11 @@ impl ActorSystem {
     // A logging filter factory that started the unsubscriber leaves the
     // listener's watch behind a debug publication, which this drain sends.
     system.drain_executor(|executor| executor.run_until_idle());
+    let signals = system.setup.get::<DispatcherPrerequisites>().map(|prerequisites| prerequisites.signals().as_ref());
+    if let Some(threads) = system.platform.thread_factory().filter(|_| signals.is_some() || system.platform.has_clock())
+    {
+      LightArrayRevolverScheduler::start_background(&system.scheduler, threads.as_ref(), signals);
+    }
     Ok(system)
   }
 

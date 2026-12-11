@@ -62,6 +62,6 @@
 
 ## 6. ローカル実行時の計算資源保護
 
-- Lean（`lake build`・`lake env lean`・Charon・Aeneas）は必ず `tools/lean/scripts/build.sh` を通して `heavy-queue run --kind lean --` の札の中で実行する（Mac 全体で Lean は同時 1 本。ほかの種類の札・通常の札とは並んで走る）。
+- Lean（`lake build`・`lake env lean`・Charon・Aeneas）は必ず `tools/lean/scripts/build.sh` を通して `heavy-queue run --kind lean --` の札の中で実行する（Mac 全体で Lean は同時 1 本。ほかの種類の札・通常の札とは並んで走る）。例外は `scripts/check_pr.sh` の Lean の段の `lake build` と公理の監査で、札の外から `heavy-queue-lean-verify` を 1 回呼び、遠隔の機械のコンテナで流す（送れないときは `heavy-queue-lean-verify` が `heavy-queue run --kind lean` の札で Mac に戻す）。
 - **単体ファイル検査（`lake env lean`）も含め、列の外での直接実行は例外なく禁止されている**（#1697・#1938）。`lean` の札（または独占の札 `--exclusive`）の外で直接 `lake build` や手書き `.lean` の `lake env lean` を呼ぶと、`tools/lean/lakefile.lean` と `tools/lean/HeavyQueueGuard.lean` の番人が即座にエラーで止める。なお、Aeneas が生成したファイルだけを `lake env lean` に直接渡す形（および `.aeneas/charon`・`aeneas` の直接呼び出し）は番人では止められないため（#1724）、運用上も必ず `tools/lean/scripts/build.sh` を経由する。
   - 出どころ：元帥裁定（2026-12-07、#1697・#1938、`AGENTS.md`）

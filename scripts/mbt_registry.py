@@ -99,9 +99,21 @@ def json_blob_names(listing):
     return sorted(PurePosixPath(path).name for meta, path in rows if meta.split()[1] == "blob" and path.endswith(".json"))
 
 
-def json_document(text, path):
+def json_document(text, path, strict=True):
+    """The JSON value of ``text``. When ``strict``, a key that an object repeats
+    is rejected: ``json.loads`` keeps the last value, so the earlier one is
+    silently not read. A past commit is read as ``json.loads`` reads it, so a
+    registration written before the check still compares."""
+    def unique_keys(pairs):
+        seen = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError(f"`{path}` のオブジェクトがキー `{key}` を2回持つ（前の値は読まれない）")
+            seen[key] = value
+        return seen
+
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=unique_keys if strict else None)
     except json.JSONDecodeError as error:
         raise ValueError(f"`{path}` を JSON として読めない: {error}") from error
 
@@ -110,7 +122,7 @@ def entry_files(tree, directory):
     """Yield (ID, path, value) for each entry file directly under ``directory``."""
     for name in tree.names(directory):
         path = f"{directory}/{name}"
-        yield name.removesuffix(".json"), path, json_document(tree.read(path), path)
+        yield name.removesuffix(".json"), path, json_document(tree.read(path), path, isinstance(tree, WorkTree))
 
 
 def legacy(tree, path, empty, directory):
@@ -123,7 +135,7 @@ def legacy(tree, path, empty, directory):
             f"`{path}` は使わない。登録は `{directory}/<ID>.json` に1件1ファイルで書く"
             "（docs/design/issue-1341-registry-split.md）"
         )
-    return json_document(text, path)
+    return json_document(text, path, strict=False)
 
 
 def add_entry(merged, key, value, path, origin):

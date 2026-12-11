@@ -295,6 +295,8 @@ dependencies = [
  "fraktor-stream-kernel",
  "fraktor-testkit",
  "fraktor-testkit-typed",
+ "portable-atomic-util",
+ "spin",
  "tokio",
 ]
 

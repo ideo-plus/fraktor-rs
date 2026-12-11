@@ -20,6 +20,10 @@ use core::time::Duration;
 
 use crate::logging::LogLevel;
 
+#[cfg(test)]
+#[path = "backoff_supervisor_strategy_test.rs"]
+mod tests;
+
 /// Configuration for
 /// [`SupervisorStrategy::restart_with_backoff`](crate::behavior::SupervisorStrategy::restart_with_backoff).
 ///
@@ -45,12 +49,14 @@ impl BackoffSupervisorStrategy {
   /// # Panics
   ///
   /// Panics if `min_backoff` is zero, `max_backoff < min_backoff`, or
-  /// `random_factor` is outside `0.0..=1.0`.
+  /// `random_factor` is negative or not finite. Pekko puts no upper bound on
+  /// `randomFactor`: a factor of 2.0 lets a delay grow to three times the
+  /// computed backoff.
   #[must_use]
   pub fn new(min_backoff: Duration, max_backoff: Duration, random_factor: f64) -> Self {
     assert!(min_backoff > Duration::ZERO, "min_backoff must be > 0");
     assert!(max_backoff >= min_backoff, "max_backoff must be >= min_backoff");
-    assert!((0.0..=1.0).contains(&random_factor), "random_factor must be between 0.0 and 1.0");
+    assert!(random_factor.is_finite() && random_factor >= 0.0, "random_factor must be a non-negative finite number");
     let reset_backoff_after = min_backoff.saturating_add(max_backoff) / 2;
     Self {
       min_backoff,

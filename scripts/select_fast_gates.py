@@ -78,7 +78,7 @@ GATE_INPUTS = {
         "scripts/ignored_tests_scan.py", "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py",
         "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
-        "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json",
+        "scripts/check_test_time_factor.py", "scripts/test-time-factor-baseline.json", "tools/syn-check/*",
         "scripts/check_domain_lean_coverage.py", "scripts/lean_verify_ci.py", "tools/lean/*",
         "scripts/lean_proof_source.py", "scripts/check_mbt_gate_scan.py",
         "scripts/src-hygiene-allow-baseline.json",
@@ -277,12 +277,18 @@ _PYYAML_CHILD = (
 )
 
 
-def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str], tuple[str, ...]]:
-    """Return (exact_paths, crate_src_globs) referenced by ledger/nodes.yaml, parsed with PyYAML.
+def parse_registered_inputs(output: str) -> tuple[set[str], tuple[str, ...]] | None:
+    """Parse the `[exact_paths, crate_src_globs]` JSON printed by _PYYAML_CHILD, or None if it is not that."""
+    try:
+        exact, globs = json.loads(output)
+    except (ValueError, TypeError):
+        return None
+    pair = all(isinstance(paths, list) and all(isinstance(path, str) for path in paths) for paths in (exact, globs))
+    return (set(exact), tuple(globs)) if pair else None
 
-    The selector itself runs on a bare python3, so without PyYAML it asks
-    `uv run --with pyyaml` for the same answer.
-    """
+
+def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str], tuple[str, ...]]:
+    """Return (exact_paths, crate_src_globs) of ledger/nodes.yaml, read through `uv run --with pyyaml` without PyYAML."""
     if not ledger_path.is_file():
         return set(), ()
     try:
@@ -293,11 +299,9 @@ def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str]
              str(Path(__file__).resolve().parent), str(ledger_path)],
             capture_output=True, text=True, check=False,
         )
-        if result.returncode == 0:
-            exact, globs = json.loads(result.stdout)
-            return set(exact), tuple(globs)
-        print(f"info: could not read {ledger_path} with PyYAML; any crate Rust change selects ledger\n"
-              f"{result.stderr}", file=sys.stderr)
+        if (inputs := parse_registered_inputs(result.stdout) if result.returncode == 0 else None) is not None:
+            return inputs
+        print(f"info: could not read {ledger_path} with PyYAML; any crate Rust change selects ledger\n{result.stderr}", file=sys.stderr)
         return set(), ("crates/*.rs",)
     try:
         doc = yaml.safe_load(ledger_path.read_text(encoding="utf-8"))

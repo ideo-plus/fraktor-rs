@@ -21,7 +21,7 @@ use alloc::boxed::Box;
 use fraktor_actor_port::{DispatcherExecutor, RejectedExecution};
 use portable_atomic::{AtomicUsize, Ordering};
 
-use super::{DispatcherPool, Ticket};
+use super::{DispatcherPool, PoolSlot, Ticket};
 use crate::kernel::sync::Arc;
 
 // Replays specs/dispatcher_pool_slots.qnt traces on the pool (#1565).
@@ -32,6 +32,20 @@ use alloc::vec::Vec;
 use std::panic;
 use std::thread;
 impl DispatcherPool {
+  /// A pool of `executors` made once, whose slot `default_slot` runs the
+  /// work that belongs to no mailbox, handing each the tickets `ticket`
+  /// makes, and reporting through `rejected` a task an executor refused
+  /// twice.
+  pub(crate) fn new(
+    executors: Vec<Arc<dyn DispatcherExecutor>>,
+    default_slot: Option<usize>,
+    ticket: Box<dyn Fn(usize) -> Ticket + Send + Sync>,
+    rejected: Box<dyn Fn() + Send + Sync>,
+  ) -> Self {
+    let slots = executors.into_iter().map(PoolSlot::Fixed).collect();
+    Self::from_slots(slots, default_slot, ticket, rejected)
+  }
+
   pub(crate) fn parked_slots(&self) -> Vec<usize> {
     self.parked_counts().into_iter().map(|(slot, _)| slot).collect()
   }

@@ -654,6 +654,7 @@ def gate_passes(
     ci: str = "success",
     full_check: str = "true",
     check: str = "success",
+    quint_ran: str = "true",
 ) -> bool:
     env = {
         **os.environ,
@@ -662,6 +663,7 @@ def gate_passes(
         "EVENT": event,
         "FULL_CHECK": full_check,
         "QUINT_SPECS": specs,
+        "QUINT_RAN": quint_ran,
     }
     return subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode == 0
 
@@ -726,15 +728,29 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
         quint = workflow["jobs"]["quint"]
         self.assertEqual(quint["needs"], "quint-parts")
         self.assertEqual(quint["strategy"]["matrix"]["include"], "${{ fromJSON(needs.quint-parts.outputs.matrix) }}")
-        # quint-parts also skips a Markdown-only pull_request; quint then skips with it.
-        dispatch = quint["if"].removeprefix("${{ ").removesuffix(" }}")
-        self.assertIn(f"({dispatch})", workflow["jobs"]["quint-parts"]["if"])
+        # quint runs when quint-parts succeeded, which skips a Markdown-only pull_request.
+        self.assertIn("needs.quint-parts.result == 'success'", quint["if"])
         self.assertIn("needs.pr-ci-jobs.outputs.docs-only != 'true'", workflow["jobs"]["quint-parts"]["if"])
         outputs = workflow["on"]["workflow_call"]["outputs"]
         self.assertEqual(outputs["quint-specs"]["value"], "${{ jobs.quint-parts.outputs.specs }}")
         env = load("main-pr-ci.yml")["jobs"]["gate"]["steps"][0]["env"]
         self.assertEqual(env["QUINT_SPECS"], "${{ needs.ci.outputs.quint-specs }}")
         self.assertEqual(env["CI_RESULT"], "${{ needs.ci.result }}")
+
+    def test_the_last_step_of_every_part_reports_that_it_ran(self):
+        # Fraktor CI Gate requires quint-ran=true (#2477); a step added after it would run unchecked.
+        workflow = load("ci.yml")
+        quint = workflow["jobs"]["quint"]
+        last = quint["steps"][-1]
+        self.assertEqual((last.get("id"), last.get("if")), ("ran", None))
+        self.assertIn('echo "ran=true"', last["run"])
+        for part in ("specs", "mbt", "fixtures"):
+            self.assertEqual(steps_of_part(quint, part)[-1], last["name"], part)
+        self.assertEqual(quint["outputs"]["ran"], "${{ steps.ran.outputs.ran }}")
+        outputs = workflow["on"]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["quint-ran"]["value"], "${{ jobs.quint.outputs.ran }}")
+        env = load("main-pr-ci.yml")["jobs"]["gate"]["steps"][0]["env"]
+        self.assertEqual(env["QUINT_RAN"], "${{ needs.ci.outputs.quint-ran }}")
 
     def test_each_spec_part_runs_its_checks(self):
         job = load("ci.yml")["jobs"]["quint"]
@@ -830,6 +846,43 @@ if [[ "$EVENT" == merge_group && "$QUINT_SPECS" != unchanged && "$QUINT_SPECS" !
 fi"""
 
 
+# The gate of origin/main before #2477, which read no output of the quint job.
+GATE_BEFORE_2477 = r"""if [[ "$EVENT" == pull_request && "$DOCS_ONLY" == true ]]; then
+  if [[ "$CI_RESULT" != success || "$DOCS_CHECK_RESULT" != success ]]; then
+    printf 'Required CI for a Markdown-only change returned workflow=%s, docs-check=%s\n' \
+      "${CI_RESULT:-<missing>}" "${DOCS_CHECK_RESULT:-<missing>}" >&2
+    exit 1
+  fi
+  printf 'event=%s docs-only=true docs-check=%s\n' "$EVENT" "$DOCS_CHECK_RESULT"
+  exit 0
+fi
+if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
+  printf 'Required CI returned workflow=%s, check=%s\n' \
+    "${CI_RESULT:-<missing>}" "${CHECK_RESULT:-<missing>}" >&2
+  exit 1
+fi
+printf 'event=%s full-check=%s quint-specs=%s\n' \
+  "$EVENT" "${FULL_CHECK:-<missing>}" "${QUINT_SPECS:-<missing>}"
+if [[ "$FULL_CHECK" != true ]]; then
+  printf 'Both pull_request and merge_group runs must run the full check: event=%s full-check=%s\n' \
+    "$EVENT" "${FULL_CHECK:-<missing>}" >&2
+  exit 1
+fi
+if [[ "$EVENT" == merge_group && "$QUINT_SPECS" == unchanged ]]; then
+  reason='The merge group changes no Quint input, so quint (specs) and (fixtures) did not run; the push to main runs them.'
+  printf '::notice::%s\n' "$reason"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"; fi
+elif [[ "$EVENT" == merge_group && "$QUINT_SPECS" != true ]]; then
+  printf 'A merge group run must run quint specs and fixtures (or report unchanged): quint-specs=%s\n' \
+    "${QUINT_SPECS:-<missing>}" >&2
+  exit 1
+elif [[ "$EVENT" == pull_request && "$QUINT_SPECS" != true && "$QUINT_SPECS" != false ]]; then
+  printf 'A pull_request run must run quint-parts (true or false): quint-specs=%s\n' \
+    "${QUINT_SPECS:-<missing>}" >&2
+  exit 1
+fi"""
+
+
 class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
     def setUp(self):
         self.script = gate_script(load("main-pr-ci.yml"))
@@ -861,7 +914,7 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
 
     def test_a_merge_group_without_quint_inputs_passes_with_the_reason(self):
         env = {**os.environ, "CI_RESULT": "success", "CHECK_RESULT": "success", "EVENT": "merge_group",
-               "FULL_CHECK": "true", "QUINT_SPECS": "unchanged", "GITHUB_STEP_SUMMARY": ""}
+               "FULL_CHECK": "true", "QUINT_SPECS": "unchanged", "QUINT_RAN": "true", "GITHUB_STEP_SUMMARY": ""}
         result = subprocess.run(["bash", "-c", self.script], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
         self.assertIn("changes no Quint input", result.stdout)
@@ -887,6 +940,15 @@ class FraktorCiGateRequiresQuintSpecsInTheMergeGroup(unittest.TestCase):
 
     def test_a_failed_spec_part_fails_the_gate(self):
         self.assertFalse(gate_passes(self.script, "merge_group", "true", ci="failure", full_check="true"))
+
+    def test_a_run_whose_quint_job_was_skipped_fails(self):
+        # Negative control (#2477): the gate of origin/main passed run 48770167268,
+        # whose quint job was skipped while quint-parts reported specs=true.
+        self.assertTrue(gate_passes(GATE_BEFORE_2477, "merge_group", "true", quint_ran=""))
+        for event, specs in (("merge_group", "true"), ("merge_group", "unchanged"), ("pull_request", "false")):
+            for ran in ("", "false"):
+                with self.subTest(event=event, specs=specs, ran=ran):
+                    self.assertFalse(gate_passes(self.script, event, specs, quint_ran=ran))
 
     def test_the_gate_before_let_a_merge_group_run_through_without_them(self):
         self.assertTrue(gate_passes(BEFORE_GATE, "merge_group", "false", full_check="false"))
@@ -920,18 +982,40 @@ SELF_HOSTED_PR_JOBS = (
 )
 
 
-def ci_job_runs(job: dict, event_name: str, base_ref: str = "", jobs_input: str = "all") -> bool:
-    condition = job.get("if")
-    if condition is None:
-        return True
+def ci_job_runs(jobs: dict, name: str, event_name: str, base_ref: str = "", jobs_input: str = "all") -> bool:
+    """Whether job `name` runs, its needs run first as GitHub runs them.
+
+    A job whose `if` holds no `always()` or `cancelled()` is skipped when any
+    ancestor was skipped, however its direct needs ended (#2477). Outputs of
+    the needs are left empty.
+    """
     ctx = {
         "github": {"event_name": event_name, "base_ref": base_ref},
         "inputs": {"jobs": jobs_input},
     }
-    condition = str(condition)
-    for call, value in STATUS_FUNCTIONS:
-        condition = condition.replace(call, value)
-    return bool(evaluate(condition, ctx))
+    ran: dict[str, bool] = {}
+
+    def ancestors(job_name: str) -> set[str]:
+        needs = jobs[job_name].get("needs") or []
+        direct = [needs] if isinstance(needs, str) else list(needs)
+        return set(direct).union(*(ancestors(need) for need in direct))
+
+    def runs(job_name: str) -> bool:
+        if job_name not in ran:
+            job = jobs[job_name]
+            needs = job.get("needs") or []
+            direct = [needs] if isinstance(needs, str) else list(needs)
+            condition = str(job.get("if", "success()"))
+            if not re.search(r"\b(?:always|cancelled)\s*\(", condition) and not all(map(runs, ancestors(job_name))):
+                ran[job_name] = False
+                return False
+            results = {need: {"result": "success" if runs(need) else "skipped", "outputs": {}} for need in direct}
+            for call, value in STATUS_FUNCTIONS:
+                condition = condition.replace(call, value)
+            ran[job_name] = bool(evaluate(condition, {**ctx, "needs": results}))
+        return ran[job_name]
+
+    return runs(name)
 
 
 def check_steps_run(job: dict, event_name: str, base_ref: str = "") -> list[str]:
@@ -961,10 +1045,10 @@ class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
         jobs = self.ci["jobs"]
         for name in CORE_CI_JOBS:
             with self.subTest(core=name):
-                self.assertTrue(ci_job_runs(jobs[name], "merge_group"))
+                self.assertTrue(ci_job_runs(jobs, name, "merge_group"))
         for name in PR_AND_PUSH_ONLY_CI_JOBS:
             with self.subTest(skipped=name):
-                self.assertFalse(ci_job_runs(jobs[name], "merge_group"))
+                self.assertFalse(ci_job_runs(jobs, name, "merge_group"))
 
     def test_pr_push_and_dispatch_run_all_jobs(self):
         jobs = self.ci["jobs"]
@@ -976,7 +1060,7 @@ class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
         ):
             for name in (*CORE_CI_JOBS, *PR_AND_PUSH_ONLY_CI_JOBS):
                 with self.subTest(event=event_name, base_ref=base_ref, job=name):
-                    self.assertTrue(ci_job_runs(jobs[name], event_name, base_ref))
+                    self.assertTrue(ci_job_runs(jobs, name, event_name, base_ref))
 
     def test_both_pr_and_merge_group_run_all_full_steps_in_check(self):
         required = {

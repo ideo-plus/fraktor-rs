@@ -18,12 +18,14 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from check_direct_spin_mutex import detect_base_ref
 from direct_spin_mutex_scan import is_test_file, strip_comments_and_literals
 
 ROOT = Path(__file__).resolve().parents[1]
+SYN_CHECK_DIR = ROOT / "tools/syn-check"
 BASELINE = Path("scripts/test-time-factor-baseline.json")
 FIX_HINT = "Apply TestKitSettings::dilated(...) or the FRAKTOR_TEST_TIME_FACTOR multiplier."
 
@@ -65,6 +67,7 @@ WAIT_ARGUMENTS = {
 }
 CALL_NAMES = "|".join((*WAIT_ARGUMENTS, "dilated"))
 CALL = re.compile(rf"\b(?P<name>{CALL_NAMES})\s*(?:::\s*<[^;(){{}}]*>)?\s*\(")
+LOCAL_WAIT_DEF = re.compile(rf"\bfn\s+(?:{'|'.join(WAIT_ARGUMENTS)})\b")
 DURATION = re.compile(r"\bDuration\s*::\s*(?:from_(?:nanos|micros|millis|secs(?:_f(?:32|64))?)|new)\s*\(")
 FUNCTION = re.compile(r"\bfn\s+(\w+)\s*(?:\(|<)")
 DELIMITER = re.compile(r"[(),{}\[\]]")
@@ -149,12 +152,75 @@ def uses_env_factor(original: str, source: str, close: dict[int, int], start: in
     )
 
 
-def scan(source: str) -> list[Violation]:
+@lru_cache(maxsize=1)
+def _helper_binary() -> Path:
+    command = [
+        "cargo", "build", "--quiet", "--locked", "--message-format=json",
+        "--manifest-path", str(SYN_CHECK_DIR / "Cargo.toml"),
+        "--bin", "time_factor_helpers",
+    ]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise ValueError(f"time_factor_helpers build failed: {result.stderr.strip()}")
+    for line in reversed(result.stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        target = event.get("target")
+        if (
+            event.get("reason") == "compiler-artifact"
+            and isinstance(target, dict)
+            and target.get("name") == "time_factor_helpers"
+            and event.get("executable")
+        ):
+            return Path(event["executable"])
+    raise ValueError("time_factor_helpers build did not report an executable artifact")
+
+
+def _safe_local_sites(source: str) -> set[tuple[int, int]]:
+    result = subprocess.run(
+        [str(_helper_binary()), "--stdin"], input=source, capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"time_factor_helpers failed: {result.stderr.strip()}")
+    return {(line, col) for line, col in json.loads(result.stdout)}
+
+
+def _safe_local_sites_batch(sources_by_path: dict[str, str]) -> dict[str, set[tuple[int, int]]]:
+    if not sources_by_path:
+        return {}
+    result = subprocess.run(
+        [str(_helper_binary()), "--batch-stdin"],
+        input=json.dumps(sources_by_path), capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"time_factor_helpers failed: {result.stderr.strip()}")
+    raw = json.loads(result.stdout)
+    return {path: {(line, col) for line, col in sites} for path, sites in raw.items()}
+
+
+def _call_line_col(code: str, offset: int) -> tuple[int, int]:
+    line = code.count("\n", 0, offset) + 1
+    col = offset - (code.rfind("\n", 0, offset) + 1)
+    if line == 1 and code.startswith("\ufeff") and col > 0:
+        col -= 1
+    return line, col
+
+
+def scan(source: str, safe_sites: set[tuple[int, int]] | None = None) -> list[Violation]:
     if not DURATION.search(source):
         return []
     code = strip_comments_and_literals(source)
     close = closing_delimiters(code)
     calls = [match for match in CALL.finditer(code) if match.end() - 1 in close]
+    if safe_sites is None and any(call["name"] in WAIT_ARGUMENTS for call in calls) and LOCAL_WAIT_DEF.search(code):
+        safe_sites = _safe_local_sites(source)
+    if safe_sites:
+        calls = [
+            call for call in calls
+            if call["name"] not in WAIT_ARGUMENTS or _call_line_col(code, call.start()) not in safe_sites
+        ]
     scaled = [(call.start(), close[call.end() - 1]) for call in calls if call["name"] == "dilated"]
     functions = list(FUNCTION.finditer(code))
     function_starts = [function.start() for function in functions]
@@ -181,11 +247,17 @@ def scan(source: str) -> list[Violation]:
 
 
 def scan_repository(root: Path) -> dict[str, list[Violation]]:
-    return {
-        path.relative_to(root).as_posix(): violations
+    files = [
+        (path, path.read_text(encoding="utf-8"))
         for path in sorted((root / "crates").rglob("*.rs"))
         if is_test_file(path.relative_to(root / "crates"))
-        if (violations := scan(path.read_text(encoding="utf-8")))
+    ]
+    needs_ast = {str(path): text for path, text in files if DURATION.search(text) and LOCAL_WAIT_DEF.search(text)}
+    safe_by_path = _safe_local_sites_batch(needs_ast)
+    return {
+        path.relative_to(root).as_posix(): violations
+        for path, text in files
+        if (violations := scan(text, safe_by_path.get(str(path), set())))
     }
 
 

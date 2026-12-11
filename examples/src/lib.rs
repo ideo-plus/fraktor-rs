@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared helpers for runnable `fraktor-examples` binaries and output verification.
+//! Shared helpers for runnable `fraktor-examples` binaries, output verification,
+//! and the `no_std` embedded actor kernel example.
 
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+#[cfg(feature = "std")]
 pub mod adaptor_greeter;
+pub mod no_std_minimal;
+#[cfg(feature = "std")]
 pub mod typed_iot_tutorial;
+#[cfg(feature = "std")]
 pub mod typed_mini_bank_account;
+#[cfg(feature = "std")]
 pub mod typed_mini_chatroom;
 
+#[cfg(feature = "std")]
 use std::io::{self, Write};
 
 /// Runs an example entry point against locked standard output without using `println!`.
@@ -14,6 +25,7 @@ use std::io::{self, Write};
 /// # Errors
 ///
 /// Returns any I/O error raised while writing or flushing standard output.
+#[cfg(feature = "std")]
 pub fn run_example<F>(entry: F) -> io::Result<()>
 where
   F: FnOnce(&mut dyn Write) -> io::Result<()>,
@@ -28,6 +40,7 @@ where
 /// # Errors
 ///
 /// Returns a diagnostic message containing both expected and actual output when they differ.
+#[cfg(feature = "std")]
 pub fn verify_output(example: &str, actual: &str, expected: &str) -> Result<(), String> {
   let normalized_actual = actual.replace("\r\n", "\n");
   let normalized_expected = expected.replace("\r\n", "\n");

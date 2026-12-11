@@ -55,7 +55,7 @@ use super::{
   cell_frame::CellFrame,
   child_names::ChildNames,
   clock_generation::ClockGeneration,
-  dispatcher_execution_context::DispatcherExecutionContext,
+  dispatcher_execution_context::{DispatcherExecutionContext, DISPATCHER_LOG_SOURCE},
   dispatcher_mailbox::{DefaultExecutorFallback, DispatcherLookup},
   dispatcher_task_executor::DispatcherTaskExecutor,
   end_stage::{EndStage, SystemDown},
@@ -66,6 +66,7 @@ use super::{
   receive_timeout::{ReceiveTimeoutIndex, ReceiveTimeoutIndexed},
   reply_address::ScatterGatherTimeout,
   routing::DeferredPool,
+  settle_attention::SettleAttention,
   supervision_sends::SupervisionSends,
   system_lifecycle::{Guardian, SystemGuardianPhase, SystemLifecycle, TerminationOrder},
   timer_floor::TimerFloor,
@@ -98,8 +99,8 @@ use crate::kernel::{
     address::{ActorPathExtractor, RelativeActorPath},
     deploy::Deployer,
     dispatch_settings::{CapacityLimit, DispatchSettings, MailboxKind},
-    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, LogEvent, Warning},
-    scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+    logging::{empty_mdc, ActorLogClass, Debug, Error, EventSink, Info, LogEvent, Warning},
+    scheduler::{LightArrayRevolverScheduler, Scheduler, SchedulerLogEvent, TaskExecutor},
     supervision::{
       run_actor_hook, ActorError, CauseLink, Directive, ErrorCause, FailureCause, FailureDescriptions, FailureKind,
       HookOutcome, SupervisorStrategy,
@@ -111,10 +112,10 @@ use crate::kernel::{
     TerminationHookDone, TimerSchedulerImpl, UnhandledMessage, UnsupportedOperationException, WatchNotice,
   },
   dispatch::{
-    ActorInitializationException, CallingThreadRunner, CauseOrigin, DispatcherKind, Dispatchers, Failure,
-    InitializationWrapper, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next, ReadyTask,
-    ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UserTurn,
-    DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, CallingThreadRunner, CauseOrigin, DispatchFailureReporting, DispatcherKind,
+    Dispatchers, Failure, InitializationWrapper, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor,
+    ManualTask, Next, ReadyTask, ReservationTracker, RestartCause, RunOutcome as MailboxOutcome, SystemMessage,
+    Throughput, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -917,10 +918,13 @@ pub(super) struct ExecutorState {
   pub(super) actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
   active_runs: usize,
-  /// Per-context stack of `UserGuardianFailure` completion flags for active
-  /// [`InRunGuard`] frames, keyed by execution context ID so concurrent runs
-  /// on different threads never steal each other's `after_run` signal (C2).
-  run_returned: BTreeMap<usize, Vec<Option<Arc<AtomicBool>>>>,
+  /// The frames of the active [`InRunGuard`]s in the order they entered,
+  /// each with its execution context ID and the `UserGuardianFailure`
+  /// completion flag of the run, so concurrent runs on different threads
+  /// never steal each other's `after_run` signal (C2). A context's innermost
+  /// run is its last frame. The table keeps its capacity, so a run allocates
+  /// nothing in it.
+  run_frames: Vec<(usize, Option<Arc<AtomicBool>>)>,
   /// The registrations of watchers without a cell: their `watching` table.
   non_cell_watching: Vec<NonCellWatch>,
   /// The watchers of a watched actor without a cell: its `watched_by` table.
@@ -937,9 +941,11 @@ pub(super) struct ExecutorState {
   /// The value the first termination callback that failed in each execution
   /// context's outermost call raised, kept until that context's call returns (C3).
   termination_callback_failures: BTreeMap<usize, Box<dyn Any + Send>>,
-  /// Nesting depth of active `Executor::lend` frames per execution context, so
-  /// kept termination callback failures are re-raised only by the outermost lend.
-  lend_depth: BTreeMap<usize, usize>,
+  /// The execution context ID of each active `Executor::lend` frame, so kept
+  /// termination callback failures are re-raised only by the outermost lend
+  /// of a context. The table keeps its capacity, so a lend allocates nothing
+  /// in it.
+  lend_frames: Vec<usize>,
   /// Nesting depth of active deferred system termination completion frames per
   /// execution context, so callbacks calling `terminate_and_run` never spin on
   /// their own completion.
@@ -1054,8 +1060,28 @@ impl ExecutorState {
   }
 
   fn has_other_active_runs(&self, context: usize) -> bool {
-    let own = self.run_returned.get(&context).map_or(0, Vec::len);
+    let own = self.run_frames.iter().filter(|(frame, _)| *frame == context).count();
     self.active_runs > own
+  }
+
+  fn has_run_frame(&self, context: usize) -> bool {
+    self.run_frames.iter().any(|(frame, _)| *frame == context)
+  }
+
+  /// Takes the innermost run frame of `context` out, and returns its
+  /// completion flag.
+  fn pop_run_frame(&mut self, context: usize) -> Option<Arc<AtomicBool>> {
+    let index = self.run_frames.iter().rposition(|(frame, _)| *frame == context)?;
+    self.run_frames.remove(index).1
+  }
+
+  /// Takes the innermost lend frame of `context` out, and returns whether it
+  /// was the outermost one.
+  fn pop_lend_frame(&mut self, context: usize) -> bool {
+    if let Some(index) = self.lend_frames.iter().rposition(|frame| *frame == context) {
+      self.lend_frames.remove(index);
+    }
+    !self.lend_frames.contains(&context)
   }
 
   fn termination_settle_decision(&self, start_now: bool, manual_empty: bool) -> TerminationSettleDecision {
@@ -1193,6 +1219,13 @@ pub(crate) struct SharedTables {
   /// message delivery reads it without the executor's lock.
   catcher: LockCell<Option<Arc<dyn FailureCatcher>>>,
   pub(super) routes_closed: Arc<AtomicBool>,
+  /// Whether a settle can find anything to do, raised by the lifecycle in
+  /// the sections of `inner` that ask for the end, so the end of a run
+  /// settles without the lock while nothing is asked for.
+  settle_attention: Arc<SettleAttention>,
+  /// Whether `pending_unsubscriber_debug` holds an event, set in the same
+  /// sections of `inner` that change it.
+  unsubscriber_debug_waiting: AtomicBool,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
   failure_descriptions: FailureDescriptions,
@@ -1334,6 +1367,7 @@ impl Executor {
       Arc::downgrade(&manual),
       Arc::clone(&event_sink),
       boundary.default_dispatcher_executor_factory(),
+      Arc::downgrade(&scheduler),
     ));
     let internal_task_executor = InternalTaskExecutor::new(
       Arc::clone(&boundary),
@@ -1341,11 +1375,12 @@ impl Executor {
       Arc::downgrade(&dispatcher_task_executor),
     );
     let timer_floor = Arc::new(TimerFloor::new());
+    let settle_attention = Arc::new(SettleAttention::new());
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
       active_runs: 0,
-      run_returned: BTreeMap::new(),
+      run_frames: Vec::new(),
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
@@ -1355,7 +1390,7 @@ impl Executor {
       termination_callback_queue: VecDeque::new(),
       driving_termination_callbacks: false,
       termination_callback_failures: BTreeMap::new(),
-      lend_depth: BTreeMap::new(),
+      lend_frames: Vec::new(),
       deferred_completion_contexts: BTreeMap::new(),
       fatal_cleanup_in_progress: false,
       system_termination_callbacks: SystemTerminationCallbacks::new(),
@@ -1372,7 +1407,7 @@ impl Executor {
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
-      lifecycle: SystemLifecycle::new(),
+      lifecycle: SystemLifecycle::new(Arc::clone(&settle_attention)),
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_failure_claimed: false,
       system_guardian_failure_claimed: false,
@@ -1445,9 +1480,9 @@ impl Executor {
     let shared = Arc::new_cyclic(|weak_shared| {
       owner.call_once(|| weak_shared.clone());
       let log_owner = weak_shared.clone();
-      scheduler.set_timer_task_log(Arc::new(move |message, cause_type, payload| {
+      scheduler.set_timer_task_log(Arc::new(move |event| {
         if let Some(shared) = log_owner.upgrade() {
-          shared.publish_timer_task_failure(message, cause_type, payload);
+          shared.publish_scheduler_event(event);
         }
       }));
       let mut state = state;
@@ -1475,6 +1510,8 @@ impl Executor {
         clock: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::clock", (None, ClockGeneration::initial())),
         catcher: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::catcher", failure_catcher),
         routes_closed,
+        settle_attention,
+        unsubscriber_debug_waiting: AtomicBool::new(false),
         fatal: AtomicBool::new(false),
         fatal_error_settings,
         failure_descriptions: setup.get::<FailureDescriptions>().cloned().unwrap_or_default(),
@@ -2625,9 +2662,64 @@ impl SharedTables {
   /// `LightArrayRevolverScheduler.close` logs
   /// `log.error(e, "exception while executing timer task")`
   /// (`LightArrayRevolverScheduler.scala:190-197`).
-  fn publish_timer_task_failure(&self, message: Option<String>, cause_type: &'static str, payload: FailurePayload) {
+  /// Publishes what the scheduler reports, as Pekko's
+  /// `LightArrayRevolverScheduler` writes it to the system's log, and as the
+  /// default dispatcher's `reportFailure` publishes the `TimeoutException`
+  /// its `close` throws (`AbstractDispatcher.scala:220-224`).
+  fn publish_scheduler_event(&self, event: SchedulerLogEvent) {
+    match event {
+      | SchedulerLogEvent::TaskFailed { message, cause_type, payload } => {
+        self.publish_timer_failure("exception while executing timer task", message, cause_type, payload);
+      },
+      | SchedulerLogEvent::DriverFailed { message, cause_type, payload } => {
+        self.publish_timer_failure("exception on LARS’ timer thread", message, cause_type, payload);
+      },
+      | SchedulerLogEvent::DriverGoesOn => {
+        let info = Info::new(self.root_guardian.path().to_string(), ACTOR_LOG_CLASS, "starting new LARS thread");
+        self.publish_scheduler_info(info);
+      },
+      | SchedulerLogEvent::CloseTimedOut { timeout } => {
+        let millis = timeout.as_millis();
+        let unit = if millis == 1 { "millisecond" } else { "milliseconds" };
+        let text = format!("Future timed out after [{millis} {unit}]");
+        let error = Error::with_cause_and_message(
+          String::from("java.util.concurrent.TimeoutException"),
+          text.clone(),
+          String::from(DISPATCHER_LOG_SOURCE),
+          ACTOR_LOG_CLASS,
+          &text,
+        );
+        let stream = self.inner.with(|s| s.event_stream.clone());
+        if let Some(stream) = stream {
+          DispatchFailureReporting::report(&stream, error.clone());
+        }
+        let sink = self.event_sink.with(|sink| sink.clone());
+        if let Some(sink) = sink {
+          sink.publish(&error);
+        }
+      },
+    }
+  }
+
+  fn publish_scheduler_info(&self, info: Info) {
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(info.clone());
+    }
+    let sink = self.event_sink.with(|sink| sink.clone());
+    if let Some(sink) = sink {
+      sink.publish(&info);
+    }
+  }
+
+  fn publish_timer_failure(
+    &self,
+    text: &str,
+    message: Option<String>,
+    cause_type: &'static str,
+    payload: FailurePayload,
+  ) {
     let source = self.root_guardian.path().to_string();
-    let text = "exception while executing timer task";
     let mut error = match message {
       | Some(message) => Error::with_cause_and_message(cause_type.to_string(), message, source, ACTOR_LOG_CLASS, text),
       | None => Error::with_cause_name(cause_type, source, ACTOR_LOG_CLASS, text),
@@ -2842,7 +2934,7 @@ impl SharedTables {
   /// run on this executor (#1224, #2242).
   pub(crate) fn has_own_active_run(&self) -> bool {
     let context = self.effective_context_key();
-    self.inner.with(|s| s.run_returned.get(&context).is_some_and(|runs| !runs.is_empty()))
+    self.inner.with(|s| s.has_run_frame(context))
   }
 
   /// Decides whether pool-backed draining should drain queued tasks, wait for
@@ -6438,7 +6530,7 @@ impl SharedTables {
         return;
       };
       self.run_task(task, None);
-      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
+      if self.has_unsubscriber_debug() {
         return;
       }
     }
@@ -6469,7 +6561,7 @@ impl SharedTables {
           self.advance_termination();
           if let Some(task) = self.manual.pop_any() {
             self.run_task(task, None);
-            if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
+            if self.has_unsubscriber_debug() {
               return;
             }
             continue;
@@ -6481,7 +6573,7 @@ impl SharedTables {
         return;
       };
       self.run_task(task, None);
-      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
+      if self.has_unsubscriber_debug() {
         return;
       }
     }
@@ -6489,7 +6581,19 @@ impl SharedTables {
 
   /// Takes the next unsubscriber debug event waiting to be published, if one is waiting.
   pub(crate) fn take_unsubscriber_debug(&self) -> Option<PendingUnsubscriberDebug> {
-    self.inner.with(|s| s.pending_unsubscriber_debug.pop_front())
+    if !self.has_unsubscriber_debug() {
+      return None;
+    }
+    self.inner.with(|s| {
+      let next = s.pending_unsubscriber_debug.pop_front();
+      self.unsubscriber_debug_waiting.store(!s.pending_unsubscriber_debug.is_empty(), Ordering::Release);
+      next
+    })
+  }
+
+  /// Returns whether an unsubscriber debug event waits to be published.
+  fn has_unsubscriber_debug(&self) -> bool {
+    self.unsubscriber_debug_waiting.load(Ordering::Acquire)
   }
 
   /// Completes the debug publication of `unsubscriber`.
@@ -6666,7 +6770,7 @@ impl SharedTables {
       if self.run_task(task, Some(Throughput::new(1))) {
         return true;
       }
-      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
+      if self.has_unsubscriber_debug() {
         return false;
       }
     }
@@ -6764,7 +6868,10 @@ impl SharedTables {
         false
       },
       | ManualTask::ResumeDebug(work) => {
-        self.inner.with(|s| s.pending_unsubscriber_debug.push_back(work));
+        self.inner.with(|s| {
+          s.pending_unsubscriber_debug.push_back(work);
+          self.unsubscriber_debug_waiting.store(true, Ordering::Release);
+        });
         false
       },
       | ManualTask::CompleteDebug(unsubscriber) => {
@@ -6799,6 +6906,9 @@ impl SharedTables {
 
   /// Drives a requested fatal shutdown once no actor's cell is out.
   fn finish_requested_fatal_shutdown(&self) {
+    if !self.settle_attention.needs_settle() {
+      return;
+    }
     let context = self.effective_context_id();
     let fatal_shutdown = self
       .inner
@@ -7313,7 +7423,7 @@ impl SharedTables {
     // A run nested in an actor's `receive` or in a termination callback
     // leaves the end to the run that holds them, as no stage may stop what
     // the caller still runs.
-    if self.is_terminated() {
+    if self.is_terminated() || !self.settle_attention.needs_settle() {
       return false;
     }
     let context = self.effective_context_id();
@@ -7498,6 +7608,9 @@ impl SharedTables {
   /// Pekko completes `whenTerminated` only after the actors have stopped and
   /// the termination callbacks have run (`ActorSystem.scala:1335-1363`).
   fn finish_if_ready(&self) {
+    if !self.settle_attention.needs_settle() {
+      return;
+    }
     let ready = self.inner.with(|s| {
       if s.termination_settle_decision(false, false) == TerminationSettleDecision::FinishSystem
         && s.lifecycle.take_finish_ready()
@@ -7850,6 +7963,9 @@ impl SharedTables {
   /// driver unwound, close its routes and run callbacks without repeating
   /// interrupted actor hooks.
   fn finish_fatal_termination(&self) {
+    if !self.settle_attention.needs_settle() {
+      return;
+    }
     let interrupted = self.inner.with(|s| {
       if !s.lifecycle.is_fatal_shutdown_requested() || !s.can_settle_termination() {
         return None;
@@ -8108,6 +8224,7 @@ impl SharedTables {
     self.inner.with(|s| {
       s.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients });
       s.pending_unsubscriber_debug.push_back(pending);
+      self.unsubscriber_debug_waiting.store(true, Ordering::Release);
     });
   }
 
@@ -8199,12 +8316,14 @@ impl SharedTables {
     }
     let context = self.effective_context_key();
     let after_run = self.inner.with(|s| {
-      let stack = s.run_returned.entry(context).or_default();
-      if stack.is_empty() {
-        stack.push(None);
-      }
-      let slot = stack.last_mut().expect("non-empty run_returned stack");
-      Arc::clone(slot.get_or_insert_with(|| Arc::new(AtomicBool::new(false))))
+      let index = match s.run_frames.iter().rposition(|(frame, _)| *frame == context) {
+        | Some(index) => index,
+        | None => {
+          s.run_frames.push((context, None));
+          s.run_frames.len() - 1
+        },
+      };
+      Arc::clone(s.run_frames[index].1.get_or_insert_with(|| Arc::new(AtomicBool::new(false))))
     });
     drop(self.manual.enqueue_user_failure(ManualTask::UserGuardianFailure {
       failure: Box::new(failure),
@@ -9481,9 +9600,7 @@ impl Executor {
   /// and system termination callbacks outside locks (#1224).
   pub(crate) fn lend<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
     let context = executor.effective_context_id().unwrap_or(0);
-    executor.inner.with(|s| {
-      *s.lend_depth.entry(context).or_insert(0) += 1;
-    });
+    executor.inner.with(|s| s.lend_frames.push(context));
     let mut failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor, context, armed: true };
     let result = match catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
@@ -9498,16 +9615,7 @@ impl Executor {
     executor.finish_fatal_termination();
     executor.finish_if_ready();
     let (callbacks, pending_completion, callback_failure) = executor.inner.with(|s| {
-      let outermost = match s.lend_depth.get_mut(&context) {
-        | Some(depth) if *depth > 1 => {
-          *depth -= 1;
-          false
-        },
-        | _ => {
-          s.lend_depth.remove(&context);
-          true
-        },
-      };
+      let outermost = s.pop_lend_frame(context);
       let callback_failure = if outermost { s.termination_callback_failures.remove(&context) } else { None };
       let callbacks = mem::take(&mut s.drained_system_callbacks);
       let pending_completion = s.lifecycle.take_deferred_completion();
@@ -9650,17 +9758,7 @@ impl Drop for TerminationCallbackFailureOnUnwind<'_> {
       return;
     }
     let payload = self.shared.inner.with(|s| {
-      let outermost = match s.lend_depth.get_mut(&self.context) {
-        | Some(depth) if *depth > 1 => {
-          *depth -= 1;
-          false
-        },
-        | _ => {
-          s.lend_depth.remove(&self.context);
-          true
-        },
-      };
-      if outermost {
+      if s.pop_lend_frame(self.context) {
         s.termination_callback_failures.remove(&self.context)
       } else {
         None
@@ -9762,7 +9860,7 @@ impl<'a> InRunGuard<'a> {
         return false;
       }
       s.active_runs += 1;
-      s.run_returned.entry(context).or_default().push(None);
+      s.run_frames.push((context, None));
       true
     });
     entered.then(|| Self { shared, context, finished: false })
@@ -9774,17 +9872,10 @@ impl<'a> InRunGuard<'a> {
   }
 
   fn leave(&mut self) -> bool {
-    let (returned, empty_stack) = self.shared.inner.with(|s| {
+    let returned = self.shared.inner.with(|s| {
       s.active_runs = s.active_runs.saturating_sub(1);
-      let returned = s.run_returned.get_mut(&self.context).and_then(Vec::pop).flatten();
-      let empty_stack = if s.run_returned.get(&self.context).is_some_and(Vec::is_empty) {
-        s.run_returned.remove(&self.context)
-      } else {
-        None
-      };
-      (returned, empty_stack)
+      s.pop_run_frame(self.context)
     });
-    drop(empty_stack);
     returned.is_some_and(|returned| self.shared.manual.return_run(&returned))
   }
 }

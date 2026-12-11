@@ -34,7 +34,9 @@ use super::CircuitBreaker;
 use crate::kernel::actor::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
-use crate::kernel::pattern::circuit_breaker::{CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerShared};
+use crate::kernel::pattern::circuit_breaker::{
+  CircuitBreakerError, CircuitBreakerSettings, CircuitBreakerShared, WeakCircuitBreaker,
+};
 use crate::kernel::sync::{Arc, Weak};
 
 struct Flag(AtomicBool);
@@ -906,4 +908,79 @@ fn a_listener_that_panics_while_the_timer_counts_the_call_is_reported_and_the_ti
   assert_eq!(timeouts.load(Ordering::SeqCst), 1, "the timer still notifies the timeout");
   assert!(breaker.is_open(), "the transition made before the panic stays made");
   assert_eq!(breaker.current_failure_count(), 1, "the call is counted once");
+}
+
+/// A clock that holds up a thread reading it before the breaker opens: the
+/// read returns, then `stall` passes before the reader goes on, as a thread
+/// preempted between reading the clock and taking the breaker's lock. A read
+/// made once the breaker is open returns at once.
+#[derive(Default)]
+struct StallingClock {
+  now: ManualClock,
+  stall: AtomicU64,
+  breaker: Mutex<Option<WeakCircuitBreaker>>,
+}
+
+impl Clock for StallingClock {
+  fn monotonic(&self) -> Duration {
+    let read = self.now.monotonic();
+    let breaker = self.breaker.lock().as_ref().and_then(WeakCircuitBreaker::upgrade);
+    if breaker.is_some_and(|breaker| !breaker.is_open()) {
+      let stall = Duration::from_nanos(self.stall.swap(0, Ordering::SeqCst));
+      self.now.set(read + stall);
+    }
+    read
+  }
+}
+
+#[test]
+fn an_opening_measures_its_time_left_from_the_time_it_opened() {
+  let scheduler = Arc::new(RecordingScheduler::default());
+  let clock = Arc::new(StallingClock::default());
+  let breaker = CircuitBreaker::new(
+    Arc::clone(&scheduler) as Arc<dyn Scheduler>,
+    Arc::new(InlineTaskExecutor::new()),
+    untimed(1),
+    Arc::clone(&clock) as Arc<dyn Clock>,
+  );
+  *clock.breaker.lock() = Some(breaker.downgrade());
+  clock.stall.store(3_000_000_000, Ordering::SeqCst);
+
+  breaker.fail();
+
+  assert_eq!(scheduler.delays(), [Duration::from_secs(10)]);
+  assert_eq!(
+    remaining_of(&breaker),
+    Some(Duration::from_secs(10)),
+    "Pekko's Open._enter reads the clock once open, right before it schedules the reset"
+  );
+}
+
+#[test]
+fn a_reopening_inside_the_reset_keeps_its_own_opening_time() {
+  let Fixture { scheduler, clock, breaker } = fixture(untimed(1));
+  let reopens = Arc::new(AtomicBool::new(true));
+  breaker.on_half_open({
+    let weak = breaker.downgrade();
+    let clock = Arc::clone(&clock);
+    let reopens = Arc::clone(&reopens);
+    move || {
+      if reopens.swap(false, Ordering::SeqCst) {
+        clock.set(Duration::from_secs(5));
+        weak.upgrade().expect("a live breaker").fail();
+        clock.set(Duration::from_secs(8));
+      }
+    }
+  });
+  scheduler.runs_inline.store(true, Ordering::SeqCst);
+
+  breaker.fail();
+
+  assert!(breaker.is_open(), "the reset ran while it was scheduled, and the half-open listener reopened the breaker");
+  assert_eq!(scheduler.delays(), [Duration::from_secs(10), Duration::from_secs(10)]);
+  assert_eq!(
+    remaining_of(&breaker),
+    Some(Duration::from_secs(7)),
+    "the first opening leaves the time the second one opened at, 5s, alone"
+  );
 }
