@@ -117,6 +117,14 @@ class DomainLeanCoverageTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("contains `sorry`", err)
 
+    def test_sorry_inside_lean_interpolation_fails(self) -> None:
+        for marker in ('s!"{(by sorry : Nat)}"', 's!"a {f "}" (by sorry : Nat)} b"', 'm!"{ {x := 1}.x } {sorryAx Nat}"'):
+            with self.subTest(marker=marker):
+                self.write(PROOFS, f"theorem ok : True := trivial\ndef msg := {marker}\n")
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorry", err)
+
     def test_forbidden_words_in_lean_strings_and_primed_names_pass(self) -> None:
         self.write(PROOFS, 'theorem h\' : True := trivial\ndef msg : String := "no sorry here"\n')
         self.assertEqual(self.run_main(self.root), (0, ""))
@@ -129,6 +137,7 @@ class DomainLeanCoverageTest(unittest.TestCase):
             "#[doc = r#\"quote \" and [\"#]\npub struct X;\n",
             "/* outer /* nested */ still comment */\npub struct X;\n",
             "#[doc = '['] mod a;\npub struct X;\n",
+            "#[doc = stringify!(b'[')]\npub struct X;\n",
         ):
             with self.subTest(text=text):
                 self.assertFalse(check_domain_lean_coverage.is_module_wiring(text))
@@ -137,6 +146,7 @@ class DomainLeanCoverageTest(unittest.TestCase):
         text = (
             "/* outer /* nested */ */\n// it's a \"note\" with /* and [\n"
             '#[path = "x//y.rs"]\nmod x;\n#[doc = "[["]\npub use x::X;\n'
+            "mod r#type;\npub use r#type::*;\n"
         )
         self.assertTrue(check_domain_lean_coverage.is_module_wiring(text))
 

@@ -26,7 +26,7 @@ TARGETS_JSON = Path("tools/lean/targets.json")
 IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_']")
 RAW_STRING_RE = re.compile(r'r(#*)"')
 RUST_WIRING_ITEM_RE = re.compile(
-    r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+[A-Za-z_][A-Za-z0-9_]*|use\s+[^;]+|extern\s+crate\s+[^;]+)\s*;"
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+(?:r#)?[A-Za-z_][A-Za-z0-9_]*|use\s+[^;]+|extern\s+crate\s+[^;]+)\s*;"
 )
 LEAN_THEOREM_RE = re.compile(
     r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*(?:theorem|lemma)\s",
@@ -58,8 +58,9 @@ def _skip_quoted(text: str, i: int) -> int:
 
 
 def _char_literal_end(text: str, i: int) -> int | None:
-    """End of a char literal at `i`, or None when the `'` is a lifetime, label or primed name."""
-    if i > 0 and IDENT_CHAR_RE.match(text[i - 1]):
+    """End of a char literal at `i` (`b'x'` included), or None for a lifetime, label or primed name."""
+    start = i - 1 if text[i - 1 : i] == "b" else i
+    if start > 0 and IDENT_CHAR_RE.match(text[start - 1]):
         return None
     if text.startswith("\\", i + 1):
         return _skip_quoted(text, i)
@@ -68,46 +69,89 @@ def _char_literal_end(text: str, i: int) -> int | None:
     return None
 
 
-def strip_comments_and_literals(text: str, line: str, block_open: str, block_close: str) -> str:
-    """Drop comments (nested blocks included) and empty every string and char literal to `""`.
+@dataclass(frozen=True)
+class Syntax:
+    line: str
+    block_open: str
+    block_close: str
+    interpolation: bool
 
-    A comment marker inside a literal and a quote inside a comment are both inert, so later
-    passes only see code.
-    """
-    out: list[str] = []
-    i = 0
+
+RUST_SYNTAX = Syntax("//", "/*", "*/", interpolation=False)
+LEAN_SYNTAX = Syntax("--", "/-", "-/", interpolation=True)
+
+
+def _skip_block_comment(text: str, i: int, syntax: Syntax) -> int:
+    depth = 0
+    while i < len(text):
+        if text.startswith(syntax.block_open, i):
+            depth += 1
+            i += len(syntax.block_open)
+        elif text.startswith(syntax.block_close, i):
+            depth -= 1
+            i += len(syntax.block_close)
+            if depth == 0:
+                break
+        else:
+            i += 1
+    return i
+
+
+def _scan_interpolated(text: str, i: int, syntax: Syntax, out: list[str]) -> int:
+    """Skip the string body opening at `i` but keep the code of each `{...}` hole (Lean `s!"..."`)."""
+    i += 1
+    while i < len(text) and text[i] != '"':
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "{":
+            out.append(" ")
+            i = _scan(text, i + 1, syntax, out, in_hole=True) + 1
+            out.append(" ")
+        else:
+            i += 1
+    return i + 1
+
+
+def _scan(text: str, i: int, syntax: Syntax, out: list[str], in_hole: bool) -> int:
+    braces = 0
     while i < len(text):
         raw = RAW_STRING_RE.match(text, i)
         if raw and not (i > 0 and IDENT_CHAR_RE.match(text[i - 1]) and text[i - 1] not in "bc"):
             end = text.find('"' + raw.group(1), raw.end())
             i = len(text) if end < 0 else end + 1 + len(raw.group(1))
             out.append('""')
-        elif text.startswith(line, i):
+        elif text.startswith(syntax.line, i):
             end = text.find("\n", i)
             i = len(text) if end < 0 else end
-        elif text.startswith(block_open, i):
-            depth = 0
-            while i < len(text):
-                if text.startswith(block_open, i):
-                    depth += 1
-                    i += len(block_open)
-                elif text.startswith(block_close, i):
-                    depth -= 1
-                    i += len(block_close)
-                    if depth == 0:
-                        break
-                else:
-                    i += 1
+        elif text.startswith(syntax.block_open, i):
+            i = _skip_block_comment(text, i, syntax)
             out.append(" ")
         elif text[i] == '"':
-            i = _skip_quoted(text, i)
+            if syntax.interpolation and i > 0 and text[i - 1] == "!":
+                i = _scan_interpolated(text, i, syntax, out)
+            else:
+                i = _skip_quoted(text, i)
             out.append('""')
         elif text[i] == "'" and (end := _char_literal_end(text, i)) is not None:
             i = end
             out.append('""')
+        elif in_hole and text[i] == "}" and braces == 0:
+            return i
         else:
+            braces += {"{": 1, "}": -1}.get(text[i], 0)
             out.append(text[i])
             i += 1
+    return i
+
+
+def strip_comments_and_literals(text: str, syntax: Syntax) -> str:
+    """Drop comments (nested blocks included) and empty every string and char literal to `""`.
+
+    A comment marker inside a literal and a quote inside a comment are both inert, so later
+    passes only see code. The code in a Lean interpolation hole stays.
+    """
+    out: list[str] = []
+    _scan(text, 0, syntax, out, in_hole=False)
     return "".join(out)
 
 
@@ -136,7 +180,7 @@ def strip_rust_attributes(text: str) -> str:
 
 def is_module_wiring(text: str) -> bool:
     """True when the file holds only `mod x;`, `use ...;` and attributes; anything else is a domain file."""
-    code = strip_rust_attributes(strip_comments_and_literals(text, "//", "/*", "*/"))
+    code = strip_rust_attributes(strip_comments_and_literals(text, RUST_SYNTAX))
     code = RUST_WIRING_ITEM_RE.sub(" ", code)
     return not code.strip()
 
@@ -176,7 +220,7 @@ def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
             f"  fix: write {proofs} with theorems about {rust_path} and import it from "
             f"tools/lean/{target.lake_target}.lean"
         ]
-    code = strip_comments_and_literals(path.read_text(encoding="utf-8"), "--", "/-", "-/")
+    code = strip_comments_and_literals(path.read_text(encoding="utf-8"), LEAN_SYNTAX)
     errors: list[str] = []
     if not LEAN_THEOREM_RE.search(code):
         errors.append(f"{where}: {proofs} states no theorem\n  fix: prove at least one theorem about {rust_path}")
