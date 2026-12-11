@@ -146,8 +146,10 @@ class FastGatesTest(unittest.TestCase):
         for path, gates in cases.items():
             with self.subTest(path=path):
                 changed = self.write(path)
-                self.assert_gates(*gates)
-                changed.unlink()
+                try:
+                    self.assert_gates(*gates)
+                finally:
+                    changed.unlink()
 
     def test_registered_mbt_source_selects_the_python_gate(self) -> None:
         source = "crates/a/tests/port_contract/tick_shutdown_replay.rs"
