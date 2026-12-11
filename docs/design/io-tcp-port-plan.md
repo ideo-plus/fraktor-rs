@@ -27,7 +27,7 @@ TCP の状態と公開メッセージは `no_std` のアクター側に置き、
 | port `src/io/{tcp_transport,io_selector,io_event_sink,io_event}.rs` | `TcpTransport`、`IoSelector`、`IoEventSink`、`IoEvent` | チャネル世代と操作番号を持つ登録、準備完了と完了通知 |
 | port `src/io/{tcp_listener_channel,tcp_stream_channel,accepted_tcp_stream,io_error}.rs` | `TcpListenerChannel`、`TcpStreamChannel`、`AcceptedTcpStream`、`IoError` | accept 要求と非ブロッキング操作、移管するソケットの排他的な所有、段階付きのエラー |
 | port `src/io/{inet_socket_option,tcp_socket_option,socket_option,file_transfer_channel}.rs` | `InetSocketOption`、`TcpSocketOption`、`SocketOption`、`FileTransferChannel` | ホスト間で共通のソケット設定値とオプションのファイル読み出し |
-| kernel-domain `src/io/` | `selector_capacity.rs`、`buffer_pool_state.rs`、`accept_credit.rs`、`read_permit.rs`、`write_state.rs`、`connection_phase.rs`、`half_close.rs` | 型付きの状態、遷移の事前条件、次の操作の判定。ホストに公開する API は kernel 側で定義する |
+| kernel-domain `src/io/` | `selector_capacity.rs`、`buffer_pool_state.rs`、`accept_credit.rs`、`read_state.rs`、`write_state.rs`、`connection_phase.rs`、`half_close.rs` | 型付きの状態、遷移の事前条件、次の操作の判定。ホストに公開する API は kernel 側で定義する |
 | kernel `src/kernel/io/` | `io_extension.rs`、`selection_handler.rs`、`buffer_pool.rs`、`buffer_lease.rs` | 拡張取得、容量予約とアクターへの通知、バッファの所有権 |
 | kernel `src/kernel/io/tcp/` | `tcp_extension_id.rs`、`tcp_ext.rs`、`tcp_settings.rs`、`tcp_command.rs`、`tcp_event.rs`、`write_command.rs`、`write_ack.rs`、`connection_closed.rs` | 公開プロトコルと設定 |
 | 同 kernel | `tcp_manager.rs`、`tcp_listener.rs`、`tcp_incoming_connection.rs`、`tcp_outgoing_connection.rs`、`tcp_connection.rs` | 実際の受信、子の生成と監視、Port 呼び出し、返信。入出の接続確立後は共通の `TcpConnection` を使う |
@@ -52,7 +52,7 @@ TCP の状態と公開メッセージは `no_std` のアクター側に置き、
 
 bind、connect、adopt はハンドルを返し、利用可能になった時点で実アドレスを通知する。失敗でハンドルを返せない場合は、部分確保した資源を返却前に閉じる。ハンドルは制御用で、ネイティブソケットの寿命は selector 側が管理する。`AcceptedId` のソケットは取得まで元の selector が所有する。`take_accepted` は一回限りで、取得後は `adopt` か手放したときの `Drop` が所有権を引き取る。同じ transport の selector 間だけで移管する。listener を閉じると未取得の accept 結果も閉じる。accept 結果や OS ハンドルを共有ペイロードの `Message` に格納しない。[`Message` の所有形][message]
 
-`set_interest` は種別ごとにひとつの通知を予約する。`None` で解除し、同じ種別の予約を変更する場合は新しい番号を使う。close は予約の解除、ソケットを使っている進行中の操作の終了、OS ハンドルの破棄の順に進める。`Closed(key)` はこの後に一度だけ通知する。要求受理後の遅い完了が別世代に届いても、新しい登録には効かない。重複した close は同じ終了処理に合流する。アクターの停止で完了の送り先が消えた場合も selector が資源を回収する。[`SelectionHandler.scala:202–238,255–279`][selection-register]
+`set_interest` は種別ごとにひとつの通知を予約する。`None` で解除し、同じ種別の予約を変更する場合は新しい番号を使う。read の準備完了は、同じ世代なら番号が古くても捨てず、kernel が処理時点の停止フラグで判定する（原典の `ChannelReadable` は予約の番号を持たない。[Pull Mode](#pull-mode-の受付残量read-の予約と読み取り予算)）。close は予約の解除、ソケットを使っている進行中の操作の終了、OS ハンドルの破棄の順に進める。`Closed(key)` はこの後に一度だけ通知する。要求受理後の遅い完了が別世代に届いても、新しい登録には効かない。重複した close は同じ終了処理に合流する。アクターの停止で完了の送り先が消えた場合も selector が資源を回収する。[`SelectionHandler.scala:202–238,255–279`][selection-register]
 
 ### アクター API と設定
 
@@ -102,13 +102,13 @@ Pekko の selector は ready を通知する前に該当 interest を解除す�
 | `std::net` の周期走査 | `WouldBlock` のソケットを起床ごとに再試行する。未接続ソケットの完了判定、送信可能性と停止のために別の処理が要る | `std::net` だけではローカル bind 付き非ブロッキング connect、backlog、複数の bind 前ソケットオプションを揃えられない。周期ごとに待機全件を調べる費用もある |
 | 既存の `libc` と `windows-sys` を直接使用 | `poll` と `WSAPoll` で待機し、制御キューの更新で起こす | 新規依存は 0。wake、通知の解除、ソケット寿命と OS ごとのエラー分類を自前で保守する。既存の依存は [std のマニフェスト][std-manifest] にある |
 | **std 推奨** `socket2` と `polling` | 非ブロッキングのソケットを selector ごとのスレッドで待機し、`Poller::notify` で制御キューを起こす。actor からの read/write は `std::net` の非ブロッキング I/O | `socket2` は接続・bind 前の設定と linger を担う。`polling` は epoll、kqueue、Windows 等の待機の差を吸収する。`add` の安全条件を満たすため登録所有者だけがソケットを解放し、先に `delete` を完了する。[socket2 のソケット API][socket2]、[polling の登録契約][polling] |
-| **Tokio 推奨** 既存 runtime に `net` を追加 | `TcpListener` の accept を 1 要求分だけ待つ。バッチの続きは `poll_accept` を一度試し、`Pending` なら次の待機へ譲る。ストリームの待機は `ready` を使う | 接続前に `socket2` で設定して `TcpSocket::from_std_stream` に渡す。完了後は Tokio に登録されたストリームを使う。待機の取消しと join は Tokio の I/O タスクが担う。[Tokio の接続 API][tokio-socket]、[Tokio の準備完了 API][tokio-stream] |
+| **Tokio 推奨** 既存 runtime に `net` を追加 | `TcpListener` の accept を 1 要求分だけ待つ。バッチの続きは `poll_accept` を一度試し、`Pending` なら次の待機へ譲る。ストリームの待機は `ready` を使う。read/write は先に `try_io` を試し、準備完了の記録が無いときだけ下記の迂回を使う | 接続前に `socket2` で設定して `TcpSocket::from_std_stream` に渡す。完了後は Tokio に登録されたストリームを使う。待機の取消しと join は Tokio の I/O タスクが担う。[Tokio の接続 API][tokio-socket]、[Tokio の準備完了 API][tokio-stream] |
 
 std には `mio` を導入しない。`parking_lot` は両アダプターの TCP 機能の依存グラフで禁止する。Tokio の `net` が使う間接依存は W5 で確認する。依存追加はホストのネットワーク機能に限定し、W4 と W5 の実装 PR で対象 OS ごとの `cargo tree -e normal,features` と採用した版を示す。直接 OS API 案との比較では、待機の OS 差分と終了処理を 1 つのアダプター内で検証できることを重視する。
 
 設計時の macOS のループバック確認では、アイドルの接続で write は準備済みでも read は `WouldBlock` だった。片側が書き込みを shutdown すると、相手はデータに続いて EOF を読み、逆方向の送信は続けられた。この確認は待機を予約された操作に限る案と半閉鎖の分離を支える。Rust の両アダプターで readiness と終了が成立することは W4・W5 の実ソケット試験で検証する。
 
-Tokio の `try_io` は準備完了の記録がなければ syscall を呼ばずに `WouldBlock` を返す。actor がそのターンで read/write を試す契約を守るため、その場合は同じソケットで非ブロッキング syscall を一度試す。`try_io` が syscall を呼んだ場合はその結果を使う。偽の ready に対する実際の `WouldBlock` は `try_io` で記録を解除する。W5 では準備完了通知の前に小さい write を連続で送り、両方が収まる条件で不要な `CommandFailed` が出ないことを検査する。直接の socket write では切断時の `SIGPIPE` もホスト内で処理する。[`TcpStream::try_io`][tokio-try-io]
+Tokio の `try_io` は準備完了の記録がなければ syscall を呼ばずに `WouldBlock` を返す（tokio 1.54.1 `src/runtime/io/registration.rs:194–213`）。actor がそのターンで read/write を試す契約を守るため、その場合は同じソケットで非ブロッキング syscall を一度試す（迂回）。`try_io` が syscall を呼んだ場合はその結果を使う。偽の ready に対する実際の `WouldBlock` は `try_io` で記録を解除する。迂回は記録を変えない。記録が無いのは、まだ通知が来ていないときか、`try_io` の中の実際の `WouldBlock` で記録を消した後に限る。消すときは通知の番号（tick）を照合するので、その後に届いた通知の記録は消えない（`src/runtime/io/scheduled_io.rs:218–239,372–377`）。epoll と kqueue の edge-triggered の登録では、記録を消した後に届いたデータと EOF が新しい通知を起こす。Windows と poll(2) の実装では、mio は `try_io` の中の `WouldBlock` で登録を付け直す（mio 1.2.5 `src/sys/windows/mod.rs:84–99`、`src/sys/unix/selector/registered_io_source.rs:67–83`）ので、記録が無い間は待機が付け直されている。したがって迂回の read が短く終わって残ったバイトと EOF は、次の待機の通知で届く。迂回の `WouldBlock` はそのまま read または write を予約し、正の結果は予約に触れない（pull で残った予約の扱いは [Pull Mode](#pull-mode-の受付残量read-の予約と読み取り予算) の規則に従う）。mio はすべての I/O を `do_io` に通すことを求めており（`src/io_source.rs:30–36`）、迂回はこの前提の外にある。そのため W5 で採用する tokio と mio の版でこの前提を確かめ、版を上げるたびに W5 の取りこぼしの試験で確かめ直す。W5 では準備完了通知の前に小さい write を連続で送り、両方が収まる条件で不要な `CommandFailed` が出ないことも検査する。直接の socket write では切断時の `SIGPIPE` もホスト内で処理する。[`TcpStream::try_io`][tokio-try-io]
 
 std では reactor がソケットと登録の強参照を保持する。read/write は非ブロッキング syscall の間だけソケットを借りる。`delete` 後にソケットを破棄し、遅延イベントが新しい登録に届かないよう待機キーを世代と照合する。`delete` に失敗して有効な監視を解除できなければ、その reactor を停止して監視を解消してからソケットを破棄する。Tokio では read と write の待機を種別ごとに一つに絞る。`accept` と接続待ちは取消し可能な task が所有し、runtime 停止時も所有するハンドルを解放する。両者ともアクターを join の間ブロックしない。未着手の要求は破棄し、実行中の操作が所有するものは操作の回収を経て閉じる。
 
@@ -124,17 +124,17 @@ selector にはアクターの強参照を持たせない。kernel で `WeakActo
 4. incoming は accept 済みソケットを登録する。outgoing は connect 前のオプション、任意のローカル bind、必要な名前解決を経て接続する。`ConnectPending` は準備完了を観測しても接続確認が未完了だった場合に限る。残回数を減らし、Pekko と同じ 1 ms の再確認タイマーで `finish_connect` を再要求する。拒否、残回数切れ、接続タイムアウトは `CommandFailed(Connect)`。`Connected` までは outgoing の commander または incoming の bind handler を監視する。[`TcpIncomingConnection.scala:30–45`][tcp-incoming]、[`TcpOutgoingConnection.scala:52–62,74–152`][tcp-outgoing]
 5. 接続済みのオプションを適用して `Connected` を返し、`AwaitingRegister` に入る。`Register` を受けると受信タイムアウトを解除し、監視先を登録 handler に替える。登録なしで期限に達した場合は停止と abort 相当の回収を行う。元の `Connect` はすでに成功しているため、タイムアウトの観測は DeathWatch と相手ソケットで行う。登録前でも `Close`、`ConfirmedClose`、`Abort` を受け付ける。子の異常終了では停止を選び、ソケットを引き継いで再起動しない。[`TcpConnection.scala:74–107,220–246,404–437`][connection-register]
 
-### Pull Mode の許可と読み取り予算
+### Pull Mode の受付残量、read の予約と読み取り予算
 
 | 入力・状態 | 残量の更新と観測結果 |
 | --- | --- |
 | push の listener | 初期 `batch_accept_limit`。最初の accept を `Wait`、同じバッチの続きは `Try` で要求する。バッチを使い切るか `WouldBlock` になったら既定値に戻して待機する |
 | pull の listener | 初期 0。`ResumeAccepting(n)` は残量を `max(n, 0)` に置き換える。成功した accept ごとに 1 減り、adopt の容量拒否でも返却しない。`WouldBlock` は残量を保存する。`ResumeAccepting` は加算しない |
 | accept 要求が処理中の `ResumeAccepting`、`Unbind` | 進行中の accept は 1 件まで。置換後に actor が受け取った成功は現在の残量から消費する。残量 0 への置換または unbind で待機を取り消し、すでに accept 済みの結果が届いた場合は閉じる。原典の同期 accept にない競合として順序を Quint と MBT で固定する |
-| 登録前の `ResumeReading` と `SuspendReading` | pull では一回分を付与または取り消す。`Register` までは read しない。push では登録時に read を開始する |
-| 登録後に read の許可がある | `min(buffer_size, remaining_budget)` バイトまで読み、正の結果ごとに `Received` を送る。push では満杯の読み取りが続けば同じターンの予算まで読む。短い結果または `WouldBlock` で待機し、予算を使い切れば自己メッセージで次のターンに譲る |
-| pull で 1 回の正の read、`WouldBlock`、EOF | 正の read で 1 回分を使い切る。`WouldBlock` と偽の ready は許可を保存し、待機を再予約する。EOF で許可を消して半閉鎖へ遷移する。複数の `ResumeReading` で許可を蓄積しない |
-| `SuspendReading` と進行中の通知 | 許可を消し read を解除する。旧番号の `Ready(Read)` は syscall を起こさない。再開で新しい番号を使う。read 自体はアクターの受信ターン内なので、古い通知に読み取り済みデータが付いてくる経路を作らない |
+| 登録前の `ResumeReading` と `SuspendReading` | pull では停止フラグを外すか立てる（初期値は停止。何度送っても積み上がらない）。`Register` までは read しない。`Register` の時点で停止していなければ 1 回 read する。push では登録時に停止フラグを外して read を開始する（`TcpConnection.scala:53,84–97`） |
+| 登録後で停止していない read | `min(buffer_size, remaining_budget)` バイトまで読み、正の結果ごとに `Received` を送る。push では満杯の読み取りが続けば同じターンの予算まで読む。短い結果または `WouldBlock` で待機し、予算を使い切れば自己メッセージで次のターンに譲る |
+| pull の 1 回の read（`ResumeReading`、または停止していないときの `Ready(Read)`） | 1 回だけ読む。満杯または短い正の read は `Received` を 1 件送り、新しく予約しない。それより前の `WouldBlock` で立てた read の予約は取り消さず、その通知を処理したときに停止していなければもう一度 1 回読む。最初の `ResumeReading` が `WouldBlock`、次の `ResumeReading` がデータを読んだ場合も、次のデータは追加の `ResumeReading` なしに通知で届く。`WouldBlock` と偽の ready は read を予約する。予約が外れるのは通知を送ったときと `SuspendReading` だけ。EOF で半閉鎖へ遷移する。`ResumeReading` は受けるたびに直ちに 1 回読み、後のための回数を積み上げない（`TcpConnection.scala:249–256,263–296`、`SelectionHandler.scala:168–177`） |
+| `SuspendReading` と進行中の通知 | 停止フラグを立て、read の予約を解除する。停止中に処理する `Ready(Read)` は syscall を起こさない（`TcpConnectionSpec.scala:363`）。解除の前に送られた通知を `ResumeReading` の後に処理した場合は、停止していないので原典と同じく 1 回読む。同じ世代の `Ready(Read)` は番号の新旧で捨てず、処理時点の停止フラグで判定する。read 自体はアクターの受信ターン内なので、古い通知に読み取り済みデータが付いてくる経路を作らない |
 
 accept の処理中に `ResumeAccepting(0)` に置換した場合のソケット破棄は Rust 固有の競合である。W3 の契約試験で、追加の accept を起こさず資源を回収することを確認する。`ResumeAccepting` が push の listener に来た場合も原典は一時的にバッチを上書きし、次の accept ターンの後に既定バッチへ戻る。[`TcpListener.scala:64–75,104–152`][listener-accept]、[`TcpConnection.scala:74–96,249–306`][connection-read]
 
@@ -172,7 +172,7 @@ accept の処理中に `ResumeAccepting(0)` に置換した場合のソケット
 
 ### 副作用のない遷移を Lean 4 で証明する
 
-kernel-domain には Rust の値と、その値を受け取って次の状態・効果の種類を決める関数を置く。例えば `ReadPermit::on_result(&mut self, signal: ReadSignal) -> ReadDecision` は通知要否と再予約を返し、実 read は kernel が呼ぶ。`WriteState::advance(&mut self, written: u64) -> Result<WriteDecision, WriteProgressError>` は長さと cursor を扱う。実バッファ、`ActorRef`、`IoError` の診断文字列、I/O、ロックを証明対象の型に含めない。個体状態は接続アクターが所有し、終端・失敗の処理で接続の資源を一括して取り出す。ソケットは再起動に引き継がない。[`fraktor-actor-kernel-domain/src/lib.rs:17–26`][domain-lib]、[Lean 4 / Aeneas ガイド][lean-guide]
+kernel-domain には Rust の値と、その値を受け取って次の状態・効果の種類を決める関数を置く。例えば `ReadState::on_result(&mut self, signal: ReadSignal) -> ReadDecision` は通知要否と再予約を返し、実 read は kernel が呼ぶ。`WriteState::advance(&mut self, written: u64) -> Result<WriteDecision, WriteProgressError>` は長さと cursor を扱う。実バッファ、`ActorRef`、`IoError` の診断文字列、I/O、ロックを証明対象の型に含めない。個体状態は接続アクターが所有し、終端・失敗の処理で接続の資源を一括して取り出す。ソケットは再起動に引き継がない。[`fraktor-actor-kernel-domain/src/lib.rs:17–26`][domain-lib]、[Lean 4 / Aeneas ガイド][lean-guide]
 
 下表の名前は Quint の action と不変条件を実装時に命名するための案である。対応する .qnt を先に検証し、その事前・事後条件を `Spec.lean` に翻訳する。Charon と Aeneas の抽出結果に対して証明する。
 
@@ -182,7 +182,7 @@ kernel-domain には Rust の値と、その値を受け取って次の状態・
 | W1 `BufferPoolState` | `acquire` で再利用か新規割当を一意に選ぶ。失敗した新規割当は計数を元に戻す。`release` で `cached ≤ limit` を保存する。空・満杯・上限 0 でも不足やオーバーフローが起きない。貸出から返却まで個数が保存され、破棄で対応する分だけ減る |
 | W2 `ConnectionPhase` | `Connected` の後にだけ `Register` を受理する。成功、失敗、期限のどれかに確定した世代で二重に確定しない。終端状態に書き込み処理を戻さない |
 | W2 `WriteState` | 保留は高々 1 件。`accepted + remaining = length` を保ち、進捗が範囲内で単調。完了した要素だけ ACK を一度許可し、`NoAck`・拒否・abort には成功 ACK を出さない。未処理の要素を飛ばさない。`ResumeWriting` は一人だけ待機し、空のときだけ `WritingResumed` を決める |
-| W3 `AcceptCredit`、`ReadPermit` | accept 残量は置換した値以下。成功時に 1 減り、`WouldBlock` で保存。`ReadPermit` は pull で 0 または 1。データを渡せるのは登録後に限り、正の read で消費。`SuspendReading` 後の旧通知は無効果 |
+| W3 `AcceptCredit`、`ReadState` | accept 残量は置換した値以下。成功時に 1 減り、`WouldBlock` で保存。`ReadState` は停止フラグと read の予約の有無を持つ。read を試せるのは登録後で停止していないときに限る。pull では `WouldBlock` だけが予約を立て、正の read は予約を立てず既存の予約も消さない。予約が外れるのは通知と `SuspendReading` だけ。停止中に処理した `Ready(Read)` は無効果 |
 | W3 `HalfClose` | 出力 shutdown は排出後。EOF が先に来た場合と後に来た場合の終端条件を示す。keep-open で read が終わっても write は許可。abort は残りの送信を打ち切り、一つの世代で終端の確定は一度だけ |
 | W6 ファイル範囲と write の進捗 | `offset + remaining` は検証済み範囲内。chunk 完了とソケットへの書き込み完了を区別し、部分送信、失敗、古い操作番号で ACK を早く出さない |
 
@@ -197,7 +197,7 @@ Pekko 相当の action はタグの実装と Spec から書き、各 action に�
 | W1 `io_selection` → `io_selection_mbt_test` | `reserve, ready, disarm, cancel, closed, ownerStops, lateReady`。本番 `SelectionHandler` の受信と Port の要求、世代、枠、通知数 | selector 2、各 2 枠、世代 2、再試行 2。解除を無視する変異を旧 `ready` 後の再通知で検出 |
 | W1 `io_buffer_pool` → `io_buffer_pool_mbt_test` | `acquire, allocateFails, release, drop, shutdown`。本番 `BufferPool` と lease の手渡し、貸出・再利用・破棄数 | 上限 0～2、lease 3。満杯時に cache する変異を最後の `release` で検出 |
 | W2 `tcp_connection` → `tcp_connection_mbt_test` | `bind, connect, accept, connected, register, timeout, write, writeReady, resumeWriting, close, abort, error, terminated`。本番 `IO(Tcp)` 相当の manager と子にメッセージを送り、保留・書き込み位置・送信者・イベントを照合 | 接続 2、writer 2、compound 3 要素、要素 0～3 byte、再試行 2。短い write で早く ACK する変異を `writeReady` で検出 |
-| W3 `tcp_pull_half_close` → `tcp_pull_half_close_mbt_test` | `resumeAccepting, accept, suspendReading, resumeReading, readable, eof, confirmedClose, localFin, peerFin, cancelled`。本番 listener と connection の許可・子の生成・socket shutdown・通知を照合 | listener 1、接続 2、accept 残量 0～2、read 0～3 byte。許可を加算する変異と FIN 後に EOF を待たない変異を、それぞれ 2 回目の resume と `localFin` で検出 |
+| W3 `tcp_pull_half_close` → `tcp_pull_half_close_mbt_test` | `resumeAccepting, accept, suspendReading, resumeReading, readable, eof, confirmedClose, localFin, peerFin, cancelled`。本番 listener の残量と connection の read の予約・子の生成・socket shutdown・通知を照合 | listener 1、接続 2、accept 残量 0～2、read 0～3 byte。正の read で残った read の予約を取り消す変異と FIN 後に EOF を待たない変異を、それぞれ 2 回目の resume の後の `readable` と `localFin` で検出 |
 | W4 `std_tcp_selector` → `std_tcp_selector_mbt_test` | `add, arm, wake, dispatch, delete, completed, dropOwner`。std の本番 selector を起動し、待機だけを制御するテスト Port またはループバックから通知と OS ハンドルの寿命を照合 | 登録 2、read/write 各 1 待機、通知の再入 1 回。解除前に close 済みを送る変異を `completed` で検出 |
 | W5 `tokio_tcp_bridge` → `tokio_tcp_bridge_mbt_test` | `spawn, poll, cancel, dropBeforePoll, deliver, stopRuntime`。実 Tokio runtime で本番ブリッジを動かし、起動、完了・取消しと資源の回収を照合 | 接続 2、操作種別ごとに 1 task、世代 2。未ポーリングの task で終了通知を失う変異を `dropBeforePoll` で検出 |
 | W6 `tcp_write_path` → `tcp_write_path_mbt_test` | `startFile, readChunk, partialWrite, complete, fail, abort, lateFileDone`。本番 `TcpConnection` のファイル処理、元の write と ACK、close 後の資源を照合 | ファイル 1、chunk 2、残量 0～3 byte、世代 2。終了後の ACK を `lateFileDone` で検出 |
@@ -257,7 +257,7 @@ done
 | 278 | W2 | compound の実データ順を照合し、空の部分を含め ACK 1、3、4 を順に受け取る |
 | 313 | W2 | 原典は無条件 `pending`。試験 Port で短い write と `WouldBlock` を強制し、後続と空 write の拒否、最初の ACK を検査する |
 | 363 | W3 | suspend 後に遅い readable 通知を届け、読み取り 0 件。resume 後に保留データを受信 |
-| 387 | W3 | pull は resume 1 回で高々 1 件。満杯・短い read と次のデータ到着を照合する |
+| 387 | W3 | pull は read の予約が残っていない状態で、`ResumeReading` 1 回につき 1 件。満杯・短い read と次のデータ到着を照合する |
 | 427 | W2 | 保留を排出して ACK、handler と close 要求者の `Closed`、終了、対向 EOF |
 | 454 | W2 | handler が要求者を兼ねる場合の `Closed` は一度 |
 | 463 | W2・W4・W5 | `Abort` で `Aborted` と終了。対向は EOF と区別できる RST を観測する |
@@ -352,8 +352,8 @@ done
 
 ### W3 Pull Mode と半閉鎖
 
-- [ ] W2 の後。対象は既存 listener と connection の pull、read suspend、半閉鎖、関連する domain、Spec と MBT。`ReadPermit` と `HalfClose` をアクターの公開コマンドから通す。
-- [ ] push と pull で同じバイト列を送り、pull では 1 回の許可で `Received` が高々 1 件、残量 0 の listener で accept 要求は 0 件とする。先に FIN を送る側を入れ替え、排出後で peer EOF より前の `ConfirmedClosed` は 0 件であることを確認する。
+- [ ] W2 の後。対象は既存 listener と connection の pull、read suspend、半閉鎖、関連する domain、Spec と MBT。`ReadState` と `HalfClose` をアクターの公開コマンドから通す。
+- [ ] push と pull で同じバイト列を送り、pull では `ResumeReading` と処理した `Ready(Read)` の 1 回ごとに `Received` が高々 1 件とし、最初の `ResumeReading` が `WouldBlock`、次の `ResumeReading` がデータを読んだ後に、次のデータが追加の `ResumeReading` なしに届くこと（原典の順序）を試験 Port で確認する。残量 0 の listener で accept 要求は 0 件とする。先に FIN を送る側を入れ替え、排出後で peer EOF より前の `ConfirmedClosed` は 0 件であることを確認する。
 - [ ] `cargo test -p fraktor-actor --test tcp_connection_spec --test tcp_listener_spec --test tcp_pull_half_close_mbt_test`、`bash tools/lean/scripts/build.sh lake build TcpPull TcpHalfClose`。
 
 ### W4 std のホスト実装
@@ -365,7 +365,7 @@ done
 ### W5 Tokio のホスト実装
 
 - [ ] W3 の後。W4 との共用が必要な箇所は Port の試験契約とする。対象は Tokio のネットワーク実装と `net`、ホストの組み立て、Tokio のループバック Spec・MBT。
-- [ ] 実 runtime に std と同じソケット契約を適用する。確立、accept、read/write を待っている状態と初回 poll 前の両方でタスクを止め、runtime 終了後のタスクと登録を 0 件にする。各接続の read/write の待機は方向ごとに 1 件まで。
+- [ ] 実 runtime に std と同じソケット契約を適用する。確立、accept、read/write を待っている状態と初回 poll 前の両方でタスクを止め、runtime 終了後のタスクと登録を 0 件にする。各接続の read/write の待機は方向ごとに 1 件まで。準備完了の記録を実際の `WouldBlock` で消した直後に対向がデータと FIN を送り、迂回の read を短く終わらせる（pull の 1 回の read と、push の短い read の両方）。残りのバイトと EOF が次の待機の通知で届き、待機が期限まで止まらないことを Linux・macOS・Windows で確かめる。負の対照として、正の read の後に記録を消す変異ではこの試験が期限で落ちることを確かめる。
 - [ ] `cargo test -p fraktor-actor-adaptor-tokio --test tokio_tcp_bridge_mbt_test`、`cargo test -p fraktor-actor --features tokio --test tokio_tcp_integration_spec --test tokio_inet_socket_option_spec`、`cargo tree -p fraktor-actor-adaptor-tokio -e normal,features`。複数スレッド runtime でも終了順と再入を検査する。
 
 ### W6 WritePath と互換確認
@@ -376,7 +376,7 @@ done
 
 待機の性能確認は W1–W3 の動作数を基準にする。W4・W5 では同一の OS とループバック条件で 1 接続、次に複数のアイドル・稼働接続を使い、初期実装の待機回数と CPU 使用量を記録する。連続通知、件数に比例するアイドル走査、close 後に残る資源は W4・W5 の検査で落とす。W6 では大きいファイルを低速の相手へ送り、chunk 上限とブロッキング実行器への分離を実測する。初期計測は実装 PR の作業であり、ここでは性能値を約束しない。
 
-すべての Wave で `python3 scripts/quint_run_fixtures.py --check <仕様名>` と `python3 scripts/check_mbt_gate.py` を使い、`check_pr.sh` の Quint Verify・Lean Verify と `MBT replays are selected` を確認する。依存追加、ソケットと runtime の寿命管理、公開 API の追加は該当 Wave のレビュー対象にする。
+各 Wave の再生は、`mbt-replays/` の登録の `mode` に合わせて次のどちらかで用意する。fixture で再生する仕様（`mode: fixture`）は、`scripts/quint_fixtures/<fixture 名>.py` を足して `FIXTURE`（`spec`・`out`・`runs`・`fields`、負の対照の `mutants`）を定義し、`python3 scripts/quint_run_fixtures.py <fixture 名>` で `*_traces.json` を生成してから、`python3 scripts/quint_run_fixtures.py --check <fixture 名>` で差分が無いことを確かめる。モジュールが無い名前は `unknown fixture(s)` で終わる（exit 2）。登録には生成した `fixture` と `generator: scripts/quint_run_fixtures.py` を書く。W1 の 2 本のように `tools/kernel-source-tests` の source test で再生する仕様は、既存の source test と同じく `mode: quint-connect` とし、登録の test から quint-connect の runner を呼ぶ。fixture モジュールは作らず、`quint_run_fixtures.py` の対象にしない。どちらも `python3 scripts/check_mbt_gate.py --trace-rules`（トレースの読み込みと負の対照。#2306）を通す。レジストリ全体の `python3 scripts/check_mbt_gate.py` は #2175 の移行までは既存の違反で落ちるので、新しく足した登録の行に違反が出ないことを出力で見る。`check_pr.sh` の Quint Verify・Lean Verify と `MBT replays are selected` も確認する。依存追加、ソケットと runtime の寿命管理、公開 API の追加は該当 Wave のレビュー対象にする。
 
 [issue]: https://github.com/ideo-plus/fraktor-rs/issues/1756
 [io]: https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/io/IO.scala#L24-L36
