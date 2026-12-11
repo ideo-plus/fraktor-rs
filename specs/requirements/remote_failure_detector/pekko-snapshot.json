@@ -120,6 +120,10 @@
         {
           "line": 207,
           "name": "generate AddressTerminated when missing first heartbeat"
+        },
+        {
+          "line": 242,
+          "name": "generate AddressTerminated for new watch after broken connection that was re-established and broken again"
         }
       ],
       "lines": 327
