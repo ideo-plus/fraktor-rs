@@ -34975,7 +34975,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "段 6B-1（#1893）で原典 27 件をすべて retry_flow_spec.rs に移植し通過。原典の `in new ConstructBench {` 形式の 15 件を requirements-trace の静的な数え（pekko-snapshot.json、12 件）が拾えないため、cases.total は #1846 の数え直しまで null で追う。また failEvenValuesFlow・failAllValuesFlow を作り直している 6 件は #2500（#2504）の一時的なずれのため移植済みに数えない。"
+    reason: "段 6B-1（#1893）で原典 27 件をすべて retry_flow_spec.rs に移植し通過。原典の `in new ConstructBench {` 形式の 15 件を requirements-trace の静的な数え（pekko-snapshot.json、12 件）が拾えないため、cases.total は #1846 の数え直しまで null で追う。また failEvenValuesFlow・failAllValuesFlow を作り直しまたは別ステージで迂回している 7 件は #2500（#2504）の一時的なずれのため移植済みに数えない。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: ['nano-time']
@@ -34984,8 +34984,8 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: 21
-    passing: 21
+    ported: 20
+    passing: 20
     excluded: []
   rust:
     crate: fraktor-stream-testkit
@@ -35000,6 +35000,9 @@ nodes:
     - test: retry_flow_with_backoff_and_context_should_send_elements_through_with_retrying
       kind: deferred
       reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,174 は同一 failEvenValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
+    - test: retry_flow_with_backoff_and_context_should_work_with_a_buffer_in_the_inner_flow
+      kind: deferred
+      reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,219-225 は同一 failEvenValuesFlow を buffer の後ろに組み込むが、fraktor は専用の StageLogic を新規生成して迂回しているため移植済みに数えない。"
     - test: backing_off_should_have_min_backoff
       kind: deferred
       reason: "#2500（#2504）：原典 RetryFlowSpec.scala:35,221 は同一 failEvenValuesFlow を複数試験で再利用するが、fraktor は試験ごとに作り直しているため移植済みに数えない。"
