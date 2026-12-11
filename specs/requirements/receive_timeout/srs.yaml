@@ -13,7 +13,7 @@ requirements:
   - id: SRS-RT-001
     parent: SRS-RT-000
     title: 有限タイムアウトの設定・解除・未指定時の抑止
-    description: 受信タイムアウトの設定は値を置くだけとし、設定を検査するとき（設定を変えたメッセージ処理の後、または次のメッセージ処理の後）に、有限設定なら期限を予約し、未指定または無限設定なら予約済みの期限を取り消して以後は発火させないこと。
+    description: 受信タイムアウトの設定は値を置くだけとし、メッセージ処理の後の検査で、有限設定なら、タイムアウトに影響するメッセージの処理か設定の変更の後、またはタスクが未予約のときに期限を予約し直し（それ以外の NotInfluenceReceiveTimeout メッセージの後は既存の予約・発火済みを保ち）、未指定または無限設定なら予約済みの期限を取り消して以後は発火させないこと。検査の前に期限へ到達した ReceiveTimeout は発火する。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:36-78
@@ -23,7 +23,7 @@ requirements:
   - id: SRS-RT-002
     parent: SRS-RT-000
     title: 通常メッセージと NotInfluenceReceiveTimeout による再予約・維持
-    description: タイムアウトに影響する通常メッセージ処理では有限タイムアウトを取り消して再予約し、NotInfluenceReceiveTimeout メッセージでは設定変更が無く有限設定が有効な限り既存の期限および発火状態を維持すること。
+    description: タイムアウトに影響する通常メッセージ処理では処理の前に期限を取り消して処理の後の検査で有限タイムアウトを再予約し、NotInfluenceReceiveTimeout メッセージでは設定変更が無く有限設定が有効な限り既存の期限および発火状態を維持すること。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
@@ -50,7 +50,7 @@ requirements:
   - id: SRS-RT-005
     parent: SRS-RT-000
     title: 子アクター終了フックとタイムアウトの独立性
-    description: 子アクター停止時の handleChildTerminated フックは親のタイムアウトタスクをその場では取消・再予約せず、フック内の設定変更は次のメッセージ処理時の検査で反映すること。
+    description: 子アクター停止時の handleChildTerminated フックは、子終了が保留中の再起動・生成・停止を完了させない場合、親のタイムアウトタスクをその場では取消・再予約せず、フック内の設定変更は次のメッセージ処理時の検査で反映すること。子終了が保留中の再起動を完了させる場合は finishRecreate の検査で反映される（FaultHandling.scala:345-350）。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:327-351
