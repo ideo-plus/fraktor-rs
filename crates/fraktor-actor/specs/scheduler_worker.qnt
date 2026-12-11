@@ -166,8 +166,26 @@ module scheduler_worker {
     goesOnLogs' = goesOnLogs,
   }
 
+  // `close` returned or gave up, and no tick is in progress: nothing is
+  // left to happen.
+  action settled = all {
+    closer == RETURNED or closer == TIMED_OUT,
+    worker != IN_TICK,
+    mode' = mode,
+    worker' = worker,
+    stopped' = stopped,
+    closer' = closer,
+    ticks' = ticks,
+    tickRuns' = tickRuns,
+    onCloseRuns' = onCloseRuns,
+    taskFailedLogs' = taskFailedLogs,
+    driverFailedLogs' = driverFailedLogs,
+    goesOnLogs' = goesOnLogs,
+    timeoutLogs' = timeoutLogs,
+  }
+
   action step = any {
-    beginTick, endTickCleanly, endTickWithTaskFailure, endTickWithLogFailure, close, closeTimesOut,
+    beginTick, endTickCleanly, endTickWithTaskFailure, endTickWithLogFailure, close, closeTimesOut, settled,
   }
 
   // `close` returns only once the tick in progress ended.
