@@ -242,6 +242,40 @@ class CoverageGateTest(unittest.TestCase):
         self.write(PBT, "#[test]\nfn count_stays_bounded() { for _ in 0..50 { let _: Result<(), ()> = Err(()); } }\n")
         self.assert_rejected("[BROKEN_EVIDENCE]", "must iterate and check property cases")
 
+    def test_an_include_with_a_trailing_comma_reads_the_fixture(self):
+        source = self.root / REPLAY
+        source.write_text(
+            source.read_text(encoding="utf-8").replace('include_str!("counter.json")', 'include_str!("counter.json",)'),
+            encoding="utf-8",
+        )
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_a_helper_checking_each_case_is_a_property_test(self):
+        self.write(
+            PBT,
+            "fn check(case: u8) { assert!(case < 50 && demo::count() <= 1); }\n"
+            "#[test]\nfn count_stays_bounded() { for case in 0..50 { check(case); } }\n",
+        )
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_a_helper_called_outside_the_case_loop_is_not_a_property_test(self):
+        self.write(
+            PBT,
+            "fn check(case: u8) { assert!(case < 50 && demo::count() <= 1); }\n"
+            "#[test]\nfn count_stays_bounded() { for case in 0..50 { demo::count(); } check(0); }\n",
+        )
+        self.assert_rejected("[BROKEN_EVIDENCE]", "must iterate and check property cases")
+
+    def test_an_error_from_a_helper_counts_only_when_the_case_uses_it(self):
+        helper = "fn step(case: u8) -> Result<(), ()> { if case > 60 || demo::count() > 1 { return Err(()); } Ok(()) }\n"
+        for loop, accepted in (("let _ = step(case);", False), ("step(case).unwrap();", True)):
+            with self.subTest(loop=loop):
+                self.write(PBT, helper + f"#[test]\nfn count_stays_bounded() {{ for case in 0..50 {{ {loop} }} }}\n")
+                result = self.run_gate()
+                self.assertEqual(0 if accepted else 1, result.returncode, result.stdout + result.stderr)
+
     def test_a_test_name_defined_twice_is_ambiguous(self):
         source = self.root / REPLAY
         source.write_text(

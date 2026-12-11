@@ -30,8 +30,10 @@ RUST_FN = re.compile(
 RUST_TEST = re.compile(r"#\[(?:\w+::)*test(?:\s*\(|\])")
 RUST_CALL = re.compile(r"(?<![.:\w])([a-zA-Z_]\w*)\s*\(")
 INCLUDE_TRACE = re.compile(r"\binclude_(?:str|bytes)!\s*\(")
-LEADING_STRING = re.compile(r'\s*"([^"]+)"\s*$')
-PROPERTY_CHECK = re.compile(r"\b(?:assert\w*!|prop_assert\w*!|panic!|bail!|unreachable!)|\?\s*;|\breturn\s+Err\s*\(")
+LEADING_STRING = re.compile(r'\s*"([^"]+)"\s*,?\s*$')
+PANIC_CHECK = re.compile(r"\b(?:assert\w*!|prop_assert\w*!|panic!|unreachable!)")
+FAILURE_RETURN = re.compile(r"\bbail!|\?\s*;|\breturn\s+Err\s*\(")
+RESULT_USED = re.compile(r"\s*(?:\?|\.\s*(?:unwrap|expect)\s*\()")
 CONNECT_TRACE = re.compile(r'\b(?:run_mbt|replay_mbt|assert_rejects_mutants)\s*\(')
 QUOTED_PATH = re.compile(r'"([^"\n]+\.qnt)"')
 CASE_LOOP = re.compile(r"\b(?:for\s+[^;{}]+\s+in\s+[^{;]*|while\s+[^{;]*|loop\s*)\{")
@@ -107,25 +109,54 @@ def closing_index(masked: str, start: int, opening: str, closing: str) -> int:
     return index
 
 
-def checks_each_case(text: str) -> bool:
-    """Whether a property check runs inside a loop body or a per-case closure, or asserts an `all`/`any` over the cases."""
-    masked = lex_rust(text)[1]
-    for loop in CASE_LOOP.finditer(masked):
-        if PROPERTY_CHECK.search(masked[loop.end():closing_index(masked, loop.end(), "{", "}")]):
-            return True
+def case_regions(masked: str) -> list[str]:
+    """Loop bodies and per-case closure arguments, plus `assert!(...all/any(...))` statements."""
+    regions = [masked[loop.end():closing_index(masked, loop.end(), "{", "}")] for loop in CASE_LOOP.finditer(masked)]
     for call in CASE_CALL.finditer(masked):
-        if PROPERTY_CHECK.search(masked[call.end():closing_index(masked, call.end(), "(", ")")]):
-            return True
+        regions.append(masked[call.end():closing_index(masked, call.end(), "(", ")")])
         statement = masked[:call.start()].rsplit(";", 1)[-1]
         if call.group(0).startswith((".all", ".any")) and OPEN_ASSERTION.search(statement):
+            regions.append(statement)
+    return regions
+
+
+def checks_each_case(functions: dict[str, tuple[str, str] | None], test: str) -> bool:
+    """Whether a check runs for each case, in one of the shapes PBT_SHAPES names.
+
+    It looks for a check, not at what the check compares: an unrelated assertion in
+    a helper called for each case is accepted.
+    """
+    def helper_checks(region: str, call: re.Match[str]) -> bool:
+        if functions.get(call[1]) is None:
+            return False
+        helper = lex_rust(reached_bodies(functions, call[1]))[1]
+        result_used = RESULT_USED.match(region, closing_index(region, call.end(), "(", ")") + 1)
+        return bool(PANIC_CHECK.search(helper) or (result_used and FAILURE_RETURN.search(helper)))
+
+    def checks(region: str) -> bool:
+        if PANIC_CHECK.search(region) or FAILURE_RETURN.search(region):
             return True
-    return False
+        return any(helper_checks(region, call) for call in RUST_CALL.finditer(region))
+
+    return any(
+        checks(region)
+        for name in reached_names(functions, test)
+        for region in case_regions(lex_rust(functions[name][1])[1])
+    )
 
 
 def call_arguments(text: str, call: re.Pattern[str]) -> list[str]:
     """The argument text of each call that `call` matches up to its opening parenthesis."""
     code, masked = lex_rust(text)
     return [code[match.end():closing_index(masked, match.end(), "(", ")")] for match in call.finditer(masked)]
+
+
+PBT_SHAPES = (
+    "accepted: an assertion, panic!, unreachable!, `?;`, return Err or bail! inside a for/while/loop body or a "
+    "for_each/try_for_each/all/any closure, or assert!(...all/any(...)); or a same-file helper called there by name "
+    "that asserts or panics, or returns an error the call consumes with ?, .unwrap() or .expect(). Closures bound "
+    "outside the loop, method calls and path calls are not followed"
+)
 
 
 class EvidenceError(ValueError):
@@ -159,20 +190,22 @@ def test_body(functions: dict[str, tuple[str, str] | None], name: str, path: str
     return body
 
 
-def reached_bodies(functions: dict[str, tuple[str, str] | None], test: str) -> str:
-    """Bodies of the test and the helpers it calls; a helper name defined twice is not followed."""
+def reached_names(functions: dict[str, tuple[str, str] | None], test: str) -> list[str]:
+    """The test and the helpers it calls, in visiting order; a helper name defined twice is not followed."""
     stack = [test]
-    seen = set()
-    bodies = []
+    seen: list[str] = []
     while stack:
         name = stack.pop()
         if name in seen or functions.get(name) is None:
             continue
-        seen.add(name)
-        body = functions[name][1]
-        bodies.append(body)
-        stack.extend(RUST_CALL.findall(lex_rust(body)[1]))
-    return "\n".join(bodies)
+        seen.append(name)
+        stack.extend(RUST_CALL.findall(lex_rust(functions[name][1])[1]))
+    return seen
+
+
+def reached_bodies(functions: dict[str, tuple[str, str] | None], test: str) -> str:
+    """Bodies of the test and the helpers it calls."""
+    return "\n".join(functions[name][1] for name in reached_names(functions, test))
 
 
 class Evidence:
@@ -294,8 +327,8 @@ class Evidence:
             path = self.file(relative, ".rs", ("crates/", "tools/"))
             functions = rust_functions(path)
             test_body(functions, name, relative)
-            if not checks_each_case(reached_bodies(functions, name)):
-                raise EvidenceError(f"`{reference}` must iterate and check property cases")
+            if not checks_each_case(functions, name):
+                raise EvidenceError(f"`{reference}` must iterate and check property cases ({PBT_SHAPES})")
         elif axis == "lean":
             path = self.file(relative, ".lean", ("tools/lean/",))
             body = extract_lean_theorems(path).get(name)
