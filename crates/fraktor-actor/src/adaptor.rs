@@ -4,8 +4,11 @@
 //! which knows nothing of the kernel; this module holds the parts that need
 //! the kernel's types (#931 S6b, #946).
 
+use std::hash::{BuildHasher, RandomState};
+use std::process;
 #[cfg(feature = "tokio")]
 use std::sync::Arc;
+use std::sync::Once;
 
 #[cfg(feature = "tokio")]
 use fraktor_actor_adaptor_tokio::{TokioClock, TokioSignal, TokioSpawner};
@@ -17,6 +20,7 @@ use fraktor_actor_kernel::kernel::actor::actor_system::{
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 #[cfg(feature = "tokio")]
 use fraktor_actor_kernel::kernel::actor::Terminated;
+use fraktor_actor_kernel::kernel::pattern::seed_calculate_delay;
 #[cfg(feature = "tokio")]
 use fraktor_actor_port::TaskSpawner;
 #[cfg(feature = "tokio")]
@@ -37,6 +41,11 @@ pub use channel_boundary::ChannelBoundary;
 #[cfg(feature = "tracing")]
 pub use tracing_logger::TracingLogger;
 pub use wait_driver::attach_wait_driver;
+
+fn seed_retry_jitter() {
+  static SEED_JITTER: Once = Once::new();
+  SEED_JITTER.call_once(|| seed_calculate_delay(RandomState::new().hash_one(process::id())));
+}
 
 #[cfg(feature = "tokio")]
 type SystemTaskResult = Result<Result<Terminated, TerminationFailure>, JoinError>;
