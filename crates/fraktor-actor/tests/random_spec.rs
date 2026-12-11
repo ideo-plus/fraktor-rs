@@ -23,6 +23,7 @@
 //! pool, which the original does not.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -182,7 +183,8 @@ fn deliver_messages_in_a_random_fashion() {
   for _ in 0..ITERATION_COUNT * CONNECTION_COUNT {
     let ask = actor.ask("hit");
     system.run_until_idle();
-    let reply = ask.try_await_result(Duration::from_secs(1)).expect("the routee answers");
+    let reply =
+      ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the routee answers");
     let id = *reply.downcast_ref::<usize>().expect("the reply is the id");
     *replies.get_mut(&id).expect("an id below the connection count") += 1;
   }

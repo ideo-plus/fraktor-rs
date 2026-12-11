@@ -29,6 +29,7 @@
 // sender, and the recipient field by field.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{
@@ -104,17 +105,17 @@ fn suppress_message_sent_to_a_dead_actor() {
 
   let event = expect_dead_letter(&mut dead_listener);
   assert_normal_dead_letter(&event, &test_actor, &dead_actor);
-  dead_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   let event = expect_suppressed(&mut suppressed_listener);
   assert_suppressed(&event, &test_actor, &dead_letters);
-  suppressed_listener.expect_no_message(no_message_window());
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   let event = expect_suppressed(&mut all_listener);
   assert_suppressed(&event, &test_actor, &dead_letters);
   let event = expect_dead_letter(&mut all_listener);
   assert_normal_dead_letter(&event, &test_actor, &dead_actor);
-  all_listener.expect_no_message(no_message_window());
+  all_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   // unwrap for ActorSelection: the recipient ref is not the dead actor here,
   // so the original checks only the message.
@@ -126,7 +127,7 @@ fn suppress_message_sent_to_a_dead_actor() {
   assert_eq!(event.message().downcast_ref::<NormalMsg>(), Some(&NormalMsg), "the message is NormalMsg");
   let event = expect_suppressed(&mut suppressed_listener);
   assert_eq!(event.message().downcast_ref::<SuppressedMsg>(), Some(&SuppressedMsg), "the message is SuppressedMsg");
-  dead_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }
@@ -157,9 +158,9 @@ fn suppress_message_sent_to_dead_letters() {
   assert_suppressed(&event, &test_actor, &dead_letters);
   let event = expect_dead_letter(&mut all_listener);
   assert_normal_dead_letter(&event, &test_actor, &dead_letters);
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
-  all_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  all_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   // unwrap for ActorSelection
   let selection = spec.system().actor_selection(&dead_letters.path());
@@ -170,7 +171,7 @@ fn suppress_message_sent_to_dead_letters() {
   assert_normal_dead_letter(&event, &test_actor, &dead_letters);
   let event = expect_suppressed(&mut suppressed_listener);
   assert_suppressed(&event, &test_actor, &dead_letters);
-  dead_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }

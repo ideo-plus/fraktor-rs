@@ -19,6 +19,7 @@
 //! `on_failure`). The fixtures are written by
 //! `scripts/quint_run_fixtures.py backoff_supervisor`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -195,13 +196,22 @@ fn advance(system: &mut ActorSystem, clock: &ManualClock, total: Duration) {
 fn current_child(system: &mut ActorSystem, supervisor: &ActorRef) -> Option<ActorRef> {
   let fut = supervisor.ask(GetCurrentChild);
   system.run_until_idle();
-  fut.await_result(Duration::from_secs(1)).downcast_ref::<CurrentChild>().unwrap().actor_ref().cloned()
+  fut
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .downcast_ref::<CurrentChild>()
+    .unwrap()
+    .actor_ref()
+    .cloned()
 }
 
 fn restart_count(system: &mut ActorSystem, supervisor: &ActorRef) -> u32 {
   let fut = supervisor.ask(GetRestartCount);
   system.run_until_idle();
-  fut.await_result(Duration::from_secs(1)).downcast_ref::<RestartCount>().unwrap().count()
+  fut
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .downcast_ref::<RestartCount>()
+    .unwrap()
+    .count()
 }
 
 fn build_supervisor(system: &mut ActorSystem, config: &Config, starts: Arc<AtomicUsize>) -> ActorRef {
@@ -280,7 +290,10 @@ impl World {
       | "sendUserMessage" => {
         let fut = self.supervisor.ask("ping");
         self.system.run_until_idle();
-        let reply = *fut.await_result(Duration::from_secs(1)).downcast_ref::<&'static str>().unwrap();
+        let reply = *fut
+          .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+          .downcast_ref::<&'static str>()
+          .unwrap();
         self.last_reply = reply.to_string();
       },
       | other => panic!("unknown action {other}"),

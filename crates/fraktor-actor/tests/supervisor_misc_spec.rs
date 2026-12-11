@@ -49,6 +49,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::Arc;
 
@@ -418,7 +419,7 @@ impl SupervisorMiscSpecCase {
 
   // Original: `Await.result((supervisor ? props).mapTo[ActorRef], timeout.duration)`
   fn child_under(supervisor: &ActorRef, props: Props) -> ActorRef {
-    let reply = supervisor.ask(props).await_result(default_timeout());
+    let reply = supervisor.ask(props).await_result(TestTimeFactor::from_env().dilated(default_timeout()));
     reply.downcast_ref::<ActorRef>().cloned().expect("a child handle from the supervisor")
   }
 

@@ -16,6 +16,7 @@
 
 //! Unit tests for [`TestProbe`](super::TestProbe).
 
+use crate::test_kit_extension::TestTimeFactor;
 use std::panic::catch_unwind;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicBool;
@@ -121,7 +122,7 @@ fn watching_a_live_probe_receives_no_terminated() {
   let other_ref = other.ref_handle();
 
   probe.watch(&other_ref);
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
 }
 
 struct AnswerOnce {
@@ -179,7 +180,7 @@ fn messages_from_other_threads_during_a_pilot_run_are_piloted_in_order() {
   let (started_sender, started_receiver) = mpsc::channel();
   let (release_sender, release_receiver) = mpsc::channel();
   probe.set_auto_pilot(BlockingPilot { runs: Arc::clone(&runs), started: started_sender, release: release_receiver });
-  let wait = Duration::from_secs(5);
+  let wait = TestTimeFactor::from_env().dilated(Duration::from_secs(5));
 
   // A thread of its own drives the system, so the test thread stays free
   // while the pilot holds the first run inside the test actor.
@@ -231,7 +232,7 @@ fn a_failing_pilot_restarts_the_probe_without_its_pilot_and_filter() {
   let letter = listener.expect_msg_type::<DeadLetter>();
   assert!(*letter.message() == "queued", "the dead letter carries {:?}", letter.message());
   assert_eq!(*letter.recipient(), probe_ref);
-  listener.expect_no_message(Duration::from_millis(100));
+  listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
 
   probe_ref.tell("ignored", probe_ref.clone());
   probe_ref.tell("boom", probe_ref.clone());
@@ -271,7 +272,8 @@ fn fish_for_message_times_out_while_an_actor_keeps_sending_it_noise() {
 
   let elapsed = started.elapsed();
   assert!(outcome.is_err(), "fish_for_message returned although no message matched");
-  assert!(elapsed < Duration::from_secs(4), "fish_for_message kept settling after its deadline for {elapsed:?}");
+  let limit = TestTimeFactor::from_env().dilated(Duration::from_secs(4));
+  assert!(elapsed < limit, "fish_for_message kept settling after its deadline for {elapsed:?}");
 }
 
 #[test]
@@ -307,7 +309,7 @@ fn a_message_sent_after_the_poison_pill_goes_to_dead_letters() {
   let letter = listener.expect_msg_type::<DeadLetter>();
   assert!(*letter.message() == "after the pill", "the dead letter carries {:?}", letter.message());
   assert_eq!(*letter.recipient(), target_ref);
-  target.expect_no_message(Duration::from_millis(100));
+  target.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
 }
 
 #[test]
@@ -327,7 +329,9 @@ fn a_probe_that_subscribes_to_dead_letters_does_not_receive_its_own_after_the_po
     sending.tell("after the pill", sender);
     let _ = sent.send(());
   });
-  done.recv_timeout(Duration::from_secs(10)).expect("the sends return although the probe receives dead letters");
+  done
+    .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("the sends return although the probe receives dead letters");
 
   let terminated = watcher.expect_msg_terminated_within(Duration::from_secs(1));
   assert_eq!(*terminated.target(), target_ref);

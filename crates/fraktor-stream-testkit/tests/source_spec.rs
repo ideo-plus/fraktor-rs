@@ -17,6 +17,7 @@
 //! Stage 1 port of Pekko v2.0.0 `SourceSpec.scala` (`Single Source`, lines 56-93)
 //! and unified failure contract verification (`Err(StreamError)` + `ExecutionHost::catch`).
 
+use std::env;
 use std::sync::{
   atomic::{AtomicBool, Ordering},
   Arc,
@@ -152,7 +153,7 @@ fn test_subscriber_awaits_async_publisher_from_other_thread() {
   let probe = Source::from_publisher(upstream.clone()).run_with(TestSink::probe(), &mat);
 
   let producer = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(20));
+    thread::sleep(dilated(Duration::from_millis(20)));
     upstream.send_next(10);
     upstream.send_next(20);
     upstream.send_complete();
@@ -274,4 +275,13 @@ fn rejected_second_subscriber_on_from_publisher_keeps_first_alive() {
   drop(c1);
   drop(c2);
   assert!(weak_boundary.upgrade().is_none());
+}
+
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|value| value.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
 }

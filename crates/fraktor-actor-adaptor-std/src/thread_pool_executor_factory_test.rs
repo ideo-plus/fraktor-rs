@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::tests::dilated;
 use core::num::NonZeroUsize;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -32,7 +33,7 @@ fn each_executor_names_its_threads_after_the_name_it_was_made_with() {
   executor
     .execute(Box::new(move || names.send(thread::current().name().map(str::to_owned)).unwrap()))
     .unwrap_or_else(|_| panic!("a new pool takes tasks"));
-  assert_eq!(named.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("Factory-my.dispatcher-1"));
+  assert_eq!(named.recv_timeout(dilated(Duration::from_secs(5))).unwrap().as_deref(), Some("Factory-my.dispatcher-1"));
 }
 
 #[test]
@@ -47,7 +48,7 @@ fn a_pinned_executor_has_one_thread_whatever_the_factory_has() {
       .unwrap_or_else(|_| panic!("a new pool takes tasks"));
   }
   for _ in 0..8 {
-    assert_eq!(named.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("Factory-pinned-1"));
+    assert_eq!(named.recv_timeout(dilated(Duration::from_secs(5))).unwrap().as_deref(), Some("Factory-pinned-1"));
   }
 }
 

@@ -1,4 +1,5 @@
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
@@ -32,7 +33,7 @@ fn an_actor_of_another_system_is_watched_across_systems_until_it_stops() {
   let mut probe = TestProbe::with_name(local.system_mut(), "watcher");
   probe.watch(&target);
   other.system_mut().run_until_idle();
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
   other.system_mut().stop(&target);
   other.system_mut().run_until_idle();
   let termination = probe.expect_msg_terminated_within(Duration::from_millis(200));

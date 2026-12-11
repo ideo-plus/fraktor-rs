@@ -16,6 +16,7 @@
 
 //! Regression tests for typed `ActorSystem::execution_context` (#1913).
 
+use fraktor_testkit_typed::TestKitSettings;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
@@ -39,18 +40,19 @@ fn execution_context_runs_task_on_dispatcher_thread_without_blocking_caller() {
     let worker_thread = thread::current().id();
     let worker_name = thread::current().name().unwrap_or("").to_string();
     started_tx.send((worker_thread, worker_name)).expect("send worker info");
-    release_rx.recv_timeout(Duration::from_secs(3)).expect("caller releases gate");
+    release_rx.recv_timeout(TestKitSettings::new().dilated(Duration::from_secs(3))).expect("caller releases gate");
     done_tx.send(()).expect("send completion");
   }));
 
-  let (worker_thread, worker_name) = started_rx.recv_timeout(Duration::from_secs(3)).expect("task started off-thread");
+  let (worker_thread, worker_name) =
+    started_rx.recv_timeout(TestKitSettings::new().dilated(Duration::from_secs(3))).expect("task started off-thread");
   assert_ne!(worker_thread, caller_thread, "task must not run on the caller thread");
   assert!(
     worker_name.starts_with("ec-off-thread-pekko.actor.default-dispatcher-"),
     "unexpected worker thread name: {worker_name:?}"
   );
   release_tx.send(()).expect("release worker");
-  done_rx.recv_timeout(Duration::from_secs(3)).expect("task completed");
+  done_rx.recv_timeout(TestKitSettings::new().dilated(Duration::from_secs(3))).expect("task completed");
 
   let _termination = sys.terminate();
   sys.classic().downgrade().run_until_idle();
@@ -70,7 +72,8 @@ fn execution_context_catches_task_panic_and_reports_task_invocation_error() {
 
   sys.execution_context().execute(Box::new(|| panic!("boom from execution context")));
 
-  let (source, message) = errors_rx.recv_timeout(Duration::from_secs(3)).expect("panic reported as Error");
+  let (source, message) =
+    errors_rx.recv_timeout(TestKitSettings::new().dilated(Duration::from_secs(3))).expect("panic reported as Error");
   assert_eq!(source, "TaskInvocation");
   assert_eq!(message, "boom from execution context");
 
@@ -94,7 +97,8 @@ fn execution_context_report_failure_uses_dispatcher_class_name() {
 
   sys.execution_context().report_failure(Some("explicit failure"));
 
-  let (source, message) = errors_rx.recv_timeout(Duration::from_secs(3)).expect("failure reported as Error");
+  let (source, message) =
+    errors_rx.recv_timeout(TestKitSettings::new().dilated(Duration::from_secs(3))).expect("failure reported as Error");
   assert_eq!(source, "org.apache.pekko.dispatch.Dispatcher");
   assert_eq!(message, "explicit failure");
 

@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::{mpsc, Arc};
@@ -112,7 +113,8 @@ impl CallbackProbe {
     system
       .register_on_termination(move || {
         let _started = started.send(thread::current().id());
-        let _reported = outcome.send(receive_reply.recv_timeout(CALLBACK_REPLY_TIMEOUT));
+        let _reported =
+          outcome.send(receive_reply.recv_timeout(TestTimeFactor::from_env().dilated(CALLBACK_REPLY_TIMEOUT)));
       })
       .expect("the system registers the callback");
     Self { started: observed_start, reply, outcome: observed_outcome }
@@ -129,7 +131,7 @@ fn aborting_an_idle_driver_leaves_the_runtime_free_for_termination_callbacks() {
   let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
 
   runtime.block_on(async {
-    timeout(DRIVER_TIMEOUT, async {
+    timeout(TestTimeFactor::from_env().dilated(DRIVER_TIMEOUT), async {
       let answer = tokio::spawn(async move {
         started.await.expect("the callback asks for a reply");
         let _answered = reply.send(());
@@ -154,15 +156,17 @@ fn a_callback_can_finish_after_the_idle_runtime_stops() {
   let (outcome, observed) = mpsc::channel();
   system
     .register_on_termination(move || {
-      let _reported = outcome.send(receive_reply.recv_timeout(DRIVER_TIMEOUT));
+      let _reported = outcome.send(receive_reply.recv_timeout(TestTimeFactor::from_env().dilated(DRIVER_TIMEOUT)));
     })
     .expect("the system registers the callback");
   let tasks = TokioSpawner::new(runtime.handle());
   let driver = runtime.spawn(system.drive_async(Arc::new(DriveControl::new(boundary.clone())), tasks));
 
-  runtime.block_on(async { timeout(DRIVER_TIMEOUT, boundary.wait_until_idle()).await.unwrap() });
+  runtime.block_on(async {
+    timeout(TestTimeFactor::from_env().dilated(DRIVER_TIMEOUT), boundary.wait_until_idle()).await.unwrap()
+  });
   drop(runtime);
   assert!(driver.is_finished());
   reply.send(()).expect("the callback can still take a reply after runtime shutdown");
-  assert_eq!(observed.recv_timeout(DRIVER_TIMEOUT), Ok(Ok(())));
+  assert_eq!(observed.recv_timeout(TestTimeFactor::from_env().dilated(DRIVER_TIMEOUT)), Ok(Ok(())));
 }

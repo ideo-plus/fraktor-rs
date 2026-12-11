@@ -21,6 +21,7 @@
 //! that run instead of failing.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::thread;
 
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -47,7 +48,7 @@ fn probes_receive_what_other_threads_send_while_the_test_thread_waits() {
     }
     received.sort_unstable();
     assert_eq!(received, (0..SENDERS).collect::<Vec<_>>(), "round {round}");
-    probe.expect_no_message(Duration::from_millis(10));
+    probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
     spec.terminate();
   }
 }

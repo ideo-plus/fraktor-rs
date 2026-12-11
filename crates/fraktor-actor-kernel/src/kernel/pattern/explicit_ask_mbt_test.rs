@@ -24,7 +24,6 @@ use core::any::type_name;
 use core::fmt;
 use core::result::Result as ActorResult;
 use core::time::Duration;
-use std::env;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::thread;
 
@@ -46,7 +45,7 @@ use crate::kernel::message::Message;
 use crate::kernel::pattern::{AskError, AskFuture, NonPositiveAskTimeoutError};
 use crate::kernel::routing::AskTimeoutException;
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::{assert_rejects_run_mutants, ChannelBoundary, RunMutant};
+use crate::kernel::tests::{assert_rejects_run_mutants, dilated, ChannelBoundary, RunMutant};
 use crate::kernel::timing::timeout::Timeout;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/explicit_ask.qnt";
@@ -78,15 +77,6 @@ const REFUSED: &str = "refused by the recipient";
 
 /// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
 /// clock down.
-fn dilated(duration: Duration) -> Duration {
-  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
-    .ok()
-    .and_then(|text| text.trim().parse::<f64>().ok())
-    .filter(|factor| factor.is_finite() && *factor > 0.0)
-    .unwrap_or(1.0);
-  duration.mul_f64(factor)
-}
-
 /// The question, carrying the address the answer goes to.
 struct Request {
   reply_to: ActorRef,
@@ -166,7 +156,7 @@ impl Fixture {
       future: None,
       selection: None,
       panicked: false,
-      timeout: POSITIVE,
+      timeout: dilated(POSITIVE),
       kept: Arc::new(Mutex::new(None)),
     })
   }
@@ -188,12 +178,12 @@ impl Fixture {
       | "TerminateSystem" => {
         let terminated = self.system.terminate();
         self.system.run_until_idle();
-        if !terminated.try_await_result(POSITIVE).is_ok_and(|result| result.is_ok()) {
+        if !terminated.try_await_result(dilated(POSITIVE)).is_ok_and(|result| result.is_ok()) {
           return Err(IllegalStateException::new("the system did not terminate cleanly".into()).into());
         }
       },
       | "AskZero" => self.ask(Duration::ZERO),
-      | "AskPositive" => self.ask(POSITIVE),
+      | "AskPositive" => self.ask(dilated(POSITIVE)),
       | "AskReentrant" => {
         let factory = self.factory();
         let future = self.recipient.ask_with_reply_to(
@@ -201,7 +191,7 @@ impl Fixture {
             reply_to.tell(EARLY, reply_to.clone());
             factory(reply_to)
           },
-          Timeout::new(POSITIVE),
+          Timeout::new(dilated(POSITIVE)),
         );
         self.future = Some(future);
       },
@@ -246,7 +236,7 @@ impl Fixture {
               *kept.lock() = Some(reply_to);
               panic!("the factory fails")
             },
-            Timeout::new(POSITIVE),
+            Timeout::new(dilated(POSITIVE)),
           )
         }));
         if result.is_ok() {
@@ -255,14 +245,14 @@ impl Fixture {
         self.panicked = true;
       },
       | "SelectZero" => self.select(Duration::ZERO),
-      | "SelectPositive" => self.select(POSITIVE),
+      | "SelectPositive" => self.select(dilated(POSITIVE)),
       | "Reply" => self.reply_to()?.tell(REPLY, self.recipient.clone()),
       | "ReplyFailure" => {
         self.reply_to()?.tell(Status::failure(AskTimeoutException::new(REFUSED)), self.recipient.clone());
       },
       | "Expire" => {
         let future = self.future.as_ref().ok_or_else(|| IllegalStateException::new("nothing was asked".into()))?;
-        drop(future.try_await_result(POSITIVE * 3));
+        drop(future.try_await_result(dilated(POSITIVE * 3)));
       },
       | other => return Err(IllegalStateException::new(format!("unexpected explicit ask action {other}")).into()),
     }

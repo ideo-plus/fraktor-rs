@@ -69,7 +69,7 @@ fn no_logging_emits_nothing_even_when_event_stream_subscribes_all_levels() {
   logger.info("ignored info {}", &[PanicDisplay]);
   logger.debug("ignored debug {}", &[PanicDisplay]);
 
-  probe.expect_no_message(Duration::from_millis(50));
+  probe.expect_no_message(spec.test_kit_settings().dilated(Duration::from_millis(50)));
   assert_eq!(seen.load(Ordering::SeqCst), 0);
   spec.terminate();
 }

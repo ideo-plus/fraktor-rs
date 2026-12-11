@@ -18,6 +18,7 @@
 //   actor-tests/src/test/java/org/apache/pekko/actor/ActorSelectionTest.java
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::message::Message;
@@ -41,11 +42,11 @@ fn test_resolve_one() {
   let mut spec = FraktorSpec::new("ActorSelectionTest");
   let actor_ref = spec.system_mut().actor_of_named(Props::new(|| JavaApiTestActor), "ref1").expect("spawn ref1");
   let selection = spec.system().actor_selection_from_string("user/ref1");
-  let timeout = Timeout::new(Duration::from_millis(10));
+  let timeout = Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(10)));
 
   let resolved_ref = selection
     .resolve_one(timeout)
-    .try_await_result(Duration::from_secs(3))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(3)))
     .expect("resolveOne completes with the target actor");
   assert_eq!(actor_ref, resolved_ref);
 

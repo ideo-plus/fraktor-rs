@@ -41,6 +41,9 @@ use fraktor_actor_adaptor_std::{StdThreadFactory, ThreadPoolExecutor};
 use fraktor_actor_port::{DispatcherExecutor, ThreadFactory};
 use serde::Deserialize;
 
+mod test_support;
+use test_support::dilated;
+
 const CONVERGE: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(100);
 /// The window the last step of a negative control gives the real side, so a
@@ -115,7 +118,7 @@ struct Replay {
 impl Replay {
   fn new() -> Self {
     Self {
-      window: SETTLE,
+      window: dilated(SETTLE),
       pool: Some(Arc::new(ThreadPoolExecutor::new("mbt-pool", NonZeroUsize::MIN))),
       factory: Arc::new(StdThreadFactory::new("mbt-factory")),
       log: SharedLog::default(),
@@ -230,7 +233,7 @@ impl Replay {
   /// Waits until the real pool reaches `expected`, and stays there for a
   /// while, or until the limit passes.
   fn converge(&self, expected: &Observed) -> Observed {
-    let limit = Instant::now() + CONVERGE;
+    let limit = Instant::now() + dilated(CONVERGE);
     loop {
       let actual = self.actual();
       if &actual == expected {
@@ -242,7 +245,7 @@ impl Replay {
       } else if Instant::now() >= limit {
         return actual;
       } else {
-        thread::sleep(POLL);
+        thread::sleep(dilated(POLL));
       }
     }
   }
@@ -278,7 +281,7 @@ fn replay(name: &str, negative: bool) -> Result<(), Diverged> {
   let mut replay = Replay::new();
   for (index, row) in rows.iter().enumerate() {
     if negative && index + 1 == rows.len() {
-      replay.window = NEGATIVE_WINDOW;
+      replay.window = dilated(NEGATIVE_WINDOW);
     }
     replay.step(&row.action);
     replay.check(index, &row.action, &row.s)?;

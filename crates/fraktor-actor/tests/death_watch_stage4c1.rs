@@ -21,6 +21,7 @@
 // the Pekko v2.0.0 DeathWatch semantics implemented in 4c-1.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props, SuppressedDeadLetter, Terminated};
@@ -314,9 +315,9 @@ fn watch_of_a_closed_mailbox_answers_with_a_death_watch_notification() {
   assert!(!observed.address_terminated, "local closed mailbox watch must report address_terminated == false");
   assert_eq!(observed.sender, target, "Terminated sender must be the watchee");
 
-  result_probe.expect_no_message(NO_MSG_WINDOW);
-  dead_listener.expect_no_message(NO_MSG_WINDOW);
-  suppressed_listener.expect_no_message(NO_MSG_WINDOW);
+  result_probe.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -348,9 +349,9 @@ fn watch_queued_behind_terminate_in_same_drain_answers_with_dwn() {
   assert!(!observed.address_terminated);
   assert_eq!(observed.sender, target, "Terminated sender must be the watchee");
 
-  result_probe.expect_no_message(NO_MSG_WINDOW);
-  dead_listener.expect_no_message(NO_MSG_WINDOW);
-  suppressed_listener.expect_no_message(NO_MSG_WINDOW);
+  result_probe.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -373,8 +374,8 @@ fn watch_of_a_closed_mailbox_with_a_dead_watcher_is_suppressed() {
   let suppressed: SuppressedDeadLetter = suppressed_listener.expect_msg_type();
   assert_eq!(suppressed.sender(), &dead_watcher);
   assert_eq!(suppressed.recipient(), &dead_letters);
-  suppressed_listener.expect_no_message(NO_MSG_WINDOW);
-  dead_listener.expect_no_message(NO_MSG_WINDOW);
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -407,9 +408,9 @@ fn unwatch_of_a_closed_mailbox_is_silent() {
   let stopped = stop_probe.expect_msg_terminated_within(WAIT_TIMEOUT);
   assert_eq!(stopped.target(), &live_target);
 
-  result_probe.expect_no_message(NO_MSG_WINDOW);
-  dead_listener.expect_no_message(NO_MSG_WINDOW);
-  suppressed_listener.expect_no_message(NO_MSG_WINDOW);
+  result_probe.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -438,8 +439,8 @@ fn watching_yourself_does_nothing() {
   assert!(custom.returned_self);
   assert!(!custom.is_watching, "context.watch_with(self, ...) must be a no-op with is_watching(self) == false");
 
-  dead_listener.expect_no_message(NO_MSG_WINDOW);
-  suppressed_listener.expect_no_message(NO_MSG_WINDOW);
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -461,14 +462,14 @@ fn watching_dead_letters_does_not_answer_with_dwn() {
 
   watcher.tell("watch_dead_letters", spec.test_actor());
   result_probe.expect_msg(&"watched");
-  result_probe.expect_no_message(NO_MSG_WINDOW);
+  result_probe.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   let mut probe_watcher = TestProbe::new(spec.system_mut());
   probe_watcher.watch(&dead_letters);
-  probe_watcher.expect_no_message(NO_MSG_WINDOW);
+  probe_watcher.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
-  dead_listener.expect_no_message(NO_MSG_WINDOW);
-  suppressed_listener.expect_no_message(NO_MSG_WINDOW);
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -501,7 +502,7 @@ fn a_custom_watch_notice_arrives_once_with_watchee_as_sender_and_is_stashable() 
     "stashing and unstashing a custom watch_with notice must replay the custom notice with sender == watchee"
   );
 
-  result_probe.expect_no_message(NO_MSG_WINDOW);
+  result_probe.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
   spec.terminate();
 }
 
@@ -527,7 +528,7 @@ fn a_cell_watcher_and_probe_parent_both_receive_terminated_with_parent_name_free
   assert!(report.respawned_ok, "child name must already be freed when parent receives Terminated");
   assert!(report.respawned_differs);
   assert_eq!(report.sender, child, "Terminated sender must be the watchee");
-  result_probe.expect_no_message(NO_MSG_WINDOW);
+  result_probe.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   // Part 2: TestProbe parent that also watches its child must not be skipped.
   let mut probe_parent = TestProbe::new(spec.system_mut());
@@ -539,7 +540,7 @@ fn a_cell_watcher_and_probe_parent_both_receive_terminated_with_parent_name_free
   assert_eq!(terminated.target(), &probe_child);
   assert!(terminated.existence_confirmed());
   assert!(!terminated.address_terminated());
-  probe_parent.expect_no_message(NO_MSG_WINDOW);
+  probe_parent.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   let respawned = probe_parent.child_actor_of_named(Props::new(|| Passive), "probe-reusable");
   assert_ne!(respawned, probe_child);

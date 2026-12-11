@@ -26,6 +26,8 @@ mod scheduler;
 mod std_thread_factory;
 mod supervision;
 mod sync;
+#[cfg(test)]
+mod tests;
 mod thread_pool_config;
 mod thread_pool_executor;
 mod thread_pool_executor_factory;

@@ -20,6 +20,7 @@
 //! read the actor's fields without a lock, so the state's own code may
 //! read them again.
 
+use crate::kernel::tests::dilated;
 use alloc::boxed::Box;
 use alloc::vec;
 use core::any::Any;
@@ -115,7 +116,7 @@ fn returns<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
   thread::spawn(move || {
     let _sent = tx.send(call());
   });
-  rx.recv_timeout(RETURN_TIMEOUT).expect("the handle did not return while user code read it")
+  rx.recv_timeout(dilated(RETURN_TIMEOUT)).expect("the handle did not return while user code read it")
 }
 
 /// Asserts that nothing holds the handle's state any more: no hook, and

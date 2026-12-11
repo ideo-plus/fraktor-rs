@@ -29,6 +29,7 @@
 //! - `negativeBugCompleteBeforeCallbacksTest` (`BugCompleteBeforeCallbacks`)
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -125,7 +126,12 @@ impl Actor for HoldActor {
     }
     let _ = self.entered.send(());
     loop {
-      let cmd = self.commands.lock().expect("actor command receiver").recv_timeout(WAIT).expect("actor command");
+      let cmd = self
+        .commands
+        .lock()
+        .expect("actor command receiver")
+        .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+        .expect("actor command");
       match cmd {
         | ActorCommand::RequestEnd => {
           // Same-thread reentry: reuses the permit and directly exercises
@@ -169,7 +175,7 @@ impl CallbackTracker {
 
   fn run_callback(&self, id: i64) {
     let _ = self.entered_tx.send(id);
-    let _ = self.release_rx.lock().expect("cb release rx").recv_timeout(WAIT);
+    let _ = self.release_rx.lock().expect("cb release rx").recv_timeout(TestTimeFactor::from_env().dilated(WAIT));
     let prev = self.last_ran.swap(id, Ordering::SeqCst);
     if prev != 0 && id >= prev {
       self.order_violation.store(true, Ordering::SeqCst);
@@ -260,14 +266,17 @@ impl Replay {
     self.actor_thread = Some(thread::spawn(move || {
       let _ = panic::catch_unwind(AssertUnwindSafe(|| weak.run_until_idle()));
     }));
-    self.actor_entered_rx.recv_timeout(WAIT).expect("actor 1 entered receive");
+    self.actor_entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("actor 1 entered receive");
     self.active_runs += 1;
   }
 
   fn request_end_while_active(&mut self) {
     assert!(self.active_runs > 0, "request_end_while_active requires an active actor run");
     self.actor_cmd_tx.send(ActorCommand::RequestEnd).expect("send RequestEnd to active actor");
-    self.actor_ack_rx.recv_timeout(WAIT).expect("active actor completed reentrant terminate()");
+    self
+      .actor_ack_rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+      .expect("active actor completed reentrant terminate()");
     self.end_requested_in_run = true;
   }
 
@@ -283,7 +292,10 @@ impl Replay {
     // `with_permit` immediately advances termination and pauses at the first callback
     // on `actor_thread`; wait for that callback entry and join after the last callback.
     if self.end_requested_in_run && self.cb_tracker.pending.load(Ordering::SeqCst) > 0 {
-      self.cb_entered_rx.recv_timeout(WAIT).expect("first termination callback entered after active run");
+      self
+        .cb_entered_rx
+        .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+        .expect("first termination callback entered after active run");
       self.cb_paused = true;
       return;
     }
@@ -323,7 +335,10 @@ impl Replay {
   fn complete_end_stages(&mut self) {
     if !self.cb_paused && self.cb_tracker.pending.load(Ordering::SeqCst) > 0 {
       self.start_terminator_if_needed();
-      self.cb_entered_rx.recv_timeout(WAIT).expect("first termination callback entered");
+      self
+        .cb_entered_rx
+        .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+        .expect("first termination callback entered");
       self.cb_paused = true;
     }
   }
@@ -332,7 +347,10 @@ impl Replay {
     if self.cb_tracker.pending.load(Ordering::SeqCst) > 0 {
       self.start_terminator_if_needed();
       if !self.cb_paused {
-        self.cb_entered_rx.recv_timeout(WAIT).expect("termination callback entered");
+        self
+          .cb_entered_rx
+          .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+          .expect("termination callback entered");
         self.cb_paused = true;
       }
       return;
@@ -371,7 +389,10 @@ impl Replay {
     let remaining_after = self.cb_tracker.pending.load(Ordering::SeqCst) - 1;
     self.cb_release_tx.send(()).expect("release paused callback");
     if remaining_after > 0 {
-      self.cb_entered_rx.recv_timeout(WAIT).expect("next termination callback entered");
+      self
+        .cb_entered_rx
+        .recv_timeout(TestTimeFactor::from_env().dilated(WAIT))
+        .expect("next termination callback entered");
       self.cb_paused = true;
     } else {
       self.cb_paused = false;

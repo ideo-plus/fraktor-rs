@@ -214,9 +214,10 @@ fn ask_with_status_records_ask_initiated_and_unwraps_outcomes() {
 fn ask_with_status_timeout_runs_adapted_timeout_error() {
   let target = TestInbox::<StatusPing>::new();
   let target_ref = target.actor_ref().clone();
+  let response_timeout = Duration::from_secs(2);
   let mut testkit = BehaviorTestKit::new(Behaviors::receive(move |context, msg: String| {
     if msg == "ask" {
-      context.ask_with_status(&target_ref, Duration::from_secs(2), StatusPing, |res| match res {
+      context.ask_with_status(&target_ref, response_timeout, StatusPing, |res| match res {
         | Ok(value) => format!("ok:{value}"),
         | Err(err) if err.downcast_ref::<TimeoutException>().is_some() => format!("timed-out:{err}"),
         | Err(err) => format!("other:{err}"),

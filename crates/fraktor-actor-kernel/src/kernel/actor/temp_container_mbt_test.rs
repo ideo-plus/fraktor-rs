@@ -43,6 +43,7 @@
 
 #![cfg(feature = "blocking-api")]
 
+use crate::kernel::tests::dilated;
 use alloc::{
   collections::BTreeSet,
   format,
@@ -137,7 +138,7 @@ impl World {
   }
 
   fn ask(&mut self) -> Result {
-    let future = self.holder.ask_with_timeout("ask", Timeout::new(Duration::from_secs(600)));
+    let future = self.holder.ask_with_timeout("ask", Timeout::new(dilated(Duration::from_secs(600))));
     self.system.run_until_idle();
     let address = self
       .senders

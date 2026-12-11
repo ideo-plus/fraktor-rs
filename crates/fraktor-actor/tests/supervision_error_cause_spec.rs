@@ -26,6 +26,7 @@
 use core::any::{Any, TypeId};
 use core::cell::Cell;
 use core::fmt;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -47,7 +48,6 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::actor::supervision;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use std::panic;
-use std::time;
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty())
 }
@@ -646,7 +646,7 @@ fn r8_captured_loan_reports_busy_and_keeps_type_queries_stable() {
   assert!(!ran);
 
   // Same-thread reentry through a clone gets Busy, and the outer call returns it.
-  let timeout = Duration::from_secs(30);
+  let timeout = TestTimeFactor::from_env().dilated(Duration::from_secs(30));
   let (nested_tx, nested_rx) = mpsc::channel();
   let reentrant = error.clone();
   thread::spawn(move || {
@@ -799,8 +799,8 @@ fn r10_shared_cause_reads_concurrently_without_a_loan() {
     })
   });
 
-  let entered = entered_a_rx.recv_timeout(time::Duration::from_secs(30)).is_ok()
-    && entered_b_rx.recv_timeout(time::Duration::from_secs(30)).is_ok();
+  let timeout = TestTimeFactor::from_env().dilated(Duration::from_secs(30));
+  let entered = entered_a_rx.recv_timeout(timeout).is_ok() && entered_b_rx.recv_timeout(timeout).is_ok();
   if !entered {
     drop(release_a_tx);
     drop(release_b_tx);

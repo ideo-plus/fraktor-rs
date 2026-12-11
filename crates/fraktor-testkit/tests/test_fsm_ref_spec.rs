@@ -179,9 +179,10 @@ fn allows_access_to_state_data() {
   fsm.set_state(None, Some("buh".to_string()), None);
   assert_eq!(fsm.state_name(), 1);
   assert_eq!(fsm.state_data(), "buh");
-  fsm.set_state(None, None, Some(Duration::from_millis(100)));
-  spec.within_range(Duration::from_millis(80), Duration::from_millis(500), |spec| {
-    let max = spec.remaining();
+  let settings = spec.test_kit_settings();
+  fsm.set_state(None, None, Some(settings.dilated(Duration::from_millis(100))));
+  let max = Duration::from_millis(500);
+  spec.within_range(settings.dilated(Duration::from_millis(80)), max, |spec| {
     spec.await_cond(|| fsm.state_name() == 2 && fsm.state_data() == "timeout", max);
   });
   spec.terminate();
@@ -193,7 +194,8 @@ fn allows_access_to_timers() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let fsm = TestFsmRef::with_name(spec.system_mut(), timer_fsm, "test-fsm-ref-2").expect("the name is free");
   assert!(!fsm.is_timer_active("test"));
-  fsm.start_timer_with_fixed_delay("test", Message::new(12), Duration::from_millis(10));
+  let delay = spec.test_kit_settings().dilated(Duration::from_millis(10));
+  fsm.start_timer_with_fixed_delay("test", Message::new(12), delay);
   assert!(fsm.is_timer_active("test"));
   fsm.cancel_timer("test");
   assert!(!fsm.is_timer_active("test"));

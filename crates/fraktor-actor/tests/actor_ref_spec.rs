@@ -51,6 +51,7 @@
 // `TestKitSettings::dilated`, as design section 1.3 says.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{
   atomic::{AtomicUsize, Ordering},
   mpsc, Arc,
@@ -545,7 +546,7 @@ impl Actor for InterceptedActor {
 
 /// Original `wrap`: reads the failure the maker reported, from the test thread.
 fn wrap(rx: mpsc::Receiver<String>) -> String {
-  rx.recv_timeout(Duration::from_secs(5)).expect("the factory reported its outcome")
+  rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5))).expect("the factory reported its outcome")
 }
 
 fn promise_pair() -> (mpsc::Sender<String>, mpsc::Receiver<String>) {

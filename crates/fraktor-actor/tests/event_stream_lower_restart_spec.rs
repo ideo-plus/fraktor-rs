@@ -36,6 +36,7 @@
 // expectations that follow it.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::logging::{
@@ -131,7 +132,7 @@ fn start_default_loggers_must_drop_the_channels_a_lower_restart_does_not_accept(
   spec.within(default_timeout(), |spec| {
     let received: Warning = spec.expect_msg_type();
     assert_eq!(received.message(), "warning");
-    spec.test_kit_mut().expect_no_message(one_second());
+    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
   });
   spec.terminate();
 }
@@ -172,7 +173,7 @@ fn start_default_loggers_must_not_duplicate_a_same_level_restart() {
   spec.within(default_timeout(), |spec| {
     let first: Info = spec.expect_msg_type();
     assert_eq!(first.message(), "info");
-    spec.test_kit_mut().expect_no_message(one_second());
+    spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(one_second()));
   });
   spec.terminate();
 }

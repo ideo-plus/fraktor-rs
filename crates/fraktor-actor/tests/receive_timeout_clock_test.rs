@@ -22,6 +22,7 @@
 // The cases are outside ReceiveTimeoutSpec and are not counted in the ledger.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -206,15 +207,16 @@ where
 // hand-driven clock.
 #[test]
 fn await_envelope_returns_when_hand_driven_clock_never_advances() {
-  let (arrived, elapsed) = bounded_wait(Duration::from_secs(10), || {
+  let factor = TestTimeFactor::from_env();
+  let (arrived, elapsed) = bounded_wait(factor.dilated(Duration::from_secs(10)), move || {
     let mut spec = FraktorSpec::new(SYSTEM_NAME);
     spec.system().set_clock(Arc::new(ControlledClock::new(Duration::from_secs(10))));
-    let arrived = spec.system_mut().await_envelope(Duration::from_millis(200));
+    let arrived = spec.system_mut().await_envelope(factor.dilated(Duration::from_millis(200)));
     spec.terminate();
     arrived
   });
   assert!(!arrived, "no work came");
-  assert!(elapsed < Duration::from_secs(5), "the wait must end shortly after its bound");
+  assert!(elapsed < factor.dilated(Duration::from_secs(5)), "the wait must end shortly after its bound");
 }
 
 // A wake signal that is raised again every few milliseconds with no work
@@ -225,7 +227,7 @@ impl WakeSignal for ChatteringSignal {
   fn notify(&self) {}
 
   fn wait(&self, max: Duration) -> bool {
-    thread::sleep(max.min(Duration::from_millis(5)));
+    thread::sleep(max.min(TestTimeFactor::from_env().dilated(Duration::from_millis(5))));
     true
   }
 }
@@ -271,14 +273,15 @@ impl ShardBoundary for ChatteringBoundary {
 // what bounds it.
 #[test]
 fn await_envelope_with_stale_signals_returns_when_hand_driven_clock_never_advances() {
-  let (arrived, elapsed) = bounded_wait(Duration::from_secs(10), || {
+  let factor = TestTimeFactor::from_env();
+  let (arrived, elapsed) = bounded_wait(factor.dilated(Duration::from_secs(10)), move || {
     let boundary = Arc::new(ChatteringBoundary { transport: ChannelBoundary::new() });
     let mut system = ActorSystem::with_failure_catcher(SYSTEM_NAME, boundary, Arc::new(UnwindCatcher));
     system.set_clock(Arc::new(ControlledClock::new(Duration::from_secs(10))));
-    let arrived = system.await_envelope(Duration::from_millis(200));
+    let arrived = system.await_envelope(factor.dilated(Duration::from_millis(200)));
     system.terminate();
     arrived
   });
   assert!(!arrived, "no work came");
-  assert!(elapsed < Duration::from_secs(5), "the wait must end shortly after its bound");
+  assert!(elapsed < factor.dilated(Duration::from_secs(5)), "the wait must end shortly after its bound");
 }

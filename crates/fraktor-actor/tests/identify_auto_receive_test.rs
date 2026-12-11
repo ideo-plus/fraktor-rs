@@ -25,6 +25,7 @@
 // - `actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala` (`EmptyLocalActorRef.specialHandle`, `DeadLetterActorRef.!`, `FunctionRef`)
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -190,7 +191,7 @@ fn r2_identify_does_not_reach_receive_become_or_stash_and_is_not_unhandled() {
   target.tell("after-swap", probe.ref_handle());
   probe.expect_msg(&"swapped-pong");
 
-  unhandled_listener.expect_no_message(no_message_window());
+  unhandled_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
   let recorded = seen.lock().unwrap().clone();
   assert!(
     recorded.iter().all(|entry| !entry.contains("Identify")),
@@ -222,7 +223,7 @@ fn r3_live_guardians_auto_reply_actor_identity_without_unhandled() {
     assert_eq!(probe.last_message().sender(), guardian_ref);
   }
 
-  unhandled_listener.expect_no_message(no_message_window());
+  unhandled_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
   spec.terminate();
 }
 
@@ -237,11 +238,11 @@ fn r4_actor_ref_ask_completes_with_actor_identity_for_live_and_stopped_actors() 
   let test_actor = spec.test_actor();
   let live_actor = spec.system_mut().actor_of(echo_actor_props());
   let dead_actor = spawn_stopped_actor(&mut spec, &test_actor);
-  let timeout = Timeout::new(Duration::from_secs(3));
+  let timeout = Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(3)));
 
   let live_reply = live_actor
     .ask_with_timeout(Identify::new(101_u32), timeout)
-    .try_await_result(Duration::from_secs(3))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(3)))
     .expect("ask on live actor must succeed");
   let live_identity = live_reply.downcast_ref::<ActorIdentity>().expect("live ask reply must be ActorIdentity");
   assert_eq!(live_identity.correlation_id().downcast_ref::<u32>(), Some(&101_u32));
@@ -277,8 +278,8 @@ fn r5_stopped_actor_replies_none_without_publishing_dead_letter() {
   assert_eq!(identity.actor_ref(), None);
   assert_eq!(probe.last_message().sender(), &dead_letters);
 
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
   spec.terminate();
 }
 
@@ -367,8 +368,8 @@ fn r7_unresolved_actor_selection_replies_none_without_dead_letter() {
   assert_eq!(identity.actor_ref(), None);
   assert_eq!(probe.last_message().sender(), &dead_letters);
 
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
   spec.terminate();
 }
 
@@ -394,8 +395,8 @@ fn r8_dead_letters_direct_identify_and_no_sender_reply_handling() {
   assert_eq!(identity_a.correlation_id().downcast_ref::<u64>(), Some(&81_u64));
   assert_eq!(identity_a.actor_ref(), None);
   assert_eq!(probe.last_message().sender(), &dead_letters);
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   // (b) `dead_letters` with `sender == dead_letters` (`noSender`) terminates in 1 hop.
   dead_letters.tell(Identify::new(82_u64), dead_letters.clone());
@@ -406,8 +407,8 @@ fn r8_dead_letters_direct_identify_and_no_sender_reply_handling() {
   assert_eq!(identity_b.actor_ref(), None);
   assert_eq!(dead_b.sender(), &dead_letters);
   assert_eq!(dead_b.recipient(), &dead_letters);
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   // (c) `live_actor` with `sender == dead_letters` (`noSender`) publishes 1 `DeadLetter`.
   live_actor.tell(Identify::new(83_u64), dead_letters.clone());
@@ -418,8 +419,8 @@ fn r8_dead_letters_direct_identify_and_no_sender_reply_handling() {
   assert_eq!(identity_c.actor_ref(), Some(&live_actor));
   assert_eq!(dead_c.sender(), &live_actor);
   assert_eq!(dead_c.recipient(), &dead_letters);
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }
@@ -592,7 +593,7 @@ fn r10_identify_preserves_receive_timeout_and_function_ref_does_not_auto_reply()
   fref.tell(Identify::new(1099_u64), fref_probe.ref_handle());
 
   assert_eq!(*seen_by_fref.lock().unwrap(), vec![1099_u64]);
-  fref_probe.expect_no_message(no_message_window());
+  fref_probe.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }

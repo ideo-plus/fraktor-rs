@@ -16,6 +16,7 @@
 
 //! Unit tests for the condvar wake signal.
 
+use crate::tests::dilated;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -32,9 +33,9 @@ fn a_notify_before_the_wait_is_not_lost() {
   signal.notify();
 
   let started = Instant::now();
-  assert!(signal.wait(Duration::from_secs(5)));
-  assert!(started.elapsed() < Duration::from_secs(1));
-  assert!(!signal.wait(Duration::from_millis(1)), "a wait takes the flag down");
+  assert!(signal.wait(dilated(Duration::from_secs(5))));
+  assert!(started.elapsed() < dilated(Duration::from_secs(1)));
+  assert!(!signal.wait(dilated(Duration::from_millis(1))), "a wait takes the flag down");
 }
 
 #[test]
@@ -43,12 +44,12 @@ fn a_notify_from_another_thread_ends_the_wait() {
   let notifier = Arc::clone(&signal);
   let started = Instant::now();
   let handle = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(dilated(Duration::from_millis(50)));
     notifier.notify();
   });
 
-  assert!(signal.wait(Duration::from_secs(5)));
-  assert!(started.elapsed() < Duration::from_secs(2), "the wait slept past the notify");
+  assert!(signal.wait(dilated(Duration::from_secs(5))));
+  assert!(started.elapsed() < dilated(Duration::from_secs(2)), "the wait slept past the notify");
   handle.join().unwrap();
 }
 
@@ -68,9 +69,9 @@ fn a_notify_from_another_thread_ends_the_maximum_wait() {
   let (result_tx, result_rx) = mpsc::channel();
   let handle = thread::spawn(move || result_tx.send(waiter.wait(Duration::MAX)).unwrap());
 
-  assert_eq!(result_rx.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Timeout));
+  assert_eq!(result_rx.recv_timeout(dilated(Duration::from_millis(50))), Err(mpsc::RecvTimeoutError::Timeout));
   signal.notify();
-  assert_eq!(result_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+  assert_eq!(result_rx.recv_timeout(dilated(Duration::from_secs(5))), Ok(true));
   handle.join().unwrap();
 }
 
@@ -79,6 +80,6 @@ fn a_wait_without_a_notify_times_out() {
   let signal = CondvarSignal::new();
   let started = Instant::now();
 
-  assert!(!signal.wait(Duration::from_millis(20)));
-  assert!(started.elapsed() >= Duration::from_millis(20));
+  assert!(!signal.wait(dilated(Duration::from_millis(20))));
+  assert!(started.elapsed() >= dilated(Duration::from_millis(20)));
 }

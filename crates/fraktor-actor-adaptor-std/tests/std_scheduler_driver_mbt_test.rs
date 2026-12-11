@@ -41,6 +41,9 @@ use fraktor_actor_adaptor_std::RevolverSchedulerDriver;
 use fraktor_actor_port::scheduler::{SchedulerTick, TickOutcome};
 use serde::Deserialize;
 
+mod test_support;
+use test_support::dilated;
+
 const LONG_SLEEP: Duration = Duration::from_secs(10);
 const CONVERGE: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(100);
@@ -106,13 +109,13 @@ impl SchedulerTick for SteeredTick {
     } else {
       match command {
         | Ok(Command::Advance) => TickOutcome::Advanced,
-        | Ok(Command::Sleep) => TickOutcome::Sleep(LONG_SLEEP),
+        | Ok(Command::Sleep) => TickOutcome::Sleep(dilated(LONG_SLEEP)),
         | Ok(Command::DropDriver) => {
           let driver = lock(&self.handoff).take();
           self.drop_started.store(true, Ordering::SeqCst);
           drop(driver);
           self.drop_returned.store(true, Ordering::SeqCst);
-          TickOutcome::Sleep(LONG_SLEEP)
+          TickOutcome::Sleep(dilated(LONG_SLEEP))
         },
         | Err(_) => TickOutcome::Stopped,
       }
@@ -157,7 +160,7 @@ impl Replay {
     let driver = Arc::new(RevolverSchedulerDriver::start(Arc::clone(&tick)));
     let watch = Arc::downgrade(&driver);
     Self {
-      window: SETTLE,
+      window: dilated(SETTLE),
       tick,
       commands: Some(commands),
       driver: Some(driver),
@@ -226,7 +229,7 @@ impl Replay {
   /// Waits until the real driver reaches `expected`, and stays there for a
   /// while, or until the limit passes.
   fn converge(&self, expected: &Observed) -> Observed {
-    let limit = Instant::now() + CONVERGE;
+    let limit = Instant::now() + dilated(CONVERGE);
     loop {
       let actual = self.actual();
       if &actual == expected {
@@ -238,7 +241,7 @@ impl Replay {
       } else if Instant::now() >= limit {
         return actual;
       } else {
-        thread::sleep(POLL);
+        thread::sleep(dilated(POLL));
       }
     }
   }
@@ -278,7 +281,7 @@ fn replay(name: &str, negative: bool) -> Result<(), Diverged> {
   let mut replay = Replay::new();
   for (index, row) in rows.iter().enumerate() {
     if negative && index + 1 == rows.len() {
-      replay.window = NEGATIVE_WINDOW;
+      replay.window = dilated(NEGATIVE_WINDOW);
     }
     replay.step(&row.action);
     replay.check(index, &row.action, &row.s)?;

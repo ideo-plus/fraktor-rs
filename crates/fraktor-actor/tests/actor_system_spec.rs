@@ -125,6 +125,7 @@ use core::error;
 use fraktor_actor::adaptor;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_kernel::kernel::actor::supervision::FailureCause;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::thread;
 mod support {
   mod split_mix64;
@@ -218,7 +219,7 @@ fn shuts_down_when_user_fails() {
 
   // Original: `Await.ready(system.whenTerminated, Duration.Inf)`.
   assert!(
-    kit.system().when_terminated().try_await_result(TERMINATION_WAIT).is_ok(),
+    kit.system().when_terminated().try_await_result(TestTimeFactor::from_env().dilated(TERMINATION_WAIT)).is_ok(),
     "the system did not end after /user failed"
   );
 }
@@ -265,7 +266,7 @@ fn shuts_down_when_user_escalates() {
 
   // Original: `Await.ready(system.whenTerminated, Duration.Inf)`.
   assert!(
-    kit.system().when_terminated().try_await_result(TERMINATION_WAIT).is_ok(),
+    kit.system().when_terminated().try_await_result(TestTimeFactor::from_env().dilated(TERMINATION_WAIT)).is_ok(),
     "the system did not end after /user escalated"
   );
   assert_eq!(stopped.load(Ordering::SeqCst), 1, "the top-level actor did not run post_stop once");
@@ -341,7 +342,7 @@ fn runs_termination_callbacks_in_order() {
     let order = Arc::clone(&order);
     system
       .register_on_termination(move || {
-        thread::sleep(Duration::from_millis(index % 3));
+        thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(index % 3)));
         order.lock().expect("order lock").push(index);
       })
       .expect("live system accepts termination callback");
@@ -350,7 +351,7 @@ fn runs_termination_callbacks_in_order() {
   system.terminate();
   // Original: `Await.ready(latch, 5.seconds)`.
   assert!(
-    system.when_terminated().try_await_result(Duration::from_secs(5)).is_ok(),
+    system.when_terminated().try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(5))).is_ok(),
     "the termination callbacks did not run in time"
   );
 
@@ -371,7 +372,7 @@ fn completes_termination_after_termination_callbacks() {
 
   system
     .register_on_termination(move || {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
       seen.store(future.is_completed(), Ordering::SeqCst);
       flag.store(true, Ordering::SeqCst);
     })
@@ -381,7 +382,10 @@ fn completes_termination_after_termination_callbacks() {
   system.terminate();
 
   // Original: `Await.ready(system2.whenTerminated, 5.seconds)`.
-  assert!(when_terminated.try_await_result(Duration::from_secs(5)).is_ok(), "the system did not end in time");
+  assert!(
+    when_terminated.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(5))).is_ok(),
+    "the system did not end in time"
+  );
   assert!(callback_was_run.load(Ordering::SeqCst), "whenTerminated completed before the callback ran");
   assert!(
     !completed_during_callback.load(Ordering::SeqCst),
@@ -431,7 +435,10 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
   }
 
   // Original: `Await.ready(system2.whenTerminated, 10.seconds)`.
-  assert!(system.when_terminated().try_await_result(Duration::from_secs(10)).is_ok(), "the system did not end in time");
+  assert!(
+    system.when_terminated().try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(10))).is_ok(),
+    "the system did not end in time"
+  );
   assert_eq!(count.load(Ordering::SeqCst), 1, "callback must either run once or be rejected once");
 }
 
@@ -450,15 +457,19 @@ fn returns_is_terminated_status_correctly() {
 
   let f = system.terminate();
   // Original: `Await.result(wt, 10.seconds)`.
-  let terminated =
-    wt.try_await_result(Duration::from_secs(10)).expect("the system did not end in time").expect("a normal end");
+  let terminated = wt
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("the system did not end in time")
+    .expect("a normal end");
   assert!(system.when_terminated().is_completed());
   assert_eq!(terminated.target().path(), root);
   assert!(terminated.address_terminated());
   assert!(terminated.existence_confirmed());
   // Original: `Await.result(f, 10.seconds)`.
-  let from_terminate =
-    f.try_await_result(Duration::from_secs(10)).expect("terminate answers the same end").expect("a normal end");
+  let from_terminate = f
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
+    .expect("terminate answers the same end")
+    .expect("a normal end");
   assert_eq!(terminated, from_terminate);
 }
 

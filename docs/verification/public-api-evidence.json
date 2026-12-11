@@ -671,6 +671,13 @@
     ],
     "scope": "駆動中の終了待ち、致命的終了の優先と終了処理の選択を証明する。"
   },
+  "testkit-time-factor": {
+    "pbt": [
+      "crates/fraktor-testkit/src/test_kit_extension/test_kit_settings_test.rs#standalone_dilation_preserves_whole_and_half_milliseconds",
+      "crates/fraktor-testkit/src/test_kit_extension/test_kit_settings_test.rs#standalone_waits_use_the_same_factor_as_system_settings"
+    ],
+    "scope": "倍率ごとに試験の時間を倍率どおりに伸縮し、actor system の設定と同じ値になることを、複数の倍率と長さで照合する。"
+  },
   "timeout-cancel-task": {
     "lean": [
       "tools/lean/ReceiveTimeout/Proofs.lean#cancel_task_refines"
