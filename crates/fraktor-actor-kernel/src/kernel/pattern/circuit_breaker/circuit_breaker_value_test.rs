@@ -649,3 +649,34 @@ fn a_listener_calls_back_into_the_breaker_through_its_weak_handle() {
   assert_eq!(probes.load(Ordering::SeqCst), 1);
   assert!(breaker.is_closed(), "the probe made through the weak handle closed the breaker");
 }
+
+/// Counts how many times the call woke the task polling it.
+struct CountingWaker(AtomicUsize);
+
+impl alloc::task::Wake for CountingWaker {
+  fn wake(self: alloc::sync::Arc<Self>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+#[test]
+fn a_call_timer_wakes_the_task_waiting_on_its_call() {
+  let Fixture { scheduler, breaker, .. } = fixture(timed(1));
+  let wakes = alloc::sync::Arc::new(CountingWaker(AtomicUsize::new(0)));
+  let waker = Waker::from(alloc::sync::Arc::clone(&wakes));
+  let mut context = Context::from_waker(&waker);
+  let mut call = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
+  assert!(call.as_mut().poll(&mut context).is_pending());
+
+  scheduler.run(0);
+
+  assert_eq!(wakes.0.load(Ordering::SeqCst), 1, "the timer wakes the waiting task once, outside any poll");
+  match call.as_mut().poll(&mut context) {
+    | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
+    | other => panic!("expected the call timeout, got {other:?}"),
+  }
+}
