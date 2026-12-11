@@ -21,7 +21,6 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::Clock;
 
 use super::{CircuitBreaker, CircuitBreakersConfig};
 use crate::kernel::actor::actor_system::ActorSystem;
@@ -38,43 +37,36 @@ pub struct CircuitBreakersRegistry {
   config: CircuitBreakersConfig,
   scheduler: Arc<dyn Scheduler>,
   executor: Arc<dyn TaskExecutor>,
-  clock: Arc<dyn Clock>,
 }
 
 impl Extension for CircuitBreakersRegistry {}
 
 impl CircuitBreakersRegistry {
-  pub(crate) fn new(system: &ActorSystem) -> Result<Self, ExtensionError> {
-    let clock = system.scheduler_clock().ok_or_else(|| {
-      ExtensionError::new("MissingMonotonicClock", "identified circuit breakers require a monotonic clock")
-    })?;
-    Ok(Self {
+  pub(crate) fn new(system: &ActorSystem) -> Self {
+    Self {
       breakers: LockCell::new(SpinLockFactory.new_lock(), "CircuitBreakersRegistry::breakers", BTreeMap::new()),
       config: system.setup().get::<CircuitBreakersConfig>().cloned().unwrap_or_default(),
       scheduler: system.scheduler(),
       executor: system.execution_context(),
-      clock,
-    })
+    }
   }
 
-  pub(crate) fn breaker(&self, id: &str) -> CircuitBreaker {
+  pub(crate) fn breaker(&self, id: &str, system: &ActorSystem) -> Result<CircuitBreaker, ExtensionError> {
     if let Some(breaker) = self.breakers.with(|breakers| breakers.get(id).cloned()) {
-      return breaker;
+      return Ok(breaker);
     }
 
+    let clock = system.scheduler_clock().ok_or_else(|| {
+      ExtensionError::new("MissingMonotonicClock", "identified circuit breakers require a monotonic clock")
+    })?;
     let (settings, allowlist) = self.config.resolve(id);
-    let candidate = CircuitBreaker::configured(
-      self.scheduler.clone(),
-      self.executor.clone(),
-      settings,
-      self.clock.clone(),
-      allowlist,
-    );
+    let candidate =
+      CircuitBreaker::configured(self.scheduler.clone(), self.executor.clone(), settings, clock, allowlist);
     let (breaker, unused) = self.breakers.with(|breakers| match breakers.entry(id.into()) {
       | Entry::Occupied(entry) => (entry.get().clone(), Some(candidate)),
       | Entry::Vacant(entry) => (entry.insert(candidate).clone(), None),
     });
     drop(unused);
-    breaker
+    Ok(breaker)
   }
 }

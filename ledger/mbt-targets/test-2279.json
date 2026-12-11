@@ -7,13 +7,13 @@
   "run": "sameIdSameSystemTest",
   "replay": "circuit-breaker-registry",
   "evidence": {
-    "operation": "Quint の正の 3 トレースと 2 変異を CircuitBreaker::lookup から再生する。",
-    "observation": "ID 再作成の変異は lookup(0) の開閉状態で、許可例外を失敗に数える変異は call(0, \"allowed\", false) の開閉状態と成功通知で退ける。",
+    "operation": "Quint の正の 8 トレースと 7 変異を CircuitBreaker::lookup から再生する。",
+    "observation": "同じ ID の開閉状態、例外の戻り値と通知、時計設定後の再取得、本体と独自判定が食い違う呼び出し、保留中の許可例外、共有時計によるリセット、有限時間の境界でそれぞれの変異を退ける。",
     "pending": {
       "reach": "CI のジョブ URL は PR 起票後に確定する。",
       "quint": "CI のジョブ URL は PR 起票後に確定する。",
       "rust": "CI のジョブ URL は PR 起票後に確定する。",
-      "before_fix": "同じ ID で毎回作り直す変異と許可例外を失敗に数える変異を同梱した。"
+      "before_fix": "時計の設定後の再試行は修正前の Rust で失敗することを確認した。元の仕様とレビューで追加した経路の 7 変異を試験に同梱した。"
     }
   }
 }

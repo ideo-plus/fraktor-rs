@@ -77,15 +77,17 @@ impl CircuitBreaker {
   ///
   /// # Errors
   ///
-  /// Returns an extension error when the registry cannot be created, for
-  /// example if the system has no monotonic clock.
+  /// Returns an extension error if the registry cannot be accessed or if
+  /// creating the breaker requires a monotonic clock that the system lacks.
+  /// The caller can install a clock and retry the same ID.
   ///
   /// # Panics
   ///
   /// Panics if the effective section contains an invalid duration or backoff
   /// factor, as Pekko's configuration and constructor require.
   pub fn lookup(id: &str, system: &mut dyn ClassicActorSystemProvider) -> Result<Self, ExtensionError> {
-    Ok(CircuitBreakersRegistryId.get(system)?.breaker(id))
+    let system = system.classic_system_mut();
+    CircuitBreakersRegistryId.get(system)?.breaker(id, system)
   }
 
   pub(crate) fn configured(

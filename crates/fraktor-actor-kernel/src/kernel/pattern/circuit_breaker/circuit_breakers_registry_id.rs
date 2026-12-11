@@ -28,6 +28,6 @@ impl ExtensionId for CircuitBreakersRegistryId {
   type Ext = CircuitBreakersRegistry;
 
   fn create_extension(&self, system: &mut ActorSystem) -> Result<Self::Ext, ExtensionError> {
-    CircuitBreakersRegistry::new(system)
+    Ok(CircuitBreakersRegistry::new(system))
   }
 }
