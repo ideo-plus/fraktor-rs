@@ -20,6 +20,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc;
+use std::thread;
 
 use portable_atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
@@ -29,6 +32,7 @@ use crate::kernel::actor::scheduler::LightArrayRevolverScheduler;
 use crate::kernel::actor::SchedulerSettings;
 use crate::kernel::dispatch::{DispatcherPool, PoolAttachment, Ticket};
 use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::tests::finishes_within;
 use fraktor_actor_kernel_domain::dispatch::{DispatcherLifecycle, ShutdownSchedule};
 use fraktor_actor_port::{Clock, DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
 
@@ -246,6 +250,78 @@ fn work_after_a_shutdown_makes_a_new_executor() {
   assert!(ran.load(Ordering::Acquire));
   assert_eq!(rig.dispatcher.inhabitants(), 0);
   assert!(rig.dispatcher.lifecycle().schedule() == ShutdownSchedule::Scheduled);
+}
+
+#[test]
+fn concurrent_tasks_share_one_executor_per_generation() {
+  finishes_within(Duration::from_secs(10), "concurrent dispatcher submissions", || {
+    let rig = Rig::new();
+    for generation in 1..=2 {
+      let (creating, started) = mpsc::channel();
+      let (release, ready) = mpsc::channel();
+      *rig.factory.on_create.lock() = Some(Box::new(move || {
+        creating.send(()).unwrap();
+        ready.recv().unwrap();
+      }));
+      let dispatcher = Arc::clone(&rig.dispatcher);
+      let first = thread::spawn(move || dispatcher.execute(Box::new(|| {})).expect("the first task is taken"));
+      started.recv().unwrap();
+      let (submitting, submitted) = mpsc::channel();
+      let (done, finished) = mpsc::channel();
+      let dispatcher = Arc::clone(&rig.dispatcher);
+      let second = thread::spawn(move || {
+        submitting.send(()).unwrap();
+        dispatcher.execute(Box::new(|| {})).expect("the concurrent task is taken");
+        done.send(()).unwrap();
+      });
+      submitted.recv().unwrap();
+      let early_completion = finished.recv_timeout(Duration::from_millis(150));
+      release.send(()).unwrap();
+      first.join().unwrap();
+      second.join().unwrap();
+
+      assert_eq!(rig.factory.made(), generation, "both tasks share the executor of their generation");
+      assert_eq!(early_completion, Err(mpsc::RecvTimeoutError::Timeout));
+      rig.factory.latest().run_all();
+      rig.pass_timeout();
+      assert_eq!(rig.factory.shutdowns(), generation);
+    }
+  });
+}
+
+#[test]
+fn a_factory_panic_leaves_creation_available_for_retry() {
+  finishes_within(Duration::from_secs(10), "retry after a factory panic", || {
+    let rig = Rig::new();
+    let attachment = PoolAttachment::shared(&rig.dispatcher);
+    *rig.factory.on_create.lock() = Some(Box::new(|| panic!("factory failed")));
+    let failed = catch_unwind(AssertUnwindSafe(|| rig.dispatcher.execute(Box::new(|| {}))));
+    assert!(failed.is_err());
+    assert_eq!(rig.dispatcher.inhabitants(), 1, "only the mailbox remains after the panic");
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ran);
+    rig.dispatcher.execute(Box::new(move || flag.store(true, Ordering::Release))).expect("a retry can start a pool");
+    rig.factory.latest().run_all();
+    assert!(ran.load(Ordering::Acquire));
+    drop(attachment);
+  });
+}
+
+#[test]
+fn a_factory_reentering_its_dispatcher_does_not_wait_for_itself() {
+  finishes_within(Duration::from_secs(10), "factory reentry", || {
+    let rig = Rig::new();
+    let attachment = PoolAttachment::shared(&rig.dispatcher);
+    let dispatcher = Arc::downgrade(&rig.dispatcher);
+    *rig.factory.on_create.lock() = Some(Box::new(move || {
+      assert!(dispatcher.upgrade().unwrap().executor().is_none(), "a reentrant call cannot use the pending executor");
+    }));
+
+    assert!(rig.dispatcher.executor().is_some());
+    assert_eq!(rig.factory.made(), 1);
+    drop(attachment);
+  });
 }
 
 #[test]

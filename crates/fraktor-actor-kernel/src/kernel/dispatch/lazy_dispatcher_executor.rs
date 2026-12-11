@@ -20,11 +20,14 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
 
 use fraktor_actor_kernel_domain::dispatch::{DispatcherLifecycle, LifecycleStep};
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
+use fraktor_actor_port::{
+  execution_host, DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal,
+};
 use portable_atomic::{AtomicBool, Ordering};
 
 use crate::kernel::actor::scheduler::{
@@ -44,10 +47,47 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct LazyState {
   executor: Option<Arc<dyn DispatcherExecutor>>,
+  creation: Option<PendingCreation>,
   lifecycle: DispatcherLifecycle,
   /// Invalidates factory calls that started before a transition to idle or termination.
   generation: u64,
   terminated: bool,
+}
+
+struct PendingCreation {
+  context: Option<usize>,
+  waiters: Vec<Arc<dyn WakeSignal>>,
+}
+
+impl PendingCreation {
+  fn wake_waiters(self) {
+    for signal in self.waiters {
+      signal.notify();
+    }
+  }
+}
+
+enum ExecutorAccess {
+  Ready(Arc<dyn DispatcherExecutor>),
+  Create(u64),
+  Wait(u64),
+  Refused,
+}
+
+/// Releases the reservation even if the factory unwinds.
+struct CreationReservation<'a> {
+  state: &'a LockCell<LazyState>,
+  generation: u64,
+}
+
+impl Drop for CreationReservation<'_> {
+  fn drop(&mut self) {
+    let pending =
+      self.state.with(|state| if state.generation == self.generation { state.creation.take() } else { None });
+    if let Some(pending) = pending {
+      pending.wake_waiters();
+    }
+  }
 }
 
 /// The lifecycle events that may shut the executor down or schedule its
@@ -100,7 +140,13 @@ impl LazyDispatcherExecutor {
       state: LockCell::new(
         SpinLockFactory.new_lock(),
         "LazyDispatcherExecutor::state",
-        LazyState { executor: None, lifecycle: DispatcherLifecycle::new(), generation: 0, terminated: false },
+        LazyState {
+          executor: None,
+          creation: None,
+          lifecycle: DispatcherLifecycle::new(),
+          generation: 0,
+          terminated: false,
+        },
       ),
       this: this.clone(),
     })
@@ -126,17 +172,56 @@ impl LazyDispatcherExecutor {
   /// An execution-context task supplies the generation in which it attached.
   /// Only newly submitted tasks may use the dispatcher after termination.
   fn executor_for(&self, task_generation: Option<u64>) -> Option<Arc<dyn DispatcherExecutor>> {
-    let (existing, generation) = self.state.with(|state| {
-      let admitted = task_generation.map_or(!state.terminated, |generation| generation == state.generation);
-      if !admitted || state.lifecycle.inhabitants() == 0 {
-        return (None, None);
+    let context = execution_host().context_id();
+    let mut generation = task_generation;
+    loop {
+      let access = self.state.with(|state| {
+        let generation = *generation.get_or_insert(state.generation);
+        let retired = generation != state.generation || (task_generation.is_none() && state.terminated);
+        if retired || state.lifecycle.inhabitants() == 0 {
+          return ExecutorAccess::Refused;
+        }
+        if let Some(executor) = &state.executor {
+          return ExecutorAccess::Ready(Arc::clone(executor));
+        }
+        match &state.creation {
+          | Some(pending) if context.is_none() || pending.context == context => ExecutorAccess::Refused,
+          | Some(_) => ExecutorAccess::Wait(generation),
+          | None => {
+            state.creation = Some(PendingCreation { context, waiters: Vec::new() });
+            ExecutorAccess::Create(generation)
+          },
+        }
+      });
+      match access {
+        | ExecutorAccess::Ready(executor) => return Some(executor),
+        | ExecutorAccess::Create(generation) => return self.create_executor(generation),
+        | ExecutorAccess::Wait(generation) => self.wait_for_creation(generation)?,
+        | ExecutorAccess::Refused => return None,
       }
-      (state.executor.as_ref().map(Arc::clone), Some(state.generation))
-    });
-    if existing.is_some() {
-      return existing;
     }
-    let generation = generation?;
+  }
+
+  fn wait_for_creation(&self, generation: u64) -> Option<()> {
+    let signal: Arc<dyn WakeSignal> = Arc::from(execution_host().new_wait_signal()?);
+    let registered = self.state.with(|state| {
+      if state.generation != generation {
+        return false;
+      }
+      let Some(pending) = &mut state.creation else {
+        return false;
+      };
+      pending.waiters.push(Arc::clone(&signal));
+      true
+    });
+    if registered {
+      while !signal.wait(Duration::from_secs(1)) {}
+    }
+    Some(())
+  }
+
+  fn create_executor(&self, generation: u64) -> Option<Arc<dyn DispatcherExecutor>> {
+    let _reservation = CreationReservation { state: &self.state, generation };
     let mut made = Some(Arc::from(self.factory.create(&self.name)));
     let executor = self.state.with(|state| {
       if state.generation != generation {
@@ -202,13 +287,18 @@ impl LazyDispatcherExecutor {
   }
 
   fn apply(&self, event: Event) {
-    let (step, retired) = self.state.with(|state| {
+    let (step, retired, pending) = self.state.with(|state| {
       if matches!(event, Event::Terminate) {
         state.terminated = true;
       }
-      if matches!(event, Event::Terminate) || (matches!(event, Event::Detach) && state.lifecycle.inhabitants() == 1) {
+      let advance_generation =
+        matches!(event, Event::Terminate) || (matches!(event, Event::Detach) && state.lifecycle.inhabitants() == 1);
+      let pending = if advance_generation {
         state.generation = state.generation.wrapping_add(1);
-      }
+        state.creation.take()
+      } else {
+        None
+      };
       let step = match event {
         | Event::Detach => state.lifecycle.detach(),
         | Event::TimerFired => state.lifecycle.shutdown_timer_fired(),
@@ -216,8 +306,11 @@ impl LazyDispatcherExecutor {
         | Event::Terminate => state.lifecycle.terminate(),
       };
       let retired = if step == LifecycleStep::ShutdownExecutor { state.executor.take() } else { None };
-      (step, retired)
+      (step, retired, pending)
     });
+    if let Some(pending) = pending {
+      pending.wake_waiters();
+    }
     if let Some(executor) = retired {
       executor.shutdown();
       drop(executor);

@@ -25,9 +25,11 @@ mod support {
   pub(super) use joined_threads_factory::{JoinedThreadsFactory, THREADS};
 }
 
+use std::cell::RefCell;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::thread_local;
 use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -109,6 +111,30 @@ fn system_with_pool(name: &str, factory: &Arc<JoinedThreadsFactory>, shutdown_ti
     .with_executor(POOL, Arc::clone(factory) as Arc<dyn DispatcherExecutorFactory>, Throughput::new(5))
     .with_shutdown_timeout(POOL, shutdown_timeout);
   pooled_system(name, dispatchers)
+}
+
+#[test]
+fn the_channel_boundary_execution_context_stops_idle_threads_without_manual_driving() {
+  thread_local! {
+    static WORKER_LIFETIME: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+  }
+
+  let system = ActorSystem::new("BoundaryShutdownTimeout", Arc::new(ChannelBoundary::new()));
+  let settings = TestKitSettings::from_system(&system);
+  let (worker, lifetime) = mpsc::channel();
+  system.execution_context().execute(Box::new(move || {
+    worker.send(()).unwrap();
+    WORKER_LIFETIME.with(|slot| {
+      *slot.borrow_mut() = Some(worker);
+    });
+  }));
+
+  lifetime.recv_timeout(settings.dilated(Duration::from_secs(5))).expect("the task ran on the boundary's executor");
+  assert_eq!(
+    lifetime.recv_timeout(settings.dilated(Duration::from_secs(5))),
+    Err(mpsc::RecvTimeoutError::Disconnected),
+    "the worker exits after the dispatcher becomes idle"
+  );
 }
 
 /// A dispatcher left without actors stops its threads after its

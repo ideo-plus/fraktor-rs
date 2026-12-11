@@ -7005,12 +7005,13 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 - **住人**：共有のプールの slot の mailbox（作ってから閉じるまで）と、`execute_default`・系の `execution_context` のタスク（渡してから終わるか落とされるまで）。mailbox の run の切符は数えない（原典も `registerForExecution` は数えない）
 - **既定の slot は系が住人を 1 つ持つ**：ガーディアンの番は既定の slot で回り、mailbox を持たない。原典ではガーディアンのアクターが既定の dispatcher に付いていて、系が動く間は止まらない。同じにするため、系はプールを作るときに既定の slot の住人を 1 つ取り、系の終了（`DispatcherPool::shutdown`）で放す
 - **実行器は最初の住人が求めたときに作る**：原典の委譲は lazy で、使われない dispatcher はスレッドを持たない。系を作るときに実行器を作らない
+- **同じ世代の実行器は 1 つずつ作る**。生成を引き受けた呼び出しは、ロックの外で factory を呼ぶ。待機中の呼び出しは、生成が終わるか世代が変わった時点で、使える実行器があるかを確かめ直す
 - **生成中の停止**では、最後の住人が去ったときと系が終了したときに世代を更新する。生成を始めたときと世代が一致する場合だけ実行器を登録する。登録できなかった実行器はロックの外で止める。系の終了後に新たに受け付けるのは `execution_context` のタスクである
-- **生成時の panic** では、渡せなかった run を取り戻して mailbox を idle にする。別の切符がすでに run を取った場合は、同じ slot に切符を戻す
+- **生成時の panic** では、生成の予約を解除して待機中の呼び出しを起こす。渡せなかった run を取り戻して mailbox を idle にする。別の切符がすでに run を取った場合は、同じ slot に切符を戻す
 - **予約が断られたとき**は、scheduler が閉じているか失われていれば、住人のいない実行器をその場で止める。scheduler の上限を超える `shutdown-timeout` は系の起動時に設定エラーになる
 - **予約が実行されずに落とされたとき**：断られたのと同じに扱う（`ShutdownTimer` の `Drop`）。予約を待ったまま止まらない dispatcher を残さないため（Rust 固有の「未実行 Drop」）
 - **系の終了**：scheduler を閉じると待っている停止が走り（`TaskRunOnClose`）、mailbox が閉じて住人が去ると予約は断られてその場で止まる。そのあと `DispatcherPool::shutdown` が既定の slot の住人を放し、残る実行器も止める（T7）。終了のあとに `execution_context` へ渡したタスクは実行器を作り直し、終わると予約が断られてその場で止まる（DispatcherShutdownSpec）
-- **scheduler の駆動**では、`DispatcherPrerequisites` とプラットフォームの `ThreadFactory` を持つ系が専用スレッドで `LightArrayRevolverScheduler` を進める。最後の actor が止まった後も期限まで進み、scheduler が閉じるとスレッドが起きて終了する。手動で駆動する系では `run_one` や `run_until_idle` が wheel を進める
+- **scheduler の駆動**には専用の待機シグナルを使う。`DispatcherPrerequisites` があればその factory を使う。`ChannelBoundary` を使う `ActorSystem::new` では、プラットフォームの時計とスレッドを使い、実行ホストから待機シグナルを得る。この経路で `set_clock` を呼ぶと、以降は `run_one` や `run_until_idle` で wheel を進める。スレッドを持たない系も同じ方法で手動駆動する
 - **Pinned**：アクターごとの実行器は mailbox が閉じたときに止める（#1565）。既定の dispatcher が Pinned の場合、mailbox に属さない仕事の実行器はシステムの終了時に止める（#1566）
 - **`dispatcher_execution_context.qnt` の直し**：停止のあとのタスクが 2 回断られる run（`shutdownCausesDoubleRejectionTest`）は原典と違っていた。作り直して走る run（`shutdownRecreatesExecutorTest`）に替えた
 
