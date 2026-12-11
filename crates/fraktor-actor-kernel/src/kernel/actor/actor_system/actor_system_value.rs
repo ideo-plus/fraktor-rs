@@ -698,6 +698,10 @@ impl ActorSystem {
     Arc::clone(&self.scheduler) as Arc<dyn Scheduler>
   }
 
+  pub(crate) fn scheduler_clock(&self) -> Option<Arc<dyn Clock>> {
+    self.scheduler.monotonic_clock()
+  }
+
   /// Returns the default task executor used for scheduled tasks on this system.
   pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
     Arc::clone(&self.default_task_executor)

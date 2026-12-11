@@ -77,6 +77,69 @@
     ],
     "scope": "Closed・Open・HalfOpen の遷移、maxFailures の一致での遮断、HalfOpen の単一プローブ、受け付けた状態での成功・失敗の適用を、.qnt の翻訳への精緻化と不変条件で示す。"
   },
+  "circuit-breaker-registry": {
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#lookup",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#oneInstancePerId",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#lookupWithClockSucceeds",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#dueResetsRunTogether"
+    ],
+    "mbt": [
+      "circuit-breaker-registry"
+    ],
+    "scope": "同じ ActorSystem の同じ ID は状態とリスナーを共有する。別の ID と別の ActorSystem は状態を独立に保持する。同じ系の時計を進めると、期限に達した ID のリセットが進む。時計が無い間に未登録 ID の取得が失敗しても、時計を設定した後に同じ ID を取得できる。"
+  },
+  "circuit-breaker-registry-configuration": {
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#resolveSetting",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#settings"
+    ],
+    "mbt": [
+      "circuit-breaker-registry"
+    ],
+    "lean": [
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#named_setting_wins",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#omitted_setting_inherits",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#resolve_setting_refines"
+    ],
+    "scope": "名前付きの設定値を優先し、省略した項目は default と原典の既定値から順に補う。指定された許可例外の集合は、既定の集合を置き換える。"
+  },
+  "circuit-breaker-registry-allowlist": {
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#allowlistClass",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#matchesAllowlist",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#allowedDirectFailureCountsAsSuccess",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#customJudgmentApplies",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#deferredAllowedCountsAsSuccess"
+    ],
+    "mbt": [
+      "circuit-breaker-registry"
+    ],
+    "lean": [
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#direct_exception_uses_its_class",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#completion_uses_its_cause",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#completion_without_cause_is_not_allowed",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#allowlist_class_refines"
+    ],
+    "scope": "例外の具体型、完了例外の直近の原因、原因なしを区別する。即時に完了した本体と保留から完了した本体について、元の結果、独自の失敗判定、通知、回路の状態を実際の呼び出しで照合する。"
+  },
+  "circuit-breaker-registry-duration": {
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#wholeMillis",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#millisRepresentable",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#inspectDuration",
+      "crates/fraktor-actor/specs/circuit_breaker_registry.qnt#durationBoundaryHolds"
+    ],
+    "mbt": [
+      "circuit-breaker-registry"
+    ],
+    "lean": [
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#duration_truncates_when_representable",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#duration_rejects_overflow",
+      "tools/lean/CircuitBreakerRegistry/Proofs.lean#duration_refines"
+    ],
+    "scope": "設定の時間をミリ秒の整数部分に切り詰め、Pekko の有限ナノ秒の範囲を超える値を拒む。実経路の再生は取得した Duration 全体と、表現可能な境界の両側の取得結果を照合する。"
+  },
   "circuit-breaker-weak-handle": {
     "exclude": "pending-issue:#2460",
     "reason": "判定を持たない弱い取っ手で、解放・upgrade・再入は circuit_breaker_value_test の単体試験だけが確かめる。検証軸の根拠は #2460 で決める。"
