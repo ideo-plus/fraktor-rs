@@ -193,7 +193,7 @@ impl<'a> Driver<'a> {
   }
 
   fn finish_parked(parked: ParkedThread) -> (bool, Duration) {
-    let result = parked.rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("parked waiter finished");
+    let result = parked.rx.recv_timeout(dilated(PARK_WAIT_TIMEOUT + SYNC_TIMEOUT)).expect("parked waiter finished");
     parked.handle.join().expect("waiter thread did not panic");
     result
   }
@@ -288,7 +288,8 @@ impl<'a> Driver<'a> {
           return;
         }
         let (got, elapsed) = Self::finish_parked(self.parked_sync.take().expect("first waiter parked"));
-        assert!(elapsed < dilated(PARK_WAIT_TIMEOUT), "parked waiter must wake before timeout");
+        let limit = dilated(PARK_WAIT_TIMEOUT);
+        assert!(elapsed < limit, "parked waiter must wake before timeout: waited {elapsed:?}, limit {limit:?}");
         if got {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;
@@ -490,7 +491,18 @@ fn a_parked_waiter_that_runs_out_its_timeout_fails_the_wake_check() {
   driver.parked_sync = Some(driver.spawn_sync_wait(PARK_WAIT_TIMEOUT));
   driver.waiter_phase = "Parked";
 
-  let woke = panic::catch_unwind(AssertUnwindSafe(|| driver.step("wakeParked", None, None)));
+  let failure = panic::catch_unwind(AssertUnwindSafe(|| driver.step("wakeParked", None, None)))
+    .expect_err("a waiter nobody notified must not pass for one that woke before its timeout");
 
-  assert!(woke.is_err(), "a waiter nobody notified must not pass for one that woke before its timeout");
+  let message = failure
+    .downcast_ref::<String>()
+    .map(String::as_str)
+    .or_else(|| failure.downcast_ref::<&str>().copied())
+    .unwrap_or_default();
+  assert!(
+    message.contains("parked waiter must wake before timeout"),
+    "the wake check, not another step, must reject the waiter: {message}"
+  );
+  assert_eq!(driver.waiter_phase, "Parked", "the rejected wake records no outcome");
+  assert_eq!(driver.consume_count, 0, "the rejected wake consumes nothing");
 }

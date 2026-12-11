@@ -185,6 +185,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
 
 const BLOCKING_STEP: Duration = Duration::from_millis(100);
 const PROBE_PERIOD: Duration = Duration::from_millis(10);
+const PROBE_WINDOW: Duration = Duration::from_secs(1);
 const LATE_LIMIT: Duration = Duration::from_millis(50);
 
 async fn worst_wake_delay(
@@ -195,7 +196,9 @@ async fn worst_wake_delay(
     let start = Instant::now();
     trigger();
     let mut worst = Duration::ZERO;
-    for tick in 1..=100 {
+    let window = TestTimeFactor::from_env().dilated(PROBE_WINDOW);
+    let ticks = u32::try_from(window.as_nanos() / PROBE_PERIOD.as_nanos()).expect("the probe has a u32 count of ticks");
+    for tick in 1..=ticks {
       let due = start + PROBE_PERIOD * tick;
       sleep_until(due).await;
       worst = worst.max(due.elapsed());

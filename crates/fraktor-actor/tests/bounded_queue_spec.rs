@@ -200,7 +200,8 @@ fn offer_in_thread(queue: &Arc<BlockingBoundedQueue>, envelope: Envelope) -> Sen
     (offered, begun.elapsed())
   });
   has_started.recv().expect("the sender started");
-  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE));
+  // The sender's `took` counts this settle, so it stays under `WOKEN` at any factor.
+  thread::sleep(TestTimeFactor::from_env().dilated(SETTLE).min(WOKEN / 2));
   sender
 }
 
