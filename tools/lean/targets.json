@@ -151,6 +151,21 @@
       }
     },
     {
+      "name": "FsmTransition",
+      "lake_target": "FsmTransition",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/fsm.rs",
+        "crates/fraktor-actor-kernel-domain/src/fsm/*",
+        "crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FsmTransition.lean",
+        "tools/lean/FsmTransition/*"
+      ],
+      "axioms_file": "FsmTransition/Axioms.lean"
+    },
+    {
       "name": "ReceiveTimeout",
       "lake_target": "ReceiveTimeout",
       "rust_paths": [

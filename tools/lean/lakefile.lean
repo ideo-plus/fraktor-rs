@@ -33,6 +33,8 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «RestartHistory» {}
 
+@[default_target] lean_lib «FsmTransition» {}
+
 @[default_target] lean_lib «PermitAcquire» {}
 
 @[default_target] lean_lib «StartWait» {}

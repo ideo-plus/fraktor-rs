@@ -1744,6 +1744,537 @@ def executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq :
     executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:9-35:14
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_machine_state.FsmMachineState) :
+  Result fsm.fsm_machine_state.FsmMachineState
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:9-35:14 -/
+@[reducible]
+def fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone :
+  core.clone.Clone fsm.fsm_machine_state.FsmMachineState := {
+  clone := fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:16-35:20 -/
+@[reducible]
+def fsm.fsm_machine_state.FsmMachineState.Insts.CoreMarkerCopy :
+  core.marker.Copy fsm.fsm_machine_state.FsmMachineState := {
+  cloneInst := fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 79:2-101:3
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.new
+  (initial_state : Std.U32) (initial_data : Std.U32) :
+  Result fsm.fsm_machine_state.FsmMachineState
+  := do
+  ok
+    {
+      state := initial_state,
+      data := initial_data,
+      stop_reason := none,
+      next_state_data := none,
+      alive := true,
+      handler_calls := 0#u32,
+      since_clear := 0#u32,
+      last_handler_reason := none,
+      last_handler_state := 0#u32,
+      last_handler_data := 0#u32,
+      last_stop_arg_reason := none,
+      last_stop_arg_state := 0#u32,
+      last_stop_arg_data := 0#u32,
+      last_from := initial_state,
+      last_to := initial_state,
+      transition_prev_data := initial_data,
+      transition_next_data := initial_data,
+      notified_on_last_step := false,
+      stayed_on_last_step := false
+    }
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 40:2-48:3
+    Visibility: public -/
+def fsm.fsm_termination_decision.FsmTerminationDecision.decide
+  (stop_reason_recorded : Bool) (has_current : Bool) (has_target : Bool)
+  (has_data : Bool) :
+  Result fsm.fsm_termination_decision.FsmTerminationDecision
+  := do
+  if stop_reason_recorded
+  then
+    ok
+      {
+        proceed := false,
+        invoke_handler := false,
+        use_target_state := false,
+        use_new_data := false
+      }
+  else
+    let has_next_name ← if has_target
+                          then ok true
+                          else ok has_current
+    let invoke_handler ← if has_data
+                           then ok true
+                           else ok has_current
+    if has_next_name
+    then
+      ok
+        {
+          proceed := true,
+          invoke_handler,
+          use_target_state := has_target,
+          use_new_data := has_data
+        }
+    else
+      ok
+        {
+          proceed := true,
+          invoke_handler := false,
+          use_target_state := has_target,
+          use_new_data := has_data
+        }
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::terminate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 104:2-140:3
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.terminate
+  (self : fsm.fsm_machine_state.FsmMachineState)
+  (reason : fsm.fsm_stop_kind.FsmStopKind) (target : Option Std.U32)
+  (data : Option Std.U32) (keeps_running : Bool) :
+  Result (fsm.fsm_termination_decision.FsmTerminationDecision ×
+    fsm.fsm_machine_state.FsmMachineState)
+  := do
+  let b := core.option.Option.is_some self.stop_reason
+  let b1 := core.option.Option.is_some target
+  let b2 := core.option.Option.is_some data
+  let decision ←
+    fsm.fsm_termination_decision.FsmTerminationDecision.decide b self.alive b1
+      b2
+  if decision.proceed
+  then
+    let next_state ←
+      match target with
+      | none => ok self.state
+      | some s => ok s
+    let next_data ← match data with
+                      | none => ok self.data
+                      | some d => ok d
+    if decision.invoke_handler
+    then
+      let i ← lift (core.num.U32.saturating_add self.handler_calls 1#u32)
+      let i1 ← lift (core.num.U32.saturating_add self.since_clear 1#u32)
+      ok (decision,
+        {
+          self
+            with
+            state := next_state,
+            data := next_data,
+            stop_reason := (some reason),
+            alive := keeps_running,
+            handler_calls := i,
+            since_clear := i1,
+            last_handler_reason := (some reason),
+            last_handler_state := next_state,
+            last_handler_data := next_data,
+            last_stop_arg_reason := (some reason),
+            last_stop_arg_state := next_state,
+            last_stop_arg_data := next_data
+        })
+    else
+      ok (decision,
+        { self with stop_reason := (some reason), alive := keeps_running })
+  else ok (decision, { self with alive := keeps_running })
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 42:2-48:3
+    Visibility: public -/
+def fsm.fsm_transition_decision.FsmTransitionDecision.decide
+  (has_current : Bool) (is_goto : Bool) (target_exists : Bool)
+  (state_changed : Bool) :
+  Result fsm.fsm_transition_decision.FsmTransitionDecision
+  := do
+  if has_current
+  then
+    if target_exists
+    then
+      if is_goto
+      then
+        ok
+          {
+            moved := true,
+            reported := true,
+            clears_stop_reason := true,
+            clears_next_state_data := true
+          }
+      else
+        ok
+          {
+            moved := true,
+            reported := state_changed,
+            clears_stop_reason := true,
+            clears_next_state_data := true
+          }
+    else
+      ok
+        {
+          moved := false,
+          reported := false,
+          clears_stop_reason := false,
+          clears_next_state_data := false
+        }
+  else
+    ok
+      {
+        moved := false,
+        reported := false,
+        clears_stop_reason := false,
+        clears_next_state_data := false
+      }
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::make_transition]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 143:2-185:3
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.make_transition
+  (self : fsm.fsm_machine_state.FsmMachineState) (target : Option Std.U32)
+  (data : Option Std.U32) (target_exists : Bool) :
+  Result (fsm.fsm_transition_decision.FsmTransitionDecision ×
+    fsm.fsm_machine_state.FsmMachineState)
+  := do
+  let is_goto := core.option.Option.is_some target
+  let (self1, next_state) ←
+    match target with
+    | none => ok (self, self.state)
+    | some s => ok (self, s)
+  let decision ←
+    fsm.fsm_transition_decision.FsmTransitionDecision.decide self1.alive
+      is_goto target_exists (self1.state != next_state)
+  if decision.moved
+  then
+    let next_data ← match data with
+                      | none => ok self1.data
+                      | some d => ok d
+    let (i, i1, i2, i3, b, b1) ←
+      if decision.reported
+      then ok (self1.state, next_state, self1.data, next_data, true, false)
+      else
+        ok (self1.last_from, self1.last_to, self1.transition_prev_data,
+          self1.transition_next_data, false, true)
+    let o ←
+      if decision.clears_next_state_data
+      then ok none
+      else ok self1.next_state_data
+    if decision.clears_stop_reason
+    then
+      ok (decision,
+        {
+          self1
+            with
+            state := next_state,
+            data := next_data,
+            stop_reason := none,
+            next_state_data := o,
+            since_clear := 0#u32,
+            last_stop_arg_reason := none,
+            last_from := i,
+            last_to := i1,
+            transition_prev_data := i2,
+            transition_next_data := i3,
+            notified_on_last_step := b,
+            stayed_on_last_step := b1
+        })
+    else
+      ok (decision,
+        {
+          self1
+            with
+            state := next_state,
+            data := next_data,
+            next_state_data := o,
+            last_from := i,
+            last_to := i1,
+            transition_prev_data := i2,
+            transition_next_data := i3,
+            notified_on_last_step := b,
+            stayed_on_last_step := b1
+        })
+  else ok (decision, self1)
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:9-23:14
+    Visibility: public -/
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_stop_kind.FsmStopKind) :
+  Result fsm.fsm_stop_kind.FsmStopKind
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:9-23:14 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone : core.clone.Clone
+  fsm.fsm_stop_kind.FsmStopKind := {
+  clone := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:16-23:20 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreMarkerCopy : core.marker.Copy
+  fsm.fsm_stop_kind.FsmStopKind := {
+  cloneInst := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::fmt::Debug for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:22-23:27
+    Visibility: public -/
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreFmtDebug.fmt
+  (self : fsm.fsm_stop_kind.FsmStopKind) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | fsm.fsm_stop_kind.FsmStopKind.Normal =>
+    core.fmt.Formatter.write_str f (toStr "Normal")
+  | fsm.fsm_stop_kind.FsmStopKind.Shutdown =>
+    core.fmt.Formatter.write_str f (toStr "Shutdown")
+  | fsm.fsm_stop_kind.FsmStopKind.Failure =>
+    core.fmt.Formatter.write_str f (toStr "Failure")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::fmt::Debug for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:22-23:27 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreFmtDebug : core.fmt.Debug
+  fsm.fsm_stop_kind.FsmStopKind := {
+  fmt := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind> for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:29-23:38
+    Visibility: public -/
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind.eq
+  (self : fsm.fsm_stop_kind.FsmStopKind)
+  (other : fsm.fsm_stop_kind.FsmStopKind) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind> for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:29-23:38 -/
+@[reducible]
+impl_def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind :
+  core.cmp.PartialEq fsm.fsm_stop_kind.FsmStopKind
+  fsm.fsm_stop_kind.FsmStopKind := {
+  eq := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:29-23:38 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq fsm.fsm_stop_kind.FsmStopKind := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:40-23:42 -/
+@[reducible]
+impl_def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpEq : core.cmp.Eq
+  fsm.fsm_stop_kind.FsmStopKind := {
+  partialEqInst :=
+    fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:9-26:14
+    Visibility: public -/
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_termination_decision.FsmTerminationDecision) :
+  Result fsm.fsm_termination_decision.FsmTerminationDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:9-26:14 -/
+@[reducible]
+def fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone :
+  core.clone.Clone fsm.fsm_termination_decision.FsmTerminationDecision := {
+  clone :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:16-26:20 -/
+@[reducible]
+def fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreMarkerCopy :
+  core.marker.Copy fsm.fsm_termination_decision.FsmTerminationDecision := {
+  cloneInst :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision> for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:22-26:31
+    Visibility: public -/
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision.eq
+  (self : fsm.fsm_termination_decision.FsmTerminationDecision)
+  (other : fsm.fsm_termination_decision.FsmTerminationDecision) :
+  Result Bool
+  := do
+  if self.proceed = other.proceed
+  then
+    if self.invoke_handler = other.invoke_handler
+    then
+      if self.use_target_state = other.use_target_state
+      then ok (self.use_new_data = other.use_new_data)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision> for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:22-26:31 -/
+@[reducible]
+impl_def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision
+  : core.cmp.PartialEq fsm.fsm_termination_decision.FsmTerminationDecision
+  fsm.fsm_termination_decision.FsmTerminationDecision := {
+  eq :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:22-26:31 -/
+@[reducible]
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  fsm.fsm_termination_decision.FsmTerminationDecision := {
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:33-26:35
+    Visibility: public -/
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : fsm.fsm_termination_decision.FsmTerminationDecision) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:33-26:35 -/
+@[reducible]
+def fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpEq :
+  core.cmp.Eq fsm.fsm_termination_decision.FsmTerminationDecision := {
+  partialEqInst :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision
+  assert_fields_are_eq :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:9-27:14
+    Visibility: public -/
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_transition_decision.FsmTransitionDecision) :
+  Result fsm.fsm_transition_decision.FsmTransitionDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:9-27:14 -/
+@[reducible]
+def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone :
+  core.clone.Clone fsm.fsm_transition_decision.FsmTransitionDecision := {
+  clone :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:16-27:20 -/
+@[reducible]
+def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreMarkerCopy :
+  core.marker.Copy fsm.fsm_transition_decision.FsmTransitionDecision := {
+  cloneInst :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision> for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:22-27:31
+    Visibility: public -/
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision.eq
+  (self : fsm.fsm_transition_decision.FsmTransitionDecision)
+  (other : fsm.fsm_transition_decision.FsmTransitionDecision) :
+  Result Bool
+  := do
+  if self.moved = other.moved
+  then
+    if self.reported = other.reported
+    then
+      if self.clears_stop_reason = other.clears_stop_reason
+      then ok (self.clears_next_state_data = other.clears_next_state_data)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision> for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:22-27:31 -/
+@[reducible]
+impl_def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision
+  : core.cmp.PartialEq fsm.fsm_transition_decision.FsmTransitionDecision
+  fsm.fsm_transition_decision.FsmTransitionDecision := {
+  eq :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:22-27:31 -/
+@[reducible]
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  fsm.fsm_transition_decision.FsmTransitionDecision := {
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:33-27:35
+    Visibility: public -/
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : fsm.fsm_transition_decision.FsmTransitionDecision) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:33-27:35 -/
+@[reducible]
+def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq :
+  core.cmp.Eq fsm.fsm_transition_decision.FsmTransitionDecision := {
+  partialEqInst :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision
+  assert_fields_are_eq :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14
     Visibility: public -/
