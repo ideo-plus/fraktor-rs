@@ -214,6 +214,32 @@ structure receive_timeout.receive_timeout_state.ReceiveTimeoutState where
 structure routing.consistent_hash_ring.ConsistentHashRing where
   default_virtual_nodes_factor : Std.U32
 
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 24:0-33:1
+    Visibility: public -/
+@[discriminant isize]
+inductive routing.optimal_resizer_action.OptimalResizerAction where
+| Downsize : routing.optimal_resizer_action.OptimalResizerAction
+| NoChange : routing.optimal_resizer_action.OptimalResizerAction
+| Explore : routing.optimal_resizer_action.OptimalResizerAction
+| Optimize : routing.optimal_resizer_action.OptimalResizerAction
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 28:0-33:1
+    Visibility: public -/
+structure routing.optimal_resizer_policy.OptimalResizerPolicy where
+  lower_bound : Std.U32
+  upper_bound : Std.U32
+  action_interval_nanos : Std.U64
+  downsize_after_nanos : Std.U64
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 25:0-28:1
+    Visibility: public -/
+structure routing.underutilization_snapshot.UnderutilizationSnapshot where
+  start_nanos : Std.U64
+  highest_utilization : Std.U32
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds]
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 29:0-33:1
     Visibility: public -/

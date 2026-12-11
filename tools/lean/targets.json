@@ -376,6 +376,18 @@
       "extract": null
     },
     {
+      "name": "OptimalSizeExploringResizer",
+      "lake_target": "OptimalSizeExploringResizer",
+      "depends_on": ["RestartHistory", "ResizerBounds"],
+      "rust_paths": [],
+      "lean_paths": [
+        "tools/lean/OptimalSizeExploringResizer.lean",
+        "tools/lean/OptimalSizeExploringResizer/*"
+      ],
+      "axioms_file": "OptimalSizeExploringResizer/Axioms.lean",
+      "extract": null
+    },
+    {
       "name": "LoggerInit",
       "lake_target": "LoggerInit",
       "depends_on": ["RestartHistory"],

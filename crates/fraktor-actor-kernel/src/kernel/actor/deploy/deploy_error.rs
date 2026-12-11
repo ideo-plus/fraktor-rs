@@ -19,8 +19,7 @@
 use alloc::string::String;
 use core::fmt;
 
-use crate::kernel::actor::InvalidActorNameException;
-use crate::kernel::collections::wildcard_index::WildcardIndexError;
+use crate::kernel::{actor::InvalidActorNameException, collections::wildcard_index::WildcardIndexError};
 
 /// An error from building a [`Deployer`](super::Deployer) or
 /// registering a [`Deploy`](super::Deploy).
@@ -74,10 +73,6 @@ pub enum DeployError {
     /// The original's message.
     reason: String,
   },
-  /// The section enables `optimal-size-exploring-resizer`, which the
-  /// port does not build yet (#1693); the original builds a
-  /// `DefaultOptimalSizeExploringResizer`.
-  UnsupportedOptimalSizeExploringResizer,
 }
 
 impl fmt::Display for DeployError {
@@ -92,9 +87,6 @@ impl fmt::Display for DeployError {
         write!(formatter, "cannot instantiate router [{selection}], defined in [{key}]")
       },
       | Self::InvalidResizer { reason } | Self::ResizerInitialization { reason } => write!(formatter, "{reason}"),
-      | Self::UnsupportedOptimalSizeExploringResizer => {
-        write!(formatter, "optimal-size-exploring-resizer is not supported yet")
-      },
     }
   }
 }

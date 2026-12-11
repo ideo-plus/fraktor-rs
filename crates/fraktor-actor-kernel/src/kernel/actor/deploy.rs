@@ -25,11 +25,13 @@ mod custom_router_registry;
 mod default_resizer;
 mod deploy_error;
 mod deploy_value;
+mod deployed_resizer;
 mod deployed_router;
 mod deployer_value;
 mod deployment_section;
 mod group_kind;
 mod number_of_instances;
+mod optimal_size_exploring_resizer_section;
 mod resizer_section;
 mod router_selection;
 mod scope;
@@ -39,26 +41,18 @@ pub use default_resizer::DefaultResizer;
 pub use deploy_error::DeployError;
 pub(crate) use deploy_value::classify_dispatcher_ref;
 pub use deploy_value::{Deploy, DISPATCHER_SAME_AS_PARENT};
+pub use deployed_resizer::DeployedResizer;
 pub use deployed_router::DeployedRouter;
 pub use deployer_value::Deployer;
 pub use deployment_section::DeploymentSection;
 pub use group_kind::GroupKind;
 pub use number_of_instances::NumberOfInstances;
+pub use optimal_size_exploring_resizer_section::OptimalSizeExploringResizerSection;
 pub use resizer_section::ResizerSection;
-pub use router_selection::RouterSelection;
-pub use router_selection::BALANCING_POOL_FQCN;
-pub use router_selection::BROADCAST_GROUP_FQCN;
-pub use router_selection::BROADCAST_POOL_FQCN;
-pub use router_selection::CONSISTENT_HASHING_GROUP_FQCN;
-pub use router_selection::CONSISTENT_HASHING_POOL_FQCN;
-pub use router_selection::NO_ROUTER_FQCN;
-pub use router_selection::RANDOM_GROUP_FQCN;
-pub use router_selection::RANDOM_POOL_FQCN;
-pub use router_selection::ROUND_ROBIN_GROUP_FQCN;
-pub use router_selection::ROUND_ROBIN_POOL_FQCN;
-pub use router_selection::SCATTER_GATHER_GROUP_FQCN;
-pub use router_selection::SCATTER_GATHER_POOL_FQCN;
-pub use router_selection::SMALLEST_MAILBOX_POOL_FQCN;
-pub use router_selection::TAIL_CHOPPING_GROUP_FQCN;
-pub use router_selection::TAIL_CHOPPING_POOL_FQCN;
+pub use router_selection::{
+  RouterSelection, BALANCING_POOL_FQCN, BROADCAST_GROUP_FQCN, BROADCAST_POOL_FQCN, CONSISTENT_HASHING_GROUP_FQCN,
+  CONSISTENT_HASHING_POOL_FQCN, NO_ROUTER_FQCN, RANDOM_GROUP_FQCN, RANDOM_POOL_FQCN, ROUND_ROBIN_GROUP_FQCN,
+  ROUND_ROBIN_POOL_FQCN, SCATTER_GATHER_GROUP_FQCN, SCATTER_GATHER_POOL_FQCN, SMALLEST_MAILBOX_POOL_FQCN,
+  TAIL_CHOPPING_GROUP_FQCN, TAIL_CHOPPING_POOL_FQCN,
+};
 pub use scope::Scope;

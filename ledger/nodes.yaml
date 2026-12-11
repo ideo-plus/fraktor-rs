@@ -4891,10 +4891,10 @@ nodes:
     module: actor-tests
     class: MetricsBasedResizerSpec
     test_cases_approx: 23
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "原典23件の全件を移植した（#1693）。原典の LocalDateTime・System.nanoTime・Thread.sleep は ManualClock を差し込んだ DefaultOptimalSizeExploringResizer と手動駆動の ActorSystem で決定的に再現する。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'event-filter', 'test-latch']
     premise_flags: ['thread-sleep', 'random', 'nano-time']
@@ -4902,14 +4902,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 23
+    ported: 23
+    passing: 23
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/metrics_based_resizer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/NameserverAddressParserSpec.scala
   name: actor-tests:NameserverAddressParserSpec
   kind: test
@@ -5620,10 +5621,10 @@ nodes:
     module: actor-tests
     class: ResizerSpec
     test_cases_approx: 11
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "原典13件のうち12件を移植した。Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）は #1267。DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件、throws exception when both resizer and optimal-size-exploring-resizer is enabled は #1357。原典は節の Config から Resizer.fromConfig で読むが、移植は Deployer が round-robin-pool の節から作る DeployedRouter::Pool の resizer で見て、両方 enabled の節は Deployer が DeployError::ResizerInitialization で拒む。原典は routee を Thread.sleep で忙しくし時間で待つが、移植は手で回す系で、送ったメッセージが次の run_until_idle まで待つ間を忙しいとみなし、head が routee より先に Resize を扱う。TestLatch は受けた数で見る。load MetricsBasedResizer from config when optimal-size-exploring-resizer is enabled は DefaultOptimalSizeExploringResizer が無く #[ignore] で残す（#1693）"
+    reason: "原典13件の全件を移植した。Resizer.fromConfig の2件（load DefaultResizer from config when resizer is enabled・return None if neither resizer is enabled which is default）は #1267。DefaultResizer の評価の3件（capacity・rampUp・backoff）、Pool の大きさを変える6件、throws exception when both resizer and optimal-size-exploring-resizer is enabled は #1357。load MetricsBasedResizer from config when optimal-size-exploring-resizer is enabled は #1693 で #[ignore] を外して通した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'event-filter', 'test-latch', 'within', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -5632,8 +5633,8 @@ nodes:
     coverage: approx
   cases:
     total: 13
-    ported: 12
-    passing: 12
+    ported: 13
+    passing: 13
     excluded: []
   rust:
     crate: fraktor-actor
@@ -5661,6 +5662,7 @@ nodes:
       kind: auxiliary
       reason: "#1357 で追加した、遅延生成 Pool の初期 resize が失敗して親の Restart 監督戦略で再試行されたときに、Pool の初期化と初期 resize もやり直されて routee が揃うことを確かめる補助試験。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala
   name: actor-tests:ResolvConfParserSpec
   kind: test

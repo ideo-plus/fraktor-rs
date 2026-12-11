@@ -17,11 +17,17 @@
 //! Pure judgments of router pools and routing logic.
 
 mod consistent_hash_ring;
+mod optimal_resizer_action;
+mod optimal_resizer_policy;
 mod resizer_bounds;
 mod tail_chopping_schedule;
 mod tail_chopping_step;
+mod underutilization_snapshot;
 
 pub use consistent_hash_ring::ConsistentHashRing;
+pub use optimal_resizer_action::OptimalResizerAction;
+pub use optimal_resizer_policy::OptimalResizerPolicy;
 pub use resizer_bounds::ResizerBounds;
 pub use tail_chopping_schedule::TailChoppingSchedule;
 pub use tail_chopping_step::TailChoppingStep;
+pub use underutilization_snapshot::UnderutilizationSnapshot;
