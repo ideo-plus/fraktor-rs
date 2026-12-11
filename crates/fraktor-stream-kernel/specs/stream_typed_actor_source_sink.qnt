@@ -503,9 +503,10 @@ module stream_typed_actor_source_sink {
     reentrantDoubleSend' = reentrantDoubleSend,
   }
 
-  // ActorSink.scala:56-57 — upstream fails -> send onFailureMessage once and drop any pending element
+  // ActorSink.scala:56-57 & GraphInterpreter.scala:683-687 — upstream fails only before upstream completion is received
   action sinkFail: bool = all {
     (sinkState == "ready" or sinkState == "awaiting_init_ack" or sinkState == "awaiting_elem_ack"),
+    not(sinkCompletionPending),
     sinkTargetAlive,
     sourceApiMode' = sourceApiMode,
     sourceOverflowConfig' = sourceOverflowConfig,

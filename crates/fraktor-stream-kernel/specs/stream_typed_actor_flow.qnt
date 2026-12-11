@@ -67,6 +67,10 @@ module stream_typed_actor_flow {
   pure def isPartitioned(mode: str): bool =
     mode == "partitioned_ordered" or mode == "partitioned_unordered"
 
+  // MapAsyncPartitioned.scala:247-280,310-311 — partition permit is held until element is emitted/removed
+  pure def holdsPartition(st: str): bool =
+    st != "empty" and st != "queued"
+
   pure def headEligible(mode: str, myId: int, otherState: str, otherId: int): bool =
     otherState == "empty" or myId < otherId or
     (mode == "partitioned_unordered" and partOf(mode, myId) != partOf(mode, otherId))
@@ -134,7 +138,7 @@ module stream_typed_actor_flow {
     lastErrorKind' = lastErrorKind,
     targetActorAlive' = targetActorAlive,
     nextReqId' = nextReqId + 1,
-    s1State' = if (isPartitioned(orderingMode) and s2State == "in_flight" and partOf(orderingMode, nextReqId) == partOf(orderingMode, s2Id)) "queued" else "in_flight",
+    s1State' = if (isPartitioned(orderingMode) and holdsPartition(s2State) and partOf(orderingMode, nextReqId) == partOf(orderingMode, s2Id)) "queued" else "in_flight",
     s1Id' = nextReqId,
     s2State' = s2State,
     s2Id' = s2Id,
@@ -179,7 +183,7 @@ module stream_typed_actor_flow {
     nextReqId' = nextReqId + 1,
     s1State' = s1State,
     s1Id' = s1Id,
-    s2State' = if (isPartitioned(orderingMode) and s1State == "in_flight" and partOf(orderingMode, nextReqId) == partOf(orderingMode, s1Id)) "queued" else "in_flight",
+    s2State' = if (isPartitioned(orderingMode) and holdsPartition(s1State) and partOf(orderingMode, nextReqId) == partOf(orderingMode, s1Id)) "queued" else "in_flight",
     s2Id' = nextReqId,
     comp1' = comp1,
     comp2' = comp2,
@@ -202,12 +206,12 @@ module stream_typed_actor_flow {
     pendingReentrantReplies' = pendingReentrantReplies,
   }
 
-  // Start queued slot 1 once no other slot in the same partition is in_flight
+  // Start queued slot 1 once no other slot in the same partition holds the partition permit
   action startQueuedSlot1: bool = all {
     streamState == "running",
     callbackDepth == 0,
     s1State == "queued",
-    not(s2State == "in_flight" and partOf(orderingMode, s1Id) == partOf(orderingMode, s2Id)),
+    not(holdsPartition(s2State) and partOf(orderingMode, s1Id) == partOf(orderingMode, s2Id)),
     parallelism' = parallelism,
     orderingMode' = orderingMode,
     supervisionMode' = supervisionMode,
@@ -242,12 +246,12 @@ module stream_typed_actor_flow {
     pendingReentrantReplies' = pendingReentrantReplies,
   }
 
-  // Start queued slot 2 once no other slot in the same partition is in_flight
+  // Start queued slot 2 once no other slot in the same partition holds the partition permit
   action startQueuedSlot2: bool = all {
     streamState == "running",
     callbackDepth == 0,
     s2State == "queued",
-    not(s1State == "in_flight" and partOf(orderingMode, s2Id) == partOf(orderingMode, s1Id)),
+    not(holdsPartition(s1State) and partOf(orderingMode, s2Id) == partOf(orderingMode, s1Id)),
     parallelism' = parallelism,
     orderingMode' = orderingMode,
     supervisionMode' = supervisionMode,
@@ -1100,7 +1104,7 @@ module stream_typed_actor_flow {
   val inFlightWithinParallelism =
     countActive(s1State, s2State) >= 0 and countActive(s1State, s2State) <= parallelism
   val partitionInFlightAtMostOne =
-    (isPartitioned(orderingMode) and s1State == "in_flight" and s2State == "in_flight")
+    (isPartitioned(orderingMode) and holdsPartition(s1State) and holdsPartition(s2State))
       implies (partOf(orderingMode, s1Id) != partOf(orderingMode, s2Id))
   val submissionAndPartitionOrderPreserved =
     not(part1OrderBroken) and
@@ -1127,7 +1131,7 @@ module stream_typed_actor_flow {
       thirdEmittedId == termE3
     )
   val terminatedActorStopsRunningStream =
-    (not(targetActorAlive) and watchStageActive) implies
+    (not(targetActorAlive) and not(upstreamClosed)) implies
       (streamState != "running" and lastErrorKind == "WatchedActorTerminatedException")
   val noReentrantDoubleComplete =
     callbackDepth <= 1 and comp1 <= 1 and comp2 <= 1 and comp3 <= 1
@@ -1226,13 +1230,13 @@ module stream_typed_actor_flow {
   action bugIgnoreTargetTermination: bool = all {
     streamState == "running",
     targetActorAlive,
-    watchStageActive,
+    not(upstreamClosed),
     parallelism' = parallelism,
     orderingMode' = orderingMode,
     supervisionMode' = supervisionMode,
     streamState' = "running",
     upstreamClosed' = upstreamClosed,
-    watchStageActive' = true,
+    watchStageActive' = false,
     lastErrorKind' = "none",
     targetActorAlive' = false,
     nextReqId' = nextReqId,
