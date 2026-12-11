@@ -16,7 +16,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::future::{pending, Future};
+use core::future::{pending, poll_fn, Future};
 use core::mem;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
@@ -391,7 +391,7 @@ fn a_call_timer_that_fires_while_the_body_completes_wins_the_one_completion() {
   let body = {
     let scheduler = Arc::clone(&scheduler);
     move || {
-      core::future::poll_fn(move |_| {
+      poll_fn(move |_| {
         scheduler.run(0);
         Poll::Ready(Ok::<(), ()>(()))
       })

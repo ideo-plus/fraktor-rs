@@ -217,7 +217,8 @@ impl DriverCall {
   /// How many times the call settled, as the breaker shows it: each judgment
   /// of a timed call, or the outcome an untimed call returned.
   fn settles(&self) -> u32 {
-    let settles = if self.timer.is_some() { self.judged.load(Ordering::SeqCst) } else { usize::from(self.body_returned) };
+    let settles =
+      if self.timer.is_some() { self.judged.load(Ordering::SeqCst) } else { usize::from(self.body_returned) };
     u32::try_from(settles).unwrap()
   }
 }
@@ -270,13 +271,7 @@ impl Driver {
       .with_exponential_backoff_factor(factor)
       .unwrap();
     let scheduler = SteppedScheduler::new();
-    scheduler.refuse_when(move |delay| {
-      if delay == CALL_TIMEOUT {
-        refuses_call_timer
-      } else {
-        refuses_reset
-      }
-    });
+    scheduler.refuse_when(move |delay| if delay == CALL_TIMEOUT { refuses_call_timer } else { refuses_reset });
     let notes = Arc::new(Notes::default());
     let executor: Arc<dyn TaskExecutor> =
       Arc::new(ReportingExecutor { inline: InlineTaskExecutor::new(), notes: Arc::clone(&notes) });
