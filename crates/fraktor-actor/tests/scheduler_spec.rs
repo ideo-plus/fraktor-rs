@@ -17,8 +17,8 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/SchedulerSpec.scala
 //
-// Covers all 47 Rust-expressible cases from `SchedulerSpec` and
-// `LightArrayRevolverSchedulerSpec` plus Slice C `ActorSystem` /
+// Covers all 48 Rust-expressible cases from `SchedulerSpec`,
+// `LightArrayRevolverSchedulerSpec`, and `LightArrayRevolverSchedulerAdjustConfigSpec` plus Slice C `ActorSystem` /
 // `WeakActorSystem` / `ActorContext` / `RevolverSchedulerDriver` integration
 // cases.
 
@@ -1923,7 +1923,7 @@ fn lars_runs_task_run_on_close_when_scheduler_is_closed() {
 // ---------------------------------------------------------------------------
 // Pekko LightArrayRevolverSchedulerSpec: validation (zero interval & too far)
 // (8 Rust-expressible cases; 4 negative-duration cases cannot be represented
-//  by `core::time::Duration` and are tracked as owner exclusion candidates)
+//  by `core::time::Duration` and are owner-approved exclusions)
 // ---------------------------------------------------------------------------
 
 #[test]
