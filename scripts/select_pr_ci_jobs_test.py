@@ -56,12 +56,21 @@ def _init_temp_repo(root: Path) -> str:
 
 _EMBED = re.compile(r"\binclude_(?:str|bytes)\s*!\s*[(\[{]")
 _PLAIN_LITERAL = re.compile(r'\s*"([^"\\]*)"\s*,?\s*[)\]}]')
+_NOT_CODE = re.compile(
+    r"//[^\n]*|/\*.*?\*/|(?<!\w)b?r(#*)\".*?\"\1|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\\n]|\\[^\n]+?)'",
+    re.S,
+)
+
+
+def _blank_comments_and_literals(text: str) -> str:
+    """Spaces over Rust comments and string and char literals, keeping every offset and newline."""
+    return _NOT_CODE.sub(lambda found: re.sub(r"[^\n]", " ", found.group()), text)
 
 
 def markdown_embed_problems(rs_path: str, text: str) -> tuple[int, list[str]]:
     """Count the include_str!/include_bytes! calls in one .rs and list each that a docs-only PR could change or that cannot be resolved."""
     calls, problems = 0, []
-    for found in _EMBED.finditer(text):
+    for found in _EMBED.finditer(_blank_comments_and_literals(text)):
         calls += 1
         where = f"{rs_path}:{text.count(chr(10), 0, found.start()) + 1}"
         literal = _PLAIN_LITERAL.match(text, found.end())
@@ -316,6 +325,20 @@ class MarkdownEmbedProblemsTests(unittest.TestCase):
             _, problems = markdown_embed_problems("crates/x/src/lib.rs", f"include_str!({argument})\n")
             self.assertEqual(len(problems), 1, argument)
             self.assertIn("outside the repository", problems[0], argument)
+
+    def test_comments_and_literals_are_not_calls(self) -> None:
+        text = (
+            "// include_str!($path)\n/// include_str!(\"../README.md\")\n/* include_bytes!(x) */\n"
+            'pub const HELP: &str = "include_str!($path)";\n'
+            "pub const RAW: &str = r#\"include_str!(\"x\")\"#;\nfn f<'a>(_: &'a str) -> char { '\"' }\n"
+        )
+        self.assertEqual(markdown_embed_problems("tools/x/src/lib.rs", text), (0, []))
+
+    def test_a_call_after_a_literal_with_slashes_is_still_read(self) -> None:
+        text = 'const URL: &str = "https://x"; const A: &str = include_str!("../README.md");\n'
+        _, problems = markdown_embed_problems("tools/x/src/lib.rs", text)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("embeds tools/x/README.md", problems[0])
 
     def test_non_markdown_target_is_allowed(self) -> None:
         self.assertEqual(markdown_embed_problems("tools/x/src/lib.rs", 'include_str!("../data.json")\n'), (1, []))
