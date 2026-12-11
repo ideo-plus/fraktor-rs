@@ -305,7 +305,14 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
   }
 
   fn next_signal(&mut self) -> Option<ProbeSignal<T>> {
+    self.run_async_inputs();
     lock(&self.signals).pop_front()
+  }
+
+  /// Runs the async inputs queued for the stages, as the island actor does with its
+  /// `AsyncInput` messages before the probe observes the stream, and returns how many handlers ran.
+  pub fn run_async_inputs(&mut self) -> usize {
+    self.interpreter.run_async_inputs(usize::MAX, EVENT_LIMIT)
   }
 
   /// `TestSubscriber.expectNext(element)`.
@@ -404,6 +411,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
 
   /// `TestPublisher.expectRequest()`.
   pub fn expect_request(&mut self) -> &mut Self {
+    self.run_async_inputs();
     match lock(&self.upstream_log).pop_front() {
       | Some(UpstreamSignal::Request) => {},
       | other => panic!("expected upstream request, got {other:?}"),
@@ -414,6 +422,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
   /// `TestPublisher.expectNoMessage()`: upstream has received no request or cancellation that
   /// has not been read yet.
   pub fn expect_no_upstream_message(&mut self) -> &mut Self {
+    self.run_async_inputs();
     let pending = lock(&self.upstream_log).pop_front();
     assert!(pending.is_none(), "expected no upstream message, got {pending:?}");
     self
@@ -421,6 +430,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
 
   /// `TestPublisher.expectCancellation()`: skips requests and returns the cancel cause.
   pub fn expect_cancellation(&mut self) -> Option<StreamError> {
+    self.run_async_inputs();
     let mut log = lock(&self.upstream_log);
     while let Some(signal) = log.pop_front() {
       if let UpstreamSignal::Cancel(cause) = signal {

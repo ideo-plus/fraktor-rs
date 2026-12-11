@@ -82,8 +82,8 @@
 
 | モジュール | 翻訳元 `.qnt` | 実装段 | 定理数 | 主な定理対象 |
 |---|---|---|---:|---|
-| `queue_config` | `bounded_queue.qnt`（`validBoundedBufferSize`・`validMaxConcurrentOffers`）、`sink_queue.qnt`（`validMaxConcurrentPulls`・`validInputBufferMax`） | 段 8B | 4 | 各設定値は 1 以上のときだけ受け入れる |
-| `termination_signal` | `kill_switch.qnt`（`applySignal`・`signalFirstWins`） | 段 8B | 3 | 最初の `try_complete` だけが効く、2 回目以降は値を変えない、後から作った聞き手は既存の結果を受け取る |
+| `queue_config` | `bounded_queue.qnt`（`validBoundedBufferSize`・`validMaxConcurrentOffers`）、`sink_queue.qnt`（`validMaxConcurrentPulls`・`validInputBufferMax`） | 段 8C（§6） | 4 | 各設定値は 1 以上のときだけ受け入れる |
+| `termination_signal` | `kill_switch.qnt`（`applySignal`・`signalFirstWins`） | 段 8B | 4（§6） | 最初の `try_complete` だけが効く、2 回目以降は値を変えない、後から作った聞き手は既存の結果を受け取る |
 | `queue_offer_decision` | `bounded_queue.qnt`（`processOffer`・`queuePendingOnlyWhenFull`・`queueOffersAccounted`・`qDroppedRes`） | 段 8C | 3 | 保留は buffer が満杯のときだけ、`Fail` 戦略は保留にしない、`terminating` 中の offer は `Dropped` で解決する（`QueueSource.scala:128-129`。`processOffer` が `qDroppedRes` に記録し、`queueOffersAccounted` と run `queueOfferWhileTerminatingDroppedTest` で検証する） |
 | `hub_policy` | `hub.qnt`（`mergeBufferFull`・`partitionDemandThreshold`・`partitionDrops`・`minActive`） | 段 8D | 4 | 上限 0 は無制限、閾値は `ceil(n/2)` で `n >= 1` なら 1 以上、負の添字は捨てる、先頭はどの稼働中の消費者の位置も越えない |
 | `stream_termination` | `monitor_watch_termination.qnt`（`terminate`・`monitorMatchesPhase`・`watchMatchesPhase`） | 段 8E | 3 | 終わり方から monitor の状態を決める写像、終わり方から future の結果を決める写像、決まった結果は上書きしない |
@@ -102,8 +102,21 @@
 `.qnt` と MBT は 1:1 である。各実装 PR は `crates/fraktor-stream-kernel/tests/<domain>_mbt_test.rs::<domain>_runs_replay_on_interpreter` で正の証人と負の対照を再生し、同じ PR で対応する `mbt-replays/stream-*.json` の `selection_tracking_issue: 1896` を外す。
 
 1. **段 8A（本設計の対象）**: 6 領域の仕様鎖、6 `.qnt`、6 `quint-verify/*.json`、6 `mbt-replays/stream-*.json`（`selection_tracking_issue: 1896`）。製品コードなし。
-2. **段 8B**: `KillSwitch`（`UniqueKillSwitch`・`SharedKillSwitch`・`TerminationSignal`）と `domain::termination_signal`・`domain::queue_config`、`kill_switch` の MBT 再生と負の対照、`FlowKillSwitchSpec` の移植。
-3. **段 8C**: `BoundedSourceQueue`・`Source.queue`・`Sink.queue` と `domain::queue_offer_decision`、`bounded_queue`・`sink_queue` の MBT 再生、`BoundedSourceQueueSpec`・`QueueSourceSpec`・`QueueSinkSpec` の移植。
+2. **段 8B**: `KillSwitch`（`UniqueKillSwitch`・`SharedKillSwitch`・`TerminationSignal`）と `domain::termination_signal`、`kill_switch` の MBT 再生と負の対照、`FlowKillSwitchSpec` の移植（実装済み、§6）。
+3. **段 8C**: `BoundedSourceQueue`・`Source.queue`・`Sink.queue` と `domain::queue_config`・`domain::queue_offer_decision`、`bounded_queue`・`sink_queue` の MBT 再生、`BoundedSourceQueueSpec`・`QueueSourceSpec`・`QueueSinkSpec` の移植。
 4. **段 8D**: `MergeHub`・`BroadcastHub`・`PartitionHub` と `domain::hub_policy`、`hub` の MBT 再生、`HubSpec` の移植。§2.13 の「CAS の順序をロックで写して観察できる順序が変わらないこと」は、この PR で `hub.qnt` の run を Rust で再生して確かめる。
 5. **段 8E**: `Flow.monitor`・`Flow.watchTermination` と `domain::stream_termination`、`monitor_watch_termination` の MBT 再生、`FlowMonitorSpec`・`FlowWatchTerminationSpec` の移植。
 6. **段 8F（段 7 `#1895` の SubFlow 基盤の後）**: `switchMap` と `domain::switch_generation`、`switch_map` の MBT 再生、`FlowSwitchSpec` の移植、残りの `selection_tracking_issue` が 0 件で `#1896` を閉じられることの確認。
+
+---
+
+## 6. 段 8B 実装記録（KillSwitch）
+
+段 8B は §5 の 2 のうち KillSwitch の縦切りを入れた。`domain::queue_config` は段 8C へ移した。段 8B の製品コードは待ち行列の設定値を使わず、ここで証明すると動かないコードの証明になるため、`Source.queue`・`Sink.queue` と同じ PR で入れる。
+
+- **製品コード**: `fraktor_stream_kernel::kernel::flow_control` に `KillSwitch`・`KillSwitches`（`single`・`shared`）・`UniqueKillSwitch`・`SharedKillSwitch`・`TerminationSignal`・`KillSwitchFlow` を置いた。`TerminationSignal` は結果と聞き手の一覧を 1 つの `LockCell` に持ち、ロックの中で結果を決めて聞き手を取り出し、ロックの外で各聞き手の callback を呼ぶ（§2.12）。結果の決め方は `fraktor_stream_kernel_domain::termination_signal::TerminationState` に任せる。
+- **async callback**: 段 6B-2（#2533）が入れた正の型 `kernel::stage::AsyncCallback<KillSwitchOutcome>` を `StageLogic::async_callback` で作り、聞き手として `TerminationSignal` に渡す。`invoke` はインタプリタの async input の列に積むだけで、interpreter の持ち主（試験では `LinearStreamProbe::run_async_inputs`）が `GraphInterpreter::run_async_inputs` で実行する。callback の handle は `Weak` で、stage が止まると積まれた入力は実行されずに捨てられる。段 8B が先に持っていた自前の受け箱と `run_async_callbacks` は、AsyncCallback の 4 段の統一（6B-2 → 8B → 9B-1 → 7B-1）に従って消した。
+- **Lean 4**: `tools/lean/StreamStage8`（Charon/Aeneas 抽出）に定理 4 本。`first_signal_sets_the_result`・`later_signal_changes_nothing`（`applySignal`・`signalFirstWins`）、`listener_after_signal_receives_it`・`listener_before_signal_is_registered`（`materialize0`・`materialize1` の `createListener`）。§4 の 3 本の「後から作った聞き手は既存の結果を受け取る」を、登録される側とされない側の 2 本に分けた。
+- **MBT**: `kill_switch_mbt_test.rs` が正の run 8 本を 2 本の `GraphInterpreter` で再生する。fixture は `lockHeld`・`inCallback` を外し、`reg0`・`reg1` を登録中の聞き手の数にまとめる（Rust の呼び出しは両方の区間が終わってから戻り、聞き手が流れのどれかは外から見えない）。負の対照は `.qnt` を書き換えた 4 種（`late_materialize_runs`・`abort_completes`・`snapshot_misses_listener`・`keep_dropped_notification`）で、`kill_switch_rejects_broken_modes` が最初に食い違う段と値を確かめる。`keep_dropped_notification` は止まった流れへの知らせが捨てられずに残る形で、`bugDeliverToStoppedFlowTest`（残った知らせが止まった流れをもう一度終わらせる）の手前の状態を突く近似である。`bugSecondSignalOverridesTest` は Lean と領域の試験、`bugShutdownFailsTest` は正の再生と Spec、`bugDeliverUnderLockTest` は再入の試験と `lock-callback` が受け持つ。
+- **Spec 移植**: `FlowKillSwitchSpec` 18 件のうち 17 件を `flow_kill_switch_spec.rs` に移植し、`FRAKTOR_TEST_TIME_FACTOR=1.0`・`2.0` の両方で通った。原典 `pending` の `use its name on the flows it hands out` は `#[ignore]` のまま残す。
+- **未移植**: `KillSwitches.singleBidi`（`KillSwitch.scala:104-134`）は原典の Spec に試験が無く、この段では入れていない。

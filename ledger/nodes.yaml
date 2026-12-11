@@ -31253,10 +31253,10 @@ nodes:
     module: stream-tests
     class: FlowKillSwitchSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 8B（#1896）で原典 18 件のうち 17 件を flow_kill_switch_spec.rs へ移植・緑化済み。原典 pending の 1 件（use its name on the flows it hands out）は #[ignore] のまま #1896 で追跡する。provide flows that materialize to its owner KillSwitch は、流れの段に materialize の値が無いため、流れを作った switch の複製で shutdown して完了を確かめる形に写した。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -31264,13 +31264,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 17
+    passing: 17
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_kill_switch_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowLimitSpec.scala
   name: stream-tests:FlowLimitSpec

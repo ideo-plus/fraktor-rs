@@ -23,6 +23,7 @@ pub mod buffer;
 pub mod compression;
 pub mod dsl;
 pub mod error;
+pub mod flow_control;
 pub mod framing;
 pub mod fusing;
 pub mod graph_ops;
