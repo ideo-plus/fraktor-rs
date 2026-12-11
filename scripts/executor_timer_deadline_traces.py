@@ -81,6 +81,12 @@ MUTANTS = {
         "val receive = if (fitsOnWheel(delay, s.tick)) Accepted(receiveAt) else Refused",
         "val receive = Accepted(receiveAt)",
     ),
+    # Arming a timer leaves the floor of the deadlines where it was, so the
+    # executor's look at the deadline finds nothing (#2322).
+    "stale_floor": (
+        "      }), floor: minInt(s.floor, deadline) },",
+        "      }) },",
+    ),
     "default_tick_limit": (
         "pure def fitsOnWheel(delay: int, tick: int): bool = (delay + tick - 1) / tick <= MaxTicks",
         "pure def fitsOnWheel(delay: int, tick: int): bool = (delay + DefaultTick - 1) / DefaultTick <= MaxTicks",

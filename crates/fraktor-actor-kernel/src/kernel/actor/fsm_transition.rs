@@ -23,6 +23,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use fraktor_actor_kernel_domain::fsm::FsmTerminationDecision;
+use fraktor_actor_kernel_domain::fsm::FsmTransitionDecision;
+
 use super::fsm::Fsm;
 use super::fsm::TransitionHandler;
 use crate::kernel::actor::actor_ref::ActorRef;
@@ -91,7 +94,13 @@ where
     data: Option<D>,
     termination: Termination,
   ) {
-    if self.stop_reason.is_some() {
+    let decision = FsmTerminationDecision::decide(
+      self.stop_reason.is_some(),
+      self.current.is_some(),
+      target.is_some(),
+      data.is_some(),
+    );
+    if !decision.proceed {
       return;
     }
     let reason = match termination {
@@ -152,10 +161,12 @@ where
     // Pekko's `terminate` ends by handing
     // `StopEvent(reason, stateName, stateData)` of the state it just put in
     // place to `terminateEvent`.
-    if let (Some(handler), Some(reason), Some((state, data))) =
-      (self.termination_handler.as_mut(), self.stop_reason.as_ref(), self.current.as_ref())
-    {
-      handler(context, reason, state, data);
+    if decision.invoke_handler {
+      if let (Some(handler), Some(reason), Some((state, data))) =
+        (self.termination_handler.as_mut(), self.stop_reason.as_ref(), self.current.as_ref())
+      {
+        handler(context, reason, state, data);
+      }
     }
   }
 
@@ -184,17 +195,18 @@ where
       return false;
     };
     let current_state = current_state.clone();
-    let notifies = target.is_some();
+    let is_goto = target.is_some();
     let next_state = target.unwrap_or_else(|| current_state.clone());
-    if !self.has_state(&next_state) {
+    let decision =
+      FsmTransitionDecision::decide(true, is_goto, self.has_state(&next_state), current_state != next_state);
+    if !decision.moved {
       return false;
     }
     let self_ref = context.self_ref();
     for reply in replies {
       sender.send_message(reply, self_ref.clone());
     }
-    let reported = notifies || current_state != next_state;
-    if reported {
+    if decision.reported {
       for handler in &mut self.transition_handlers {
         match handler {
           | TransitionHandler::Plain(handler) => {
@@ -227,7 +239,9 @@ where
     // A transition that takes place clears the stop reason, as
     // Pekko's `makeTransition` replaces `currentState` with a state
     // that carries no reason.
-    self.stop_reason = None;
+    if decision.clears_stop_reason {
+      self.stop_reason = None;
+    }
     #[cfg(feature = "test-support")]
     if let (Some(handle), Some((state, data))) = (&self.handle, &self.current) {
       handle.write_snapshot(state, data);

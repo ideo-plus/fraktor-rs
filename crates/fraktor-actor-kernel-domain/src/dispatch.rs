@@ -15,7 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Pure judgments for built-in dispatchers, default-dispatcher `Pinned`
-//! policy (#1566), parent dispatcher inheritance (`..`), and executor lifecycle.
+//! policy (#1566), parent dispatcher inheritance (`..`), bounded-mailbox
+//! policies, and executor lifecycle.
 
 mod actor_executor_placement;
 mod creation_join;
@@ -26,6 +27,7 @@ mod dispatcher_lookup_verdict;
 mod dispatcher_ref;
 mod dispatcher_selection;
 mod lifecycle_step;
+mod push_timeout;
 mod shutdown_schedule;
 
 #[cfg(test)]
@@ -44,4 +46,5 @@ pub use dispatcher_lookup_verdict::DispatcherLookupVerdict;
 pub use dispatcher_ref::DispatcherRef;
 pub use dispatcher_selection::DispatcherSelection;
 pub use lifecycle_step::LifecycleStep;
+pub use push_timeout::PushTimeout;
 pub use shutdown_schedule::ShutdownSchedule;

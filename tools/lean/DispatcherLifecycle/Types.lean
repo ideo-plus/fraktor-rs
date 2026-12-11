@@ -20,6 +20,15 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 29:0-37:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.creation_join.CreationJoin where
+| Refuse : dispatch.creation_join.CreationJoin
+| Wait : dispatch.creation_join.CreationJoin
+| Race : dispatch.creation_join.CreationJoin
+
 /-- [fraktor_actor_kernel_domain::dispatch::shutdown_schedule::ShutdownSchedule]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/shutdown_schedule.rs', lines 25:0-35:1
     Visibility: public -/

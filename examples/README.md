@@ -55,6 +55,7 @@ uv run python3 scripts/check_examples_output.py
 | 23 | `classic_router_pool_group` | ルータ（RoundRobin / Random / Broadcast / ScatterGatherFirstCompleted の pool・group、SmallestMailbox の pool と直接選択、routee 管理・`Broadcast(PoisonPill)`） | 中級 | classic | `docs/src/test/scala/docs/routing/RouterDocSpec.scala` |
 | 24 | `classic_custom_routing_logic` | カスタム `RoutingLogic`（`RedundancyRoutingLogic`）と `CustomRoutee` テスト | 上級 | classic | `docs/src/test/scala/docs/routing/CustomRouterDocSpec.scala` |
 | 25 | `classic_worker_pool` | ワーカープール（`Master` 内蔵 `Router` と `Terminated` 時の自動補充） | 中級 | classic | `docs/src/test/scala/docs/routing/RouterDocSpec.scala`（`#router-in-actor`） |
+| 26 | `classic_mini_rate_limiter` | ミニアプリ：rate limiter（`Limiter` アクターによるトークン補充・待機・拒否） | 応用 | classic | `docs/src/test/scala/docs/stream/cookbook/RecipeGlobalRateLimit.scala`（`#global-limiter-actor`） |
 
 ### テスト例（`examples/tests/`）
 

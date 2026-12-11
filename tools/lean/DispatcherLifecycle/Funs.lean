@@ -21,6 +21,29 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::dispatch::creation_join::{fraktor_actor_kernel_domain::dispatch::creation_join::CreationJoin}::of]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/creation_join.rs', lines 44:2-51:3
+    Visibility: public -/
+def dispatch.creation_join.CreationJoin.of
+  (owner : Option Std.Usize) (caller : Option Std.Usize) (can_block : Bool) :
+  Result dispatch.creation_join.CreationJoin
+  := do
+  match caller with
+  | none => ok dispatch.creation_join.CreationJoin.Race
+  | some caller1 =>
+    match owner with
+    | none =>
+      if can_block
+      then ok dispatch.creation_join.CreationJoin.Wait
+      else ok dispatch.creation_join.CreationJoin.Race
+    | some owner1 =>
+      if owner1 = caller1
+      then ok dispatch.creation_join.CreationJoin.Refuse
+      else
+        if can_block
+        then ok dispatch.creation_join.CreationJoin.Wait
+        else ok dispatch.creation_join.CreationJoin.Race
+
 /-- [fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::{fraktor_actor_kernel_domain::dispatch::dispatcher_lifecycle::DispatcherLifecycle}::new]:
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/dispatcher_lifecycle.rs', lines 49:2-51:3
     Visibility: public -/

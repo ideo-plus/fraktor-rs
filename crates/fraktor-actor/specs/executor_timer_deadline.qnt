@@ -4,9 +4,16 @@
 // The short FixedRate row models one timer before and after polling (#588).
 // Time is an integer. Clock readings between replacements only increase.
 // The FSM lifecycle and mailbox delivery are covered by fsm_timing.qnt.
+// The executor looks for due timers only when the floor of its deadlines is at
+// or before the clock (#2322). Every timer it indexes lowers the floor, a
+// clock switch lowers it to the rebased deadline, and a look sets it to the
+// earliest deadline left; a cancel leaves it lower than any deadline. The
+// floor here covers the short timer, the one the executor's index holds.
 module executor_timer_deadline {
   pure val DefaultTick = 10
   pure val MaxTicks = 2147483647
+  // The floor of an executor without timers.
+  pure val NoFloor = 1000000000
   type Phase = Unstarted | Started(int)
   type Deadline = Refused | Accepted(int)
   type Pair = NoPair | Reserved({ delay: int, schedulerAt: Deadline, receiveAt: Deadline })
@@ -26,6 +33,7 @@ module executor_timer_deadline {
     repeat: Repeat,
     switchedTickFired: bool,
     switchedTickExpected: bool,
+    floor: int,
   }
   var s: State
 
@@ -43,6 +51,7 @@ module executor_timer_deadline {
   pure def fitsOnWheel(delay: int, tick: int): bool = (delay + tick - 1) / tick <= MaxTicks
 
   pure def maxInt(a: int, b: int): int = if (a > b) a else b
+  pure def minInt(a: int, b: int): int = if (a < b) a else b
 
   pure def moveDeadline(deadline: int, before: int, after: int): int =
     after + maxInt(deadline - before, 0)
@@ -56,6 +65,7 @@ module executor_timer_deadline {
       repeat: Off,
       switchedTickFired: false,
       switchedTickExpected: false,
+      floor: NoFloor,
     }
 
   action init = initWithTick(DefaultTick)
@@ -77,13 +87,14 @@ module executor_timer_deadline {
   action armShort(period: int): bool = {
     val origin = phaseAt(s.phase, s.now)
     val expected = s.now + period
+    val deadline = wheelDeadline(origin, s.now, period, s.tick)
     all {
       s.repeat == Off,
       period > 0 and period < s.tick,
       s' = { ...s, phase: Started(origin), repeat: Armed({
         period: period, firstExpected: expected, nextExpected: expected,
-        deadline: wheelDeadline(origin, s.now, period, s.tick), sent: 0, lastSentAt: s.now,
-      }) },
+        deadline: deadline, sent: 0, lastSentAt: s.now,
+      }), floor: minInt(s.floor, deadline) },
     }
   }
 
@@ -92,6 +103,9 @@ module executor_timer_deadline {
     | Armed(timer) => timer.deadline <= s.now
   }
 
+  // A look whose floor is later than the clock finds nothing and takes no
+  // lock; one that looks fires the timer and sets the floor to its next
+  // deadline.
   action poll = match s.repeat {
     | Off => all { false, s' = s }
     | Armed(timer) => {
@@ -99,9 +113,11 @@ module executor_timer_deadline {
       val deadline = s.now + maxInt(expected - s.now, 1)
       all {
         due,
-        s' = { ...s, repeat: Armed({ ...timer,
-          nextExpected: expected, deadline: deadline, sent: timer.sent + 1, lastSentAt: s.now,
-        }) },
+        if (s.floor <= s.now)
+          s' = { ...s, repeat: Armed({ ...timer,
+            nextExpected: expected, deadline: deadline, sent: timer.sent + 1, lastSentAt: s.now,
+          }), floor: deadline }
+        else s' = s,
       }
     }
   }
@@ -137,7 +153,11 @@ module executor_timer_deadline {
         deadline: moveDeadline(timer.deadline, state.now, at), lastSentAt: timer.lastSentAt + shift,
       })
     }
-    { ...state, now: at, phase: phase, pair: pair, repeat: repeat }
+    val floor = match repeat {
+      | Off => state.floor
+      | Armed(timer) => minInt(state.floor, timer.deadline)
+    }
+    { ...state, now: at, phase: phase, pair: pair, repeat: repeat, floor: floor }
   }
 
   action replaceClock(at: int): bool = s' = withClock(s, at)
@@ -167,6 +187,18 @@ module executor_timer_deadline {
   }
 
   // Negative-control bug actions (#1905).
+  action armShortBugKeepsTheFloor(period: int): bool = {
+    val origin = phaseAt(s.phase, s.now)
+    val expected = s.now + period
+    all {
+      s.repeat == Off,
+      period > 0 and period < s.tick,
+      s' = { ...s, phase: Started(origin), repeat: Armed({
+        period: period, firstExpected: expected, nextExpected: expected,
+        deadline: wheelDeadline(origin, s.now, period, s.tick), sent: 0, lastSentAt: s.now,
+      }) },
+    }
+  }
   action reservePairBugOwnPhase(delay: int): bool = {
     val origin = phaseAt(s.phase, s.now)
     val schedulerAt = wheelDeadline(origin, s.now, delay, s.tick)
@@ -244,12 +276,19 @@ module executor_timer_deadline {
   }
 
   val switchedTickMatchesRebasedDeadline = s.switchedTickFired == s.switchedTickExpected
+  // The floor is never later than an indexed deadline, so a look at or after
+  // the deadline finds the timer (#2322).
+  val floorCoversTheShortTimer = match s.repeat {
+    | Off => true
+    | Armed(timer) => s.floor <= timer.deadline
+  }
 
   val invariant =
     sameDelayOnSameWheel
     and shortTimerNeedsALaterReading
     and shortTimerKeepsNominalOccurrences
     and switchedTickMatchesRebasedDeadline
+    and floorCoversTheShortTimer
 
   run sharedPhaseTest = init
     .then(startWheel).then(advance(3)).then(reservePair(10))
@@ -295,6 +334,17 @@ module executor_timer_deadline {
     .then(armShort(3)).then(advance(10)).then(pollBugDriftingOccurrence)
     .expect(not(shortTimerKeepsNominalOccurrences) and not(invariant))
 
+  // The floor follows the short timer: arming lowers it, a look moves it to
+  // the next deadline, and a cancel leaves it below every deadline.
+  run floorFollowsTheShortTimerTest = init
+    .then(armShort(3)).expect(s.floor == 10 and invariant)
+    .then(advance(10)).then(poll).expect(s.floor == 11 and invariant)
+    .then(cancel).then(advance(100)).expect(s.floor == 11 and invariant)
+  // Negative control (#2322): arming does not lower the floor, so the look at
+  // the deadline finds nothing and the timer is not delivered.
+  run bugArmKeepsTheFloorTest = init
+    .then(armShortBugKeepsTheFloor(3)).expect(not(floorCoversTheShortTimer) and not(invariant))
+    .then(advance(10)).then(poll).expect(due)
   run bugClockSwitchStaleReadingTest = init
     .then(reservePair(10)).then(advance(9)).then(switchClockDuringTickBugStaleReading(0))
     .expect(s.switchedTickFired and not(switchedTickMatchesRebasedDeadline) and not(invariant))
