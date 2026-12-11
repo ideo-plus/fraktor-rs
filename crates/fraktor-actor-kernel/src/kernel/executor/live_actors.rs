@@ -92,7 +92,11 @@ impl KindIndex {
   }
 
   fn first_of(&self, actor: &ActorRef) -> Option<u64> {
-    self.by_actor.get(&actor.key()).and_then(|numbers| numbers.first().copied())
+    self.first_keyed(actor.key())
+  }
+
+  fn first_keyed(&self, key: (u64, u32)) -> Option<u64> {
+    self.by_actor.get(&key).and_then(|numbers| numbers.first().copied())
   }
 
   fn is_empty(&self) -> bool {
@@ -162,6 +166,12 @@ impl ChildList {
   /// that share a name keep the order they were inserted in.
   fn cells(&self) -> impl Iterator<Item = &TreeChild> {
     self.cells.by_name.values().flatten().filter_map(|number| self.entries.get(number))
+  }
+
+  /// Returns the entry whose handle has `key`, a cell child first.
+  fn keyed(&self, key: (u64, u32)) -> Option<&TreeChild> {
+    let number = self.cells.first_keyed(key).or_else(|| self.functions.first_keyed(key))?;
+    self.entries.get(&number)
   }
 
   /// Returns whether `actor` is an entry of the list.
@@ -496,18 +506,28 @@ impl ActorTree {
     let parent_path = actor.path().parent();
     let grandparent_path = parent_path.parent();
     let parent_name = parent_path.name();
-    self.state.with(|state| {
-      let parent = match state.live(&parent_path) {
-        | Some(parent) => Some(parent.clone()),
-        | None => state
+    self.state.with(|state| match actor.parent_key() {
+      // The creator is found by its key, so another handle that shares the
+      // parent's path (a later function reference or incarnation) is never
+      // taken for it, and a creator that is gone leaves none.
+      | Some(creator) => match state.live(&parent_path) {
+        | Some(parent) if parent.key() == creator => Some(parent.clone()),
+        | _ => state
           .list(&grandparent_path)
-          .and_then(|list| single_child(list, parent_name))
+          .and_then(|list| list.keyed(creator))
+          .filter(|entry| entry.name == parent_name)
           .map(|entry| entry.actor.clone()),
-      };
-      parent.filter(|parent| match actor.parent_key() {
-        | Some(creator) => parent.key() == creator,
-        | None => state.is_current(actor),
-      })
+      },
+      | None => {
+        let parent = match state.live(&parent_path) {
+          | Some(parent) => Some(parent.clone()),
+          | None => state
+            .list(&grandparent_path)
+            .and_then(|list| single_child(list, parent_name))
+            .map(|entry| entry.actor.clone()),
+        };
+        parent.filter(|_| state.is_current(actor))
+      },
     })
   }
 

@@ -65,6 +65,10 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 26 | `classic_mini_rate_limiter` | ミニアプリ：rate limiter（`Limiter` アクターによるトークン補充・待機・拒否） | 応用 | classic | `docs/src/test/scala/docs/stream/cookbook/RecipeGlobalRateLimit.scala`（`#global-limiter-actor`） |
 | 27 | `adaptor_std_hello` | `fraktor-actor-adaptor-std` による同期入口（hello + `ask`） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
 | 28 | `adaptor_tokio_hello` | `fraktor-actor-adaptor-tokio` による Tokio 入口（hello + `ask` の `async fn` 呼び出し、`--features tokio`） | 入門 | classic | Pekko 原典なし（fraktor の拡張） |
+| 29 | `typed_fsm_buncher` | Behavior 切り替え FSM（`Buncher`・明示 `Flush`） | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/FSMDocSpec.scala`（`#simple-events`, `#simple-state`, `#storing-state`） |
+| 30 | `typed_stash_buffer` | `Behaviors::with_stash`・`StashBuffer::stash` / `unstash_all`（`DataAccess`） | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/StashDocSpec.scala`（`#stashing`） |
+| 31 | `typed_lifecycle_watch` | 生存期間（`Behaviors::stopped`・`stop`・`watch`・`watch_with`・`Terminated` / `PostStop`） | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/GracefulStopDocSpec.scala`（`#master-actor`, `#worker-actor`, `#master-actor-watch`, `#master-actor-watchWith`） |
+| 32 | `typed_behavior_interceptor` | `Behaviors::intercept`・`BehaviorInterceptor` による部分ハンドラ合成 | 応用 | typed | Pekko 原典なし（fraktor の拡張） |
 
 ### テスト例（`examples/tests/`）
 

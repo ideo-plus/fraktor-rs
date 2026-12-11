@@ -28,7 +28,6 @@ extern crate fraktor_actor;
 
 use std::{
   collections::BTreeMap,
-  panic,
   sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
@@ -56,14 +55,29 @@ const INTERNAL_IN: usize = 3;
 const EXTERNAL_OUT: usize = 4;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct TraceRow {
   action: String,
+  #[serde(flatten)]
+  state: Snapshot,
+}
+
+/// The state variables of the model that the replay compares at every step.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
   elem_in_progress: bool,
   retry_no: i64,
   ext_upstream_closed: bool,
   retry_stage_failed: bool,
   retry_stage_completed: bool,
+}
+
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Snapshot,
+  expected: Snapshot,
 }
 
 struct ManualClock(AtomicU64);
@@ -199,7 +213,7 @@ impl Bench {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
   let mut bench = Bench::new();
   let mut external_closed = false;
   for (idx, row) in rows.iter().enumerate() {
@@ -222,17 +236,30 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       | "retrySpuriousInnerPush" => bench.send(INTERNAL_IN, "spurious"),
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
-    let at = format!("{run_name} step {idx} ({})", row.action);
+    assert!(row.state.retry_no <= i64::from(MAX_RETRIES), "{run_name} step {idx}: retryNo within maxRetries");
     let observed = bench.observed.lock().expect("observed");
     let (failed, completed) = (observed.failed, observed.completed);
     drop(observed);
-    assert_eq!(bench.in_progress(), row.elem_in_progress, "{at} elemInProgress");
-    assert_eq!(bench.retry_no(), row.retry_no, "{at} retryNo");
-    assert!(row.retry_no <= i64::from(MAX_RETRIES), "{at} retryNo within maxRetries");
-    assert_eq!(external_closed, row.ext_upstream_closed, "{at} extUpstreamClosed");
-    assert_eq!(failed, row.retry_stage_failed, "{at} retryStageFailed");
-    assert_eq!(completed, row.retry_stage_completed, "{at} retryStageCompleted");
+    let actual = Snapshot {
+      elem_in_progress: bench.in_progress(),
+      retry_no: bench.retry_no(),
+      ext_upstream_closed: external_closed,
+      retry_stage_failed: failed,
+      retry_stage_completed: completed,
+    };
+    if actual != row.state {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected: row.state.clone() }));
+    }
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.state != mutant.state)
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -241,7 +268,9 @@ fn restart_retry_backoff_runs_replay_on_retry_coordinator() {
     .expect("decode restart_retry_backoff_traces.json");
   assert_eq!(traces.len(), 2);
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
@@ -249,14 +278,24 @@ fn restart_retry_backoff_runs_replay_on_retry_coordinator() {
 fn restart_retry_backoff_rejects_complete_in_progress_mutant() {
   // Negative control (bugCompleteWhileRetryInProgress): the mutant spec completes when
   // external upstream finishes during a retry; the coordinator waits for the result.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("restart_retry_backoff_traces.json"))
+      .expect("decode restart_retry_backoff_traces.json");
   let mutant: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("restart_retry_backoff_complete_in_progress_traces.json"))
       .expect("decode restart_retry_backoff_complete_in_progress_traces.json");
   assert!(!mutant.is_empty());
   for (run_name, rows) in &mutant {
-    assert!(
-      panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: the replay must reject the complete_in_progress mutant"
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the coordinator follows the complete_in_progress mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, "retryExternalUpstreamFinish"), "{run_name}");
+    assert_eq!(divergence.actual, model[step].state, "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, rows[step].state, "{run_name}: state of the mutant");
+    assert_eq!(
+      divergence.actual,
+      Snapshot { retry_stage_completed: false, ..divergence.expected.clone() },
+      "{run_name}: the coordinator waits for the retry in progress"
     );
   }
 

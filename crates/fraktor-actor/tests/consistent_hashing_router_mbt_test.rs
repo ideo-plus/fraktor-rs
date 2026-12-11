@@ -17,7 +17,10 @@
 //! 1:1 MBT replay of `specs/consistent_hashing_router.qnt` (#1254) against
 //! `ActorSystem` + `ConsistentHashingPool` + `ConsistentHash`.
 
-use std::sync::{Arc, Mutex};
+use std::{
+  fmt::Debug,
+  sync::{Arc, Mutex},
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
@@ -48,6 +51,30 @@ struct ModelState {
 struct Step {
   action: String,
   state: ModelState,
+}
+
+/// Where a replay leaves the model: a variable the router shows differently at a step, or a
+/// step the replay cannot drive.
+#[derive(Debug, PartialEq, Eq)]
+enum Departure {
+  Diverged { step: usize, action: String, variable: &'static str, actual: String, model: String },
+  CannotReplay(String),
+}
+
+fn diverged(
+  step: usize,
+  action: &str,
+  variable: &'static str,
+  actual: impl Debug,
+  model: impl Debug,
+) -> Box<Departure> {
+  Box::new(Departure::Diverged {
+    step,
+    action: action.to_owned(),
+    variable,
+    actual: format!("{actual:?}"),
+    model: format!("{model:?}"),
+  })
 }
 
 struct EchoProbeActor;
@@ -136,14 +163,17 @@ fn choose_key(routees: &[ActorRef], vnodes: u32, wrap: bool, distinguish_vnodes:
   String::from("mbt-fallback-key")
 }
 
-fn replay_trace(steps: &[Step]) -> Result<(), String> {
+fn replay_trace(steps: &[Step]) -> Result<(), Box<Departure>> {
   let (ring_len, configured_vnodes, has_mapping) = parse_init_args(&steps[0].action);
   let logic = ConsistentHashingRoutingLogic::new(configured_vnodes, ConsistentHashMapping::empty());
   let effective_vnodes = logic.virtual_nodes_factor();
   if effective_vnodes as i64 != steps[0].state.effective_vnodes {
-    return Err(format!(
-      "effective_vnodes mismatch: rust={effective_vnodes} model={}",
-      steps[0].state.effective_vnodes
+    return Err(diverged(
+      0,
+      &steps[0].action,
+      "effectiveVnodes",
+      effective_vnodes as i64,
+      steps[0].state.effective_vnodes,
     ));
   }
 
@@ -189,10 +219,10 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
     })
     .collect();
   if current_routees.len() != ring_len {
-    return Err(format!("initial routee count mismatch: rust={} model={ring_len}", current_routees.len()));
+    return Err(diverged(0, &steps[0].action, "ringLen", current_routees.len(), ring_len));
   }
 
-  for step in &steps[1..] {
+  for (index, step) in steps.iter().enumerate().skip(1) {
     replies.lock().unwrap().clear();
     dead_letters.lock().unwrap().clear();
 
@@ -213,18 +243,20 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
       system.run_until_idle();
       let mapping_still_active = replies.lock().unwrap().len() == 1;
       if mapping_still_active != step.state.has_mapping {
-        return Err(format!(
-          "fallback has_mapping mismatch: rust={mapping_still_active} model={}",
-          step.state.has_mapping
-        ));
+        return Err(diverged(index, &step.action, "hasMapping", mapping_still_active, step.state.has_mapping));
       }
       continue;
     }
 
     if step.action == "clearRoutees" {
-      let before = query_routees(&mut system, &router).ok_or_else(|| String::from("head stopped before clear"))?;
+      let before = query_routees(&mut system, &router)
+        .ok_or_else(|| Box::new(Departure::CannotReplay(String::from("head stopped before clear"))))?;
       if before.len() != current_routees.len() {
-        return Err(format!("routees before clear mismatch: {} vs {}", before.len(), current_routees.len()));
+        return Err(Box::new(Departure::CannotReplay(format!(
+          "routees before clear mismatch: {} vs {}",
+          before.len(),
+          current_routees.len()
+        ))));
       }
       let total = before.len();
       for (idx, routee) in before.into_iter().enumerate() {
@@ -232,16 +264,20 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
         system.run_until_idle();
         let remaining = total - idx - 1;
         if remaining > 0 {
-          let after_step = query_routees(&mut system, &router)
-            .ok_or_else(|| format!("head stopped early with {remaining} routees left"))?;
+          let after_step = query_routees(&mut system, &router).ok_or_else(|| {
+            Box::new(Departure::CannotReplay(format!("head stopped early with {remaining} routees left")))
+          })?;
           if after_step.len() != remaining {
-            return Err(format!("routee count after removal: rust={} expected={remaining}", after_step.len()));
+            return Err(Box::new(Departure::CannotReplay(format!(
+              "routee count after removal: rust={} expected={remaining}",
+              after_step.len()
+            ))));
           }
         }
       }
       current_routees.clear();
       if step.state.ring_len != 0 {
-        return Err(String::from("ring_len mismatch after clearRoutees"));
+        return Err(diverged(index, &step.action, "ringLen", 0, step.state.ring_len));
       }
       continue;
     }
@@ -252,12 +288,12 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
       let reply_count = replies.lock().unwrap().len();
       let expected_delivered = step.state.delivered_target >= 0;
       if (reply_count > 0) != expected_delivered {
-        return Err(format!("sendPlain delivery mismatch: replies={reply_count} model={expected_delivered}"));
+        return Err(diverged(index, &step.action, "deliveredTarget", reply_count > 0, expected_delivered));
       }
       let has_dl =
         dead_letters.lock().unwrap().iter().any(|dl| dl.message().downcast_ref::<&str>() == Some(&"plain-no-key"));
       if !expected_delivered && !has_dl {
-        return Err(String::from("sendPlain did not produce matching DeadLetter"));
+        return Err(diverged(index, &step.action, "deliveredTarget", "no dead letter", "a dead letter"));
       }
       continue;
     }
@@ -280,7 +316,7 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
     } else if step.action.starts_with("sendHashable(") {
       router.tell(Message::from_hashable(HashableReq { key: key.clone() }), probe.clone());
     } else {
-      return Err(format!("unknown action {}", step.action));
+      return Err(Box::new(Departure::CannotReplay(format!("unknown action {}", step.action))));
     }
     system.run_until_idle();
 
@@ -288,21 +324,18 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
     let expected_delivered = step.state.delivered_target >= 0;
     if expected_delivered {
       if got_all.len() != 1 {
-        return Err(format!("expected exactly 1 reply on {}, got {}", step.action, got_all.len()));
+        return Err(diverged(index, &step.action, "deliveredTarget", got_all.len(), 1));
       }
       let (replier, unwrapped) = &got_all[0];
       if expected_owner.as_deref() != Some(replier.path().to_string().as_str()) {
-        return Err(format!("owner mismatch on {}: rust={} expected={expected_owner:?}", step.action, replier.path()));
+        return Err(diverged(index, &step.action, "deliveredTarget", replier.path().to_string(), expected_owner));
       }
       if *unwrapped != step.state.envelope_unwrapped {
-        return Err(format!(
-          "envelope_unwrapped mismatch on {}: rust={unwrapped} model={}",
-          step.action, step.state.envelope_unwrapped
-        ));
+        return Err(diverged(index, &step.action, "envelopeUnwrapped", unwrapped, step.state.envelope_unwrapped));
       }
     } else {
       if !got_all.is_empty() {
-        return Err(format!("expected 0 replies on {}, got {}", step.action, got_all.len()));
+        return Err(diverged(index, &step.action, "deliveredTarget", got_all.len(), 0));
       }
       let has_dl = dead_letters.lock().unwrap().iter().any(|dl| {
         dl.message().is::<ConsistentHashableEnvelope>()
@@ -311,7 +344,7 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
           || dl.message().is::<HashableReq>()
       });
       if !has_dl {
-        return Err(format!("expected matching DeadLetter on {}", step.action));
+        return Err(diverged(index, &step.action, "deliveredTarget", "no dead letter", "a dead letter"));
       }
     }
   }
@@ -337,16 +370,42 @@ fn consistent_hashing_router_matches_quint_spec() {
     ("plainAndEmptyToDeadLettersTest", &traces.plain_and_empty_to_dead_letters_test),
   ] {
     assert!(!steps.is_empty(), "{name} must not be empty");
-    replay_trace(steps).unwrap_or_else(|err| panic!("positive trace {name} failed: {err}"));
+    replay_trace(steps).unwrap_or_else(|err| panic!("positive trace {name} failed: {err:?}"));
   }
 }
 
 #[test]
 fn consistent_hashing_router_rejects_broken_mutants() {
+  // The mutant drops the hash mapping when the deployment section replaces the router; the
+  // router keeps it, so the replay parts at the fallback where the mutant loses the mapping.
   let m1: Traces =
     itf::from_str(include_str!("consistent_hashing_router_drops_hash_mapping_traces.json")).expect("parse m1");
-  assert!(replay_trace(&m1.bug_drops_hash_mapping_test).is_err(), "drops_hash_mapping must fail");
+  let steps = &m1.bug_drops_hash_mapping_test;
+  assert!(!steps[1].state.has_mapping, "the mutant loses the mapping at the fallback");
+  assert_eq!(
+    replay_trace(steps),
+    Err(Box::new(Departure::Diverged {
+      step: 1,
+      action: String::from("applySectionFallback"),
+      variable: "hasMapping",
+      actual: String::from("true"),
+      model: String::from("false"),
+    }))
+  );
+  // The mutant hands the envelope itself to the routee; the router unwraps it, so the replay
+  // parts at the first envelope the mutant delivers wrapped.
   let m2: Traces =
     itf::from_str(include_str!("consistent_hashing_router_no_envelope_unwrap_traces.json")).expect("parse m2");
-  assert!(replay_trace(&m2.bug_no_envelope_unwrap_test).is_err(), "no_envelope_unwrap must fail");
+  let steps = &m2.bug_no_envelope_unwrap_test;
+  assert!(!steps[1].state.envelope_unwrapped, "the mutant delivers the envelope wrapped");
+  assert_eq!(
+    replay_trace(steps),
+    Err(Box::new(Departure::Diverged {
+      step: 1,
+      action: String::from("sendEnvelope(1)"),
+      variable: "envelopeUnwrapped",
+      actual: String::from("true"),
+      model: String::from("false"),
+    }))
+  );
 }
