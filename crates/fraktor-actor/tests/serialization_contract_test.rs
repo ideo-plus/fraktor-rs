@@ -14,19 +14,25 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use std::{any::TypeId, sync::Arc};
+mod serialization_support {
+  mod fixture;
 
-use fraktor_actor::adaptor::ChannelBoundary;
+  pub(super) use fixture::{serializer, start, startup_failure};
+}
+
+use std::{any::TypeId, convert::Infallible, sync::Arc};
+
 use fraktor_actor_kernel::kernel::{
   actor::{actor_system::ActorSystem, setup::ActorSystemSetup},
   bytes::ByteBuffer,
   message::Message,
   serialization::{
-    DeserializeContext, SerializableType, SerializableTypes, SerializationError, SerializationErrorKind,
-    SerializationExtension, SerializationSettings, SerializationSetup, Serializer, SerializerDetails, SerializerId,
-    SerializerWithStringManifest, Serializers,
+    DeserializeContext, NullSerializer, SerializableType, SerializableTypes, SerializationError,
+    SerializationErrorKind, SerializationExtension, SerializationSettings, SerializationSetup, Serializer,
+    SerializerDetails, SerializerId, SerializerWithStringManifest, Serializers,
   },
 };
+use serialization_support::{serializer, start as new_system, startup_failure};
 
 const PRIMARY: &str = "example.Tagged";
 const TAGGED: SerializerId = SerializerId::new(-2);
@@ -82,10 +88,6 @@ impl SerializerWithStringManifest for TaggedSerializer {
     let nested = cx.deserialize_nested(bytes, NO_HINT, "unregistered.hint")?;
     Ok(Message::new((manifest.to_owned(), nested.downcast_ref::<Vec<u8>>().unwrap()[0])))
   }
-}
-
-fn new_system(name: &str, setup: ActorSystemSetup) -> ActorSystem {
-  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
 fn configured_system() -> ActorSystem {
@@ -154,16 +156,15 @@ fn absent_and_incompatible_serializers_report_the_exact_failure() {
     let missing = serialization.serialize(&sample).unwrap_err();
     assert_eq!(missing.kind(), SerializationErrorKind::NotSerializable);
     assert!(missing.message().contains("[B"));
-    let null = serialization.find_serializer_for(&Message::new(())).unwrap();
+    let absent = NullSerializer::null_message();
+    let null = serialization.find_serializer_for(&absent).unwrap();
     assert_eq!(null.identifier(), SerializerId::NULL);
     assert!(!null.include_manifest());
     assert!(null.as_byte_buffer().is_none());
     assert!(null.as_string_manifest().is_none());
-    assert_eq!(serialization.serialize(&Message::new(())).unwrap(), Vec::<u8>::new());
-    assert_eq!(
-      serialization.deserialize(&vec![1; size], SerializerId::NULL, "").unwrap().downcast_ref::<()>(),
-      Some(&())
-    );
+    assert!(serialization.serialize(&absent).unwrap().is_empty());
+    let decoded = serialization.deserialize(&vec![1; size], SerializerId::NULL, "").unwrap();
+    assert!(NullSerializer::is_null_message(&decoded));
   }
 }
 
@@ -229,4 +230,71 @@ fn replacing_the_configured_alias_selects_the_programmatic_instance() {
     assert!(Arc::ptr_eq(&selected, &expected));
     assert!(serialized.serializer_by_identity(NO_HINT).is_none());
   }
+}
+
+#[test]
+fn a_shadowed_alias_keeps_the_id_of_its_bound_serializer() {
+  let setup = SerializationSetup::new(|cx| {
+    let ty = cx.types().register::<u8>(PRIMARY);
+    let bound = Arc::new(TaggedSerializer { id: NO_HINT });
+    vec![
+      SerializerDetails::new("shared", bound, vec![ty]),
+      SerializerDetails::new("shared", serializer(13, "Replacement"), Vec::new()),
+    ]
+  });
+  let system = new_system("ShadowedSerializerAlias", ActorSystemSetup::empty().with_setup(setup));
+  let serialization = system.extension(&SerializationExtension).unwrap();
+  for value in 0..=u8::MAX {
+    let message = Message::new(value);
+    let selected = serialization.find_serializer_for(&message).unwrap();
+    let id = selected.identifier();
+    assert_eq!(id, NO_HINT);
+    assert!(Arc::ptr_eq(&selected, &serialization.serializer_by_identity(id).unwrap()));
+    let bytes = serialization.serialize(&message).unwrap();
+    assert_eq!(bytes, [value]);
+    assert_eq!(serialization.deserialize(&bytes, id, "").unwrap().downcast_ref::<Vec<u8>>(), Some(&bytes));
+  }
+}
+
+#[test]
+fn a_direct_binding_requires_its_name_and_type_in_the_system_registry() {
+  for register_other_type in [false, true] {
+    let ty = SerializableTypes::default().register::<u8>(PRIMARY);
+    let failure = startup_failure(|| {
+      let setup = SerializationSetup::new(move |cx| {
+        if register_other_type {
+          cx.types().register::<u16>(PRIMARY);
+        }
+        vec![SerializerDetails::new("invalid", serializer(13, "InvalidBinding"), vec![ty.clone()])]
+      });
+      new_system("InvalidDirectBinding", ActorSystemSetup::empty().with_setup(setup))
+    });
+    assert!(failure.contains("IllegalArgumentException"));
+    assert!(failure.contains(PRIMARY));
+  }
+}
+
+#[test]
+fn null_and_unit_use_distinct_serializers() {
+  let setup = SerializationSetup::new(|cx| {
+    let unit = cx.types().register::<()>("example.Unit");
+    vec![SerializerDetails::new("unit", serializer(13, "UnitSerializer"), vec![unit])]
+  });
+  let system = new_system("SeparateNullAndUnit", ActorSystemSetup::empty().with_setup(setup));
+  let serialization = system.extension(&SerializationExtension).unwrap();
+  let unit = Message::new(());
+  let unit_id = serialization.find_serializer_for(&unit).unwrap().identifier();
+  assert_eq!(unit_id, SerializerId::new(13));
+  let bytes = serialization.serialize(&unit).unwrap();
+  assert_eq!(serialization.deserialize(&bytes, unit_id, "").unwrap().downcast_ref::<()>(), Some(&()));
+
+  assert!(!NullSerializer::is_null_message(&unit));
+  let null = NullSerializer::null_message();
+  assert_eq!(null.downcast_ref::<Option<Infallible>>(), Some(&None));
+  let null_id = serialization.find_serializer_for(&null).unwrap().identifier();
+  assert_eq!(null_id, SerializerId::NULL);
+  let bytes = serialization.serialize(&null).unwrap();
+  assert!(bytes.is_empty());
+  let restored = serialization.deserialize(&bytes, null_id, "").unwrap();
+  assert_eq!(restored.downcast_ref::<Option<Infallible>>(), Some(&None));
 }

@@ -12,7 +12,7 @@ requirements:
   - id: SRS-SER-001
     parent: SRS-SER-000
     title: 直列化器の識別子の一意性
-    description: 同じ直列化器を複数の別名で登録できる。別の直列化器がすでに使っている識別子を指定すると起動に失敗する。
+    description: 別名と型の直接割り当てから参照される直列化器を識別子で引ける。同じインスタンスを複数の別名で登録でき、別のインスタンスが同じ識別子を指定すると起動に失敗する。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/serialization/Serialization.scala:534-547
@@ -35,7 +35,7 @@ requirements:
   - id: SRS-SER-004
     parent: SRS-SER-000
     title: 設定とプログラムによる型割り当て
-    description: 型に直接割り当てた直列化器と、設定で別名を指定した直列化器を引ける。
+    description: 系の型登録表にある名前と具体型を直接割り当てに使う。型に直接割り当てた直列化器と、設定で別名を指定した直列化器を引ける。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/serialization/Serialization.scala:434-475
@@ -69,3 +69,10 @@ requirements:
     status: reverse-draft
     sources:
       - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala:598-615
+  - id: SRS-SER-008
+    parent: SRS-SER-000
+    title: 値が欠けているメッセージの直列化
+    description: 値の欠如を識別子 0 と空のバイト列で表し、値がある単位型のメッセージはその型の割り当てで扱う。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/Serializer.scala:432-442

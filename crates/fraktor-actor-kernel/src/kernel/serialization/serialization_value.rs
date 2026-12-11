@@ -21,8 +21,8 @@ use alloc::{format, vec::Vec};
 use crate::kernel::{actor::extension::Extension, bytes::ByteBuffer, message::Message, sync::Arc};
 
 use super::{
-  serialization_builder::Bindings, serializer_registry::SerializerRegistry, DeserializeContext, SerializableType,
-  SerializableTypes, SerializationError, SerializationErrorKind, Serializer, SerializerId,
+  serialization_builder::Bindings, serializer_registry::SerializerRegistry, DeserializeContext, NullSerializer,
+  SerializableType, SerializableTypes, SerializationError, SerializationErrorKind, Serializer, SerializerId,
 };
 
 /// Resolves serializers and routes messages through them on behalf of an actor system.
@@ -65,9 +65,9 @@ impl Serialization {
       .ok_or_else(|| Self::unbound(ty.name()))
   }
 
-  /// Finds a serializer for this message. Unit payloads represent null.
+  /// Finds a serializer for this message, routing absent values to [`NullSerializer`].
   pub fn find_serializer_for(&self, message: &Message) -> Result<Arc<dyn Serializer>, SerializationError> {
-    if message.downcast_ref::<()>().is_some() {
+    if NullSerializer::is_null_message(message) {
       return Ok(self.serializer_by_identity(SerializerId::NULL).expect("the null serializer is always registered"));
     }
     let ty =
@@ -82,8 +82,8 @@ impl Serialization {
 
   /// Reads bytes with the serializer identified by `id`.
   ///
-  /// String-manifest serializers receive the supplied manifest. Byte-array
-  /// serializers receive no resolved type hint.
+  /// String-manifest serializers receive `manifest` unchanged. Other serializers
+  /// receive `None` as the type hint. Class-name resolution is tracked by #1759 W4.
   pub fn deserialize(&self, bytes: &[u8], id: SerializerId, manifest: &str) -> Result<Message, SerializationError> {
     let serializer = self.reader(id, manifest)?;
     Self::read_bytes(serializer, bytes, manifest, &mut DeserializeContext { serialization: self })
@@ -92,7 +92,8 @@ impl Serialization {
   /// Reads the remaining bytes from a buffer using the serializer identified by `id`.
   ///
   /// A serializer with a buffer interface reads directly at the cursor.
-  /// Otherwise the byte-array interface receives the remaining bytes.
+  /// Otherwise the byte-array interface receives the remaining bytes with the
+  /// same manifest handling as [`deserialize`](Self::deserialize).
   pub fn deserialize_buffer(
     &self,
     buffer: &mut ByteBuffer,

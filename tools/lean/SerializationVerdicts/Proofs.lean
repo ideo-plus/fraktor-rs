@@ -2,6 +2,12 @@ import HeavyQueueGuard
 import RestartHistory.Funs
 import SerializationVerdicts.Spec
 
+/-!
+Refines `idVerdict` and `registerSerializer` in
+`crates/fraktor-actor/specs/serialization_extension_creation.qnt`.
+The conflict theorem preserves the owner checked by `firstOwnerKept`.
+-/
+
 namespace SerializationVerdicts.Proofs
 
 open Aeneas Aeneas.Std Result fraktor_actor_kernel_domain SerializationVerdicts.Spec
@@ -40,7 +46,7 @@ theorem free_id_inserts (candidate : Nat) :
     rustDecide none = ok .Insert ∧ nextOwner .insert none candidate = some candidate := by
   exact ⟨rfl, rfl⟩
 
-/-- Conflict is reported and an already occupied slot keeps its first owner (Q1). -/
+/-- Conflict is reported and an already occupied slot keeps its first owner. -/
 theorem conflicting_id_keeps_first_owner (owner candidate : Nat) (different : owner ≠ candidate) :
     rustDecide (comparison (some owner) candidate) = ok .Conflict ∧
       nextOwner .conflict (some owner) candidate = some owner := by

@@ -17,13 +17,26 @@
 //! The serialization of a null value.
 
 use alloc::vec::Vec;
+use core::convert::Infallible;
 
 use crate::kernel::message::Message;
 
 use super::{DeserializeContext, SerializableType, SerializationError, Serializer, SerializerId};
 
-/// The serializer for the unit payload representing Pekko's null value.
+/// The serializer for Pekko's null value, represented by `None::<Infallible>`.
 pub struct NullSerializer;
+
+impl NullSerializer {
+  /// Creates a message carrying the absent value written under identifier 0.
+  pub fn null_message() -> Message {
+    Message::new(None::<Infallible>)
+  }
+
+  /// Reports whether the message carries the absent value.
+  pub fn is_null_message(message: &Message) -> bool {
+    message.downcast_ref::<Option<Infallible>>().is_some()
+  }
+}
 
 impl Serializer for NullSerializer {
   fn identifier(&self) -> SerializerId {
@@ -48,6 +61,6 @@ impl Serializer for NullSerializer {
     _manifest: Option<&SerializableType>,
     _cx: &mut DeserializeContext<'_>,
   ) -> Result<Message, SerializationError> {
-    Ok(Message::new(()))
+    Ok(Self::null_message())
   }
 }

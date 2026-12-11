@@ -28,7 +28,7 @@ requirements:
   - id: EARS-SER-004
     parent: SRS-SER-004
     pattern: event_driven
-    text: 型に割り当てた直列化器を引くとき、ActorSystem は設定またはプログラムで指定したインスタンスを返さなければならない。
+    text: 型に割り当てた直列化器を引くとき、ActorSystem は型と識別子のどちらからも設定またはプログラムで指定した同じインスタンスを返さなければならない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/serialization/Serialization.scala:434-475
@@ -62,3 +62,17 @@ requirements:
     status: reverse-draft
     sources:
       - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala:598-615
+  - id: EARS-SER-008
+    parent: SRS-SER-004
+    pattern: unwanted
+    text: もし型の直接割り当てが系の登録表にない名前と具体型の組を指定した場合、ActorSystem はその名前を示して起動を中止しなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/Serialization.scala:434-475
+  - id: EARS-SER-009
+    parent: SRS-SER-008
+    pattern: event_driven
+    text: 値の欠如と単位型の値を往復させるとき、Serialization は欠如を識別子 0 と空のバイト列で往復させ、単位型の値をその型に割り当てた識別子で往復させなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/Serializer.scala:432-442

@@ -47,8 +47,13 @@ impl SerializationBuilder {
     let serializers = Self::serializers(&config, setup.as_ref(), &mut cx, &details)?;
     let bindings = Self::bindings(&config, &types, &serializers, details)?;
     let mut registry = SerializerRegistry::new();
-    for serializer in serializers.into_values() {
-      registry.register(serializer)?;
+    for serializer in serializers.values() {
+      registry.register(Arc::clone(serializer))?;
+    }
+    for (_, serializer) in &bindings {
+      if !serializers.values().any(|named| Arc::ptr_eq(named, serializer)) {
+        registry.register(Arc::clone(serializer))?;
+      }
     }
     Ok(Serialization::new(types, bindings, registry))
   }
@@ -103,7 +108,16 @@ impl SerializationBuilder {
       bindings.push((ty.clone(), Arc::clone(serializer)));
     }
     for detail in details {
-      bindings.extend(detail.use_for.into_iter().map(|ty| (ty, Arc::clone(&detail.serializer))));
+      for ty in detail.use_for {
+        let name = ty.name();
+        if types.by_name(name) != Some(&ty) {
+          return Err(ExtensionError::new(
+            "IllegalArgumentException",
+            format!("No matching registered type for direct binding [{name}]. Register it in SerializerFactoryContext::types."),
+          ));
+        }
+        bindings.push((ty, Arc::clone(&detail.serializer)));
+      }
     }
     Ok(bindings)
   }

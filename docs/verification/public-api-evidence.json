@@ -446,17 +446,19 @@
   },
   "serialization-config": {
     "pbt": [
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#a_direct_binding_requires_its_name_and_type_in_the_system_registry",
+      "crates/fraktor-actor/tests/serialization_contract_test.rs#a_shadowed_alias_keeps_the_id_of_its_bound_serializer",
       "crates/fraktor-actor/tests/serialization_contract_test.rs#replacing_the_configured_alias_selects_the_programmatic_instance",
       "crates/fraktor-actor/tests/serialization_contract_test.rs#string_manifest_and_nested_bytes_follow_the_wire_request"
     ],
-    "scope": "名前つきファクトリの設定とプログラムの上書きを系に渡し、公開経路から選ばれた直列化器を照合する。"
+    "scope": "名前つきファクトリと型の直接割り当てを系に渡す。登録表に合わない記述子を拒み、割り当てで選ばれた直列化器と ID から引いた直列化器の一致を確かめる。"
   },
   "serialization-errors-and-null": {
     "pbt": [
       "crates/fraktor-actor/tests/serialization_contract_test.rs#absent_and_incompatible_serializers_report_the_exact_failure",
       "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor"
     ],
-    "scope": "未設定 ID、無効にした割り当て、バッファの容量、null の読み取りについて、直列化のエラーの種類とメッセージ、または戻り値を照合する。"
+    "scope": "未設定 ID、無効にした割り当て、バッファの容量のエラーを照合する。受信バイト列の長さを変え、ID 0 の読み取りが値の欠如を返すことを確かめる。"
   },
   "serialization-extension-creation": {
     "mbt": [

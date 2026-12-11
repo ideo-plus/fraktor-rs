@@ -31,6 +31,7 @@ pub struct SerializerDetails {
 
 impl SerializerDetails {
   /// Associates an instance and its direct bindings with an alias.
+  /// Each binding must match a type registered in the system's [`SerializableTypes`](super::SerializableTypes).
   pub fn new(alias: &str, serializer: Arc<dyn Serializer>, use_for: Vec<SerializableType>) -> Self {
     Self { alias: String::from(alias), serializer, use_for }
   }

@@ -24,7 +24,7 @@ use fraktor_actor_kernel::kernel::{
   message::Message,
   serialization::{
     DeserializeContext, SerializableType, Serialization, SerializationError, SerializationExtension,
-    SerializationSettings, SerializationSetup, Serializer, SerializerDetails, SerializerId,
+    SerializationSettings, SerializationSetup, Serializer, SerializerDetails, SerializerFactoryContext, SerializerId,
   },
 };
 
@@ -105,7 +105,7 @@ impl StartupReplay {
         Self::try_reenter(system, &factory_probe);
       }
       assert!(!panics, "{FACTORY_PANIC}");
-      Self::details(&claims, &factory_probe)
+      Self::details(cx, &claims, &factory_probe)
     });
     let mut config = SerializationSettings::default();
     if actions.contains(&Action::Missing) {
@@ -124,9 +124,21 @@ impl StartupReplay {
     Self { probe, system, claims_read: 0, first_claim: 0, seen_failure: Failure::None }
   }
 
-  fn details(claims: &[u8], probe: &Arc<Mutex<Probe>>) -> Vec<SerializerDetails> {
+  fn details(
+    cx: &mut SerializerFactoryContext<'_>,
+    claims: &[u8],
+    probe: &Arc<Mutex<Probe>>,
+  ) -> Vec<SerializerDetails> {
     let candidates: [Arc<dyn Serializer>; 2] =
       [1, 2].map(|value| Arc::new(Candidate { value, probe: Arc::clone(probe) }) as Arc<dyn Serializer>);
+    if claims == [1, 2] {
+      // Candidate 2's direct binding survives the alias replacement by candidate 1.
+      let bound = cx.types().register::<u8>("example.ShadowedCandidate");
+      return vec![
+        SerializerDetails::new("candidate", Arc::clone(&candidates[1]), vec![bound]),
+        SerializerDetails::new("candidate", Arc::clone(&candidates[0]), Vec::new()),
+      ];
+    }
     claims
       .iter()
       .enumerate()

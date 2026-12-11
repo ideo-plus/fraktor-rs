@@ -2207,6 +2207,8 @@ pub fn fraktor_actor_kernel::kernel::routing::broadcast::WithSubscribers::new<F>
 pub fn fraktor_actor_kernel::kernel::serialization::ByteBufferSerializer::from_binary_buffer(&self, buffer: &mut ByteBuffer, manifest: &str, cx: &mut DeserializeContext<'_>) -> Result<Message, SerializationError>	serialization-byte-arrays
 pub fn fraktor_actor_kernel::kernel::serialization::ByteBufferSerializer::to_binary_into(&self, message: &Message, buffer: &mut ByteBuffer) -> Result<(), SerializationError>	serialization-byte-arrays
 pub fn fraktor_actor_kernel::kernel::serialization::DeserializeContext::deserialize_nested(&mut self, bytes: &[u8], id: SerializerId, manifest: &str) -> Result<Message, SerializationError>	serialization-message-roundtrip
+pub fn fraktor_actor_kernel::kernel::serialization::NullSerializer::is_null_message(message: &Message) -> bool	serialization-errors-and-null
+pub fn fraktor_actor_kernel::kernel::serialization::NullSerializer::null_message() -> Message	serialization-errors-and-null
 pub fn fraktor_actor_kernel::kernel::serialization::SerializableType::name(&self) -> &str	stored-value
 pub fn fraktor_actor_kernel::kernel::serialization::SerializableTypes::by_name(&self, name: &str) -> Option<&SerializableType>	serialization-type-names
 pub fn fraktor_actor_kernel::kernel::serialization::SerializableTypes::by_type_id(&self, type_id: TypeId) -> Option<&SerializableType>	serialization-type-names

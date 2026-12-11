@@ -45,6 +45,7 @@ scenarios:
     rust_tests:
       - crates/fraktor-actor/tests/serialization_setup_spec.rs::looks_up_the_programmatic_binding
       - crates/fraktor-actor/tests/serialization_setup_spec.rs::resolves_a_configured_binding_to_the_programmatic_alias
+      - crates/fraktor-actor/tests/serialization_contract_test.rs::a_shadowed_alias_keeps_the_id_of_its_bound_serializer
   SCN-SER-006:
     quint_excluded_reason: バイト配列の内容と ByteBuffer のカーソルを原典の具体例と照合する。
     rust_tests:
@@ -65,6 +66,14 @@ scenarios:
     quint_invariants: [failedCreationNeverPublished]
     quint_actions: [startCreation, factoryPanics]
     mbt_replays: [mbt-replays/serialization-extension-creation.json]
+  SCN-SER-009:
+    quint_excluded_reason: 起動前の名前と TypeId の照合を入力の組ごとに Rust の試験で確かめる。
+    rust_tests:
+      - crates/fraktor-actor/tests/serialization_contract_test.rs::a_direct_binding_requires_its_name_and_type_in_the_system_registry
+  SCN-SER-010:
+    quint_excluded_reason: 値の欠如と単位型の値の選択と往復を Rust の試験で照合する。
+    rust_tests:
+      - crates/fraktor-actor/tests/serialization_contract_test.rs::null_and_unit_use_distinct_serializers
 negative_control_runs:
   duplicateIdTest:
     ears_ids: [EARS-SER-001]
@@ -80,8 +89,8 @@ gaps:
     reason: 段の表で W2・W3・W5 または承認済みの JVM 固有差の記録に割り当てられたケース。
   - id: GAP-SER-STATELESS
     issue: '#1759'
-    ears_ids: [EARS-SER-004, EARS-SER-005, EARS-SER-006]
-    reason: 型の割り当てとペイロード・バッファの値は、原典由来の試験と Rust の性質の試験で照合する。
+    ears_ids: [EARS-SER-004, EARS-SER-005, EARS-SER-006, EARS-SER-008, EARS-SER-009]
+    reason: 型の割り当て、名前と型の照合、ペイロードとバッファの値は、原典由来の試験と Rust の性質の試験で確かめる。
   - id: GAP-SER-FACTORY-FAILURES
     issue: '#1759'
     ears_ids: [EARS-SER-003, EARS-SER-007]
