@@ -114,7 +114,7 @@ class FastGateInputsAuditTest(unittest.TestCase):
                         f"{' '.join(argv)} opened files missing from GATE_INPUTS[{gate!r}]: {uncovered[:10]}",
                     )
 
-    def test_ledger_block_and_flow_forms_select_the_same_inputs(self) -> None:
+    def test_ledger_block_flow_and_dotted_forms_select_the_same_inputs(self) -> None:
         block = (
             "nodes:\n"
             "- id: a\n"
@@ -136,12 +136,13 @@ class FastGateInputsAuditTest(unittest.TestCase):
             " cases_outside_test_file: [{case: x, file: crates/b/src/kernel/x_test.rs, test: y}]}\n"
             "  cases: {carried: [{name: z, rust_test: 'crates/c/tests/c_spec.rs'}]}\n"
         )
+        dotted = block.replace(": crates/", ": ./crates/")
         expected = (
             {"crates/a/tests/a_spec.rs", "crates/b/src/kernel/x_test.rs", "crates/c/tests/c_spec.rs"},
             ("crates/b/src/*.rs",),
         )
         with tempfile.TemporaryDirectory() as tmp:
-            for name, text in (("block", block), ("flow", flow)):
+            for name, text in (("block", block), ("flow", flow), ("dotted", dotted)):
                 with self.subTest(form=name):
                     ledger = Path(tmp) / f"{name}.yaml"
                     ledger.write_text(text, encoding="utf-8")

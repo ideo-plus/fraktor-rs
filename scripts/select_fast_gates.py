@@ -259,9 +259,10 @@ def _ledger_inputs_from_doc(doc: object) -> tuple[set[str], tuple[str, ...]]:
     outside = [entry.get("file") for rust in rusts for entry in _dicts(rust.get("cases_outside_test_file"))]
     carried = [entry.get("rust_test") for node in nodes if isinstance(node.get("cases"), dict)
                for entry in _dicts(node["cases"].get("carried"))]
-    exact = {path for path in [rust.get("test_file") for rust in rusts] + outside + carried
+    exact = {posixpath.normpath(path) for path in [rust.get("test_file") for rust in rusts] + outside + carried
              if isinstance(path, str) and path}
-    globs = {f"{path.split('/src/', 1)[0]}/src/*.rs" for path in outside if isinstance(path, str) and "/src/" in path}
+    globs = {f"{posixpath.normpath(path).split('/src/', 1)[0]}/src/*.rs"
+             for path in outside if isinstance(path, str) and "/src/" in path}
     return exact, tuple(sorted(globs))
 
 
