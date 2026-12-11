@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
+import posixpath
 import os
 import subprocess
 import sys
@@ -17,6 +19,17 @@ LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
+    "public-api": (
+        "crates/*", "tools/syn-check/*", "tools/lean/*", "tools/*.rs", "tools/*.qnt",
+        "tools/*.json", "tools/*/Cargo.toml", "mbt-replays/*", "quint-verify/*",
+        "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
+        "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/*_traces.py", "scripts/*_fixtures.py", "scripts/quint_fixtures/*",
+        "docs/verification/public-api-*.tsv", "docs/verification/public-api-*.json",
+        "docs/verification/public-api-*.sha256", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    ),
     "python": (
         "ledger/tools/*", "tools/license-headers/*", "tools/pekko-source/*",
         "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", "tools/lean/*", ".takt/*",
@@ -28,35 +41,40 @@ GATE_INPUTS = {
         "scripts/select_rust_scope*.py",
         "scripts/select_check_pr_jobs*.py", "scripts/select_pr_ci_jobs*.py", "scripts/check_pr_scope_test.py",
         "scripts/check_pekko_differences*.py",
-        "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py",
+        "scripts/check_src_hygiene*.py", "scripts/check_ignored_tests*.py", "scripts/ignored_tests_scan.py",
         "scripts/check_typed_actor_context_tests*.py",
         "scripts/check_direct_spin_mutex*.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/check_domain_lean_coverage*.py",
         "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
+        "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "scripts/check_mbt_gate*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
+        "scripts/mbt-trace-gate-baseline.json", "*mbt*.rs", "*_replay_test.rs",
         "scripts/formal_verification_catches*.py", "ledger/formal-verification-catches/*",
         "ledger/formal-verification-catches.json",
         "scripts/collect_dev_metrics*.py",
         "mbt-replays/*", "quint-verify.json", "quint-verify/*",
         "scripts/gha_expr.py", "scripts/workflow_triggers_test.py", "scripts/check_workflows*.py",
-        "scripts/review_ci_sync*.py",
+        "scripts/ci_quint_parts.py", "scripts/merge_group_sweep.py", "scripts/quint_net_report.py",
+        "scripts/review_bot_wait*.py", "scripts/review_ci_sync*.py",
         "scripts/check_test_files_run*.py", "scripts/check_examples_output*.py",
         "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md", "*.qnt",
         "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
-        "ledger/*", "docs/pekko-differences.md", "docs/pekko-differences/*", "docs/baseline/v2.0.0-*",
-        "tools/pekko-source/*", "scripts/check_pekko_differences.py",
+        "ledger/*", "docs/*", "scripts/*", "tools/pekko-source/*",
         ".takt/*", ".github/workflows/*", ".gitignore",
     ),
     "license": ("crates/*.rs", "tools/license-headers/*", "docs/design/issue-206-*"),
     "hygiene": (
         "crates/*", "*.rs", "scripts/check_src_hygiene.py", "scripts/check_ignored_tests.py",
+        "scripts/ignored_tests_scan.py", "scripts/bug_pr_mbt*.py", "scripts/mbt_registry.py",
         "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
+        "scripts/check_domain_lean_coverage.py", "tools/lean/*",
         "scripts/src-hygiene-allow-baseline.json",
         "scripts/direct-spin-mutex-baseline.json",
         "scripts/direct-spin-mutex-exclusions.json",
@@ -135,12 +153,27 @@ PYTHON_TESTS = (
     PythonTest("scripts/check_ignored_tests_test.py", yaml=False),
     PythonTest("scripts/check_typed_actor_context_tests_test.py", yaml=False),
     PythonTest("scripts/check_direct_spin_mutex_test.py", yaml=False),
+    PythonTest("scripts/check_domain_lean_coverage_test.py", yaml=False),
     PythonTest("scripts/local_rust_pause_guard_test.py", yaml=False),
     PythonTest("scripts/pub_api_diff_test.py", yaml=False),
+    PythonTest("scripts/check_public_api_verif_coverage_test.py", yaml=False, inputs=(
+        "scripts/check_public_api_verif_coverage.py", "scripts/public_api_verif_evidence.py", "tools/syn-check/*",
+        "scripts/check_mbt_gate*.py", "scripts/quint_lean_inventory.py",
+        "scripts/bug_pr_mbt_routes.py", "scripts/mbt_registry.py",
+        "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
+    )),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
     PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
     )),
+    PythonTest("scripts/select_fast_gates_audit_test.py", yaml=True, inputs=(
+        "scripts/select_fast_gates.py", "scripts/check_fast_gates.sh", "scripts/local_rust_pause_guard.py",
+        "ledger/tools/*", "scripts/check_pekko_differences.py", "scripts/check_src_hygiene.py",
+        "scripts/check_ignored_tests.py", "scripts/check_typed_actor_context_tests.py",
+        "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py", "scripts/mbt_registry.py",
+        "scripts/quint_lean_inventory.py", "scripts/bug_pr_mbt*.py",
+    )),
+    PythonTest("scripts/select_fast_gates_closure_test.py", yaml=False),
     PythonTest("scripts/check_pr_entry_test.py", yaml=False),
     PythonTest("scripts/check_pr_formal_gate_test.py", yaml=False),
     PythonTest("scripts/select_rust_scope_test.py", yaml=False),
@@ -158,6 +191,7 @@ PYTHON_TESTS = (
     PythonTest("scripts/formal_verification_catches_test.py", yaml=False),
     PythonTest("scripts/collect_dev_metrics_test.py", yaml=False),
     PythonTest("scripts/check_mbt_gate_test.py", yaml=False),
+    PythonTest("scripts/check_mbt_gate_traces_test.py", yaml=False),
     PythonTest("scripts/check_thread_fix_commits_test.py", yaml=False),
     PythonTest("scripts/review_bot_wait_test.py", yaml=False),
     PythonTest("scripts/review_ci_sync_test.py", yaml=False),
@@ -214,6 +248,19 @@ def changed_paths(base: str) -> set[str]:
     return tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
 
 
+def registered_mbt_sources() -> set[str]:
+    """MBT sources named by `mbt-replays/*.json`, which the python gate's MBT checks read whatever their name."""
+    sources: set[str] = set()
+    for registration in Path("mbt-replays").glob("*.json"):
+        try:
+            source = json.loads(registration.read_text(encoding="utf-8")).get("source")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(source, str) and source:
+            sources.add(posixpath.normpath(source))
+    return sources
+
+
 def gates_for_changes() -> set[str]:
     base = merge_base()
     paths = changed_paths(base)
@@ -223,6 +270,8 @@ def gates_for_changes() -> set[str]:
         gate for gate, patterns in GATE_INPUTS.items()
         if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
     }
+    if "python" not in gates and paths & registered_mbt_sources():
+        gates.add("python")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
     return gates
@@ -247,12 +296,15 @@ def select_python_tests(run_all: bool) -> tuple[list[PythonTest], list[PythonTes
         paths = changed_paths(merge_base())
     except (OSError, UnicodeError, subprocess.CalledProcessError):
         return list(PYTHON_TESTS), []
-    if "scripts/check_fast_gates.sh" in paths:
-        return list(PYTHON_TESTS), []
-    if unclaimed_python_code(paths):
-        return list(PYTHON_TESTS), []
-    chosen = [test for test in PYTHON_TESTS if test.selected_by(paths)]
+    chosen = python_tests_for(paths)
     return chosen, [test for test in PYTHON_TESTS if test not in chosen]
+
+
+def python_tests_for(paths: set[str]) -> list[PythonTest]:
+    """The python tests a change to paths runs, given the python gate runs."""
+    if "scripts/check_fast_gates.sh" in paths or unclaimed_python_code(paths):
+        return list(PYTHON_TESTS)
+    return [test for test in PYTHON_TESTS if test.selected_by(paths)]
 
 
 def unclaimed_python_code(paths: set[str]) -> list[str]:

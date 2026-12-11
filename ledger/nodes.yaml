@@ -6368,7 +6368,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: ケース1・2・3・5を #712 で移植。ケース4（#713、#256 待ち）は #[ignore = "<issue URL>"] で写し、未計上（tests_not_counted）とする。ケース6（原典 L916-941、500 体の StressTest と独自の DispatcherConfigurator）は #717（#714・#713・#256 の後）で移す
+    reason: ケース1・2・3・5を #712 で、ケース4（監督判断中の子孫の停止）を #713 で移植。ケース6（原典 L916-941、500 体の StressTest と独自の DispatcherConfigurator）は #717 で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'event-filter', 'test-latch', 'await-cond']
     premise_flags: ['thread-sleep', 'random', 'nano-time']
@@ -6377,16 +6377,12 @@ nodes:
     coverage: approx
   cases:
     total: 6
-    ported: 4
-    passing: 4
+    ported: 5
+    passing: 5
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/supervisor_hierarchy_spec.rs
-    tests_not_counted:
-    - test: suspend_children_while_failing
-      kind: deferred
-      reason: "原典 L834-861。親の失敗の判断の間に子のメールボックスが止まること（mailbox.isSuspended）の観測が #713 待ちのため #[ignore] で置き、未計上とする（#1224 の実行許可は #2230 で撤廃済み）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala
   name: actor-tests:SupervisorMiscSpec

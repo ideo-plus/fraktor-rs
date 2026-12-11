@@ -5,6 +5,7 @@
 import fcntl
 import json
 import os
+import resource
 import signal
 import stat
 import subprocess
@@ -24,6 +25,7 @@ MODEL = """module shared {
   run initialTest = init.expect(value == 0)
 }
 """
+LOG_LIMIT = 64 * 1024
 MUTANTS = {
     "type error": MODEL.replace("value' = 0", "value' = true"),
     "broken invariant": MODEL.replace("value >= 0", "value == 0"),
@@ -39,9 +41,12 @@ def fake_quint(command, *args):
         return 0
     # uutils tee splice(2)s into a non-append file at a stale offset, over a line quint wrote.
     if stat.S_ISREG(os.fstat(2).st_mode) and not fcntl.fcntl(2, fcntl.F_GETFL) & os.O_APPEND:
-        sys.exit("the log that quint's stderr shares with tee is not opened for append")
+        sys.exit("the log that quint's stderr shares with its stdout is not opened for append")
     mode = marker.removeprefix("// ")
     print(f"stdout {command} {spec}", flush=True)
+    # Node writes to a pipe without blocking, and quint's process.exit drops what the pipe has not taken yet.
+    if stat.S_ISFIFO(os.fstat(1).st_mode):
+        sys.stdout = open(os.devnull, "w")
     print(f"stderr {command} {spec}", file=sys.stderr, flush=True)
     if command == "typecheck":
         if mode == "barrier":
@@ -72,9 +77,22 @@ def fake_quint(command, *args):
     if command == "run" and options == RUN_OPTIONS:
         if mode == "broken invariant":
             sys.exit("Invariant violated")
+        if mode == "full log":
+            # Only quint may grow the log past the limit, so the copy of its stdout is what fails.
+            resource.setrlimit(resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+            sys.stderr.write("x" * (2 * LOG_LIMIT))
+        if mode == "truncated":
+            print("[State 17]\n{\n  mode: 0,\n}", end="")
+            return 0
         print(f"Trace length statistics: max={1 if mode == 'no step' else 21}, min=21")
         return 0
     sys.exit(f"unexpected Quint invocation: {command} {options}")
+
+
+def full_log():
+    # Writes past the limit fail with EFBIG, as on a full disk, instead of killing the writer.
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (LOG_LIMIT, resource.RLIM_INFINITY))
 
 
 def finish_on_term(_signum, _frame):
@@ -109,10 +127,10 @@ class QuintCheckSpecsTest(unittest.TestCase):
         fixture.write_text(f"// {mode}\n{MUTANTS.get(mode, MODEL)}")
         return str(path)
 
-    def check(self, jobs="4"):
+    def check(self, jobs="4", preexec_fn=None):
         result = subprocess.run(
             ["bash", str(SCRIPT)], cwd=self.root, capture_output=True, text=True, timeout=45,
-            env={**self.env, "QUINT_CHECK_JOBS": jobs},
+            env={**self.env, "QUINT_CHECK_JOBS": jobs}, preexec_fn=preexec_fn,
         )
         self.assertEqual(list(self.scratch.iterdir()), [])
         return result
@@ -154,6 +172,7 @@ class QuintCheckSpecsTest(unittest.TestCase):
         failures = [
             self.spec("a", "type error", "bad_type"), self.spec("b", "broken invariant", "bad_invariant"),
             self.spec("c", "bad name", "bad_run"), self.spec("d", "no step", "disabled_step"),
+            self.spec("e", "truncated", "truncated_run"),
         ]
         good = self.spec("z")
         result = self.check()
@@ -165,9 +184,21 @@ class QuintCheckSpecsTest(unittest.TestCase):
         self.assertIn("Invariant violated", groups[failures[1]])
         self.assertTrue(any("names do not end in Test" in line for line in groups[failures[2]]))
         self.assertTrue(any("no trace took a step" in line for line in groups[failures[3]]))
+        self.assertTrue(groups[failures[4]][-2].endswith(
+            f"}}::error file={failures[4]}::quint run printed no trace length statistics"), groups[failures[4]])
         self.assertIn("Trace length statistics: max=21, min=21", groups[good])
         self.assertEqual(result.stdout.split("::endgroup::\n")[-1].splitlines(), [
             f"::error file={spec}::quint check failed (see the group for {spec} above)" for spec in failures
+        ])
+
+    def test_a_log_that_cannot_take_the_copy_of_quint_output_fails_the_spec(self):
+        spec = self.spec("a", "full log")
+        result = self.check(preexec_fn=full_log)
+        self.assertEqual(result.returncode, 1, result.stdout[-2000:] + result.stderr)
+        groups = self.groups(result.stdout)
+        self.assertNotIn(f"stdout run {spec}", groups[spec])
+        self.assertEqual(result.stdout.split("::endgroup::\n")[-1].splitlines(), [
+            f"::error file={spec}::quint check failed (see the group for {spec} above)"
         ])
 
     def test_term_stops_the_running_check_and_removes_its_work_directory(self):

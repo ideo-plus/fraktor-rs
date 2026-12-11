@@ -5,6 +5,10 @@
 Fail-closed by design: any non-pull_request event, non-main target branch,
 missing/zero base SHA, git diff error, empty file list, or path outside the
 explicitly proven dependency table enables all 6 heavy jobs.
+
+It also reports docs-only: a pull_request that changes only Markdown outside
+DOCS_ONLY_EXCLUDED runs docs-check instead of check, quint, windows,
+id-allocator and the 6 heavy jobs (docs/design/ci-md-only-skip-design.md).
 """
 
 from __future__ import annotations
@@ -36,6 +40,11 @@ KERNEL_SOURCE_JOBS: frozenset[str] = frozenset({
     "condition-one-coverage",
 })
 MBT_HEAVY_JOBS: frozenset[str] = frozenset({"kernel-no-std", "no-std-reentry"})
+DOCS_ONLY = "docs-only"
+# Markdown that a build or a Rust test may read: workflows and templates sit
+# next to .github inputs, and crate or tool sources and tests can read a file
+# (tools/syn-check/tests/legacy_ui reads its RESULTS.md and SUMMARY.md).
+DOCS_ONLY_EXCLUDED: tuple[str, ...] = (".github/*", "crates/*", "tools/*/src/*", "tools/*/tests/*")
 
 # Ordered path rules evaluated top-to-bottom; first match decides the affected
 # heavy jobs. Any path matching no rule falls through to fail-closed (ALL_JOBS).
@@ -196,6 +205,22 @@ def _all_true() -> dict[str, bool]:
     return {job: True for job in HEAVY_JOBS}
 
 
+def docs_only(event: str, paths: Iterable[str] | None, *, base_ref: str = "main") -> bool:
+    """True only for a pull_request to main whose every changed path is Markdown outside DOCS_ONLY_EXCLUDED."""
+    if event != "pull_request" or base_ref != "main" or paths is None:
+        return False
+    normalized = [_normalize_path(path) for path in paths]
+    if not normalized:
+        return False
+    return all(
+        path.endswith(".md")
+        and not path.startswith("/")
+        and ".." not in path.split("/")
+        and not any(fnmatchcase(path, pattern) for pattern in DOCS_ONLY_EXCLUDED)
+        for path in normalized
+    )
+
+
 def select_pr_ci_jobs(
     event: str,
     paths: Iterable[str] | None,
@@ -209,6 +234,8 @@ def select_pr_ci_jobs(
     path_list = list(paths)
     if not path_list:
         return _all_true()
+    if docs_only(event, path_list, base_ref=base_ref):
+        return {job: False for job in HEAVY_JOBS}
     required: set[str] = set()
     for path in path_list:
         required |= affected_jobs_for_path(path, read_file=read_file)
@@ -271,7 +298,7 @@ def git_changed_files(base: str, head: str, repo_root: Path = ROOT) -> list[str]
 
 def format_github_output(selection: dict[str, bool]) -> str:
     """Format selection as GitHub Actions GITHUB_OUTPUT key=value lines."""
-    return "".join(f"{job}={'true' if selection[job] else 'false'}\n" for job in HEAVY_JOBS)
+    return "".join(f"{key}={'true' if selection[key] else 'false'}\n" for key in (*HEAVY_JOBS, DOCS_ONLY))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -326,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         base_ref=args.base_ref,
         read_file=reader,
     )
+    selection[DOCS_ONLY] = docs_only(args.event, paths, base_ref=args.base_ref)
     print(json.dumps(selection, separators=(",", ":")))
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
