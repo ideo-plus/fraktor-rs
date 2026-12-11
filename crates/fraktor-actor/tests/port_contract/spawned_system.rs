@@ -43,6 +43,15 @@ use tokio::time::timeout;
 
 const JITTER_CHILD: &str = "FRAKTOR_TEST_TOKIO_JITTER_CHILD";
 
+const RECEIVE_LIMIT: Duration = Duration::from_secs(1);
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+
+// A factor below 1 must not shrink a wait under the scheduler tick or the
+// shutdown work, or the wait expires before what it waits for can happen.
+fn upper_bound(limit: Duration) -> Duration {
+  TestTimeFactor::from_env().dilated(limit).max(limit)
+}
+
 #[test]
 fn spawned_system_seeds_retry_jitter_per_process() {
   if env::var_os(JITTER_CHILD).is_none() {
@@ -55,7 +64,7 @@ fn spawned_system_seeds_retry_jitter_per_process() {
     [0, 1, 2, 3].map(|count| calculate_delay(count, Duration::from_secs(1), Duration::from_secs(10), 1.0))
   });
   runtime.block_on(async {
-    timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)), running.shutdown())
+    timeout(upper_bound(SHUTDOWN_LIMIT), running.shutdown())
       .await
       .expect("shutdown completes")
       .expect("the driver joins")
@@ -104,10 +113,7 @@ fn an_idle_system_wakes_for_mail_and_for_a_new_timer() {
   runtime.block_on(async {
     yield_now().await;
     actor.tell(1_u32, sender.clone());
-    assert_eq!(
-      tokio::time::timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)), delivered.recv()).await.unwrap(),
-      Some(1)
-    );
+    assert_eq!(tokio::time::timeout(upper_bound(RECEIVE_LIMIT), delivered.recv()).await.unwrap(), Some(1));
     yield_now().await;
 
     let delay = TestTimeFactor::from_env().dilated(Duration::from_millis(40));
@@ -115,10 +121,7 @@ fn an_idle_system_wakes_for_mail_and_for_a_new_timer() {
     scheduler
       .schedule_once_message(delay, actor, Message::new(2_u32), sender, executor)
       .expect("the wheel accepts the timer");
-    assert_eq!(
-      tokio::time::timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)), delivered.recv()).await.unwrap(),
-      Some(2)
-    );
+    assert_eq!(tokio::time::timeout(upper_bound(RECEIVE_LIMIT), delivered.recv()).await.unwrap(), Some(2));
     assert!(since.elapsed() >= delay);
     running.shutdown().await.expect("the driver joins").expect("the system terminates");
   });
@@ -173,7 +176,7 @@ fn shutdown_waits_for_a_hook_that_answers_from_another_task() {
       notice.recv().await.expect("the hook receives its notice");
       hook.tell("release", sender);
     });
-    timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)), running.shutdown())
+    timeout(upper_bound(SHUTDOWN_LIMIT), running.shutdown())
       .await
       .expect("the driver delivers the answer")
       .expect("the driver joins")

@@ -76,6 +76,7 @@ fn the_time_moves_on_as_the_thread_sleeps<C: Clock>(new: impl Fn() -> C) {
   let clock = new();
   let before = clock.monotonic();
 
-  thread::sleep(TestTimeFactor::from_env().dilated(SLEEP));
-  assert!(clock.monotonic() - before >= SLEEP);
+  let slept = TestTimeFactor::from_env().dilated(SLEEP);
+  thread::sleep(slept);
+  assert!(clock.monotonic() - before >= slept);
 }
