@@ -361,6 +361,10 @@
     ],
     "scope": "負・零・正のナノ秒を無期限・即時・有限に写し、明示の設定・既定・有界容量の優先順で待ち時間を決める。"
   },
+  "push-timeout-conversions": {
+    "exclude": "pending-issue:#2442",
+    "reason": "from_duration・is_immediate と定数 ZERO・INFINITE を縛る定理が無い。零と正の Duration の写し方、Immediate の判定、定数の値は、from_signed_nanos と resolve の定理では縛られない。"
+  },
   "resizer-variant-view": {
     "exclude": "pure-dto-accessor",
     "reason": "既存の resizer の種別を調べ、保持する実体への参照か上下限を返す。ルータの状態更新は別の操作で扱う。"

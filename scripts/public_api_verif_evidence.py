@@ -18,7 +18,6 @@ from check_mbt_gate import (
     check_replay_files_exist,
     check_required_schema,
 )
-from check_mbt_gate_scan import STEP_CHECK_RE
 from quint_lean_inventory import SORRY_RE, extract_lean_theorems, extract_qnt_symbols
 
 AXES = ("quint", "mbt", "pbt", "lean")
@@ -30,10 +29,14 @@ RUST_FN = re.compile(
 )
 RUST_TEST = re.compile(r"#\[(?:\w+::)*test(?:\s*\(|\])")
 RUST_CALL = re.compile(r"(?<![.:\w])([a-zA-Z_]\w*)\s*\(")
-INCLUDE_TRACE = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"')
+INCLUDE_TRACE = re.compile(r"\binclude_(?:str|bytes)!\s*\(")
+LEADING_STRING = re.compile(r'\s*"([^"]+)"\s*$')
+PROPERTY_CHECK = re.compile(r"\b(?:assert\w*!|prop_assert\w*!|panic!|bail!|unreachable!)|\?\s*;|\breturn\s+Err\s*\(")
 CONNECT_TRACE = re.compile(r'\b(?:run_mbt|replay_mbt|assert_rejects_mutants)\s*\(')
 QUOTED_PATH = re.compile(r'"([^"\n]+\.qnt)"')
-CASE_ITERATION = re.compile(r"\b(?:for\s+[^;{}]+\s+in\s+|while\s+)|\.(?:for_each|all)\s*\(")
+CASE_LOOP = re.compile(r"\b(?:for\s+[^;{}]+\s+in\s+[^{;]*|while\s+[^{;]*|loop\s*)\{")
+CASE_CALL = re.compile(r"\.(?:for_each|try_for_each|all|any)\s*\(")
+OPEN_ASSERTION = re.compile(r"\b(?:prop_)?assert\w*!\s*\([^;]*$")
 RAW_STRING_START = re.compile(r'(?:b|c|br|cr)?r(#*)"')
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
 
@@ -102,6 +105,21 @@ def closing_index(masked: str, start: int, opening: str, closing: str) -> int:
                 return index
         index += 1
     return index
+
+
+def checks_each_case(text: str) -> bool:
+    """Whether a property check runs inside a loop body or a per-case closure, or asserts an `all`/`any` over the cases."""
+    masked = lex_rust(text)[1]
+    for loop in CASE_LOOP.finditer(masked):
+        if PROPERTY_CHECK.search(masked[loop.end():closing_index(masked, loop.end(), "{", "}")]):
+            return True
+    for call in CASE_CALL.finditer(masked):
+        if PROPERTY_CHECK.search(masked[call.end():closing_index(masked, call.end(), "(", ")")]):
+            return True
+        statement = masked[:call.start()].rsplit(";", 1)[-1]
+        if call.group(0).startswith((".all", ".any")) and OPEN_ASSERTION.search(statement):
+            return True
+    return False
 
 
 def call_arguments(text: str, call: re.Pattern[str]) -> list[str]:
@@ -233,7 +251,11 @@ class Evidence:
         test_body(functions, name, data["source"])
         bodies = reached_bodies(functions, name)
         if data["mode"] == "fixture":
-            loaded = {(source.parent / path).resolve() for path in INCLUDE_TRACE.findall(bodies)}
+            loaded = {
+                (source.parent / path.group(1)).resolve()
+                for arguments in call_arguments(bodies, INCLUDE_TRACE)
+                if (path := LEADING_STRING.match(arguments))
+            }
             fixtures = data.get("fixtures") or [data["fixture"]]
             for trace in fixtures:
                 fixture = self.file(trace, ".json", ("crates/", "tools/")).resolve()
@@ -272,8 +294,7 @@ class Evidence:
             path = self.file(relative, ".rs", ("crates/", "tools/"))
             functions = rust_functions(path)
             test_body(functions, name, relative)
-            code = lex_rust(reached_bodies(functions, name))[1]
-            if not CASE_ITERATION.search(code) or not STEP_CHECK_RE.search(code):
+            if not checks_each_case(reached_bodies(functions, name)):
                 raise EvidenceError(f"`{reference}` must iterate and check property cases")
         elif axis == "lean":
             path = self.file(relative, ".lean", ("tools/lean/",))

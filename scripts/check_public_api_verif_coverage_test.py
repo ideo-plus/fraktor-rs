@@ -165,6 +165,10 @@ class CoverageGateTest(unittest.TestCase):
         self.write(PBT, "#[test]\nfn count_stays_bounded() { assert!(demo::count() <= 1); }\n")
         self.assert_rejected("[BROKEN_EVIDENCE]", "must iterate and check property cases")
 
+    def test_a_check_outside_the_case_loop_is_not_a_property_test(self):
+        self.write(PBT, "#[test]\nfn count_stays_bounded() { for _ in 0..50 { demo::count(); } assert!(demo::count() <= 1); }\n")
+        self.assert_rejected("[BROKEN_EVIDENCE]", "must iterate and check property cases")
+
     def test_missing_negative_control_fails(self):
         self.replays["counter"]["negative_controls"] = []
         self.write_replays()
@@ -224,6 +228,19 @@ class CoverageGateTest(unittest.TestCase):
         )
         result = self.run_gate()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_an_include_inside_a_string_does_not_read_the_fixture(self):
+        source = self.root / REPLAY
+        body = source.read_text(encoding="utf-8").replace(
+            "fn replay_counter() { traces(); }",
+            'fn replay_counter() { let _example = r#"include_str!("counter.json")"#; assert_eq!(count(), 0); }',
+        )
+        source.write_text(body, encoding="utf-8")
+        self.assert_rejected("[BROKEN_EVIDENCE]", "replay_counter", "does not read", FIXTURE)
+
+    def test_building_an_err_value_is_not_a_property_check(self):
+        self.write(PBT, "#[test]\nfn count_stays_bounded() { for _ in 0..50 { let _: Result<(), ()> = Err(()); } }\n")
+        self.assert_rejected("[BROKEN_EVIDENCE]", "must iterate and check property cases")
 
     def test_a_test_name_defined_twice_is_ambiguous(self):
         source = self.root / REPLAY
