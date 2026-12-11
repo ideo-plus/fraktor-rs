@@ -39,8 +39,7 @@ scenarios:
     - sourceFinishDrain
     - sourceMatchFailure
     - sourceCancelDrop
-    mbt_replays:
-    - mbt-replays/stream-typed-actor-source-sink.json
+    mbt_replays: []
     rust_tests: []
     pekko_sources:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/ActorSource.scala:28-107
@@ -68,8 +67,7 @@ scenarios:
     - sinkComplete
     - sinkFail
     - sinkTargetTerminates
-    mbt_replays:
-    - mbt-replays/stream-typed-actor-source-sink.json
+    mbt_replays: []
     rust_tests: []
     pekko_sources:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/ActorSink.scala:43-113

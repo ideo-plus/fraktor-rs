@@ -2,7 +2,7 @@
 
 - **対象 Issue**: `#1903`（親: `#1842`、`docs/design/stream-port-plan.md` 段 12）
 - **原典固定版**: Apache Pekko `v2.0.0`（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`）
-- **対象範囲**: 段 12A（順方向仕様鎖 3 ドメイン・クリーンルーム Quint 3 仕様・`quint-verify/*.json`・`mbt-replays/stream-typed-*.json`・`fraktor-stream-typed` クレート構成および Lean 4 検証設計）から段 12B（実装＋Lean 4＋MBT＋Pekko Spec 移植）への引き継ぎ契約。
+- **対象範囲**: 段 12A（順方向仕様鎖 3 ドメイン・クリーンルーム Quint 3 仕様・`quint-verify/*.json`・`fraktor-stream-typed` クレート構成および Lean 4 検証設計）から段 12B（実装＋Lean 4＋MBT＋Pekko Spec 移植）への引き継ぎ契約。
 - **段 12A の Lean 扱い**: `Lean 対象外`（厳格 4 類 ③：仕様・設計文書および登録 JSON のみ。製品 Rust コードを追加する段 12B 実装時に純粋ドメイン判定の Lean 4 証明を追加する）。
 
 ---
@@ -11,9 +11,9 @@
 
 | # | ドメイン名（`specs/requirements/`） | `domain_code` | `.qnt`（`crates/fraktor-stream-kernel/specs/`） | `mbt-replays/` | 主担当 Spec | 静的ケース数 |
 |---:|---|---|---|---|---|---:|
-| 1 | `stream_stage12_actor_flow` | `TAF` | `stream_typed_actor_flow.qnt` | `stream-typed-actor-flow.json` / `-mutants.json` | `ActorFlowSpec`（9）、`MapAsyncPartitionedSpec`（22） | 31 |
-| 2 | `stream_stage12_actor_source_sink` | `TAS` | `stream_typed_actor_source_sink.qnt` | `stream-typed-actor-source-sink.json` / `-mutants.json` | `ActorSourceSinkSpec`（6） | 6 |
-| 3 | `stream_stage12_typed_materializer_pubsub` | `TMP` | `stream_typed_materializer_pubsub.qnt` | `stream-typed-materializer-pubsub.json` / `-mutants.json` | `MaterializerForTypedSpec`（4）、`PubSubSpec`（2） | 6 |
+| 1 | `stream_stage12_actor_flow` | `TAF` | `stream_typed_actor_flow.qnt` | 段 12B で MBT の試験と一緒に登録 | `ActorFlowSpec`（9）、`MapAsyncPartitionedSpec`（22） | 31 |
+| 2 | `stream_stage12_actor_source_sink` | `TAS` | `stream_typed_actor_source_sink.qnt` | 段 12B で MBT の試験と一緒に登録 | `ActorSourceSinkSpec`（6） | 6 |
+| 3 | `stream_stage12_typed_materializer_pubsub` | `TMP` | `stream_typed_materializer_pubsub.qnt` | 段 12B で MBT の試験と一緒に登録 | `MaterializerForTypedSpec`（4）、`PubSubSpec`（2） | 6 |
 | — | **合計** | — | **3 `.qnt` ファイル** | **6 件（正 3・負 3、`selection_tracking_issue: 1903`）** | **5 Spec** | **43** |
 
 - 全 5 Spec の `ledger/nodes.yaml` 状態は `unported`。`MapAsyncPartitionedSpec.scala`（`stream-typed-tests`）は ScalaTest `AnyFlatSpec`（`it should "..." in {`）形式のため `trace_snapshot.spec_cases` および現行 `ledger/nodes.yaml` では 0 件計上（`#1846` の数え直し対象、`GAP-TAF-001` に記載）。
@@ -37,7 +37,7 @@
 | `materializer` | `TypedMaterializer`（`ClassicActorSystemProvider`・`ClassicActorContextProvider` 経由の既定/カスタム/アクター束縛生成） | `stream/.../Materializer.scala:204-290` |
 
 - `Arc` はスレッド境界のみに限定し、ロック保持中のコールバック呼び出し・外部値 `drop` を禁止する（`syn-check` `lock-callback` 準拠）。
-- `mbt-replays/stream-typed-*.json` は段 12A 時点の既存クレート整合のため `package`・`target_crate`・`source` をすべて `fraktor-stream-kernel` に統一して登録している（`selection_tracking_issue: 1903`）。段 12B で `crates/fraktor-stream-typed` をワークスペースへ追加した際に、`fraktor-stream-kernel/tests/` に残すか `package`/`target_crate`/`source` を一括で `fraktor-stream-typed` へ移して `selection_tracking_issue` を解除する。
+- `mbt-replays/stream-typed-*.json` は段 12A では登録しない。MBT のトレースのゲート（`scripts/check_mbt_gate_traces.py`、#2421）は、Quint のトレースを読む MBT の試験が無い登録を落とすため、3 仕様の正の再生と負の対照（計 6 件）は段 12B で `*_mbt_test.rs` と一緒に登録し、`specs/requirements/stream_stage12_*/links.yaml` の `mbt_replays` もそのときに埋める。
 - `MapAsyncPartitioned` 本体ステージは `fraktor-stream-kernel` 側（段 6 基盤）に置き、`stream-typed-tests/MapAsyncPartitionedSpec` の 22 ケースを `fraktor-stream-typed/tests/` で typed `ActorSystem` 上の結合試験として移植する。
 
 ---

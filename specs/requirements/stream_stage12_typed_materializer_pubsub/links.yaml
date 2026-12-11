@@ -28,8 +28,7 @@ scenarios:
     - materializeOnBoundActor
     - boundActorStops
     - reentrantStopIdempotent
-    mbt_replays:
-    - mbt-replays/stream-typed-materializer-pubsub.json
+    mbt_replays: []
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/Materializer.scala:200-290
@@ -51,8 +50,7 @@ scenarios:
     - pubSubSourceDeliver
     - pubSubSourceCancel
     - topicActorStops
-    mbt_replays:
-    - mbt-replays/stream-typed-materializer-pubsub.json
+    mbt_replays: []
     rust_tests: []
     pekko_sources:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/PubSub.scala:29-74

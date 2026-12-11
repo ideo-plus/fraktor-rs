@@ -45,8 +45,7 @@ scenarios:
     - emitSlot2
     - receiveUpstreamComplete
     - completeAfterDrain
-    mbt_replays:
-    - mbt-replays/stream-typed-actor-flow.json
+    mbt_replays: []
     rust_tests: []
     pekko_sources:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/ActorFlow.scala:35-213
@@ -75,8 +74,7 @@ scenarios:
     - drainHeadTimedOutSlot2
     - targetActorTerminates
     - downstreamCancel
-    mbt_replays:
-    - mbt-replays/stream-typed-actor-flow.json
+    mbt_replays: []
     rust_tests: []
     pekko_sources:
     - stream-typed/src/main/scala/org/apache/pekko/stream/typed/scaladsl/ActorFlow.scala:41-97
