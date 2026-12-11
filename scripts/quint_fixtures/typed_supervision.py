@@ -24,6 +24,8 @@ FIXTURE = Fixture(
         "unownedSignalWhileRestartingTest",
         "restartSetupFailureThenRecoveryTest",
         "unlimitedRestartSetupFailurePropagatesTest",
+        "restartSetupFailuresReachTheLimitTest",
+        "restartSetupMismatchPropagatesTest",
     ),
     fields=(
         "strategy",
@@ -103,6 +105,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("backoffStashOverflowPublishesInputTest",),
+            violates=("droppedOverflowPublishesInput", "receiveWhileRestarting"),
         ),
         # Bug 6: the failure of a message of another type than the
         # supervisor's escapes the supervisor and stops the actor (#1397).
@@ -115,6 +118,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("bypassedMessageFailureRestartsTest",),
+            violates=("bypassedFailuresSupervised", "failOnBypassedMessage"),
         ),
         # Bug 7: a supervisor signal no supervisor owns is dropped instead of
         # reaching the behavior (#1397).
@@ -140,6 +144,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("restartLimitOneStopsAtFirstStartFailureTest",),
+            violates=("firstStartFailureCountsItself", "failOnStart"),
         ),
         # Bug 9: an unlimited Restart restarts again when the restarted setup
         # fails, recursing on the same stack (#1397).

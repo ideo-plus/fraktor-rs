@@ -22,12 +22,12 @@
 //! `Behavior::on_failure` and `Behavior::on_failure_any` (#1397).
 
 use std::{
-  collections::BTreeMap,
+  collections::{BTreeMap, VecDeque},
   error::Error,
   fmt,
   panic::panic_any,
   sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
   },
   time::Duration,
@@ -40,6 +40,7 @@ use fraktor_actor_kernel::kernel::{
   },
   message::Message,
 };
+use fraktor_actor_port::{scheduler::TickOutcome, Clock};
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystemView,
@@ -535,7 +536,8 @@ struct ReplayHarness {
   pre_restart_count: Arc<AtomicUsize>,
   unowned_signals: Arc<AtomicUsize>,
   unowned_signals_received: i64,
-  start_fail_err: Arc<Mutex<Option<String>>>,
+  start_fail_err: Arc<Mutex<VecDeque<String>>>,
+  starts: Arc<AtomicUsize>,
   escalated: bool,
   child_failed_sent: bool,
   parent_error_logged: bool,
@@ -555,7 +557,9 @@ impl ReplayHarness {
     let timers_active = Arc::new(AtomicBool::new(false));
     let pre_restart_count = Arc::new(AtomicUsize::new(0));
     let unowned_signals = Arc::new(AtomicUsize::new(0));
-    let start_fail_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let start_fail_err: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let starts_clone = Arc::clone(&starts);
 
     let timers_clone = Arc::clone(&timers_active);
     let pre_clone = Arc::clone(&pre_restart_count);
@@ -563,7 +567,8 @@ impl ReplayHarness {
     let start_fail_clone = Arc::clone(&start_fail_err);
 
     let inner = Behaviors::try_setup(move |_ctx| {
-      if let Some(err_name) = start_fail_clone.lock().unwrap().take() {
+      starts_clone.fetch_add(1, Ordering::SeqCst);
+      if let Some(err_name) = start_fail_clone.lock().unwrap().pop_front() {
         return match err_name.as_str() {
           | "ErrA" => Err(ActorError::from(ErrA)),
           | "ErrB" => Err(ActorError::from(ErrB)),
@@ -651,6 +656,7 @@ impl ReplayHarness {
       unowned_signals,
       unowned_signals_received: 0,
       start_fail_err,
+      starts,
       escalated: false,
       child_failed_sent: false,
       parent_error_logged: false,
@@ -738,7 +744,7 @@ impl ReplayHarness {
       },
       | a if a.starts_with("scheduledRestartSetupFailed(") || a.starts_with("lastChildStoppedSetupFailed(") => {
         let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
-        *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
+        self.start_fail_err.lock().unwrap().push_back(err_name.to_string());
         let restarted = if a.starts_with("lastChildStoppedSetupFailed(") {
           let child = self.ctx.waiting_children.remove(0);
           self.behavior.interpret_signal(&mut self.ctx, &Signal::Terminated(Terminated::new(&child)))
@@ -777,7 +783,7 @@ impl ReplayHarness {
       },
       | a if a.starts_with("failOnStart(") => {
         let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
-        *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
+        self.start_fail_err.lock().unwrap().push_back(err_name.to_string());
         match self.behavior.clone().start(&mut self.ctx) {
           | Err(_) => {
             self.phase = "Stopped".to_string();
@@ -806,27 +812,49 @@ impl ReplayHarness {
         }
       },
       | a if a.starts_with("failOnMessageWithFailingRestart(") => {
-        let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
-        *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
-        let cmd = if err_name == "ErrA" { Cmd::FailA } else { Cmd::FailB };
+        // failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrB", 2)
+        let args: Vec<&str> = a
+          .trim_start_matches("failOnMessageWithFailingRestart(")
+          .trim_end_matches(')')
+          .split(',')
+          .map(|arg| arg.trim().trim_matches('"'))
+          .collect();
+        let failures: usize = args[3].parse().expect("setupFailures");
+        for _ in 0..failures {
+          self.start_fail_err.lock().unwrap().push_back(args[2].to_string());
+        }
+        let starts_before = self.starts.load(Ordering::SeqCst);
+        let cmd = if args[0] == "ErrA" { Cmd::FailA } else { Cmd::FailB };
         match self.behavior.interpret_message(&mut self.ctx, cmd) {
           | Err(_) => {
-            self.restart_count += 1;
+            // Each failed setup ran; the chain stopped at the last of them.
+            let ran = self.starts.load(Ordering::SeqCst) - starts_before;
+            self.restart_count += ran as i64;
             self.phase = "Stopped".to_string();
             self.escalated = true;
             self.child_failed_sent = true;
             self.parent_error_logged = true;
             self.parent_error_count += 1;
+            self.start_fail_err.lock().unwrap().clear();
             self.last_action = "failRestartSetupEscalate".to_string();
           },
           | Ok(next) => {
             self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
-            self.restart_count += 2;
+            // The failed setups and the one that succeeded all ran.
+            assert_eq!(
+              self.starts.load(Ordering::SeqCst) - starts_before,
+              failures + 1,
+              "the chain must run the setup again after each failure"
+            );
+            assert!(self.start_fail_err.lock().unwrap().is_empty(), "every failing setup must have run");
+            // The behavior the successful setup made handles the next message.
+            let next = self.behavior.interpret_message(&mut self.ctx, Cmd::Ping).expect("the restarted behavior runs");
+            self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
+            self.restart_count += (failures + 1) as i64;
             self.phase = "Running".to_string();
             self.last_action = "failRestartSetupRetried".to_string();
           },
         }
-        assert!(self.start_fail_err.lock().unwrap().is_none(), "the restarted setup must have failed once");
         self.timers_active.store(false, Ordering::SeqCst);
       },
       | a if a.starts_with("failOnMessage(") => {
@@ -912,7 +940,7 @@ impl ReplayHarness {
 
 /// Replays a `Stop` supervision run on a real `ActorTestKit` + user guardian
 /// and observes actual system-wide `LogLevel::Error` events via `LoggingTestKit`.
-fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergence>> {
+fn replay_live_stop_run(run_name: &str, rows: &[Row], construction: Construction) -> Result<(), Box<Divergence>> {
   let first = rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace"));
   let kit = ActorTestKit::new("TypedSupervisionLiveMbt");
   let probe = kit.create_test_probe::<()>();
@@ -927,12 +955,15 @@ fn replay_live_stop_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergen
     match row.action.as_str() {
       | a if a.starts_with("initWith(") => {},
       | "startOk" => {
-        let behavior = Behaviors::supervise(Behaviors::receive(|_ctx, msg: Cmd| match msg {
+        let inner = Behaviors::receive(|_ctx, msg: Cmd| match msg {
           | Cmd::FailA => panic_any(ErrA),
           | Cmd::FailB => panic_any(ErrB),
           | _ => Behaviors::same(),
-        }))
-        .on_failure::<ErrA>(SupervisorStrategy::stop());
+        });
+        let behavior = match construction {
+          | Construction::Supervise => Behaviors::supervise(inner).on_failure::<ErrA>(SupervisorStrategy::stop()),
+          | Construction::Chained => inner.on_failure::<ErrA>(SupervisorStrategy::stop()),
+        };
         actor = Some(kit.spawn(behavior));
         phase = "Running".to_string();
         last_action = "startOk".to_string();
@@ -1022,7 +1053,7 @@ impl BehaviorInterceptor<Cmd, Box<dyn Any + Send>> for CmdToAny {
 /// Replays a run that fails on a `Bypassed` message on a real `ActorTestKit`:
 /// the supervisor's `around_receive` never sees that message, so the run
 /// checks that the failure still reaches the supervisor.
-fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergence>> {
+fn replay_live_bypassed_run(run_name: &str, rows: &[Row], construction: Construction) -> Result<(), Box<Divergence>> {
   let first = rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace"));
   let kit = ActorTestKit::new("TypedSupervisionBypassedMbt");
   let probe = kit.create_test_probe::<&'static str>();
@@ -1061,10 +1092,12 @@ fn replay_live_bypassed_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Dive
             },
           )
         });
-        let spawned = kit.spawn(
-          Behaviors::supervise(Behaviors::intercept(|| CmdToAny, inner))
-            .on_failure::<ErrA>(SupervisorStrategy::restart().with_stop_children(first.state.stop_children)),
-        );
+        let intercepted = Behaviors::intercept(|| CmdToAny, inner);
+        let strategy = SupervisorStrategy::restart().with_stop_children(first.state.stop_children);
+        let spawned = kit.spawn(match construction {
+          | Construction::Supervise => Behaviors::supervise(intercepted).on_failure::<ErrA>(strategy),
+          | Construction::Chained => intercepted.on_failure::<ErrA>(strategy),
+        });
         let target = spawned.clone();
         let terminated = probe.actor_ref().clone();
         kit.spawn(Behaviors::setup(move |ctx: &mut dyn ActorContext<()>| {
@@ -1167,10 +1200,10 @@ fn replay_run(run_name: &str, rows: &[Row]) -> Result<(), Box<Divergence>> {
 fn replay_run_with(run_name: &str, rows: &[Row], construction: Construction) -> Result<(), Box<Divergence>> {
   let first = rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace"));
   if rows.iter().any(|row| row.action.starts_with("failOnBypassedMessage(")) {
-    return replay_live_bypassed_run(run_name, rows);
+    return replay_live_bypassed_run(run_name, rows, construction);
   }
   if first.state.strategy == "Stop" && first.state.catcher_enabled {
-    return replay_live_stop_run(run_name, rows);
+    return replay_live_stop_run(run_name, rows, construction);
   }
   let mut harness = ReplayHarness::init(
     &first.state.strategy,
@@ -1204,10 +1237,11 @@ fn replay_run_with(run_name: &str, rows: &[Row], construction: Construction) -> 
 ///
 /// | run | real system |
 /// |---|---|
-/// | `backoffStashOverflowPublishesInputTest`, `unownedSupervisorSignalReachesBehaviorTest`, `restartLimitOneStopsAtFirstStartFailureTest` | replayed step by step ([`replay_on_real_system`]) |
+/// | `backoffStashOverflowPublishesInputTest`, `unownedSupervisorSignalReachesBehaviorTest`, `restartLimitOneStopsAtFirstStartFailureTest` | replayed step by step on a manual clock ([`replay_on_real_system`]) |
 /// | `stopSupervisionSuppressesParentErrorLogTest` | replayed ([`replay_live_stop_run`]) |
 /// | `bypassedMessageFailureRestartsTest` | replayed ([`replay_live_bypassed_run`]) |
-/// | `lastChildStoppedSetupFailureRetriesTest`, `unownedSignalWhileRestartingTest` | the order cannot be made: the test kit's system runs its scheduler on the wall clock and has no manual clock, so a test cannot have the backoff timer fire before the last child stops, or have a replaced supervisor's timer fire inside the backoff, without a hook in the product; covered by `supervision_spec`'s `stop_children_when_backoff*` and `handle_reset_backoff_count_*` cases |
+/// | `unownedSignalWhileRestartingTest` | replayed step by step on a manual clock: the behavior schedules the unowned signal before it fails, and the clock lets it fire inside the backoff |
+/// | `lastChildStoppedSetupFailureRetriesTest` | the order cannot be made: the test kit runs the actors on the test thread, so a child held in `PostStop` would hold the test, and the child's stop is delivered before the backoff timer's signal that a manual clock enqueues; covered by `supervision_spec`'s `stop_children_when_backoff*` cases and `supervision_regression_test`'s `live_restart_waits_for_the_child_a_failed_setup_spawned` |
 /// | `noStdActorErrorRestartAndLimitTest` | the test kit's system always has a failure catcher; the limit is covered by `supervision_spec`'s `stop_when_restart_limit_is_hit` |
 /// | `typeMismatchEscalatesTest` | `supervision_spec`'s `stop_when_unhandled_exception` |
 /// | `backoffRestartAndResetTest` | `supervision_spec`'s `reset_exponential_backoff_count_after_reset_timeout` |
@@ -1216,18 +1250,50 @@ fn replay_run_with(run_name: &str, rows: &[Row], construction: Construction) -> 
 /// | `backoffStartRetryHitsMaxRestartsTest` | `supervision_regression_test`'s `live_backoff_setup_retry_stops_at_max_restarts` |
 /// | `restartSetupFailureThenRecoveryTest` | `supervision_spec`'s `restart_with_limit_when_deferred_factory_throws` |
 /// | `unlimitedRestartSetupFailurePropagatesTest` | `supervision_regression_test`'s `live_unlimited_restart_stops_when_the_restarted_setup_fails` |
-const REAL_SYSTEM_RUNS: [&str; 3] = [
+const REAL_SYSTEM_RUNS: [&str; 4] = [
   "backoffStashOverflowPublishesInputTest",
   "unownedSupervisorSignalReachesBehaviorTest",
   "restartLimitOneStopsAtFirstStartFailureTest",
+  "unownedSignalWhileRestartingTest",
 ];
+
+/// The tick of the scheduler the manual clock advances.
+const SCHEDULER_TICK: Duration = Duration::from_millis(10);
+/// The backoff of the replayed `Backoff` supervisors, on the manual clock.
+const LIVE_BACKOFF: Duration = Duration::from_millis(100);
+
+/// A clock the replay advances by hand, so the backoff timer fires only when a
+/// step says it does (as `timer_spec.rs` drives the scheduler).
+#[derive(Default)]
+struct ManualClock(AtomicU64);
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.0.load(Ordering::Relaxed))
+  }
+}
+
+impl ManualClock {
+  fn elapse(&self, kit: &ActorTestKit, mut remaining: Duration) {
+    let system = kit.system().classic();
+    loop {
+      while let TickOutcome::Advanced = system.advance_scheduler_tick() {}
+      if remaining.is_zero() {
+        break;
+      }
+      self.0.fetch_add(SCHEDULER_TICK.as_nanos() as u64, Ordering::Relaxed);
+      remaining = remaining.saturating_sub(SCHEDULER_TICK);
+    }
+  }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LiveCmd {
   FailA,
   Ping(i64),
-  /// Has the behavior schedule a `ResetRestartCount` no supervisor owns.
-  SendUnownedSignal,
+  /// Has the behavior schedule, after this delay, a `ResetRestartCount` no
+  /// supervisor owns.
+  SendUnownedSignal(Duration),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1248,6 +1314,9 @@ fn dilated(duration: Duration) -> Duration {
 fn replay_on_real_system(run_name: &str, rows: &[Row]) {
   let first = &rows.first().unwrap_or_else(|| panic!("{run_name}: empty trace")).state;
   let kit = ActorTestKit::new("TypedSupervisionRealSystemMbt");
+  let clock = Arc::new(ManualClock::default());
+  kit.system().classic().set_clock(clock.clone());
+  let system = kit.system().classic().downgrade();
   let events = kit.create_test_probe::<LiveEvent>();
   let dropped = kit.create_dropped_message_probe();
   let watcher = kit.create_test_probe::<()>();
@@ -1269,9 +1338,9 @@ fn replay_on_real_system(run_name: &str, rows: &[Row]) {
           on_message.tell(LiveEvent::Pong(n));
           Ok(Behaviors::same())
         },
-        | LiveCmd::SendUnownedSignal => {
+        | LiveCmd::SendUnownedSignal(delay) => {
           let unowned = SupervisorSignal::ResetRestartCount { current: 0, owner_id: u64::MAX };
-          drop(ctx.schedule_supervisor_signal(Duration::from_millis(1), unowned));
+          drop(ctx.schedule_supervisor_signal(delay, unowned));
           Ok(Behaviors::same())
         },
       },
@@ -1287,8 +1356,8 @@ fn replay_on_real_system(run_name: &str, rows: &[Row]) {
   });
   let strategy: SupervisorStrategy = match (first.strategy.as_str(), first.max_restarts) {
     | ("Backoff", max) => {
-      let backoff = dilated(Duration::from_secs(1));
-      let mut strategy = SupervisorStrategy::restart_with_backoff(backoff, backoff, 0.0).with_stash_capacity(2);
+      let mut strategy =
+        SupervisorStrategy::restart_with_backoff(LIVE_BACKOFF, LIVE_BACKOFF, 0.0).with_stash_capacity(2);
       if max > 0 {
         strategy = strategy.with_max_restarts(max as u32);
       }
@@ -1326,7 +1395,15 @@ fn replay_on_real_system(run_name: &str, rows: &[Row]) {
         actor = Some(spawned);
       },
       | fail if fail.starts_with("failOnMessage(\"ErrA\"") => {
-        actor.as_ref().expect("a started actor").tell(LiveCmd::FailA);
+        let target = actor.as_ref().expect("a started actor");
+        if expected.phase == "WaitingRestart"
+          && rows.get(step + 1).is_some_and(|next| next.action == "unownedSupervisorSignal")
+        {
+          // The next step's signal must fire inside the backoff, so the
+          // behavior schedules it before it fails.
+          target.tell(LiveCmd::SendUnownedSignal(LIVE_BACKOFF / 2));
+        }
+        target.tell(LiveCmd::FailA);
         if expected.pre_restart_count > previous.pre_restart_count {
           assert_eq!(events.receive_message(), LiveEvent::PreRestart, "{at}");
         }
@@ -1343,13 +1420,23 @@ fn replay_on_real_system(run_name: &str, rows: &[Row]) {
         events.expect_no_message_within(quiet);
       },
       | "scheduledRestartFired" => {
+        system.run_until_idle();
+        clock.elapse(&kit, LIVE_BACKOFF + SCHEDULER_TICK);
         assert_eq!(events.receive_message(), LiveEvent::Started(2), "{at}");
         for n in 1..=previous.stash_len {
           assert_eq!(events.receive_message(), LiveEvent::Pong(n), "{at}: the stash is replayed");
         }
       },
       | "unownedSupervisorSignal" => {
-        actor.as_ref().expect("a started actor").tell(LiveCmd::SendUnownedSignal);
+        if previous.phase == "Running" {
+          actor.as_ref().expect("a started actor").tell(LiveCmd::SendUnownedSignal(SCHEDULER_TICK));
+          system.run_until_idle();
+          clock.elapse(&kit, SCHEDULER_TICK * 2);
+        } else {
+          // Fire the signal scheduled before the failure, inside the backoff.
+          system.run_until_idle();
+          clock.elapse(&kit, LIVE_BACKOFF / 2 + SCHEDULER_TICK);
+        }
         if expected.unowned_signals_delivered > previous.unowned_signals_delivered {
           assert_eq!(events.receive_message(), LiveEvent::UnownedSignal, "{at}");
         } else {
@@ -1369,7 +1456,7 @@ fn replay_on_real_system(run_name: &str, rows: &[Row]) {
 fn typed_supervision_replays_selected_runs() {
   let traces: BTreeMap<String, Vec<Row>> =
     serde_json::from_str(include_str!("typed_supervision_traces.json")).expect("parse positive traces");
-  assert_eq!(traces.len(), 15, "expected 15 positive runs");
+  assert_eq!(traces.len(), 17, "expected 17 positive runs");
   for (run_name, rows) in &traces {
     for construction in [Construction::Supervise, Construction::Chained] {
       if let Err(divergence) = replay_run_with(run_name, rows, construction) {

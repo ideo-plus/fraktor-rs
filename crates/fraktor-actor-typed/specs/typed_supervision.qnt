@@ -507,27 +507,36 @@ module typed_supervision {
   action failOnMessage(err: str, via: str): bool = failOnInput(err, via, false)
 
   // A message fails and a plain `Restart` with no child to wait for restarts at
-  // once, in the same call, but that setup fails too. The failure of a start
-  // inside this synchronous chain is decided as `handleException`
-  // (`Supervision.scala:339,418`) with the window kept open, and unlimited
-  // restarts propagate as on the first start (`Supervision.scala:305-306`).
-  // Otherwise the chain restarts once more, and that setup succeeds.
-  action failOnMessageWithFailingRestart(err: str, via: str): bool = {
+  // once, in the same call, and the setup of that restart fails with
+  // `setupErr`, `setupFailures` times in a row (1 or 2) before one succeeds.
+  // Each start failure inside this synchronous chain is decided as
+  // `handleException` (`Supervision.scala:339,418`) with the window kept open:
+  // a failure the supervisor does not handle propagates, unlimited restarts
+  // propagate as on the first start (`Supervision.scala:305-306`), and a
+  // finite limit propagates once reached. Otherwise the chain restarts again.
+  action failOnMessageWithFailingRestart(err: str, via: str, setupErr: str, setupFailures: int): bool = {
     val caught = canCatch(via, catcherEnabled)
     val matched = caught and matchesTarget(targetErr, err)
+    val setupMatched = matchesTarget(targetErr, setupErr)
     val limitReached =
       (maxRestarts == 0) or (maxRestarts > 0 and windowActive and (restartCount >= maxRestarts))
     val firstCount = if (windowActive) restartCount + 1 else 1
-    val chainStops =
-      (maxRestarts == -1 and unlimitedChainPropagates) or (maxRestarts >= 0 and firstCount >= maxRestarts)
+    def stopsAt(count: int): bool =
+      not(setupMatched) or (maxRestarts == -1 and unlimitedChainPropagates) or (maxRestarts >= 0 and count >= maxRestarts)
+    val stopsFirst = stopsAt(firstCount)
+    val stopsSecond = not(stopsFirst) and setupFailures == 2 and stopsAt(firstCount + 1)
+    val stops = stopsFirst or stopsSecond
+    // Restarts the supervisor logged after a failed setup it handled.
+    val retried = if (stopsFirst) 0 else if (stopsSecond) 1 else setupFailures
     all {
       phase == "Running",
       strategy == "Restart",
       matched,
       not(limitReached),
       not(stopChildren) or activeChildren == 0,
-      lastErrType' = err,
-      lastVia' = via,
+      setupFailures == 1 or setupFailures == 2,
+      lastErrType' = setupErr,
+      lastVia' = "ActorError",
       lastInputBypassed' = false,
       unownedSignalsDelivered' = unownedSignalsDelivered,
       unownedSignalsReceived' = unownedSignalsReceived,
@@ -540,20 +549,19 @@ module typed_supervision {
       droppedCount' = droppedCount,
       droppedWithInput' = droppedWithInput,
       preRestartCount' = preRestartCount + 1,
-      errorLogCount' = errorLogCount + 2,
-      if (chainStops) all {
+      errorLogCount' = errorLogCount + 1 + retried + (if (stops) 1 else 0),
+      restartCount' = firstCount + retried,
+      if (stops) all {
         phase' = "Stopped",
         escalated' = true,
         childFailedSent' = true,
         parentErrorLogged' = true,
-        restartCount' = firstCount,
         lastAction' = "failRestartSetupEscalate",
       } else all {
         phase' = "Running",
         escalated' = false,
         childFailedSent' = false,
         parentErrorLogged' = false,
-        restartCount' = firstCount + 1,
         lastAction' = "failRestartSetupRetried",
       },
       strategy' = strategy,
@@ -563,6 +571,7 @@ module typed_supervision {
       catcherEnabled' = catcherEnabled,
     }
   }
+
 
   action failOnBypassedMessage(err: str, via: str): bool = failOnInput(err, via, true)
 
@@ -799,7 +808,9 @@ module typed_supervision {
     failOnBypassedMessage(err, via),
     nondet chainErr = oneOf(Set("ErrA", "ErrB"))
     nondet chainVia = oneOf(Set("ActorError", "Panic"))
-    failOnMessageWithFailingRestart(chainErr, chainVia),
+    nondet chainSetupErr = oneOf(Set("ErrA", "ErrB"))
+    nondet chainSetupFailures = oneOf(Set(1, 2))
+    failOnMessageWithFailingRestart(chainErr, chainVia, chainSetupErr, chainSetupFailures),
     unownedSupervisorSignal,
     receiveWhileRestarting,
     childTerminated,
@@ -851,6 +862,13 @@ module typed_supervision {
   val unownedSupervisorSignalsReachBehavior: bool =
     unownedSignalsDelivered == unownedSignalsReceived
 
+  // The first start failure counts itself toward the limit
+  // (`Supervision.scala:306`), so a first start that fails prepares a restart
+  // of `Restart` only when one more restart stays within the limit.
+  val firstStartFailureCountsItself: bool =
+    (lastAction == "startFailedPrepareRestart" and strategy == "Restart" and maxRestarts >= 0 and restartCount == 1)
+      implies maxRestarts > 1
+
   val typedFailedSuppressesParentErrorLog: bool =
     (phase == "Failed") implies not(parentErrorLogged)
 
@@ -865,6 +883,7 @@ module typed_supervision {
     droppedOverflowPublishesInput,
     bypassedFailuresSupervised,
     unownedSupervisorSignalsReachBehavior,
+    firstStartFailureCountsItself,
   }
 
   // Deterministic MBT fixture runs
@@ -976,12 +995,24 @@ module typed_supervision {
   run restartSetupFailureThenRecoveryTest =
     initWith("Restart", "ErrA", 2, false, false)
       .then(startOk)
-      .then(failOnMessageWithFailingRestart("ErrA", "ActorError"))
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrA", 1))
       .expect(phase == "Running" and restartCount == 2 and preRestartCount == 1 and not(escalated) and invariant)
+
+  run restartSetupFailuresReachTheLimitTest =
+    initWith("Restart", "ErrA", 2, false, false)
+      .then(startOk)
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrA", 2))
+      .expect(phase == "Stopped" and escalated and restartCount == 2 and invariant)
+
+  run restartSetupMismatchPropagatesTest =
+    initWith("Restart", "ErrA", 2, false, false)
+      .then(startOk)
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrB", 1))
+      .expect(phase == "Stopped" and escalated and restartCount == 1 and invariant)
 
   run unlimitedRestartSetupFailurePropagatesTest =
     initWith("Restart", "ErrA", -1, false, false)
       .then(startOk)
-      .then(failOnMessageWithFailingRestart("ErrA", "ActorError"))
+      .then(failOnMessageWithFailingRestart("ErrA", "ActorError", "ErrA", 1))
       .expect(phase == "Stopped" and escalated and restartCount == 1 and invariant)
 }

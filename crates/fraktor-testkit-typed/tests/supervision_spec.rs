@@ -1315,7 +1315,8 @@ mod backoff {
 
     // The restart comes after the backoff, and not later than the margin.
     started.expect_no_message_within(min_backoff - margin);
-    started.expect_message_within(margin * 2, Event::Started);
+    // `expect_message_within` dilates the duration itself.
+    started.expect_message_within(Duration::from_millis(200), Event::Started);
     probe.expect_no_message_within(margin);
     actor.tell(Command::GetState);
     probe.expect_message(state(0));
@@ -1329,7 +1330,8 @@ mod backoff {
     });
 
     started.expect_no_message_within(min_backoff * 2 - margin);
-    started.expect_message_within(margin * 2, Event::Started);
+    // `expect_message_within` dilates the duration itself.
+    started.expect_message_within(Duration::from_millis(200), Event::Started);
     probe.expect_no_message_within(margin);
     actor.tell(Command::GetState);
     probe.expect_message(state(0));
