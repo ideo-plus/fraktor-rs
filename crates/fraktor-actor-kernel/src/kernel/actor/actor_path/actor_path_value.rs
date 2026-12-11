@@ -29,9 +29,9 @@ use core::iter;
 use core::mem;
 
 use crate::kernel::actor::actor_path::root_actor_path::RootActorPath;
-use crate::kernel::actor::address::Address;
-use crate::kernel::actor::address::UriParts;
+use crate::kernel::actor::address::{AddressDisplay, UriParts};
 use crate::kernel::sync::Arc;
+use fraktor_actor_kernel_domain::actor::Address;
 
 #[cfg(test)]
 #[path = "actor_path_value_test.rs"]
@@ -130,7 +130,7 @@ impl ActorPath {
   /// Parses an actor path, returning `None` when the string is malformed.
   pub fn from_string(s: &str) -> Option<Self> {
     let parts = UriParts::parse(s)?;
-    let address = Address::from_uri_parts(&parts)?;
+    let address = parts.address()?;
     let root = RootActorPath::new(address);
     let elements = parts
       .raw_path()
@@ -266,8 +266,8 @@ impl ActorPath {
         | (None, Some(_)) => return Ordering::Greater,
         | (Some(_), None) => return Ordering::Less,
         | (None, None) => {
-          let left = format!("{}{}", self.root().address(), self.root().name());
-          let right = format!("{}{}", other.root().address(), other.root().name());
+          let left = format!("{}{}", AddressDisplay::new(self.root().address()), self.root().name());
+          let right = format!("{}{}", AddressDisplay::new(other.root().address()), other.root().name());
           return left.encode_utf16().cmp(right.encode_utf16());
         },
       }
@@ -285,7 +285,7 @@ impl ActorPath {
     if self.root().address().host().is_some() {
       self.to_string()
     } else {
-      format!("{}{}{}", address, self.root().name(), self.element_names().join("/"))
+      format!("{}{}{}", AddressDisplay::new(address), self.root().name(), self.element_names().join("/"))
     }
   }
 }
@@ -293,7 +293,7 @@ impl ActorPath {
 impl fmt::Display for ActorPath {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     let root = self.root();
-    write!(formatter, "{}{}", root.address(), root.name())?;
+    write!(formatter, "{}{}", AddressDisplay::new(root.address()), root.name())?;
     for (index, name) in self.names_from_root().into_iter().enumerate() {
       if index > 0 {
         formatter.write_str("/")?;

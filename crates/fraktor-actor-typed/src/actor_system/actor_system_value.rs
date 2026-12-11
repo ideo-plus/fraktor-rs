@@ -23,12 +23,12 @@ use alloc::sync::Arc;
 use fraktor_actor_kernel::kernel::{
   actor::actor_path::ActorPath,
   actor::actor_system::{ActorSystem as ClassicActorSystem, TerminationFuture},
-  actor::address::Address,
   actor::scheduler::TaskExecutor,
   actor::setup::ActorSystemSetup,
   actor::{ActorCreationError, ClassicActorSystemProvider, InvalidMessageException},
   executor::ShardBoundary,
 };
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_port::ThreadFactory;
 
 use crate::{

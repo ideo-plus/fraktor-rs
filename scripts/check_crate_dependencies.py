@@ -78,7 +78,7 @@ ALLOWED = {
     KERNEL_DOMAIN: set(),
     KERNEL: {PORT, KERNEL_DOMAIN},
     BUNDLE: {PORT, KERNEL, ADAPTOR_STD, ADAPTOR_TOKIO},
-    TYPED: {PORT, KERNEL, TYPED_DOMAIN},
+    TYPED: {PORT, KERNEL, KERNEL_DOMAIN, TYPED_DOMAIN},
     TYPED_DOMAIN: set(),
     STREAM_KERNEL_DOMAIN: set(),
     STREAM_PORT: set(),
@@ -99,12 +99,12 @@ ALLOWED = {
     },
     STREAM_TESTKIT: {STREAM_KERNEL, BUNDLE},
     # As actor-testkit-typed depends on testkit in Pekko's build.sbt (owner, 2026-12-07, #1728).
-    TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE, "fraktor-testkit"},
+    TESTKIT_TYPED: {PORT, KERNEL, KERNEL_DOMAIN, TYPED, BUNDLE, "fraktor-testkit"},
     **REMOTE_ALLOWED,
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {
-    BUNDLE: {"fraktor-testkit"},
+    BUNDLE: {KERNEL_DOMAIN, "fraktor-testkit"},
     STREAM_KERNEL: {BUNDLE},
     STREAM_BUNDLE: {BUNDLE, STREAM_TESTKIT},
     # The codec-only port of CompressionWithoutZstdSpec runs the kernel stages on the deflate adaptor alone.

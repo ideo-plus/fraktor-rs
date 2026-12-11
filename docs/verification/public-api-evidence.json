@@ -1,4 +1,22 @@
 {
+  "actor-address": {
+    "lean": [
+      "tools/lean/Address/Proofs.lean#with_optional_host_port_preserves_fields",
+      "tools/lean/Address/Proofs.lean#scope_matches_host_presence",
+      "tools/lean/Address/Proofs.lean#invalid_host_suffix_matches",
+      "tools/lean/Address/Proofs.lean#equality_is_fieldwise",
+      "tools/lean/Address/Proofs.lean#ordering_is_lexicographic",
+      "tools/lean/Address/Proofs.lean#compare_text_refines",
+      "tools/lean/Address/Proofs.lean#uri_authority_rejects_mismatched_user_and_port"
+    ],
+    "mbt": [
+      "actor-address"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/actor_address.qnt#invariant"
+    ],
+    "scope": "Construct, inspect, order, render and parse actor system addresses through the domain and kernel APIs."
+  },
   "actor-close": {
     "mbt": [
       "actor-system-close"

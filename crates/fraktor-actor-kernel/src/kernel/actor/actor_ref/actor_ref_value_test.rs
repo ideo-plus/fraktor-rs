@@ -21,7 +21,7 @@ use core::cmp::Ordering;
 
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_path::RootActorPath;
-use crate::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 
 use crate::kernel::sync::Weak;
 use core::time::Duration;

@@ -1,0 +1,15 @@
+{
+  "spec": "crates/fraktor-actor/specs/actor_address.qnt",
+  "source": "crates/fraktor-actor/tests/address_replay_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor-kernel",
+  "mode": "fixture",
+  "package": "fraktor-actor",
+  "target": "address_replay_test",
+  "job": "check",
+  "step": "cargo test",
+  "role": "negative",
+  "test": "address_rejects_utf8_order_for_supplementary_characters",
+  "fixture": "crates/fraktor-actor/tests/actor_address_utf8_order_traces.json",
+  "generator": "scripts/quint_run_fixtures.py"
+}

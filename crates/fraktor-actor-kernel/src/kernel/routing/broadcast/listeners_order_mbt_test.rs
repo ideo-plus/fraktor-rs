@@ -43,11 +43,11 @@ use spin::Mutex;
 use super::super::Subscribers;
 use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor::actor_ref::ActorRef;
-use crate::kernel::actor::address::Address;
 use crate::kernel::message::Message;
 use crate::kernel::routing::broadcast::{Subscribe, Unsubscribe, WithSubscribers};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary};
+use fraktor_actor_kernel_domain::actor::Address;
 
 use std::io;
 const SPEC: &str = "../../crates/fraktor-actor/specs/listeners_order.qnt";

@@ -20,8 +20,8 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::kernel::actor::address::Address;
 use crate::kernel::actor::address::UriParts;
+use fraktor_actor_kernel_domain::actor::Address;
 
 /// Entry point for splitting an absolute actor path into its address and its
 /// name elements.
@@ -39,7 +39,7 @@ impl ActorPathExtractor {
   /// first `/` is dropped, as `split(path, uri.getRawFragment).drop(1)` does.
   pub(crate) fn try_apply(path: &str) -> Option<(Address, Vec<String>)> {
     let parts = UriParts::parse(path)?;
-    let address = Address::from_uri_parts(&parts)?;
+    let address = parts.address()?;
     let mut elements: Vec<String> = parts.raw_path().split('/').map(str::to_string).collect();
     if let Some(fragment) = parts.raw_fragment() {
       let last = elements.len() - 1;

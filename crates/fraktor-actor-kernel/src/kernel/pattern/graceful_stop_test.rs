@@ -27,10 +27,10 @@ use std::thread;
 use super::*;
 use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor::actor_ref::next_actor_ref;
-use crate::kernel::actor::address::Address;
 use crate::kernel::pattern::ask_protocol::{TimerCancel, TimerDecision};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
+use fraktor_actor_kernel_domain::actor::Address;
 
 use crate::kernel::actor::supervision::ActorError;
 use core::mem;

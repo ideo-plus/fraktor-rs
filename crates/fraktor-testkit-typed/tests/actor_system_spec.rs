@@ -27,11 +27,11 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef as ClassicActorRef;
-use fraktor_actor_kernel::kernel::actor::address::Address;
 use fraktor_actor_kernel::kernel::actor::{DeadLetter, InvalidMessageException};
 use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystem,

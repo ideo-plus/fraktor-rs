@@ -16,6 +16,7 @@
 
 //! The logger that hands the event stream's log events to `tracing`.
 
+use fraktor_actor_kernel::kernel::actor::address::AddressDisplay;
 use std::{any::type_name, collections::BTreeMap};
 
 use fraktor_actor_kernel::kernel::{
@@ -152,7 +153,11 @@ impl Actor for TracingLogger {
     let path = context.self_ref().path();
     let address = path.root().address();
     let uid = context.system().uid().to_string();
-    self.system = Some(SystemOrigin { name: String::from(address.system()), address: address.to_string(), uid });
+    self.system = Some(SystemOrigin {
+      name: String::from(address.system()),
+      address: AddressDisplay::new(address).to_string(),
+      uid,
+    });
     Ok(())
   }
 

@@ -19,6 +19,8 @@
 
 use alloc::vec::Vec;
 
+use fraktor_actor_kernel_domain::actor::Address;
+
 #[cfg(test)]
 #[path = "uri_parts_test.rs"]
 mod tests;
@@ -68,24 +70,9 @@ impl<'a> UriParts<'a> {
     Some(Self { scheme, user_info, host, port, raw_path, raw_fragment })
   }
 
-  /// Returns the URI scheme.
-  pub(crate) fn scheme(&self) -> &'a str {
-    self.scheme
-  }
-
-  /// Returns the user information preceding the host, if any.
-  pub(crate) fn user_info(&self) -> Option<&'a str> {
-    self.user_info
-  }
-
-  /// Returns the host authority component.
-  pub(crate) fn host(&self) -> &'a str {
-    self.host
-  }
-
-  /// Returns the port, if the authority carried one.
-  pub(crate) fn port(&self) -> Option<u16> {
-    self.port
+  /// Interprets the checked URI authority as an actor system address.
+  pub(crate) fn address(&self) -> Option<Address> {
+    Address::from_authority(self.scheme, self.host, self.user_info, self.port)
   }
 
   /// Returns the raw path beginning with `/`, or an empty string.

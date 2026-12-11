@@ -220,6 +220,7 @@ dependencies = [
  "fraktor-actor-adaptor-std",
  "fraktor-actor-adaptor-tokio",
  "fraktor-actor-kernel",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "fraktor-testkit",
  "itf",
@@ -282,6 +283,7 @@ name = "fraktor-actor-typed"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor-kernel",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "fraktor-actor-typed-domain",
  "spin",
@@ -408,6 +410,7 @@ version = "0.0.0"
 dependencies = [
  "fraktor-actor",
  "fraktor-actor-kernel",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "fraktor-actor-typed",
  "fraktor-testkit",

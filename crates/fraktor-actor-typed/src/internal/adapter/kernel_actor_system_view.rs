@@ -17,10 +17,8 @@
 //! Kernel-backed [`ActorSystemView`] exposed by
 //! [`ActorContextAdapter`](crate::internal::adapter::ActorContextAdapter).
 
-use fraktor_actor_kernel::kernel::actor::{
-  actor_path::{ActorPath, RootActorPath},
-  address::Address,
-};
+use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
+use fraktor_actor_kernel_domain::actor::Address;
 
 use crate::actor_system::ActorSystemView;
 

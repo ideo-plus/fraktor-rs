@@ -26,10 +26,8 @@ use std::{
   },
 };
 
-use fraktor_actor_kernel::kernel::{
-  actor::actor_path::{ActorPath, RootActorPath},
-  actor::address::Address,
-};
+use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_typed::actor_ref::ActorRef;
 
 use crate::behavior_test_kit::{adapt_registered::AdaptRegistered, inbox_ref::InboxRef, message_queue::MessageQueue};
