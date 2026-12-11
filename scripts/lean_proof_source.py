@@ -14,13 +14,20 @@ LETTER = (
     r"\u1f00-\u1ffe\u2100-\u214f\U0001d49c-\U0001d59f\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u017f"
 )
 CONTINUATION = LETTER + r"0-9'!?\u2080-\u2089\u2090-\u209c\u1d62-\u1d6a\u2c7c"
-NAME_PART = rf"(?:[{LETTER}][{CONTINUATION}]*|«[^»]*»)"
+IDENTIFIER = rf"[{LETTER}][{CONTINUATION}]*"
+NAME_PART = rf"(?:{IDENTIFIER}|«[^»]*»)"
 NAME = rf"{NAME_PART}(?:\.{NAME_PART})*"
 NAME_PART_RE = re.compile(NAME_PART)
 NAME_RE = re.compile(rf"`?{NAME}")
+INTERPOLATION_DECL = (
+    rf"(?:macro|syntax|elab)(?::\w+)?(?:\s*\((?:name|priority)\s*:=\s*[^)]+\))*"
+    rf'\s*"(?P<interpolation_prefix>\s*{IDENTIFIER}(?:\.{IDENTIFIER})*\s*)"\s*'
+    rf"(?:{NAME}\s*:\s*)?\(?\s*interpolatedStr(?=\s*\()"
+)
 TOKEN_RE = re.compile(
     rf"""(?P<line>--)|(?P<block>/-)|r(?P<hashes>\#*)"|(?P<string>")
     |(?P<char>'(?:\\(?:x[0-9a-fA-F]{{2}}|.)|[^\\'\n])')
+    |(?P<interpolation_decl>{INTERPOLATION_DECL})
     |(?P<name>{NAME_RE.pattern})|(?P<brace>[{{}}])""",
     re.VERBOSE,
 )
@@ -58,22 +65,22 @@ def _block_end(text: str, start: int) -> int:
     return index
 
 
-def _mask_string(text: str, code: list[str], start: int, interpolated: bool) -> int:
+def _mask_string(text: str, code: list[str], start: int, prefixes: set[str] | None) -> int:
     # Each interpolation hole contains Lean code, including nested literals.
     index = segment = start
     while index < len(text) and text[index] != '"':
         if text[index] == "\\":
             index += 2
-        elif interpolated and text[index] == "{":
+        elif prefixes is not None and text[index] == "{":
             _blank(code, segment, index)
-            index = segment = _mask_code(text, code, index + 1, in_hole=True)
+            index = segment = _mask_code(text, code, prefixes, index + 1, in_hole=True)
         else:
             index += 1
     _blank(code, segment, min(index, len(text)))
     return min(index + 1, len(text))
 
 
-def _mask_code(text: str, code: list[str], index: int = 0, in_hole: bool = False) -> int:
+def _mask_code(text: str, code: list[str], prefixes: set[str], index: int = 0, in_hole: bool = False) -> int:
     depth = 0
     previous = None
     while token := TOKEN_RE.search(text, index):
@@ -96,10 +103,13 @@ def _mask_code(text: str, code: list[str], index: int = 0, in_hole: bool = False
             case "string":
                 interpolated = text[start - 1:start] == "!" or (
                     previous is not None
-                    and previous[0] in INTERPOLATED_PREFIXES
+                    and previous[0] in prefixes
                     and not "".join(code[previous.end():start]).strip()
                 )
-                index = _mask_string(text, code, index, interpolated)
+                index = _mask_string(text, code, index, prefixes if interpolated else None)
+            case "interpolation_decl":
+                prefixes.add(token["interpolation_prefix"].strip())
+                _blank(code, *token.span("interpolation_prefix"))
             case "char":
                 _blank(code, start + 1, index - 1)
             case "name" if "«" in token[0]:
@@ -137,6 +147,6 @@ def _forbidden_markers(code: str) -> tuple[str, ...]:
 def read_lean_proofs(path: Path) -> LeanProofs:
     text = path.read_text(encoding="utf-8")
     masked = list(text)
-    _mask_code(text, masked)
+    _mask_code(text, masked, set(INTERPOLATED_PREFIXES))
     code = "".join(masked)
     return LeanProofs(tuple(dict.fromkeys(THEOREM_RE.findall(code))), _forbidden_markers(code))

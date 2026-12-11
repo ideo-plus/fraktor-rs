@@ -159,17 +159,30 @@ class DomainLeanCoverageTest(unittest.TestCase):
                 self.assertIn("contains `sorry", err)
 
     def test_sorry_inside_a_custom_lean_interpolation_fails(self) -> None:
+        for separator in ("", " ", " /- separator -/ ", " -- separator\n    "):
+            with self.subTest(separator=separator):
+                self.write(
+                    PROOFS,
+                    'import Lean\n'
+                    'macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+                    'theorem drains_idle : True := by\n'
+                    f'  let _ := describe!{separator}"{{(by sorry : Nat)}}"\n'
+                    '  trivial\n',
+                )
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorry`", err)
+
+    def test_bang_suffixed_function_can_take_a_plain_string_with_braces(self) -> None:
         self.write(
             PROOFS,
-            'import Lean\n'
-            'macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+            '-- macro "describe!" s:interpolatedStr(term) : term\n'
+            'def describe! (s : String) : String := s\n'
             'theorem drains_idle : True := by\n'
-            '  let _ := describe!"{(by sorry : Nat)}"\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
             '  trivial\n',
         )
-        code, err = self.run_main(self.root)
-        self.assertEqual(code, 1)
-        self.assertIn("contains `sorry`", err)
+        self.assertEqual(self.run_main(self.root), (0, ""))
 
     def test_quote_inside_lean_guillemet_identifier_does_not_hide_sorry(self) -> None:
         self.write(PROOFS, 'theorem ok : True := trivial\ndef «marker"» := 1\ntheorem bad : False := by sorry\n')
