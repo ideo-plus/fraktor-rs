@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fixture for `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` (#1891).
-
-Stage 5B-1 implements `Concat` and `Interleave`. The `OrElse` runs
-(`orElsePrimaryCancelsSecondaryTest`, `orElseEmptyPrimarySwitchesToSecondaryTest`,
-`orElsePrimaryFailFailsStageTest`, `bugOrElseKeepsSecondaryOpenTest`,
-`bugOrElseFallsBackOnErrorTest`) stay out of the fixture until stage 5B-2 (#1891).
-"""
+"""Traces of the Concat, Interleave, and OrElse junctions."""
 
 from __future__ import annotations
 
@@ -26,6 +20,9 @@ FIXTURE = Fixture(
         "concatAndInterleaveUpstreamFailTest",
         "interleaveSegmentSwitchAndFinishTest",
         "interleaveUpstreamFailTest",
+        "orElsePrimaryCancelsSecondaryTest",
+        "orElseEmptyPrimarySwitchesToSecondaryTest",
+        "orElsePrimaryFailFailsStageTest",
     ),
     fields=(
         "activeIdx",
@@ -41,6 +38,8 @@ FIXTURE = Fixture(
             runs=(
                 "bugConcatPullsSecondEarlyTest",
                 "bugInterleaveForgetsCounterResetTest",
+                "bugOrElseKeepsSecondaryOpenTest",
+                "bugOrElseFallsBackOnErrorTest",
             ),
         ),
         Mutant(

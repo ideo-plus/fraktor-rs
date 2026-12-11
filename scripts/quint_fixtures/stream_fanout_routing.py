@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fixture for `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` (#1891).
-
-WireTap (`wireTapIgnoresTapCancelTest`, `bugWireTapCancelsMainTest`) is not implemented in
-stage 5B-1 and stays out of the fixture until stage 5B-2 (#1891).
-"""
+"""Traces of the Broadcast, Balance, Partition, and WireTap junctions."""
 
 from __future__ import annotations
 
@@ -24,6 +20,7 @@ FIXTURE = Fixture(
         "broadcastNonEagerCancelContinuesTest",
         "balanceWaitForAllReleasesOnCancelTest",
         "partitionOobFailsStageTest",
+        "wireTapIgnoresTapCancelTest",
     ),
     fields=(
         "out0Open",
@@ -41,6 +38,7 @@ FIXTURE = Fixture(
                 "bugBroadcastPullsWithOneMissingTest",
                 "bugBroadcastIgnoresEagerCancelTest",
                 "bugBalanceDropsWaitForAllTest",
+                "bugWireTapCancelsMainTest",
             ),
         ),
         Mutant(

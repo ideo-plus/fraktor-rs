@@ -29350,10 +29350,10 @@ nodes:
     module: stream-tests
     class: BidiFlowSpec
     test_cases_approx: 10
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 5B-2（#1891）で 10 件中 9 件を移植。atop の identity インスタンス再利用のケースを追跡する。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -29361,13 +29361,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 10
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/bidi_flow_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/BoundedSourceQueueSpec.scala
   name: stream-tests:BoundedSourceQueueSpec
@@ -29559,7 +29559,7 @@ nodes:
     module: stream-tests
     class: CoupledTerminationFlowSpec
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29570,14 +29570,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/coupled_termination_flow_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/DeflateAutoFlushSpec.scala
   name: stream-tests:DeflateAutoFlushSpec
   kind: test
@@ -31154,10 +31155,10 @@ nodes:
     module: stream-tests
     class: FlowJoinSpec
     test_cases_approx: 6
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 5B-2（#1891）で Merge・Concat・Interleave を使う循環 3 件を移植。一般の循環、MergePreferred、Zip の 3 件を追跡する。"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
@@ -31165,13 +31166,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_join_spec.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowKillSwitchSpec.scala
   name: stream-tests:FlowKillSwitchSpec
@@ -31665,10 +31666,10 @@ nodes:
     module: stream-tests
     class: FlowOrElseSpec
     test_cases_approx: 12
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 5B-2（#1891）で原典 12 件を移植。原典の in new OrElseProbedFlow を原典ケースの静的抽出が拾えない（#1846）ため cases.total は空にする。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-no-message', 'stream-testkit']
     premise_flags: []
@@ -31677,12 +31678,16 @@ nodes:
     coverage: approx
   cases:
     total: null
-    ported: null
-    passing: null
+    ported: 12
+    passing: 12
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_or_else_spec.rs
+    tests_not_counted:
+    - test: completes_after_primary_emits_even_while_fallback_cancellation_is_pending
+      kind: auxiliary
+      reason: "#1891 の Rust の遅延キャンセルで、一次入力が放出済みのときに予備入力へ切り替わらないことを検査する。"
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowPrefixAndTailSpec.scala
   name: stream-tests:FlowPrefixAndTailSpec
@@ -32740,10 +32745,10 @@ nodes:
     module: stream-tests
     class: FramingSpec
     test_cases_approx: 16
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: "段 10B-1（#1900）で 16 件中 15 件を crates/fraktor-stream/tests/framing_spec.rs へ移植・緑化。残り 1 件（support simple framing adapter）は BidiFlow（#1891）に依存し、specs/requirements/stream_stage10_framing/links.yaml の GAP-SFR-002 で追跡"
+    reason: null
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: ['random']
@@ -32752,13 +32757,14 @@ nodes:
     coverage: approx
   cases:
     total: 16
-    ported: 15
-    passing: 15
+    ported: 16
+    passing: 16
     excluded: []
   rust:
     crate: fraktor-stream
     test_file: crates/fraktor-stream/tests/framing_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/javadsl/FramingTest.java
   name: stream-tests:FramingTest
   kind: test
@@ -33565,7 +33571,7 @@ nodes:
     module: stream-tests
     class: GraphWireTapSpec
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -33576,14 +33582,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/graph_wire_tap_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphZipLatestSpec.scala
   name: stream-tests:GraphZipLatestSpec
   kind: test
@@ -34892,10 +34899,10 @@ nodes:
     module: stream-tests
     class: ReverseArrowSpec
     test_cases_approx: 19
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 5B-2（#1891）で型付きポートからの逆方向配線 5 件を移植。Scala 固有のコンパイル境界、Source/Sink DSL の変換、および配線失敗後の再利用は残件。"
   needs:
     testkit: ['extends-stream-spec', 'stream-testkit']
     premise_flags: []
@@ -34903,13 +34910,17 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 19
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/reverse_arrow_spec.rs
+    tests_not_counted:
+    - test: reject_automatic_wiring_when_every_output_is_already_connected
+      kind: auxiliary
+      reason: "#1891 の全出力が接続済みの場合の追加検査。原典は同じ Source の Outlet を二度接続する。"
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RunnableGraphSpec.scala
   name: stream-tests:RunnableGraphSpec

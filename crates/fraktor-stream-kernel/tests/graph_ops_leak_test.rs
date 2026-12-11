@@ -23,7 +23,7 @@ use std::sync::{Arc, Weak};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
-  graph_ops::{GraphDsl, GraphStage, Inlet, Outlet, Partition},
+  graph_ops::{GraphDsl, GraphStage, Inlet, Outlet, Partition, WireTap},
   interpreter::GraphInterpreter,
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -34,6 +34,7 @@ const SOURCE: usize = 0;
 const SINK0: usize = 2;
 const SINK1: usize = 3;
 
+#[derive(Clone)]
 struct Tracked {
   _marker: Arc<()>,
 }
@@ -157,4 +158,36 @@ fn partition_drops_a_parked_element_when_cancelled() {
   signal(&mut interpreter, SINK0, |cx| cx.cancel(InletId::new(0), None));
   assert!(element_weak.upgrade().is_none(), "cancelling drops the parked element");
   assert!(weak.upgrade().is_none(), "the cancelled partition releases its partitioner");
+}
+
+#[test]
+fn wire_tap_releases_overwritten_and_cancelled_elements() {
+  let mut b = GraphDsl::new();
+  let source = b.add(SourceStage);
+  let stage = b.add(WireTap::new());
+  let main = b.add(SinkStage);
+  let tap = b.add(SinkStage);
+  b.connect(source, stage.inlet()).unwrap();
+  b.connect(stage.out(0), main).unwrap();
+  b.connect(stage.out(1), tap).unwrap();
+  let mut graph = b.build().unwrap();
+  graph.init();
+
+  let mut push = |element: Arc<()>| {
+    signal(&mut graph, main.stage(), |cx| cx.pull(InletId::new(0)).unwrap());
+    signal(&mut graph, source.stage(), |cx| cx.push(OutletId::new(0), Tracked { _marker: element }).unwrap());
+  };
+  let first = Arc::new(());
+  let first_weak = Arc::downgrade(&first);
+  push(first);
+  assert!(first_weak.upgrade().is_some());
+
+  let latest = Arc::new(());
+  let latest_weak = Arc::downgrade(&latest);
+  push(latest);
+  assert!(first_weak.upgrade().is_none());
+  assert!(latest_weak.upgrade().is_some());
+  signal(&mut graph, tap.stage(), |cx| cx.cancel(InletId::new(0), None));
+  assert!(latest_weak.upgrade().is_none());
+  assert!(!graph.is_completed());
 }

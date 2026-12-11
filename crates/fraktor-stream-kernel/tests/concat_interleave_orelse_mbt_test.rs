@@ -14,8 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! 1:1 replay of `specs/concat_interleave_orelse.qnt` on the real `Concat` and `Interleave`
-//! stages wired by `GraphDsl` (#1891).
+//! 1:1 replay of `specs/concat_interleave_orelse.qnt` on the three junctions wired by `GraphDsl`.
 //!
 //! The sink pulls again after every element, so the junction always holds demand on exactly one
 //! input: `activeIdx` is that input. `segCount` is measured on a fresh replay of the same prefix by
@@ -28,7 +27,7 @@ use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
-  graph_ops::{Concat, GraphDsl, GraphStage, Inlet, Interleave, Outlet, UniformFanInShape},
+  graph_ops::{Concat, GraphDsl, GraphStage, Inlet, Interleave, OrElse, Outlet, UniformFanInShape},
   interpreter::GraphInterpreter,
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -162,7 +161,8 @@ fn build(init: &Init) -> GraphInterpreter {
   match init.kind {
     | 0 => wire(Concat::<i32>::new(2).unwrap()),
     | 1 => wire(Interleave::<i32>::new(2, init.segment_size, init.eager_close).unwrap()),
-    | kind => panic!("opKind {kind} is not implemented in stage 5B-1"),
+    | 2 => wire(OrElse::<i32>::new()),
+    | kind => panic!("unexpected opKind {kind}"),
   }
 }
 
@@ -204,9 +204,17 @@ fn fail_other(interpreter: &mut GraphInterpreter) {
 
 fn apply(interpreter: &mut GraphInterpreter, action: &str) {
   match action {
-    | "concatPush" | "interleavePush" => push_active(interpreter),
-    | "concatActiveFinish" | "interleaveActiveFinish" => finish_active(interpreter),
+    | "concatPush" | "interleavePush" | "orElsePrimaryPush" | "orElseSecondaryPush" | "bugOrElseKeepsSecondaryOpen" => {
+      push_active(interpreter)
+    },
+    | "concatActiveFinish" | "interleaveActiveFinish" | "orElsePrimaryFinish" => finish_active(interpreter),
     | "concatUpstreamFail" | "interleaveUpstreamFail" => fail_other(interpreter),
+    | "orElsePrimaryFail" | "bugOrElseFallsBackOnError" => {
+      interpreter
+        .with_stage_context(0, |cx| cx.fail(OutletId::new(0), StreamError::from_message("primary failure")))
+        .expect("primary running");
+      interpreter.execute(LIMIT);
+    },
     | "bugConcatPullsSecondEarly" | "bugInterleaveForgetsCounterReset" | "idle" => {},
     | other => panic!("unexpected Quint action: {other}"),
   }
@@ -299,10 +307,12 @@ fn concat_interleave_orelse_runs_replay() {
   }
 }
 
-const EXPECTED_REJECTIONS: [(&str, Mismatch); 3] = [
+const EXPECTED_REJECTIONS: [(&str, Mismatch); 5] = [
   ("bugConcatPullsSecondEarlyTest", Mismatch { step: 1, field: "activeIdx" }),
   ("bugInterleaveForgetsCounterResetTest", Mismatch { step: 1, field: "segCount" }),
   ("interleaveSegmentSwitchAndFinishTest", Mismatch { step: 2, field: "activeIdx" }),
+  ("bugOrElseKeepsSecondaryOpenTest", Mismatch { step: 1, field: "in1Closed" }),
+  ("bugOrElseFallsBackOnErrorTest", Mismatch { step: 1, field: "stageState" }),
 ];
 
 #[test]

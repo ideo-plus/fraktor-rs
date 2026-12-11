@@ -74,7 +74,10 @@ scenarios:
     - wireTapMainPull
     mbt_replays:
     - mbt-replays/stream-fanout-routing.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/fanout_routing_mbt_test.rs::fanout_routing_runs_replay
+    - crates/fraktor-stream-testkit/tests/graph_wire_tap_spec.rs::wire_tap_must_continue_if_tap_sink_cancels
+    - crates/fraktor-stream-testkit/tests/graph_wire_tap_spec.rs::wire_tap_keeps_only_the_latest_undemanded_element
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:784-838
 negative_control_runs:
@@ -104,8 +107,8 @@ negative_control_runs:
     - EARS-FOR-004
     breaks:
     - wireTapNeverCancelsMainOnTapClose
-    mbt_excluded_reason: 壊れたモード。Stage 5A では quint test と Apalache ミュータントで不変条件破綻を検証し、Stage
-      5B-5F（#1891）で Rust 負の対照へ接続する
+    mbt_replays:
+    - mbt-replays/stream-fanout-routing-mutants.json
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/GraphBroadcastSpec.scala
   case: broadcast to other subscriber

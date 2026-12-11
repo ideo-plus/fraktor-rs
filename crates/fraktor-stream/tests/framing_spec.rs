@@ -15,9 +15,6 @@
 // This file has been modified from the Apache Pekko original.
 
 //! Port of `stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala` (#1900).
-//!
-//! `support simple framing adapter` (`FramingSpec.scala:340`) joins `BidiFlow`s, which the kernel
-//! does not have yet (#1891); it is not ported (`GAP-SFR-002`).
 
 extern crate fraktor_actor;
 
@@ -36,11 +33,12 @@ use fraktor_stream_kernel::kernel::{
   attributes::Attributes,
   error::StreamError,
   framing::FramingError,
+  graph_ops::{BidiFlow, GraphDsl, GraphFlow},
   operators::{FlowStage, MapStage},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
 };
-use fraktor_stream_testkit::testkit::LinearStreamProbe;
+use fraktor_stream_testkit::testkit::{GraphSeqSink, GraphVecSource, LinearStreamProbe};
 
 static SEED: AtomicU64 = AtomicU64::new(0);
 
@@ -193,6 +191,31 @@ fn delimiter_report_truncated_frames() {
 #[test]
 fn allow_truncated_frames_if_configured_so() {
   assert_eq!(run_lines(vec![bytes("I have no end")], simple_lines("\n", 256, true)).unwrap(), vec!["I have no end"]);
+}
+
+#[test]
+fn support_simple_framing_adapter() {
+  let rechunk = || GraphFlow::from_flow_stage(Box::new(Rechunker));
+  let codec = Framing::simple_framing_protocol(1024)
+    .atop(BidiFlow::from_flows(rechunk(), rechunk()))
+    .atop(Framing::simple_framing_protocol(1024).reversed())
+    .join(GraphFlow::identity());
+
+  let reference = reference_chunk();
+  let input: Vec<_> = (0..100).map(|_| reference.take(random_below(1024))).collect();
+  let mut b = GraphDsl::new();
+  let (shape, ()) = codec.add_to(&mut b).unwrap();
+  let source = b.add(GraphVecSource::new(input.clone()));
+  let sink = GraphSeqSink::new();
+  let target = b.add(sink.clone());
+  b.connect(source, shape.inlet()).unwrap();
+  b.connect(shape.outlet(), target).unwrap();
+  let mut graph = b.build().unwrap();
+  graph.init();
+  graph.execute(100_000);
+  assert!(graph.is_completed());
+  assert_eq!(sink.terminal(), Some(Ok(())));
+  assert_eq!(sink.elements(), input);
 }
 
 const FRAME_LENGTHS: [usize; 13] = [0, 1, 2, 3, 0xFF, 0x100, 0x101, 0xFFF, 0x1000, 0x1001, 0xFFFF, 0x10000, 0x10001];

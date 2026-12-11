@@ -28,7 +28,7 @@ use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
-  graph_ops::{Balance, Broadcast, GraphDsl, GraphStage, Inlet, Outlet, Partition, UniformFanOutShape},
+  graph_ops::{Balance, Broadcast, GraphDsl, GraphStage, Inlet, Outlet, Partition, UniformFanOutShape, WireTap},
   interpreter::GraphInterpreter,
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -151,6 +151,8 @@ fn build(init: &str) -> GraphInterpreter {
     wire(Balance::<i32>::with_eager_cancel(2, wait_for_all, eager_cancel).unwrap())
   } else if init == "initPartition" {
     wire(Partition::<i32>::new(2, |_| OUT_OF_BOUNDS).unwrap())
+  } else if init == "initWireTap" {
+    wire(WireTap::<i32>::new())
   } else {
     panic!("unexpected Quint init action: {init}")
   }
@@ -194,12 +196,15 @@ fn stage_state(interpreter: &GraphInterpreter) -> u8 {
 
 fn apply(interpreter: &mut GraphInterpreter, action: &str) {
   match action {
-    | "bcastPull0" | "balPull0" | "bugBroadcastPullsWithOneMissing" | "bugBalanceDropsWaitForAll" => {
-      pull(interpreter, SINK0)
-    },
+    | "bcastPull0"
+    | "balPull0"
+    | "bugBroadcastPullsWithOneMissing"
+    | "bugBalanceDropsWaitForAll"
+    | "wireTapMainPull" => pull(interpreter, SINK0),
     | "bcastPull1" => pull(interpreter, SINK1),
     | "bcastPush" => push(interpreter, 7),
     | "bcastCancel1" | "balCancel1" | "bugBroadcastIgnoresEagerCancel" => cancel(interpreter, SINK1),
+    | "wireTapTapCancel" | "bugWireTapCancelsMain" => cancel(interpreter, SINK1),
     | "partPushOob" => {
       pull(interpreter, SINK0);
       push(interpreter, 7);
@@ -256,11 +261,12 @@ fn fanout_routing_runs_replay() {
   }
 }
 
-const EXPECTED_REJECTIONS: [(&str, Mismatch); 4] = [
+const EXPECTED_REJECTIONS: [(&str, Mismatch); 5] = [
   ("bugBalanceDropsWaitForAllTest", Mismatch { step: 1, field: "inPulled" }),
   ("bugBroadcastIgnoresEagerCancelTest", Mismatch { step: 1, field: "stageState" }),
   ("bugBroadcastPullsWithOneMissingTest", Mismatch { step: 1, field: "inPulled" }),
   ("broadcastSyncPullPushTest", Mismatch { step: 1, field: "inPulled" }),
+  ("bugWireTapCancelsMainTest", Mismatch { step: 1, field: "stageState" }),
 ];
 
 #[test]
