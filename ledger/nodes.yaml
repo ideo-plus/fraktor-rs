@@ -5050,10 +5050,10 @@ nodes:
     module: actor-tests
     class: PatternsTest
     test_cases_approx: 34
-  status: green
+  status: red
   triage:
     kind: pending
-    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を、#2544 で残る18件を patterns_test.rs へ移植・通過済み。#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。'
+    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を、#2544 で残る18件を patterns_test.rs へ移植した。#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。testCompletedWithTimeout（PatternsTest.java:606-616）は原典との差として passing に数えない：原典の文は Scala・Java の API とも "Timeout of $duration expired"（FutureTimeoutSupport.scala:109・:145）で、Java の java.time.Duration は PT0.2S（PatternsTest.java:613 が確かめる）、Scala の FiniteDuration は 200 milliseconds と書く。Rust の API は1つで Scala の形を出す（crates/fraktor-actor-kernel/src/kernel/pattern/timeout.rs:71）。Java 固有の差として除外してよいかは元帥に伺い中で、承認が出るまで red を保つ。'
   needs:
     testkit:
     - pekko-spec
@@ -5068,7 +5068,7 @@ nodes:
   cases:
     total: 35
     ported: 24
-    passing: 24
+    passing: 23
     excluded:
     - name: testCSAsk
       reason: v2.0.0 PatternsTest.java:104-112。目的：ActorRef への ask が返信値を返すこと（Java CompletionStage オーバーロード）。Rust
@@ -5141,7 +5141,6 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/patterns_test.rs
   goal: null
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/PekkoExceptionSpec.scala
   name: actor-tests:PekkoExceptionSpec
   kind: test

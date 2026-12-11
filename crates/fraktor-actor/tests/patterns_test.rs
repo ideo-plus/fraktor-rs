@@ -504,8 +504,13 @@ fn test_failed_completed_stage_with_timeout() {
 
 // L606 `testCompletedWithTimeout`
 //
-// The Java API formats its `java.time.Duration` as `PT0.2S`; the Rust API
-// has the one text of the Scala API, `200 milliseconds`.
+// This case differs from the original, and the ledger counts it as not
+// passing. Both of Pekko's APIs build the text `s"Timeout of $duration
+// expired"` (`FutureTimeoutSupport.scala:109` and `:145`). The Java API's
+// `java.time.Duration` prints as `PT0.2S`, which `PatternsTest.java:613`
+// checks. The Scala API's `FiniteDuration` prints as `200 milliseconds`. The
+// Rust API is one function and prints the Scala form (`timeout.rs:71`), which
+// this test checks.
 #[test]
 fn test_completed_with_timeout() {
   let clock = ManualClock::default();
