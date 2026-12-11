@@ -23,9 +23,15 @@
 
 extern crate fraktor_actor;
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc, Mutex,
+use std::{
+  future::Future,
+  panic::{self, AssertUnwindSafe},
+  pin::Pin,
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+  },
+  task::{Context, Wake, Waker},
 };
 
 use fraktor_stream_kernel::kernel::{
@@ -241,4 +247,40 @@ fn a_panicking_handler_fails_its_feedback_and_the_stage_and_keeps_its_handler() 
   }
   assert_eq!(ran.load(Ordering::SeqCst), 1);
   assert_eq!(callback.phase(), AsyncCallbackPhase::Stopped, "the failed stage stopped its callback");
+}
+
+/// Panics when dropped, as a captured value with a failing destructor.
+struct PanicOnDrop;
+
+impl Drop for PanicOnDrop {
+  fn drop(&mut self) {
+    panic!("captured value panicked on drop");
+  }
+}
+
+struct CountingWake(AtomicUsize);
+
+impl Wake for CountingWake {
+  fn wake(self: Arc<Self>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+#[test]
+fn a_waiter_is_woken_even_when_dropping_a_captured_value_panics() {
+  // Review of #2533: the waiters of the failed feedbacks are woken also when a drop panics.
+  let guard = PanicOnDrop;
+  let (mut interpreter, callback) = interpreter_with(move |_cx, _event: u8| {
+    let _keep = &guard;
+    Ok(())
+  });
+  interpreter.init();
+  let mut feedback = callback.invoke_with_feedback(1);
+  let woken = Arc::new(CountingWake(AtomicUsize::new(0)));
+  let waker = Waker::from(woken.clone());
+  assert!(Pin::new(&mut feedback).poll(&mut Context::from_waker(&waker)).is_pending());
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| interpreter.finish()));
+  assert!(outcome.is_err(), "the captured value's drop panicked");
+  assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the waiter was woken");
+  assert!(matches!(feedback.value(), Some(Err(_))), "the feedback failed");
 }

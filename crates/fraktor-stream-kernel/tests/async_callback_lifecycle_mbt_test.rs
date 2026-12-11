@@ -241,9 +241,9 @@ fn async_callback_lifecycle_rejects_a_failure_that_leaves_the_feedback_waiting()
   // Negative control (bugFailureLeavesFeedback): the mutant fails no feedback when the handler fails.
   let message =
     rejection(include_str!("async_callback_lifecycle_failure_leaves_feedback_traces.json"), "failure_leaves_feedback");
-  assert!(message.contains("handlerFailureFailsFeedbackAndStageTest step 5 (runFails) failed"), "{message}");
-  // The real system failed both feedbacks of the stopped stage (2); the mutant failed none (0).
-  assert!(message.contains("left: 2") && message.contains("right: 0"), "{message}");
+  assert!(message.contains("handlerFailureFailsFeedbackAndStageTest step 5 (runFails) pending"), "{message}");
+  // The real system leaves no feedback waiting (0); the mutant leaves both waiting (2).
+  assert!(message.contains("left: 0") && message.contains("right: 2"), "{message}");
 }
 
 #[test]

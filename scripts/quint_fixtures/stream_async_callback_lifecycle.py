@@ -31,8 +31,8 @@ FIXTURE = stream_fixture(
             name="failure_leaves_feedback",
             edits=(
                 (
-                    "    failed' = failed + pending,\n    handlerRuns' = handlerRuns + 1,",
-                    "    failed' = failed,\n    handlerRuns' = handlerRuns + 1,",
+                    "    pending' = 0,\n    done' = done,\n    failed' = failed + pending,\n    handlerRuns' = handlerRuns + 1,",
+                    "    pending' = pending,\n    done' = done,\n    failed' = failed,\n    handlerRuns' = handlerRuns + 1,",
                 ),
             ),
             runs=("handlerFailureFailsFeedbackAndStageTest",),

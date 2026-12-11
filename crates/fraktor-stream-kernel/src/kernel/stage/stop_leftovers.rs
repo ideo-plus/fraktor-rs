@@ -19,7 +19,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::task::Waker;
 
-use super::{CallbackShared, FeedbackPromise};
+use super::{CallbackShared, FeedbackPromise, PendingWakers};
 
 /// The feedbacks still waiting, and everything else the callback held (its handler, the events
 /// that never ran, its binding).
@@ -49,9 +49,9 @@ impl StopLeftovers {
       }
       held.push(leftovers.held);
     }
+    // The waiters are woken after the drops, and also when a drop panics.
+    let notify = PendingWakers::new(wakers);
     drop(held);
-    for waker in wakers {
-      FeedbackPromise::notify(Some(waker));
-    }
+    drop(notify);
   }
 }
