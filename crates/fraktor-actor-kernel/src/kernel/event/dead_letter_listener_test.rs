@@ -44,8 +44,8 @@ mod dead_letter_listener_mbt_test;
 
 use crate::kernel::actor::actor_path;
 use crate::kernel::actor::actor_path::RootActorPath;
-use crate::kernel::actor::address::Address;
 use core::any;
+use fraktor_actor_kernel_domain::actor::Address;
 use std::sync;
 fn dead_letters_handle() -> ActorRef {
   ActorRef::new(

@@ -23,12 +23,12 @@ use super::BoundedPriorityQueue;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,
-  actor::address::Address,
   dispatch::{MessagePriority, MessageQueue},
   executor::NoOpBoundary,
   message::{Envelope, Message},
   sync::{Arc, SpinLockFactory},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 // Conditions for a queue whose test never waits.
 struct NeverWaits;

@@ -25,7 +25,8 @@
 // Original test names are kept as comments next to each ported case.
 
 use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
-use fraktor_actor_kernel::kernel::actor::address::{Address, AddressFromUriString};
+use fraktor_actor_kernel::kernel::actor::address::AddressFromUriString;
+use fraktor_actor_kernel_domain::actor::Address;
 
 use std::panic;
 fn address(protocol: &str, system: &str) -> Address {

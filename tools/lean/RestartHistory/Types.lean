@@ -21,6 +21,21 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::actor::address::Address]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 31:0-36:1
+    Visibility: public -/
+structure actor.address.Address where
+  protocol : String
+  system : String
+  host : Option String
+  port : Option Std.U16
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters::{closure}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 116:52-116:90 -/
+@[reducible]
+def actor.address.Address.check_host_characters.closure :=
+  actor.address.Address
+
 /-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 23:0-30:1
     Visibility: public -/

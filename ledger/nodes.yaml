@@ -1196,8 +1196,8 @@ nodes:
     passing: 18
     excluded: []
   rust:
-    crate: fraktor-actor
-    test_file: crates/fraktor-actor/tests/actor_path_spec.rs
+    crate: fraktor-actor-kernel
+    test_file: crates/fraktor-actor-kernel/tests/actor_path_spec.rs
   goal: G0a
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorRefSpec.scala
@@ -1580,8 +1580,8 @@ nodes:
     passing: 1
     excluded: []
   rust:
-    crate: fraktor-actor
-    test_file: crates/fraktor-actor/tests/address_spec.rs
+    crate: fraktor-actor-kernel
+    test_file: crates/fraktor-actor-kernel/tests/address_spec.rs
   goal: AddressSpec
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/event/AddressTerminatedTopicBenchSpec.scala
@@ -1633,8 +1633,8 @@ nodes:
     passing: 1
     excluded: []
   rust:
-    crate: fraktor-actor
-    test_file: crates/fraktor-actor/tests/address_test.rs
+    crate: fraktor-actor-kernel
+    test_file: crates/fraktor-actor-kernel/tests/address_test.rs
   goal: null
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/AsciiStringCopySpec.scala

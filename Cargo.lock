@@ -282,6 +282,7 @@ name = "fraktor-actor-typed"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor-kernel",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "fraktor-actor-typed-domain",
  "spin",
@@ -408,6 +409,7 @@ version = "0.0.0"
 dependencies = [
  "fraktor-actor",
  "fraktor-actor-kernel",
+ "fraktor-actor-kernel-domain",
  "fraktor-actor-port",
  "fraktor-actor-typed",
  "fraktor-testkit",

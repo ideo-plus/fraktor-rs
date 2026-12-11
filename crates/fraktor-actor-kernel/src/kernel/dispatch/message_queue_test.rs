@@ -33,7 +33,6 @@ use super::MessageQueue;
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_path::RootActorPath;
 use crate::kernel::actor::actor_ref::next_actor_ref;
-use crate::kernel::actor::address::Address;
 use crate::kernel::actor::logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
 use crate::kernel::dispatch::BoundedControlAwareQueue;
 use crate::kernel::dispatch::BoundedQueue;
@@ -47,6 +46,7 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
+use fraktor_actor_kernel_domain::actor::Address;
 
 // A message: its number, and a class in 0..3 that is its priority or, for the
 // control-aware queue, a control message when it is 0.

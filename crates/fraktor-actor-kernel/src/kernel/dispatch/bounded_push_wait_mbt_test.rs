@@ -48,7 +48,6 @@ use crate::kernel::dispatch::Offer;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,
-  actor::address::Address,
   actor::dispatch_settings::PushTimeout,
   dispatch::{
     blocking_bounded_queue::RoomSignal, BlockingBoundedQueue, MessageQueue, PushWaitDecision, RunLimits, Throughput,
@@ -58,6 +57,7 @@ use crate::kernel::{
   sync::{Arc, SpinLockFactory},
   tests::{assert_rejects_mutants, pick_value, run_mbt, TraceMutant},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 use core::result;
 use std::io;

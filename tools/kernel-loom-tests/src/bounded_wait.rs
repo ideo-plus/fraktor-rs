@@ -18,7 +18,6 @@ use fraktor_actor_port::{execution_host, WakeSignal};
 
 use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor::actor_ref::next_actor_ref;
-use crate::kernel::actor::address::Address;
 use crate::kernel::dispatch::{
   BlockingBoundedQueue, ClassifiedEnvelope, Mailbox, MailboxCell, MessageQueue, Next, RunLimits, SystemMessage,
   Throughput,
@@ -27,6 +26,7 @@ use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::sync::{Arc, Weak};
 use crate::loom_lock_factory::LoomLockFactory;
+use fraktor_actor_kernel_domain::actor::Address;
 
 /// A push time-out no model runs out: the host's wait clock does not move.
 use loom::thread;

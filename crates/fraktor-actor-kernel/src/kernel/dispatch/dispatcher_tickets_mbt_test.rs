@@ -42,7 +42,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,
-  actor::address::Address,
   dispatch::{
     DispatcherPool, LazyDispatcherExecutor, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next,
     ReadyTask, RunLimits, SystemMessage, Throughput, UnboundedQueue, DEFAULT_SHUTDOWN_TIMEOUT,
@@ -51,6 +50,7 @@ use crate::kernel::{
   message::Envelope,
   sync::{Arc, SpinLockFactory, Weak},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 /// The actor of a replayed mailbox; the replay never runs it.
 use alloc::vec;
