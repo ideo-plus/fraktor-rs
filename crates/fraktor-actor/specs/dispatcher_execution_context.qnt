@@ -19,7 +19,11 @@
 // After the system shut the executor down, a task makes it again, as
 // `Dispatcher.shutdown` swaps in a fresh `LazyExecutorServiceDelegate`
 // (`Dispatcher.scala:52-56, 146-150`, #1513); the shutdown that follows the
-// task is `dispatcher_lifecycle.qnt`'s.
+// task is `dispatcher_lifecycle.qnt`'s. `executors` counts the executors that
+// ran a task of the run, in the order they first did, and `lastRanOn` names
+// the one that ran the last task: before the shutdown one executor serves
+// every task, and after it each task gets a new one, which shuts down once
+// the task ends (the system's scheduler then refuses its timer).
 module dispatcher_execution_context {
   var executorMode: str
   var shutDown: bool
@@ -30,6 +34,9 @@ module dispatcher_execution_context {
   var lastLogMessage: str
   var lastRanOffCaller: bool
   var lastOutcome: str
+  var executorLive: bool
+  var executors: int
+  var lastRanOn: int
 
   action init = all {
     executorMode' = "pool",
@@ -41,6 +48,9 @@ module dispatcher_execution_context {
     lastLogMessage' = "",
     lastRanOffCaller' = false,
     lastOutcome' = "",
+    executorLive' = false,
+    executors' = 0,
+    lastRanOn' = 0,
   }
 
   action setMode(mode: str): bool = all {
@@ -55,6 +65,9 @@ module dispatcher_execution_context {
     lastLogMessage' = "",
     lastRanOffCaller' = false,
     lastOutcome' = "",
+    executorLive' = executorLive,
+    executors' = executors,
+    lastRanOn' = lastRanOn,
   }
 
   action armRejections(count: int): bool = all {
@@ -70,7 +83,13 @@ module dispatcher_execution_context {
     lastLogMessage' = lastLogMessage,
     lastRanOffCaller' = lastRanOffCaller,
     lastOutcome' = lastOutcome,
+    executorLive' = executorLive,
+    executors' = executors,
+    lastRanOn' = lastRanOn,
   }
+
+  // The executor a task runs on: the live one, or a new one.
+  pure def runsOn(live: bool, count: int): int = if (live) count else count + 1
 
   action executeTask(panics: bool): bool = {
     val effectiveRejections = if (executorMode == "inline") 0 else pendingRejections
@@ -84,6 +103,9 @@ module dispatcher_execution_context {
       lastLogMessage' = "executeTask was rejected twice!",
       lastRanOffCaller' = false,
       lastOutcome' = "rejected-twice",
+      executorLive' = executorLive,
+      executors' = executors,
+      lastRanOn' = lastRanOn,
     } else all {
       executorMode' = executorMode,
       shutDown' = shutDown,
@@ -94,6 +116,9 @@ module dispatcher_execution_context {
       lastLogMessage' = if (panics) "task-panic" else "",
       lastRanOffCaller' = executorMode == "pool",
       lastOutcome' = if (panics) "task-panic" else "ok",
+      executorLive' = (executorMode == "pool" and not(shutDown)),
+      executors' = if (executorMode == "pool") runsOn(executorLive, executors) else executors,
+      lastRanOn' = if (executorMode == "pool") runsOn(executorLive, executors) else lastRanOn,
     }
   }
 
@@ -107,6 +132,9 @@ module dispatcher_execution_context {
     lastLogMessage' = "report-failure",
     lastRanOffCaller' = lastRanOffCaller,
     lastOutcome' = "report-failure",
+    executorLive' = executorLive,
+    executors' = executors,
+    lastRanOn' = lastRanOn,
   }
 
   action shutdown: bool = all {
@@ -119,6 +147,9 @@ module dispatcher_execution_context {
     lastLogMessage' = "",
     lastRanOffCaller' = lastRanOffCaller,
     lastOutcome' = "shutdown",
+    executorLive' = false,
+    executors' = executors,
+    lastRanOn' = lastRanOn,
   }
 
   action step = any {
@@ -148,6 +179,7 @@ module dispatcher_execution_context {
       lastLogSource == "org.apache.pekko.dispatch.Dispatcher",
       lastLogMessage == "executeTask was rejected twice!",
     },
+    lastRanOn <= executors,
     lastOutcome == "report-failure" implies all {
       not(callerPanicked),
       lastLogSource == "org.apache.pekko.dispatch.Dispatcher",
@@ -168,9 +200,10 @@ module dispatcher_execution_context {
     .expect(invariant and callerPanicked and lastLogSource == "org.apache.pekko.dispatch.Dispatcher")
 
   run shutdownRecreatesExecutorTest = init
+    .then(executeTask(false))
     .then(shutdown)
     .then(executeTask(false))
-    .expect(invariant and not(callerPanicked) and lastOutcome == "ok" and lastRanOffCaller)
+    .expect(invariant and not(callerPanicked) and lastOutcome == "ok" and lastRanOffCaller and lastRanOn == 2)
 
   run inlineModeRunsAndCatchesPanicTest = init
     .then(setMode("inline"))

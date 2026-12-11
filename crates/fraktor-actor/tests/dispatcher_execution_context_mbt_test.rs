@@ -18,6 +18,7 @@
 //! (written by `scripts/quint_fixtures/dispatcher_execution_context.py`) against
 //! a real [`ActorSystem`] and its [`ActorSystem::execution_context`] (#1913).
 
+use std::env;
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,6 +45,17 @@ use fraktor_actor::adaptor;
 use tokio::runtime::{Builder, Handle};
 const WAIT: Duration = Duration::from_secs(5);
 
+/// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
+/// clock down.
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct State {
@@ -55,6 +67,8 @@ struct State {
   last_log_source: String,
   last_log_message: String,
   last_ran_off_caller: bool,
+  executors: i64,
+  last_ran_on: i64,
 }
 
 /// The variables of the spec that the replay reads back from the system after a step.
@@ -66,6 +80,8 @@ struct Observed {
   last_log_source: String,
   last_log_message: String,
   last_ran_off_caller: bool,
+  executors: i64,
+  last_ran_on: i64,
 }
 
 impl State {
@@ -77,6 +93,8 @@ impl State {
       last_log_source: self.last_log_source.clone(),
       last_log_message: self.last_log_message.clone(),
       last_ran_off_caller: self.last_ran_off_caller,
+      executors: self.executors,
+      last_ran_on: self.last_ran_on,
     }
   }
 }
@@ -146,23 +164,36 @@ impl ShardBoundary for InlineOnlyBoundary {
   }
 }
 
+/// Makes executors that refuse while armed, each with an id of its own, and
+/// keeps the id of the executor that took the last task.
 struct ArmableFactory {
   inner: ThreadPoolExecutorFactory,
   refusals: Arc<AtomicUsize>,
+  made: AtomicUsize,
+  accepted: Arc<AtomicUsize>,
 }
 
 struct ArmableExecutor {
   inner: Box<dyn DispatcherExecutor>,
   refusals: Arc<AtomicUsize>,
+  id: usize,
+  accepted: Arc<AtomicUsize>,
+}
+
+impl ArmableFactory {
+  fn wrap(&self, inner: Box<dyn DispatcherExecutor>) -> Box<dyn DispatcherExecutor> {
+    let id = self.made.fetch_add(1, Ordering::AcqRel) + 1;
+    Box::new(ArmableExecutor { inner, refusals: Arc::clone(&self.refusals), id, accepted: Arc::clone(&self.accepted) })
+  }
 }
 
 impl DispatcherExecutorFactory for ArmableFactory {
   fn create(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    Box::new(ArmableExecutor { inner: self.inner.create(name), refusals: Arc::clone(&self.refusals) })
+    self.wrap(self.inner.create(name))
   }
 
   fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
-    Box::new(ArmableExecutor { inner: self.inner.create_pinned(name), refusals: Arc::clone(&self.refusals) })
+    self.wrap(self.inner.create_pinned(name))
   }
 }
 
@@ -173,7 +204,11 @@ impl DispatcherExecutor for ArmableExecutor {
       self.refusals.fetch_sub(1, Ordering::AcqRel);
       return Err(RejectedExecution::new(task));
     }
-    self.inner.execute(task)
+    let taken = self.inner.execute(task);
+    if taken.is_ok() {
+      self.accepted.store(self.id, Ordering::Release);
+    }
+    taken
   }
 
   fn shutdown(&self) {
@@ -200,6 +235,10 @@ impl EventSink for ErrorChannelSink {
 struct Harness {
   system: ActorSystem,
   refusals: Arc<AtomicUsize>,
+  accepted: Arc<AtomicUsize>,
+  /// The ids of the executors that ran a task, in the order they first did.
+  ran_on: Vec<usize>,
+  last_ran_on: i64,
   errors: mpsc::Receiver<(String, String)>,
   shut_down: bool,
   caller_blocked: bool,
@@ -212,12 +251,15 @@ struct Harness {
 impl Harness {
   fn new(mode: &str) -> Self {
     let refusals = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::new(AtomicUsize::new(0));
     let system = if mode == "inline" {
       ActorSystem::new("mbt-ec-inline", Arc::new(InlineOnlyBoundary { inner: ChannelBoundary::new() }))
     } else {
       let factory = Arc::new(ArmableFactory {
         inner: ThreadPoolExecutorFactory::new(NonZeroUsize::new(2).unwrap()),
         refusals: Arc::clone(&refusals),
+        made: AtomicUsize::new(0),
+        accepted: Arc::clone(&accepted),
       });
       let dispatchers = Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, factory, Throughput::new(5));
       let setup = ActorSystemSetup::empty()
@@ -230,6 +272,9 @@ impl Harness {
     Self {
       system,
       refusals,
+      accepted,
+      ran_on: Vec::new(),
+      last_ran_on: 0,
       errors: rx,
       shut_down: false,
       caller_blocked: false,
@@ -298,6 +343,17 @@ impl Harness {
           self.caller_panicked = false;
           let worker = ran_rx.recv_timeout(WAIT).expect("task ran");
           self.last_ran_off_caller = worker != caller;
+          if mode == "pool" {
+            let id = self.accepted.load(Ordering::Acquire);
+            let position = match self.ran_on.iter().position(|ran| *ran == id) {
+              | Some(position) => position,
+              | None => {
+                self.ran_on.push(id);
+                self.ran_on.len() - 1
+              },
+            };
+            self.last_ran_on = i64::try_from(position + 1).expect("a small count");
+          }
           if should_panic {
             let (source, message) = self.errors.recv_timeout(WAIT).expect("task panic emits Error");
             self.last_log_source = source;
@@ -324,6 +380,8 @@ impl Harness {
       last_log_source: self.last_log_source.clone(),
       last_log_message: self.last_log_message.clone(),
       last_ran_off_caller: self.last_ran_off_caller,
+      executors: i64::try_from(self.ran_on.len()).expect("a small count"),
+      last_ran_on: self.last_ran_on,
     }
   }
 }
@@ -380,6 +438,11 @@ fn dispatcher_execution_context_rejects_each_mutant() {
       include_str!("dispatcher_execution_context_pool_runs_inline_on_caller_traces.json"),
       "executeTask(false)",
     ),
+    (
+      "shutdown_keeps_executor",
+      include_str!("dispatcher_execution_context_shutdown_keeps_executor_traces.json"),
+      "executeTask(false)",
+    ),
   ];
   for (name, fixture, departs_at) in mutants {
     let runs = traces(fixture).runs();
@@ -422,7 +485,7 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
   // must never happen is a task running inline on the caller.
   let caller = thread::current().id();
   let inline = Arc::new(AtomicUsize::new(0));
-  let deadline = Instant::now() + WAIT;
+  let deadline = Instant::now() + dilated(WAIT);
   let rejected = loop {
     let flag = Arc::clone(&inline);
     let exec = Arc::clone(&exec);
@@ -436,7 +499,7 @@ fn pool_backed_system_without_boundary_factory_rejects_after_drop() {
     if result.is_err() || Instant::now() >= deadline {
       break result.is_err();
     }
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(dilated(Duration::from_millis(10)));
   };
   assert!(rejected, "execution_context must reject once the pooled system is gone");
   assert_eq!(inline.load(Ordering::Relaxed), 0, "task must not fall back to inline execution");

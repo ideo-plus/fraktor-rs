@@ -21,13 +21,14 @@
 #![cfg(not(feature = "std"))]
 
 use std::{
+  env,
   panic::{catch_unwind, AssertUnwindSafe},
   sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc, Arc, Mutex,
   },
   thread,
-  time::Duration,
+  time::{Duration, Instant},
 };
 
 use fraktor_actor_kernel::kernel::{actor::actor_system::ActorSystem, executor::ShardBoundary, message::Envelope};
@@ -36,6 +37,17 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, Rejected
 use no_std_reentry_verify as _;
 
 const LIMIT: Duration = Duration::from_secs(10);
+
+/// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
+/// clock down.
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
 
 /// Runs each task on the caller's thread, as the `n`th executor made.
 struct InlineExecutor {
@@ -46,6 +58,7 @@ struct InlineExecutor {
 
 impl DispatcherExecutor for InlineExecutor {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    self.ran.send((self.n, "runs a task")).unwrap();
     task();
     Ok(())
   }
@@ -70,7 +83,7 @@ impl DispatcherExecutorFactory for GatedFactory {
     let n = self.calls.fetch_add(1, Ordering::SeqCst);
     if n == 0 {
       self.entered.lock().unwrap().send(()).unwrap();
-      self.release.lock().unwrap().recv_timeout(LIMIT).unwrap();
+      self.release.lock().unwrap().recv_timeout(dilated(LIMIT)).unwrap();
     }
     let ran = self.events.lock().unwrap().clone();
     Box::new(InlineExecutor { n, ran, shutdowns: Arc::clone(&self.shutdowns) })
@@ -128,12 +141,17 @@ fn a_task_submitted_while_the_executor_is_made_runs_on_the_executor_installed_fi
   let first = thread::spawn(move || {
     first_context.execute(Box::new(move || first_ran.send((usize::MAX, "first")).unwrap()));
   });
-  entered.recv_timeout(LIMIT).expect("the first task makes the executor");
+  entered.recv_timeout(dilated(LIMIT)).expect("the first task makes the executor");
 
   let second = catch_unwind(AssertUnwindSafe(|| {
     context.execute(Box::new(move || events_tx.send((usize::MAX, "second")).unwrap()));
   }));
   release.send(()).unwrap();
+  let deadline = Instant::now() + dilated(LIMIT);
+  while !first.is_finished() && Instant::now() < deadline {
+    thread::sleep(dilated(Duration::from_millis(1)));
+  }
+  assert!(first.is_finished(), "the first submission returns");
   first.join().expect("the first submission returns");
 
   let message = second.err().map(|payload| {
@@ -146,8 +164,8 @@ fn a_task_submitted_while_the_executor_is_made_runs_on_the_executor_installed_fi
   assert_eq!(message, None, "the second submission panicked");
   assert_eq!(
     events.try_iter().collect::<Vec<_>>(),
-    [(usize::MAX, "second"), (0, "shut down"), (usize::MAX, "first")],
-    "the second caller installs its executor; the first caller's is shut down unused"
+    [(1, "runs a task"), (usize::MAX, "second"), (0, "shut down"), (1, "runs a task"), (usize::MAX, "first")],
+    "the second caller installs its executor, which runs both tasks; the first caller's is shut down unused"
   );
   assert_eq!(factory.calls.load(Ordering::SeqCst), 2, "each caller made one executor");
   assert_eq!(shutdowns.load(Ordering::SeqCst), 1);

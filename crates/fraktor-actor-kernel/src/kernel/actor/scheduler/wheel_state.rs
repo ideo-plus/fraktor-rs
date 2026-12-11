@@ -39,6 +39,9 @@ pub(crate) struct WheelState {
   total_tick: i64,
   wheel: Vec<VecDeque<Arc<TaskHolder>>>,
   spare_queue: VecDeque<Arc<TaskHolder>>,
+  /// The number of tasks in the buckets, so that an idle driver learns the
+  /// wheel is empty without walking every bucket.
+  held: usize,
 }
 
 impl WheelState {
@@ -57,6 +60,7 @@ impl WheelState {
       total_tick: 0,
       wheel,
       spare_queue: VecDeque::new(),
+      held: 0,
     }
   }
 
@@ -102,6 +106,7 @@ impl WheelState {
         let bucket = (future_tick as usize) & self.wheel_mask;
         holder.set_ticks(offset);
         self.wheel[bucket].push_back(holder);
+        self.held += 1;
       }
     }
 
@@ -132,6 +137,7 @@ impl WheelState {
     self.spare_queue = tasks;
     self.tick = self.tick.wrapping_add(1);
     self.total_tick = self.total_tick.wrapping_add(1);
+    self.held -= due.len();
     due
   }
 
@@ -157,9 +163,9 @@ impl WheelState {
     }
   }
 
-  /// Returns whether a task waits in a bucket or in the spare queue.
+  /// Returns whether a task waits in a bucket, in constant time.
   pub(crate) fn has_tasks(&self) -> bool {
-    !self.spare_queue.is_empty() || self.wheel.iter().any(|bucket| !bucket.is_empty())
+    self.held > 0
   }
 
   /// Drains every wheel bucket followed by `pending`, returning all remaining
@@ -169,6 +175,7 @@ impl WheelState {
     for bucket in &mut self.wheel {
       drained.extend(bucket.drain(..));
     }
+    self.held = 0;
     drained.extend(pending.drain(..));
     drained
   }

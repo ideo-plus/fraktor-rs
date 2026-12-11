@@ -16,6 +16,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -27,23 +28,29 @@ use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::scheduler::{
   FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, RepeatControl, ScheduleError, Scheduler,
-  SchedulerTask, TaskExecutor,
+  SchedulerLogEvent, SchedulerTask, TaskExecutor,
 };
 use crate::kernel::actor::{Actor, ActorContext, DeadLetter, Props, SchedulerSettings};
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
-use crate::kernel::tests::ChannelBoundary;
+use crate::kernel::tests::{ChannelBoundary, CondvarSignal, UnwindCatcher};
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
-use fraktor_actor_port::Clock;
+use fraktor_actor_port::{Clock, ThreadFactory, WakeSignal, WakeSignalFactory};
 
 mod failure_catcher_replacement_mbt_test;
 
 use crate::kernel::actor::supervision::ActorError;
 use core::mem;
+use std::env;
 use std::sync::mpsc;
+use std::sync::Mutex as StdMutex;
 use std::thread;
+use std::time::Instant;
+
+// Replays specs/scheduler_worker.qnt traces on the scheduler (#1513).
+mod scheduler_worker_mbt_test;
 impl super::SchedulerInner {
   pub(super) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
     let replaced = self.failure_catcher.with(|slot| mem::replace(slot, catcher));
@@ -746,8 +753,10 @@ fn close_logs_a_failing_task_run_on_close_to_its_log_and_runs_the_next_close_tas
   scheduler.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(1))));
   let logged = Arc::new(Mutex::new(Vec::new()));
   let log_target = Arc::clone(&logged);
-  scheduler.set_timer_task_log(Arc::new(move |message: Option<String>, cause_type: &'static str, _payload| {
-    log_target.lock().push((message.unwrap_or_default(), cause_type));
+  scheduler.set_timer_task_log(Arc::new(move |event| {
+    if let SchedulerLogEvent::TaskFailed { message, cause_type, .. } = event {
+      log_target.lock().push((message.unwrap_or_default(), cause_type));
+    }
   }));
   let executor = Arc::new(RecordingExecutor::new());
   let ran = Arc::new(AtomicUsize::new(0));
@@ -1195,4 +1204,195 @@ fn replacing_the_failure_catcher_drops_the_old_one_outside_the_lock() {
     done_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
     "set_failure_catcher dropped the replaced catcher under its lock, and the catcher's drop spun on that lock"
   );
+}
+
+/// A clock that runs in real time.
+struct RealClock {
+  origin: Instant,
+}
+
+impl Clock for RealClock {
+  fn monotonic(&self) -> Duration {
+    self.origin.elapsed()
+  }
+}
+
+struct StdThreads;
+
+impl ThreadFactory for StdThreads {
+  fn spawn(&self, task: Box<dyn FnOnce() + Send>) {
+    thread::spawn(task);
+  }
+}
+
+struct CondvarSignals;
+
+impl WakeSignalFactory for CondvarSignals {
+  fn new_signal(&self) -> Box<dyn WakeSignal> {
+    Box::new(CondvarSignal::new())
+  }
+}
+
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
+}
+
+/// What the scheduler logged, by kind.
+fn kind(event: &SchedulerLogEvent) -> String {
+  match event {
+    | SchedulerLogEvent::TaskFailed { message, .. } => format!("task failed: {}", message.as_deref().unwrap_or("")),
+    | SchedulerLogEvent::DriverFailed { message, .. } => {
+      format!("driver failed: {}", message.as_deref().unwrap_or(""))
+    },
+    | SchedulerLogEvent::DriverGoesOn => String::from("driver goes on"),
+    | SchedulerLogEvent::CloseTimedOut { timeout } => format!("close timed out after {timeout:?}"),
+  }
+}
+
+/// Pekko's timer thread logs a failure of its own once, goes on, and logs
+/// that it does (`LightArrayRevolverScheduler.scala:315-336`): a log that
+/// panics as it reports a failed task does not stop the driver.
+#[test]
+fn the_background_driver_outlives_a_log_that_panics_and_reports_it_once() {
+  let clock = Arc::new(RealClock { origin: Instant::now() });
+  let scheduler = Arc::new(LightArrayRevolverScheduler::new(
+    SchedulerSettings::new(Duration::from_millis(10)),
+    clock as Arc<dyn Clock>,
+  ));
+  scheduler.set_failure_catcher(Some(Arc::new(UnwindCatcher)));
+  let logged = Arc::new(Mutex::new(Vec::new()));
+  let log_target = Arc::clone(&logged);
+  scheduler.set_timer_task_log(Arc::new(move |event| {
+    let failed_task = matches!(event, SchedulerLogEvent::TaskFailed { .. });
+    log_target.lock().push(kind(&event));
+    assert!(!failed_task, "the log failed");
+  }));
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  scheduler
+    .schedule_once(
+      Duration::from_millis(10),
+      Arc::new(FnSchedulerTask::new(|| panic!("the task failed"))),
+      Arc::clone(&executor),
+    )
+    .expect("the failing task is scheduled");
+  let (ran, later) = mpsc::channel();
+  let ran = StdMutex::new(ran);
+  scheduler
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::new(move || ran.lock().unwrap().send(()).unwrap())),
+      executor,
+    )
+    .expect("the next task is scheduled");
+
+  LightArrayRevolverScheduler::start_background(&scheduler, &StdThreads, Some(&CondvarSignals));
+
+  later.recv_timeout(dilated(Duration::from_secs(5))).expect("the driver runs the next task after the log failed");
+  scheduler.close();
+  assert_eq!(
+    *logged.lock(),
+    [
+      String::from("task failed: the task failed"),
+      String::from("driver failed: the log failed"),
+      String::from("driver goes on"),
+    ]
+  );
+}
+
+/// A scheduler on a real clock with its background driver, whose first task
+/// blocks the driver's tick until the test releases it.
+struct BlockedTick {
+  scheduler: Arc<LightArrayRevolverScheduler>,
+  order: Arc<Mutex<Vec<&'static str>>>,
+  logged: Arc<Mutex<Vec<String>>>,
+  release: mpsc::Sender<()>,
+}
+
+impl BlockedTick {
+  fn new(shutdown_timeout: Duration) -> Self {
+    let clock = Arc::new(RealClock { origin: Instant::now() });
+    let settings = SchedulerSettings::new(Duration::from_millis(10)).with_shutdown_timeout(shutdown_timeout);
+    let scheduler = Arc::new(LightArrayRevolverScheduler::new(settings, clock as Arc<dyn Clock>));
+    let logged = Arc::new(Mutex::new(Vec::new()));
+    let log_target = Arc::clone(&logged);
+    scheduler.set_timer_task_log(Arc::new(move |event| log_target.lock().push(kind(&event))));
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+    let (started, in_tick) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let started = StdMutex::new(started);
+    let released = StdMutex::new(released);
+    let tick_order = Arc::clone(&order);
+    scheduler
+      .schedule_once(
+        Duration::from_millis(10),
+        Arc::new(FnSchedulerTask::new(move || {
+          started.lock().unwrap().send(()).unwrap();
+          released.lock().unwrap().recv_timeout(dilated(Duration::from_secs(10))).unwrap_or_default();
+          tick_order.lock().push("tick task");
+        })),
+        Arc::clone(&executor),
+      )
+      .expect("the blocking task is scheduled");
+    let close_order = Arc::clone(&order);
+    scheduler
+      .schedule_once(
+        Duration::from_secs(60),
+        Arc::new(FnSchedulerTask::run_on_close(move || close_order.lock().push("run on close"))),
+        executor,
+      )
+      .expect("the task run on close is scheduled");
+    LightArrayRevolverScheduler::start_background(&scheduler, &StdThreads, Some(&CondvarSignals));
+    in_tick.recv_timeout(dilated(Duration::from_secs(5))).expect("the driver runs the blocking task");
+    Self { scheduler, order, logged, release }
+  }
+
+  /// Closes the scheduler on a thread of its own once it stops.
+  fn close_aside(&self) -> mpsc::Receiver<()> {
+    let scheduler = Arc::clone(&self.scheduler);
+    let (closed, returned) = mpsc::channel();
+    thread::spawn(move || {
+      scheduler.close();
+      closed.send(()).unwrap();
+    });
+    returned
+  }
+}
+
+/// Pekko's `close` waits for the timer thread's tick in progress
+/// (`LightArrayRevolverScheduler.scala:188-206`): the task the tick runs
+/// ends before the tasks that run on close.
+#[test]
+fn close_waits_for_the_background_driver_tick_in_progress() {
+  let blocked = BlockedTick::new(dilated(Duration::from_secs(10)));
+  let returned = blocked.close_aside();
+  let deadline = Instant::now() + dilated(Duration::from_secs(5));
+  while !blocked.scheduler.is_closed() && Instant::now() < deadline {
+    thread::yield_now();
+  }
+  assert!(blocked.scheduler.is_closed(), "close stops the scheduler first");
+  assert!(blocked.order.lock().is_empty(), "nothing runs on close while the tick is in progress");
+  blocked.release.send(()).unwrap();
+  returned.recv_timeout(dilated(Duration::from_secs(5))).expect("close returns once the tick ends");
+  assert_eq!(*blocked.order.lock(), ["tick task", "run on close"]);
+  assert!(blocked.logged.lock().is_empty());
+}
+
+/// When the tick does not end within `shutdown-timeout`, Pekko's `close`
+/// throws a `TimeoutException` and runs no task left
+/// (`LightArrayRevolverScheduler.scala:199`, `reference.conf:971-975`).
+#[test]
+fn close_gives_up_after_the_shutdown_timeout_and_runs_nothing_on_close() {
+  let timeout = dilated(Duration::from_millis(50));
+  let blocked = BlockedTick::new(timeout);
+  let returned = blocked.close_aside();
+  returned.recv_timeout(dilated(Duration::from_secs(5))).expect("close gives up after the timeout");
+  blocked.release.send(()).unwrap();
+  assert_eq!(*blocked.logged.lock(), [format!("close timed out after {timeout:?}")]);
+  assert!(blocked.order.lock().iter().all(|entry| *entry != "run on close"), "{:?}", blocked.order.lock());
 }

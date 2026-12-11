@@ -344,10 +344,10 @@ theorem creation_join_races_an_unnamed_caller (owner : Option Std.Usize) (canBlo
 theorem refutes_mutant_refuse_without_waiting (owner : Option Std.Usize) (caller : Std.Usize)
     (h : owner ≠ some caller) :
     dispatch.creation_join.CreationJoin.of owner (some caller) false ≠ ok .Refuse := by
-  obtain ⟨j, hj, habs⟩ := creation_join_refines owner caller false h
-  rw [hj]
-  intro e
-  cases e
-  simp [joinCreation] at habs
+  cases owner with
+  | none => simp [dispatch.creation_join.CreationJoin.of]
+  | some o =>
+    have hne : o ≠ caller := fun e => h (by rw [e])
+    simp [dispatch.creation_join.CreationJoin.of, hne]
 
 end DispatcherLifecycle.Proofs

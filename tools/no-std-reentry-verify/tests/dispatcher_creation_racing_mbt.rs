@@ -28,10 +28,11 @@
 
 use std::{
   cell::Cell,
+  env,
   panic::{catch_unwind, AssertUnwindSafe},
   sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, Mutex, Weak,
   },
   thread::{self, JoinHandle},
   thread_local,
@@ -48,8 +49,9 @@ use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, Rejected
 use no_std_reentry_verify as _;
 use serde::Deserialize;
 
-/// Where a run first parts from the trace on a host that can block a caller.
-const WAITING_HOST_PARTS_AT: &str = "after secondJoins";
+/// The step a run first parts from the trace at on a host that can block a
+/// caller, or when the dispatcher refuses a caller that cannot wait.
+const WAITING_HOST_PARTS_AT: &str = "secondJoins";
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_secs(1);
@@ -59,7 +61,7 @@ const REJECTED_TWICE: &str = "executeTask was rejected twice!";
 /// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
 /// clock down.
 fn dilated(duration: Duration) -> Duration {
-  let factor = std::env::var("FRAKTOR_TEST_TIME_FACTOR")
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
     .ok()
     .and_then(|text| text.trim().parse::<f64>().ok())
     .filter(|factor| factor.is_finite() && *factor > 0.0)
@@ -74,6 +76,7 @@ struct State {
   shutdowns: i64,
   first: String,
   second: String,
+  reentry: String,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +85,7 @@ struct Traces {
   racing_callers_share_one_executor_test: Vec<State>,
   racer_installs_first_test: Vec<State>,
   racer_survives_reserver_panic_test: Vec<State>,
+  reentry_races_without_context_test: Vec<State>,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +100,7 @@ struct Seen {
   shutdowns: i64,
   first: &'static str,
   second: &'static str,
+  reentry: &'static str,
 }
 
 const IN_FACTORY: &str = "in factory";
@@ -115,19 +120,28 @@ fn caller_seen(caller: &str) -> &'static str {
 
 impl State {
   fn expected(&self) -> Seen {
-    Seen { shutdowns: self.shutdowns, first: caller_seen(&self.first), second: caller_seen(&self.second) }
+    Seen {
+      shutdowns: self.shutdowns,
+      first: caller_seen(&self.first),
+      second: caller_seen(&self.second),
+      reentry: caller_seen(&self.reentry),
+    }
   }
 }
 
 thread_local! {
   /// The caller of the trace the current thread plays.
   static CALLER: Cell<Option<usize>> = const { Cell::new(None) };
+  /// The factory calls back into the dispatcher on this thread.
+  static NESTED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Release {
   Make,
   Panic,
+  /// The factory calls back into the dispatcher, and goes on waiting.
+  Reenter,
 }
 
 /// Runs each task on the caller's thread.
@@ -151,13 +165,36 @@ struct HeldFactory {
   shutdowns: Arc<AtomicUsize>,
   releases: [Mutex<mpsc::Receiver<Release>>; 2],
   in_factory: [AtomicBool; 2],
+  /// The execution context the factory calls back into.
+  context: Mutex<Option<Weak<dyn TaskExecutor>>>,
+  /// What the factory's call back got.
+  reentry: Mutex<&'static str>,
+}
+
+impl HeldFactory {
+  /// Submits a task from inside the factory, as a factory that calls back
+  /// into its dispatcher does.
+  fn reenter(&self) {
+    let context = self.context.lock().unwrap().as_ref().and_then(Weak::upgrade).expect("the system's context");
+    NESTED.with(|nested| nested.set(true));
+    let outcome = submit_on(&*context);
+    NESTED.with(|nested| nested.set(false));
+    *self.reentry.lock().unwrap() = outcome;
+  }
 }
 
 impl DispatcherExecutorFactory for HeldFactory {
   fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
-    if let Some(caller) = CALLER.with(Cell::get) {
+    let held = CALLER.with(Cell::get).filter(|_| !NESTED.with(Cell::get));
+    if let Some(caller) = held {
       self.in_factory[caller].store(true, Ordering::SeqCst);
-      let release = self.releases[caller].lock().unwrap().recv_timeout(dilated(LIMIT)).unwrap_or(Release::Make);
+      let release = loop {
+        let release = self.releases[caller].lock().unwrap().recv_timeout(dilated(LIMIT)).unwrap_or(Release::Make);
+        if release != Release::Reenter {
+          break release;
+        }
+        self.reenter();
+      };
       self.in_factory[caller].store(false, Ordering::SeqCst);
       assert!(release == Release::Make, "{FACTORY_FAILED}");
     }
@@ -195,6 +232,34 @@ impl ShardBoundary for FactoryBoundary {
   }
 }
 
+/// Submits a task to `context`: the caller got the executor when the task
+/// ran, and was refused when the submission was rejected.
+fn submit_on(context: &dyn TaskExecutor) -> &'static str {
+  let ran = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&ran);
+  let submitted = catch_unwind(AssertUnwindSafe(|| {
+    context.execute(Box::new(move || flag.store(true, Ordering::SeqCst)));
+  }));
+  match submitted {
+    | Ok(()) if ran.load(Ordering::SeqCst) => "got",
+    | Ok(()) => "lost",
+    | Err(payload) => {
+      let text = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+        .unwrap_or_default();
+      if text.contains(REJECTED_TWICE) {
+        "refused"
+      } else if text.contains(FACTORY_FAILED) {
+        "panicked"
+      } else {
+        "other panic"
+      }
+    },
+  }
+}
+
 /// A system and the two callers of a run.
 struct Rig {
   _system: ActorSystem,
@@ -213,9 +278,12 @@ impl Rig {
       shutdowns: Arc::new(AtomicUsize::new(0)),
       releases: [Mutex::new(first_release), Mutex::new(second_release)],
       in_factory: [AtomicBool::new(false), AtomicBool::new(false)],
+      context: Mutex::new(None),
+      reentry: Mutex::new("idle"),
     });
     let system = ActorSystem::new("RacingHost", Arc::new(FactoryBoundary { factory: Arc::clone(&factory) }));
     let context = system.execution_context();
+    *factory.context.lock().unwrap() = Some(Arc::downgrade(&context));
     Self {
       _system: system,
       context,
@@ -233,29 +301,7 @@ impl Rig {
     self.outcomes[caller] = RUNNING;
     self.threads[caller] = Some(thread::spawn(move || {
       CALLER.with(|slot| slot.set(Some(caller)));
-      let ran = Arc::new(AtomicBool::new(false));
-      let flag = Arc::clone(&ran);
-      let submitted = catch_unwind(AssertUnwindSafe(|| {
-        context.execute(Box::new(move || flag.store(true, Ordering::SeqCst)));
-      }));
-      match submitted {
-        | Ok(()) if ran.load(Ordering::SeqCst) => "got",
-        | Ok(()) => "lost",
-        | Err(payload) => {
-          let text = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
-            .unwrap_or_default();
-          if text.contains(REJECTED_TWICE) {
-            "refused"
-          } else if text.contains(FACTORY_FAILED) {
-            "panicked"
-          } else {
-            "other panic"
-          }
-        },
-      }
+      submit_on(&*context)
     }));
   }
 
@@ -278,22 +324,46 @@ impl Rig {
       shutdowns: i64::try_from(self.factory.shutdowns.load(Ordering::SeqCst)).expect("a small count"),
       first: self.seen_caller(0),
       second: self.seen_caller(1),
+      reentry: *self.factory.reentry.lock().unwrap(),
     }
   }
 
-  fn finish(self) {
+  /// Lets every factory call return, and names the callers that do not end
+  /// within `SETTLE`: a caller the dispatcher never wakes is left behind.
+  fn finish(self) -> Vec<usize> {
     for release in &self.releases {
       release.send(Release::Make).unwrap_or_default();
     }
-    for thread in self.threads.into_iter().flatten() {
-      drop(thread.join());
+    let deadline = Instant::now() + dilated(SETTLE);
+    let mut stuck = Vec::new();
+    for (caller, thread) in self.threads.into_iter().enumerate() {
+      let Some(thread) = thread else {
+        continue;
+      };
+      while !thread.is_finished() && Instant::now() < deadline {
+        thread::sleep(dilated(Duration::from_millis(1)));
+      }
+      if thread.is_finished() {
+        drop(thread.join());
+      } else {
+        stuck.push(caller);
+      }
     }
+    stuck
   }
 }
 
+/// The first step a run parts from its trace at.
+#[derive(Debug)]
+struct Divergence {
+  action: String,
+  expected: Seen,
+  seen: Seen,
+}
+
 /// Does each action of `states` on a fresh system, and returns the first
-/// state it does not match, or `None`.
-fn difference(states: &[State]) -> Option<String> {
+/// step it does not match, or `None`. Every caller ends afterwards.
+fn divergence(states: &[State]) -> Option<Divergence> {
   let mut rig = Rig::new();
   let mut found = None;
   for state in states {
@@ -305,6 +375,7 @@ fn difference(states: &[State]) -> Option<String> {
       | "firstMakes" => rig.releases[0].send(Release::Make).expect("the first call listens"),
       | "secondMakes" => rig.releases[1].send(Release::Make).expect("the second call listens"),
       | "firstPanics" => rig.releases[0].send(Release::Panic).expect("the first call listens"),
+      | "firstReenters" => rig.releases[0].send(Release::Reenter).expect("the first call listens"),
       | "secondPanics" => rig.releases[1].send(Release::Panic).expect("the second call listens"),
       | other => panic!("the replay has no action {other}"),
     }
@@ -318,11 +389,12 @@ fn difference(states: &[State]) -> Option<String> {
       thread::sleep(dilated(Duration::from_millis(1)));
     };
     if seen != expected {
-      found = Some(format!("after {}: the trace has {expected:?}, the system {seen:?}", state.action));
+      found = Some(Divergence { action: state.action.clone(), expected, seen });
       break;
     }
   }
-  rig.finish();
+  let stuck = rig.finish();
+  assert!(stuck.is_empty(), "callers {stuck:?} did not end");
   found
 }
 
@@ -336,16 +408,25 @@ fn dispatcher_creation_racing_host_replays_on_the_execution_context() {
     ("racerInstallsFirstTest", traces.racer_installs_first_test),
     ("racerSurvivesReserverPanicTest", traces.racer_survives_reserver_panic_test),
   ];
+  let reentry = traces.reentry_races_without_context_test;
   for (name, states) in runs {
-    let difference = difference(&states);
+    let parted = divergence(&states);
     if cfg!(feature = "std") {
-      assert!(
-        difference.as_deref().is_some_and(|text| text.starts_with(WAITING_HOST_PARTS_AT)),
-        "{name}: {difference:?}"
-      );
-    } else if let Some(difference) = difference {
-      panic!("{name}: {difference}");
+      let parted = parted.unwrap_or_else(|| panic!("{name}: a host that waits parts from the racing run"));
+      assert_waits_instead_of_racing(name, &parted);
+    } else if let Some(parted) = parted {
+      panic!("{name}: {parted:?}");
     }
+  }
+  // The factory's call back races the factory on a host that names no
+  // context; a host that does refuses it.
+  let parted = divergence(&reentry);
+  if cfg!(feature = "std") {
+    let parted = parted.expect("a host that names contexts parts from the racing call back");
+    assert_eq!(parted.action, "firstReenters", "{parted:?}");
+    assert_eq!((parted.expected.reentry, parted.seen.reentry), ("got", "refused"), "{parted:?}");
+  } else if let Some(parted) = parted {
+    panic!("reentryRacesWithoutContextTest: {parted:?}");
   }
 }
 
@@ -358,6 +439,21 @@ fn dispatcher_creation_racing_host_replay_rejects_refusal() {
     "../../../crates/fraktor-actor/tests/dispatcher_creation_refuse_without_waiting_traces.json"
   ))
   .expect("decode the refuseWithoutWaiting traces");
-  let difference = difference(&refuse.refuse_without_waiting_strands_test);
-  assert!(difference.as_deref().is_some_and(|text| text.starts_with("after secondJoins")), "{difference:?}");
+  let parted = divergence(&refuse.refuse_without_waiting_strands_test).expect("the refusing run parts");
+  if cfg!(feature = "std") {
+    assert_waits_instead_of_racing("refuseWithoutWaitingStrandsTest", &parted);
+  } else {
+    assert_eq!(parted.action, WAITING_HOST_PARTS_AT, "{parted:?}");
+    assert_eq!((parted.expected.second, parted.seen.second), ("refused", IN_FACTORY), "{parted:?}");
+    assert_eq!(parted.seen.first, IN_FACTORY, "{parted:?}");
+  }
+}
+
+/// A host that can wait parts from a run where the second caller races or is
+/// refused: the second caller waits, neither in the factory nor done.
+fn assert_waits_instead_of_racing(name: &str, parted: &Divergence) {
+  assert_eq!(parted.action, WAITING_HOST_PARTS_AT, "{name}: {parted:?}");
+  assert_eq!(parted.seen.second, RUNNING, "{name}: {parted:?}");
+  assert_ne!(parted.expected.second, RUNNING, "{name}: {parted:?}");
+  assert_eq!(parted.seen.first, IN_FACTORY, "{name}: {parted:?}");
 }

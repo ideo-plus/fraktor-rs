@@ -22,6 +22,8 @@ FIXTURE = actor_fixture(
         "lastLogMessage",
         "lastRanOffCaller",
         "lastOutcome",
+        "executors",
+        "lastRanOn",
     ),
     mutants=(
         # Pre-#1913 bug: task panic propagates to caller without TaskInvocation Error.
@@ -56,6 +58,21 @@ FIXTURE = actor_fixture(
                 ),
             ),
             runs=("poolExecutesOffCallerAndCatchesPanicTest",),
+        ),
+        # Before #1513: the executor the system shut down keeps serving tasks.
+        Mutant(
+            "shutdown_keeps_executor",
+            (
+                (
+                    "    lastOutcome' = \"shutdown\",\n    executorLive' = false,",
+                    "    lastOutcome' = \"shutdown\",\n    executorLive' = executorLive,",
+                ),
+                (
+                    "      executorLive' = (executorMode == \"pool\" and not(shutDown)),",
+                    "      executorLive' = (executorMode == \"pool\"),",
+                ),
+            ),
+            runs=("shutdownRecreatesExecutorTest",),
         ),
     ),
 )

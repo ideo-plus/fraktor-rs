@@ -17,11 +17,14 @@ FIXTURE = actor_fixture(
         "racingCallersShareOneExecutorTest",
         "racerInstallsFirstTest",
         "racerSurvivesReserverPanicTest",
+        "reentryIsRefusedTest",
+        "reentryRacesWithoutContextTest",
     ),
-    fields=("hostWaits", "inhabitants", "live", "terminated", "shutdowns", "stranded", "first", "second"),
+    fields=("hostWaits", "inhabitants", "live", "terminated", "shutdowns", "stranded", "first", "second", "reentry"),
     mutants=(
         Mutant("forget_waiters", (), ("forgetWaitersStrandsWaiterTest",)),
         Mutant("racing_create", (), ("racingCreateMakesTwoTest",)),
         Mutant("refuse_without_waiting", (), ("refuseWithoutWaitingStrandsTest",)),
+        Mutant("reentry_waits", (), ("reentryWaitsTest",)),
     ),
 )

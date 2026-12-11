@@ -22,7 +22,7 @@
 //! executor, the executors shut down and whether an inhabitant found an
 //! executor are compared with the trace after every step.
 
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 use fraktor_actor_kernel_domain::dispatch::ShutdownSchedule;
 use serde::Deserialize;
@@ -30,7 +30,7 @@ use serde::Deserialize;
 use super::Rig;
 use crate::kernel::dispatch::PoolAttachment;
 
-#[derive(Deserialize, PartialEq, Debug)]
+#[derive(Deserialize, PartialEq, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 struct State {
   action: String,
@@ -97,9 +97,16 @@ fn schedule_code(schedule: ShutdownSchedule) -> i64 {
   }
 }
 
+/// The first step a run parts from its trace at.
+#[derive(Debug)]
+struct Divergence {
+  expected: State,
+  seen: State,
+}
+
 /// Does each action of `states` on a fresh dispatcher, and returns the first
-/// state the dispatcher does not match, or `None`.
-fn difference(states: &[State]) -> Option<String> {
+/// step the dispatcher does not match, or `None`.
+fn divergence(states: &[State]) -> Option<Divergence> {
   let mut rig = Rig::new();
   let mut inhabitants: Vec<PoolAttachment> = Vec::new();
   let mut terminated = false;
@@ -140,7 +147,7 @@ fn difference(states: &[State]) -> Option<String> {
       stranded,
     };
     if &seen != state {
-      return Some(format!("after {}: the trace has {state:?}, the dispatcher {seen:?}", state.action));
+      return Some(Divergence { expected: state.clone(), seen });
     }
   }
   None
@@ -152,8 +159,8 @@ fn dispatcher_lifecycle_replays_on_the_dispatcher() {
     itf::from_str::<Traces>(include_str!("../../../../fraktor-actor/tests/dispatcher_lifecycle_traces.json"))
       .expect("decode the dispatcher lifecycle traces");
   for (name, states) in traces.runs() {
-    if let Some(difference) = difference(&states) {
-      panic!("{name}: {difference}");
+    if let Some(divergence) = divergence(&states) {
+      panic!("{name}: {divergence:?}");
     }
   }
 }
@@ -174,13 +181,21 @@ fn dispatcher_lifecycle_replay_rejects_each_broken_mode() {
     "../../../../fraktor-actor/tests/dispatcher_lifecycle_forget_schedule_traces.json"
   ))
   .expect("decode the forgetSchedule traces");
-  let mutants = [
-    ("noRecreate", no_recreate.no_recreate_strands_test, "after use"),
-    ("ignoreInhabitants", ignore_inhabitants.ignore_inhabitants_shuts_busy_test, "after fire"),
-    ("forgetSchedule", forget_schedule.forget_schedule_keeps_idle_test, "after leave"),
-  ];
-  for (name, states, diverges_at) in mutants {
-    let difference = difference(&states);
-    assert!(difference.as_deref().is_some_and(|text| text.starts_with(diverges_at)), "{name}: {difference:?}");
-  }
+  // Not made again, the executor leaves the arriving inhabitant stranded.
+  let parted = divergence(&no_recreate.no_recreate_strands_test).expect("noRecreate parts");
+  assert_eq!(parted.expected.action, "use", "{parted:?}");
+  assert_eq!((parted.expected.live, parted.seen.live), (false, true), "{parted:?}");
+  assert_eq!((parted.expected.stranded, parted.seen.stranded), (true, false), "{parted:?}");
+
+  // The timer shuts a busy executor down; the real one finds the inhabitant.
+  let parted = divergence(&ignore_inhabitants.ignore_inhabitants_shuts_busy_test).expect("ignoreInhabitants parts");
+  assert_eq!(parted.expected.action, "fire", "{parted:?}");
+  assert_eq!((parted.expected.live, parted.seen.live), (false, true), "{parted:?}");
+  assert_eq!((parted.expected.shutdowns, parted.seen.shutdowns), (1, 0), "{parted:?}");
+
+  // The last inhabitant leaves without a shutdown scheduled.
+  let parted = divergence(&forget_schedule.forget_schedule_keeps_idle_test).expect("forgetSchedule parts");
+  assert_eq!(parted.expected.action, "leave", "{parted:?}");
+  assert_eq!((parted.expected.schedule, parted.seen.schedule), (0, 1), "{parted:?}");
+  assert_eq!((parted.expected.timers, parted.seen.timers), (0, 1), "{parted:?}");
 }

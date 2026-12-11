@@ -28,8 +28,9 @@
 //! (`initRacingHost`) are replayed by
 //! tools/no-std-reentry-verify/tests/dispatcher_creation_racing_mbt.rs.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::cell::Cell;
+use core::ptr;
 use core::time::Duration;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
@@ -43,6 +44,7 @@ use spin::Mutex;
 use super::{dilated, Rig};
 use crate::kernel::dispatch::PoolAttachment;
 use crate::kernel::sync::Arc;
+use fraktor_actor_port::DispatcherExecutor;
 
 /// How long a caller stays in the factory at most, and how long a step may
 /// take to settle.
@@ -59,6 +61,7 @@ struct State {
   stranded: bool,
   first: String,
   second: String,
+  reentry: String,
 }
 
 /// What the replay sees after a step.
@@ -70,8 +73,17 @@ struct Seen {
   stranded: bool,
   first: &'static str,
   second: &'static str,
+  reentry: &'static str,
   /// A creation is reserved.
   reserved: bool,
+}
+
+/// The first step a run parts from its trace at.
+#[derive(Debug)]
+struct Divergence {
+  action: String,
+  expected: Seen,
+  seen: Seen,
 }
 
 const IN_FACTORY: &str = "in factory";
@@ -101,6 +113,7 @@ impl State {
       stranded: self.stranded,
       first: caller_seen(&self.first),
       second: caller_seen(&self.second),
+      reentry: caller_seen(&self.reentry),
       reserved: self.first == "creating" || self.second == "creating",
     }
   }
@@ -115,15 +128,25 @@ thread_local! {
 enum Release {
   Make,
   Panic,
+  /// The factory calls back into the dispatcher, and goes on waiting.
+  Reenter,
 }
+
+/// A caller that got an executor got the one the dispatcher holds.
+const GOT_ANOTHER: &str = "got another executor";
+
+/// A caller's thread, ending with the executor the caller got.
+type CallerThread = JoinHandle<Option<Arc<dyn DispatcherExecutor>>>;
 
 /// The two callers: their threads, how the factory ends for each, and
 /// whether each is inside the factory.
 struct Callers {
-  threads: [Option<JoinHandle<bool>>; 2],
+  threads: [Option<CallerThread>; 2],
   outcomes: [&'static str; 2],
   releases: [mpsc::Sender<Release>; 2],
   in_factory: Arc<[AtomicBool; 2]>,
+  /// What the factory's call back into the dispatcher got.
+  reentry: Arc<Mutex<&'static str>>,
 }
 
 impl Callers {
@@ -134,16 +157,26 @@ impl Callers {
     let receivers = Arc::new([Mutex::new(first_release), Mutex::new(second_release)]);
     let in_factory = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
     let inside = Arc::clone(&in_factory);
+    let reentry = Arc::new(Mutex::new("idle"));
+    let reentered = Arc::clone(&reentry);
+    let dispatcher = Arc::downgrade(&rig.dispatcher);
     *rig.factory.gate.lock() = Some(Arc::new(move || {
       let Some(caller) = CALLER.with(Cell::get) else {
         return;
       };
       inside[caller].store(true, Ordering::SeqCst);
-      let release = receivers[caller].lock().recv_timeout(dilated(LIMIT)).unwrap_or(Release::Make);
+      let release = loop {
+        let release = receivers[caller].lock().recv_timeout(dilated(LIMIT)).unwrap_or(Release::Make);
+        if release != Release::Reenter {
+          break release;
+        }
+        let got = dispatcher.upgrade().and_then(|dispatcher| dispatcher.executor());
+        *reentered.lock() = if got.is_some() { "got" } else { "refused" };
+      };
       inside[caller].store(false, Ordering::SeqCst);
       assert!(release == Release::Make, "the factory failed");
     }));
-    Self { threads: [None, None], outcomes: ["idle", "idle"], releases: [first, second], in_factory }
+    Self { threads: [None, None], outcomes: ["idle", "idle"], releases: [first, second], in_factory, reentry }
   }
 
   /// `caller` asks the dispatcher for its executor on a thread of its own.
@@ -152,7 +185,7 @@ impl Callers {
     self.outcomes[caller] = RUNNING;
     self.threads[caller] = Some(thread::spawn(move || {
       CALLER.with(|slot| slot.set(Some(caller)));
-      dispatcher.executor().is_some()
+      dispatcher.executor()
     }));
   }
 
@@ -162,12 +195,19 @@ impl Callers {
 
   /// Where `caller` is: done with what it got, in the factory, registered as
   /// the waiter, or between the two.
-  fn seen(&mut self, caller: usize, waiters: usize) -> &'static str {
+  fn seen(&mut self, rig: &Rig, caller: usize, waiters: usize) -> &'static str {
     if self.threads[caller].as_ref().is_some_and(JoinHandle::is_finished) {
       let thread = self.threads[caller].take().expect("a finished thread");
       self.outcomes[caller] = match thread.join() {
-        | Ok(true) => "got",
-        | Ok(false) => "refused",
+        | Ok(Some(executor)) => {
+          let held = rig.dispatcher.current_executor();
+          if held.is_some_and(|held| ptr::addr_eq(Arc::as_ptr(&held), Arc::as_ptr(&executor))) {
+            "got"
+          } else {
+            GOT_ANOTHER
+          }
+        },
+        | Ok(None) => "refused",
         | Err(_) => "panicked",
       };
     }
@@ -183,21 +223,28 @@ impl Callers {
     }
   }
 
-  /// Lets every factory call return, and joins the callers that end within
-  /// `SETTLE`. A caller the dispatcher never wakes is left behind.
-  fn finish(self) {
+  /// Lets every factory call return, and names the callers that do not end
+  /// within `SETTLE`: a caller the dispatcher never wakes is left behind.
+  fn finish(self) -> Vec<usize> {
     for release in &self.releases {
       release.send(Release::Make).unwrap_or_default();
     }
     let deadline = Instant::now() + dilated(SETTLE);
-    for thread in self.threads.into_iter().flatten() {
+    let mut stuck = Vec::new();
+    for (caller, thread) in self.threads.into_iter().enumerate() {
+      let Some(thread) = thread else {
+        continue;
+      };
       while !thread.is_finished() && Instant::now() < deadline {
         thread::sleep(dilated(Duration::from_millis(1)));
       }
       if thread.is_finished() {
         drop(thread.join());
+      } else {
+        stuck.push(caller);
       }
     }
+    stuck
   }
 }
 
@@ -210,10 +257,11 @@ struct Traces {
   stale_panic_leaves_creation_free_test: Vec<State>,
   new_creation_beside_stale_call_test: Vec<State>,
   terminate_retires_creation_test: Vec<State>,
+  reentry_is_refused_test: Vec<State>,
 }
 
 impl Traces {
-  fn runs(self) -> [(&'static str, Vec<State>); 6] {
+  fn runs(self) -> [(&'static str, Vec<State>); 7] {
     [
       ("concurrentCallerWaitsForCreationTest", self.concurrent_caller_waits_for_creation_test),
       ("waiterCreatesAfterFactoryPanicTest", self.waiter_creates_after_factory_panic_test),
@@ -221,6 +269,7 @@ impl Traces {
       ("stalePanicLeavesCreationFreeTest", self.stale_panic_leaves_creation_free_test),
       ("newCreationBesideStaleCallTest", self.new_creation_beside_stale_call_test),
       ("terminateRetiresCreationTest", self.terminate_retires_creation_test),
+      ("reentryIsRefusedTest", self.reentry_is_refused_test),
     ]
   }
 }
@@ -237,6 +286,12 @@ struct RacingCreate {
   racing_create_makes_two_test: Vec<State>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReentryWaits {
+  reentry_waits_test: Vec<State>,
+}
+
 /// A caller holding an inhabitant is never refused in its generation, so
 /// the dispatcher strands no caller.
 fn see(rig: &Rig, callers: &mut Callers) -> Seen {
@@ -246,23 +301,24 @@ fn see(rig: &Rig, callers: &mut Callers) -> Seen {
     live: rig.dispatcher.current_executor().is_some(),
     shutdowns: i64::try_from(rig.factory.shutdowns()).expect("a small count"),
     stranded: false,
-    first: callers.seen(0, waiters.unwrap_or(0)),
-    second: callers.seen(1, waiters.unwrap_or(0)),
+    first: callers.seen(rig, 0, waiters.unwrap_or(0)),
+    second: callers.seen(rig, 1, waiters.unwrap_or(0)),
+    reentry: *callers.reentry.lock(),
     reserved: waiters.is_some(),
   }
 }
 
 /// Does each action of `states` on a fresh dispatcher, and returns the first
-/// state the dispatcher does not match, or `None`. A caller's thread moves on
+/// step the dispatcher does not match, or `None`. A caller's thread moves on
 /// its own, so a step may take until `SETTLE` to match.
-fn difference(states: &[State]) -> Option<String> {
+fn divergence(states: &[State]) -> Option<Divergence> {
   let rig = Rig::new();
   let mut callers = Callers::new(&rig);
   let mut inhabitants: Vec<PoolAttachment> = Vec::new();
   let mut found = None;
   for state in states {
     match state.action.as_str() {
-      | "initWaitingHost" | "initForgetWaiters" | "initRacingCreate" => {},
+      | "initWaitingHost" | "initForgetWaiters" | "initRacingCreate" | "initReentryWaits" => {},
       | "arrive" => inhabitants.push(PoolAttachment::shared(&rig.dispatcher)),
       | "leave" => drop(inhabitants.pop().expect("an inhabitant to leave")),
       | "terminate" => rig.dispatcher.terminate(),
@@ -271,6 +327,7 @@ fn difference(states: &[State]) -> Option<String> {
       | "firstMakes" => callers.release(0, Release::Make),
       | "secondMakes" => callers.release(1, Release::Make),
       | "firstPanics" => callers.release(0, Release::Panic),
+      | "firstReenters" => callers.release(0, Release::Reenter),
       | "secondPanics" => callers.release(1, Release::Panic),
       | other => panic!("the replay has no action {other}"),
     }
@@ -284,11 +341,12 @@ fn difference(states: &[State]) -> Option<String> {
       thread::sleep(dilated(Duration::from_millis(1)));
     };
     if seen != expected {
-      found = Some(format!("after {}: the trace has {expected:?}, the dispatcher {seen:?}", state.action));
+      found = Some(Divergence { action: state.action.clone(), expected, seen });
       break;
     }
   }
-  callers.finish();
+  let stuck = callers.finish();
+  assert!(stuck.is_empty(), "callers {stuck:?} did not end");
   found
 }
 
@@ -297,8 +355,8 @@ fn dispatcher_creation_replays_on_the_dispatcher() {
   let traces = itf::from_str::<Traces>(include_str!("../../../../fraktor-actor/tests/dispatcher_creation_traces.json"))
     .expect("decode the dispatcher creation traces");
   for (name, states) in traces.runs() {
-    if let Some(difference) = difference(&states) {
-      panic!("{name}: {difference}");
+    if let Some(divergence) = divergence(&states) {
+      panic!("{name}: {divergence:?}");
     }
   }
 }
@@ -315,12 +373,25 @@ fn dispatcher_creation_replay_rejects_each_broken_mode() {
     "../../../../fraktor-actor/tests/dispatcher_creation_racing_create_traces.json"
   ))
   .expect("decode the racingCreate traces");
-  let mutants = [
-    ("forgetWaiters", forget_waiters.forget_waiters_strands_waiter_test, "after firstPanics"),
-    ("racingCreate", racing_create.racing_create_makes_two_test, "after secondJoins"),
-  ];
-  for (name, states, diverges_at) in mutants {
-    let difference = difference(&states);
-    assert!(difference.as_deref().is_some_and(|text| text.starts_with(diverges_at)), "{name}: {difference:?}");
-  }
+  let reentry_waits = itf::from_str::<ReentryWaits>(include_str!(
+    "../../../../fraktor-actor/tests/dispatcher_creation_reentry_waits_traces.json"
+  ))
+  .expect("decode the reentryWaits traces");
+
+  // The panicking factory leaves its waiter asleep; the real dispatcher
+  // wakes it, and it makes the executor.
+  let parted = divergence(&forget_waiters.forget_waiters_strands_waiter_test).expect("forgetWaiters parts");
+  assert_eq!(parted.action, "firstPanics", "{parted:?}");
+  assert_eq!((parted.expected.second, parted.seen.second), (WAITING, IN_FACTORY), "{parted:?}");
+  assert_eq!((parted.expected.reserved, parted.seen.reserved), (false, true), "{parted:?}");
+
+  // The second caller reserves a creation too; the real one waits for the first.
+  let parted = divergence(&racing_create.racing_create_makes_two_test).expect("racingCreate parts");
+  assert_eq!(parted.action, "secondJoins", "{parted:?}");
+  assert_eq!((parted.expected.second, parted.seen.second), (IN_FACTORY, WAITING), "{parted:?}");
+
+  // The factory's call back waits for itself; the real one is refused.
+  let parted = divergence(&reentry_waits.reentry_waits_test).expect("reentryWaits parts");
+  assert_eq!(parted.action, "firstReenters", "{parted:?}");
+  assert_eq!((parted.expected.reentry, parted.seen.reentry), (WAITING, "refused"), "{parted:?}");
 }

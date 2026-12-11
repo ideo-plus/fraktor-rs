@@ -40,6 +40,7 @@ use fraktor_actor_kernel::kernel::dispatch::{
   DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID, INTERNAL_DISPATCHER_ID,
 };
 use fraktor_actor_port::DispatcherExecutorFactory;
+use fraktor_testkit::test_kit_extension::TestKitSettings;
 use support::JoinedThreadsFactory;
 
 fn pooled_system(name: &str, dispatchers: Dispatchers) -> ActorSystem {
@@ -52,7 +53,8 @@ fn pooled_system(name: &str, dispatchers: Dispatchers) -> ActorSystem {
 /// Waits at most `max` for `condition`, driving the system's scheduler while
 /// it waits (`TestKit.awaitCond`).
 fn await_cond(system: &mut ActorSystem, max: Duration, mut condition: impl FnMut() -> bool) -> bool {
-  let deadline = Instant::now() + max;
+  let settings = TestKitSettings::from_system(system);
+  let deadline = Instant::now() + settings.dilated(max);
   loop {
     if condition() {
       return true;
@@ -61,7 +63,7 @@ fn await_cond(system: &mut ActorSystem, max: Duration, mut condition: impl FnMut
       return false;
     }
     system.run_until_idle();
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(settings.dilated(Duration::from_millis(10)));
   }
 }
 
@@ -89,7 +91,10 @@ fn eventually_shutdown_when_used_after_system_terminate() {
   system.close().expect("the system closes");
   let (done, finished) = mpsc::channel();
   system.execution_context().execute(Box::new(move || done.send("Done").unwrap()));
-  finished.recv_timeout(Duration::from_secs(1)).expect("a task runs on the dispatcher after the system terminated");
+  let settings = TestKitSettings::from_system(&system);
+  finished
+    .recv_timeout(settings.dilated(Duration::from_secs(1)))
+    .expect("a task runs on the dispatcher after the system terminated");
 
   assert!(await_cond(&mut system, Duration::from_secs(3), || thread_count() == 0), "threads left: {}", thread_count());
 }

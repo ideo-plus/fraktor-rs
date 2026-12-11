@@ -20,7 +20,6 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
-use core::any::Any;
 use core::time::Duration;
 use fraktor_actor_port::scheduler::SchedulerTick;
 use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -28,8 +27,8 @@ use spin::Once;
 
 use super::wheel_state::WheelState;
 use super::{
-  round_up, AtomicCancellable, Cancellable, NotCancellable, RepeatControl, ScheduleError, Scheduler, SchedulerTask,
-  TaskExecutor, TaskHolder,
+  round_up, AtomicCancellable, Cancellable, NotCancellable, RepeatControl, ScheduleError, Scheduler, SchedulerLogEvent,
+  SchedulerTask, TaskExecutor, TaskHolder,
 };
 use crate::kernel::actor::{check_max_delay, SchedulerSettings};
 use crate::kernel::executor::ShardBoundary;
@@ -123,9 +122,44 @@ impl SchedulerClock {
   }
 }
 
-/// Where the scheduler logs a task failure on its background thread or
-/// during close: the message, payload type, and panic payload.
-pub(crate) type TimerTaskLog = Arc<dyn Fn(Option<String>, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
+/// Where the scheduler logs what its driver and its `close` report.
+pub(crate) type TimerTaskLog = Arc<dyn Fn(SchedulerLogEvent) + Send + Sync>;
+
+/// Which failure a failed run reports.
+#[derive(Clone, Copy)]
+enum Failure {
+  /// A task failed.
+  Task,
+  /// The driver failed outside a task.
+  Driver,
+}
+
+/// The event that reports `outcome` as `failure`, or `None` when it did not
+/// fail.
+fn failure_event(outcome: RunOutcome, failure: Failure) -> Option<SchedulerLogEvent> {
+  let RunOutcome::Failed { message, cause_type, payload } = outcome else {
+    return None;
+  };
+  Some(match failure {
+    | Failure::Task => SchedulerLogEvent::TaskFailed { message, cause_type, payload },
+    | Failure::Driver => SchedulerLogEvent::DriverFailed { message, cause_type, payload },
+  })
+}
+
+/// Ends the background driver's tick, even when the tick unwinds, and wakes
+/// a `close` that waits for it.
+struct DriverTick<'a> {
+  inner: &'a SchedulerInner,
+}
+
+impl Drop for DriverTick<'_> {
+  fn drop(&mut self) {
+    self.inner.in_tick.store(false, Ordering::SeqCst);
+    if let Some(done) = self.inner.tick_done.get() {
+      done.notify();
+    }
+  }
+}
 
 #[derive(Clone, Copy)]
 enum TickDriver {
@@ -140,6 +174,13 @@ struct SchedulerInner {
   failure_catcher: LockCell<Option<Arc<dyn FailureCatcher>>>,
   timer_task_log: LockCell<Option<TimerTaskLog>>,
   driver_wake: Once<Arc<dyn WakeSignal>>,
+  /// Raised when the background driver ends a tick; `close` waits on it.
+  tick_done: Once<Arc<dyn WakeSignal>>,
+  /// The background driver is in a tick. With `stopped` it forms the
+  /// handshake of `close`: the driver sets it and then reads `stopped`, and
+  /// `close` sets `stopped` and then reads it, so one of them sees the other.
+  in_tick: AtomicBool,
+  shutdown_timeout: Duration,
   stopped: AtomicBool,
   queue: LockCell<VecDeque<Arc<TaskHolder>>>,
   wheel: LockCell<WheelState>,
@@ -163,6 +204,9 @@ impl SchedulerInner {
       failure_catcher: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::failure_catcher", failure_catcher),
       timer_task_log: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::timer_task_log", None),
       driver_wake: Once::new(),
+      tick_done: Once::new(),
+      in_tick: AtomicBool::new(false),
+      shutdown_timeout: settings.shutdown_timeout(),
       stopped: AtomicBool::new(false),
       queue: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::queue", VecDeque::new()),
       clock_generation: AtomicU64::new(0),
@@ -323,9 +367,15 @@ impl SchedulerInner {
     let catcher = if catch_failures { self.failure_catcher() } else { None };
     for holder in tasks_to_run {
       match &catcher {
-        | Some(catcher) => self.log_task_failure(catcher.run(&mut || {
-          holder.execute_task();
-        })),
+        | Some(catcher) => {
+          let failure = catcher.run(&mut || {
+            holder.execute_task();
+          });
+          let reported = self.log_under(catcher.as_ref(), failure_event(failure, Failure::Task));
+          if let Some(event) = failure_event(reported, Failure::Driver) {
+            self.driver_failed(catcher.as_ref(), event);
+          }
+        },
         | None => {
           holder.execute_task();
         },
@@ -342,17 +392,37 @@ impl SchedulerInner {
     }
   }
 
+  /// Stops the scheduler, waits up to `shutdown_timeout` for the background
+  /// driver's tick in progress, then runs the tasks that run on close.
+  ///
+  /// Pekko's `close` waits the same way
+  /// (`Await.result(stop(), getShutdownTimeout)`,
+  /// `LightArrayRevolverScheduler.scala:188-206`): the tasks the tick took
+  /// out run before `close` returns. When the wait runs out, as it does when
+  /// the driver itself calls `close` from a task, `close` runs nothing,
+  /// drops the tasks left and reports the timeout, as the `TimeoutException`
+  /// Pekko's `close` throws reaches the dispatcher's `reportFailure`.
   fn close(&self) {
-    if self.stopped.swap(true, Ordering::AcqRel) {
+    if self.stopped.swap(true, Ordering::SeqCst) {
       return;
     }
     self.wake_driver();
+    let tick_ended = self.await_driver_tick();
     let drained = self.wheel.with(|wheel| self.queue.with(|queue| wheel.clear_all(queue)));
+    if !tick_ended {
+      for holder in drained {
+        holder.discard();
+      }
+      self.log(SchedulerLogEvent::CloseTimedOut { timeout: self.shutdown_timeout });
+      return;
+    }
     let catcher = self.failure_catcher();
     for holder in drained {
       if holder.runs_on_close() {
-        if let Some(outcome) = holder.run_on_close_with_catcher(catcher.as_ref()) {
-          self.log_task_failure(outcome);
+        if let Some(RunOutcome::Failed { message, cause_type, payload }) =
+          holder.run_on_close_with_catcher(catcher.as_ref())
+        {
+          self.log(SchedulerLogEvent::TaskFailed { message, cause_type, payload });
         }
       } else {
         holder.discard();
@@ -360,12 +430,56 @@ impl SchedulerInner {
     }
   }
 
-  fn log_task_failure(&self, outcome: RunOutcome) {
-    if let RunOutcome::Failed { message, cause_type, payload } = outcome {
-      let log = self.timer_task_log.with(|log| log.clone());
-      if let Some(log) = log {
-        log(message, cause_type, payload);
+  /// Waits up to `shutdown_timeout` for the background driver to end its
+  /// tick, and returns whether it did. Without a background driver there is
+  /// no tick to wait for.
+  fn await_driver_tick(&self) -> bool {
+    let Some(done) = self.tick_done.get() else {
+      return true;
+    };
+    while self.in_tick.load(Ordering::SeqCst) {
+      if !done.wait(self.shutdown_timeout) && self.in_tick.load(Ordering::SeqCst) {
+        return false;
       }
+    }
+    true
+  }
+
+  /// Runs a tick of the background driver, unless the scheduler stopped.
+  fn driver_tick(&self, driver: TickDriver) -> TickOutcome {
+    self.in_tick.store(true, Ordering::SeqCst);
+    let _tick = DriverTick { inner: self };
+    if self.stopped.load(Ordering::SeqCst) {
+      return TickOutcome::Stopped;
+    }
+    self.next_tick(driver)
+  }
+
+  fn log(&self, event: SchedulerLogEvent) {
+    let log = self.timer_task_log.with(|log| log.clone());
+    if let Some(log) = log {
+      log(event);
+    }
+  }
+
+  /// Logs `event` under `catcher`, and returns how the log ended.
+  fn log_under(&self, catcher: &dyn FailureCatcher, event: Option<SchedulerLogEvent>) -> RunOutcome {
+    let mut event = event;
+    catcher.run(&mut || {
+      if let Some(event) = event.take() {
+        self.log(event);
+      }
+    })
+  }
+
+  /// The driver failed outside a task. Pekko's timer thread logs the failure
+  /// once, and goes on with a new thread unless the scheduler stopped
+  /// (`LightArrayRevolverScheduler.scala:315-336`); this driver goes on with
+  /// the next task on its own thread. A log that fails again is not reported.
+  fn driver_failed(&self, catcher: &dyn FailureCatcher, event: SchedulerLogEvent) {
+    drop(self.log_under(catcher, Some(event)));
+    if !self.is_closed() {
+      drop(self.log_under(catcher, Some(SchedulerLogEvent::DriverGoesOn)));
     }
   }
 
@@ -541,19 +655,24 @@ impl LightArrayRevolverScheduler {
     threads: &dyn ThreadFactory,
     signals: Option<&dyn WakeSignalFactory>,
   ) {
-    let (signal, driver) = match signals {
-      | Some(signals) => (Some(signals.new_signal()), TickDriver::Background),
-      | None => (execution_host().new_wait_signal(), TickDriver::PlatformClock),
+    let (signals, driver) = match signals {
+      | Some(signals) => ((Some(signals.new_signal()), Some(signals.new_signal())), TickDriver::Background),
+      | None => {
+        let host = execution_host();
+        ((host.new_wait_signal(), host.new_wait_signal()), TickDriver::PlatformClock)
+      },
     };
-    let Some(signal) = signal else {
+    let (Some(signal), Some(done)) = signals else {
       return;
     };
     let signal = Arc::from(signal);
     let signal = Arc::clone(scheduler.inner.driver_wake.call_once(|| signal));
+    let done: Arc<dyn WakeSignal> = Arc::from(done);
+    scheduler.inner.tick_done.call_once(|| done);
     let scheduler = Arc::downgrade(scheduler);
     threads.spawn(Box::new(move || {
       while let Some(current) = scheduler.upgrade() {
-        let outcome = current.inner.next_tick(driver);
+        let outcome = current.inner.driver_tick(driver);
         drop(current);
         match outcome {
           | TickOutcome::Advanced => {},

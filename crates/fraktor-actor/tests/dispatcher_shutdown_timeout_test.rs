@@ -71,9 +71,10 @@ fn pooled_system(name: &str, dispatchers: Dispatchers) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
-/// Waits at most `max` for `condition` while the pool runs independently.
-fn await_cond(max: Duration, mut condition: impl FnMut() -> bool) -> bool {
-  let deadline = Instant::now() + max;
+/// Waits at most `max`, scaled by the time factor, for `condition` while the
+/// pool runs independently.
+fn await_cond(settings: &TestKitSettings, max: Duration, mut condition: impl FnMut() -> bool) -> bool {
+  let deadline = Instant::now() + settings.dilated(max);
   loop {
     if condition() {
       return true;
@@ -81,7 +82,7 @@ fn await_cond(max: Duration, mut condition: impl FnMut() -> bool) -> bool {
     if Instant::now() >= deadline {
       return false;
     }
-    thread::sleep(Duration::from_millis(10));
+    thread::sleep(settings.dilated(Duration::from_millis(10)));
   }
 }
 
@@ -157,7 +158,7 @@ fn an_idle_dispatcher_stops_its_threads_after_its_shutdown_timeout_and_starts_ag
   assert!(name.starts_with(&prefix), "ran on {name:?}");
   first.tell(PoisonPill, system.dead_letters());
   assert!(
-    await_cond(settings.dilated(Duration::from_secs(5)), || factory.running(&[&prefix]) == 0),
+    await_cond(&settings, Duration::from_secs(5), || factory.running(&[&prefix]) == 0),
     "the idle dispatcher stops its threads"
   );
 
@@ -170,7 +171,7 @@ fn an_idle_dispatcher_stops_its_threads_after_its_shutdown_timeout_and_starts_ag
   system.close().expect("the system closes");
   drop(system);
   assert!(
-    await_cond(settings.dilated(Duration::from_secs(3)), || scheduler.upgrade().is_none()),
+    await_cond(&settings, Duration::from_secs(3), || scheduler.upgrade().is_none()),
     "the background driver releases the scheduler"
   );
 }
@@ -189,7 +190,7 @@ fn an_actor_attaching_within_the_shutdown_timeout_keeps_the_threads() {
   first.tell("hello", system.dead_letters());
   replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the actor ran on the pool");
   first.tell(PoisonPill, system.dead_letters());
-  assert!(await_cond(settings.dilated(Duration::from_secs(5)), || system.is_actor_terminated(&first)));
+  assert!(await_cond(&settings, Duration::from_secs(5), || system.is_actor_terminated(&first)));
   let second = system.actor_of(echo(&replies).with_dispatcher(POOL));
   second.tell("hello again", system.dead_letters());
   replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the new actor runs on the pool");
@@ -197,7 +198,7 @@ fn an_actor_attaching_within_the_shutdown_timeout_keeps_the_threads() {
   assert_eq!(factory.running(&[&prefix]), THREADS, "the same executor serves the next actor");
   system.close().expect("the system closes");
   assert!(
-    await_cond(settings.dilated(Duration::from_secs(3)), || factory.running(&[&prefix]) == 0),
+    await_cond(&settings, Duration::from_secs(3), || factory.running(&[&prefix]) == 0),
     "the system's end stops the threads"
   );
 }
