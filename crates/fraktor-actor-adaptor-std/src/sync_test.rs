@@ -19,6 +19,7 @@
 use std::panic;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -140,7 +141,7 @@ fn try_lock_fails_while_another_thread_holds_the_lock() {
 }
 
 #[test]
-fn try_lock_ignores_the_poison_an_unwound_section_leaves() {
+fn try_lock_takes_the_lock_after_a_section_unwinds() {
   let lock = StdLockFactory.new_lock();
 
   let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| lock.lock(&mut || panic!("inside the section"))));
@@ -153,4 +154,32 @@ fn try_lock_ignores_the_poison_an_unwound_section_leaves() {
   assert!(tried_unwound.is_err());
   assert!(taken);
   assert!(ran.load(Ordering::SeqCst));
+}
+
+#[test]
+fn more_threads_than_cores_lose_no_update_and_all_finish() {
+  let threads = thread::available_parallelism().map_or(4, |cores| cores.get() * 4).min(64);
+  let rounds: u64 = if cfg!(miri) { 20 } else { 2_000 };
+  let lock: Arc<dyn RawLock> = Arc::from(StdLockFactory.new_lock());
+  let count = Arc::new(AtomicU64::new(0));
+  let workers: Vec<_> = (0..threads)
+    .map(|_| {
+      let (lock, count) = (Arc::clone(&lock), Arc::clone(&count));
+      thread::spawn(move || {
+        for _ in 0..rounds {
+          lock.lock(&mut || {
+            // A read and a separate write: two sections that overlapped would lose an update.
+            let seen = count.load(Ordering::Relaxed);
+            thread::yield_now();
+            count.store(seen + 1, Ordering::Relaxed);
+          });
+        }
+      })
+    })
+    .collect();
+  for worker in workers {
+    worker.join().expect("a worker");
+  }
+
+  assert_eq!(count.load(Ordering::SeqCst), threads as u64 * rounds);
 }

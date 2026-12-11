@@ -9,7 +9,9 @@
 //   - `StdLockFactory` (`crates/fraktor-actor-adaptor-std/src/sync.rs`): a lock
 //     runs one section at a time; `try_lock` refuses while any section of the
 //     lock runs, on another thread or further out on the caller's own stack;
-//     a section that panics leaves the lock usable.
+//     a section that panics leaves the lock usable; a thread that waits for
+//     the lock sleeps until the holder lets it go, then runs its section
+//     (#2325; the protocol of the wait is `std_raw_lock.qnt`).
 //
 // Rust-specific transitions:
 //   (1) in-flight : a section held open on one thread while another thread
@@ -24,6 +26,7 @@
 //   TryIgnoresHolder     : (1) `try_lock` runs while another thread holds the lock
 //   ReentrantTryAcquires : (3) `try_lock` inside a section runs a second section
 //   PoisonRefuses        : (2) a lock a panic poisoned refuses later sections
+//   ReleaseLosesWaiter   : (1) letting the lock go leaves a sleeping waiter asleep
 module std_thread_context {
   type Mode =
     | Fixed
@@ -32,6 +35,7 @@ module std_thread_context {
     | TryIgnoresHolder
     | ReentrantTryAcquires
     | PoisonRefuses
+    | ReleaseLosesWaiter
 
   type Try =
     | NoTry
@@ -49,6 +53,7 @@ module std_thread_context {
     classes: int,
     contexts: List[int],
     held: bool,
+    waiting: bool,
     poisoned: bool,
     sections: int,
     refusals: int,
@@ -68,6 +73,7 @@ module std_thread_context {
       classes: 0,
       contexts: List(),
       held: false,
+      waiting: false,
       poisoned: false,
       sections: 0,
       refusals: 0,
@@ -82,6 +88,7 @@ module std_thread_context {
   action initTryIgnoresHolder = initWith(TryIgnoresHolder)
   action initReentrantTryAcquires = initWith(ReentrantTryAcquires)
   action initPoisonRefuses = initWith(PoisonRefuses)
+  action initReleaseLosesWaiter = initWith(ReleaseLosesWaiter)
 
   // Thread `t` reads its context id; ids are compared by first appearance.
   action contextOn(t: int): bool = all {
@@ -136,9 +143,24 @@ module std_thread_context {
       s' = { ...s, lastTry: Acquired, sections: s.sections + 1 },
   }
 
+  // Thread 2 takes the lock with `lock`, runs a section and leaves. While
+  // thread 1 holds the lock, thread 2 waits for it.
+  action waitFromOther = all {
+    not(s.waiting),
+    not(s.poisoned and s.mode == PoisonRefuses),
+    if (s.held)
+      s' = { ...s, waiting: true }
+    else
+      s' = { ...s, sections: s.sections + 1 },
+  }
+
+  // Thread 1 leaves its section; a thread that waits takes the lock and runs.
   action releaseLock = all {
     s.held,
-    s' = { ...s, held: false, sections: s.sections + 1 },
+    if (s.waiting and s.mode != ReleaseLosesWaiter)
+      s' = { ...s, held: false, waiting: false, sections: s.sections + 2 }
+    else
+      s' = { ...s, held: false, sections: s.sections + 1 },
   }
 
   action idle = s' = s
@@ -151,6 +173,7 @@ module std_thread_context {
     panicInSection,
     holdLock,
     tryFromOther,
+    waitFromOther,
     releaseLock,
     idle,
   }
@@ -168,12 +191,16 @@ module std_thread_context {
   // (2) a panic in a section never makes the lock refuse.
   val poisonNeverRefuses =
     s.refusals == 0
+  // (1) no thread waits for a lock that no one holds.
+  val noWaiterOnAFreeLock =
+    s.waiting implies s.held
 
   val invariant =
     contextsArePerThread
       and randomStateAdvances
       and sectionsNeverOverlap
       and poisonNeverRefuses
+      and noWaiterOnAFreeLock
 
   run contextIsStablePerThreadTest =
     initWith(Fixed)
@@ -207,6 +234,14 @@ module std_thread_context {
       .then(tryFromOther)
       .expect(s.lastTry == Acquired and s.sections == 2 and invariant)
 
+  run waiterTakesTheLockOnReleaseTest =
+    initWith(Fixed)
+      .then(holdLock)
+      .then(waitFromOther)
+      .then(releaseLock)
+      .then(waitFromOther)
+      .expect(not(s.waiting) and s.sections == 3 and invariant)
+
   // Negative controls
   run sharedContextIdViolatesInvariantTest =
     initWith(SharedContextId)
@@ -235,4 +270,11 @@ module std_thread_context {
       .then(panicInSection)
       .then(lockWithReentrantTry)
       .expect(s.sections == 0 and not(poisonNeverRefuses) and not(invariant))
+
+  run releaseLosesWaiterViolatesInvariantTest =
+    initWith(ReleaseLosesWaiter)
+      .then(holdLock)
+      .then(waitFromOther)
+      .then(releaseLock)
+      .expect(s.waiting and not(s.held) and not(noWaiterOnAFreeLock) and not(invariant))
 }

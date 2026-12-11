@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Per-thread context id, thread-local random state and std lock traces (#2176)."""
+"""Per-thread context id, thread-local random state and std lock traces (#2176, #2325)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ def observed_state(_field: str, state: dict) -> dict:
         "sections": number(state["sections"]),
         "lastTry": state["lastTry"]["tag"],
         "held": state["held"],
+        "waiting": state["waiting"],
     }
 
 
@@ -29,11 +30,13 @@ FIXTURE = Fixture(
         "reentrantTryIsRefusedTest",
         "heldLockRefusesOtherThreadTest",
         "panicLeavesLockUsableTest",
+        "waiterTakesTheLockOnReleaseTest",
         "sharedContextIdViolatesInvariantTest",
         "frozenRandomStateViolatesInvariantTest",
         "tryIgnoresHolderViolatesInvariantTest",
         "reentrantTryAcquiresViolatesInvariantTest",
         "poisonRefusesViolatesInvariantTest",
+        "releaseLosesWaiterViolatesInvariantTest",
     ),
     fields=("s",),
     project=observed_state,
