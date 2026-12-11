@@ -7,7 +7,7 @@ its exact path in `rust_paths` of a target in `tools/lean/targets.json`. Globs t
 Lean CI runs but do not count as registration here. The target's
 `tools/lean/<lake_target>/Proofs.lean` must exist, state at least one theorem, and contain
 no `sorry`, `sorryAx`, `admit` or `axiom`. A file whose only items are `mod x;` and `use ...;` is
-module wiring and is not checked. Test files (`*_test.rs`, `tests/`) are not checked.
+module wiring and is not checked. Test files (`tests.rs`, `*_test.rs`, `*_tests.rs`, `tests/`) are not checked.
 """
 
 from __future__ import annotations
@@ -126,6 +126,9 @@ def _scan(text: str, i: int, syntax: Syntax, out: list[str], in_hole: bool) -> i
         elif text.startswith(syntax.block_open, i):
             i = _skip_block_comment(text, i, syntax)
             out.append(" ")
+        elif text[i] == "«" and (end := text.find("»", i + 1)) >= 0:
+            out.append(text[i : end + 1])
+            i = end + 1
         elif text[i] == '"':
             if syntax.interpolation and i > 0 and text[i - 1] == "!":
                 i = _scan_interpolated(text, i, syntax, out)
@@ -186,7 +189,7 @@ def is_module_wiring(text: str) -> bool:
 
 
 def is_test_file(rel: Path) -> bool:
-    return rel.name.endswith("_test.rs") or "tests" in rel.parts
+    return rel.name == "tests.rs" or rel.name.endswith(("_test.rs", "_tests.rs")) or "tests" in rel.parts
 
 
 def domain_files(root: Path) -> list[str]:

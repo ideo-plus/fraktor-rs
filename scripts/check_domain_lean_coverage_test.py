@@ -125,6 +125,18 @@ class DomainLeanCoverageTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("contains `sorry", err)
 
+    def test_quote_inside_lean_guillemet_identifier_does_not_hide_sorry(self) -> None:
+        self.write(PROOFS, 'theorem ok : True := trivial\ndef «marker"» := 1\ntheorem bad : False := by sorry\n')
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `sorry`", err)
+
+    def test_tests_rs_and_tests_suffix_files_are_not_checked(self) -> None:
+        for rel in ("executor/tests.rs", "executor/pool_tests.rs"):
+            with self.subTest(rel=rel):
+                self.write(f"{SRC}/{rel}", "fn helper() -> u8 { 0 }\n")
+                self.assertEqual(self.run_main(self.root), (0, ""))
+
     def test_forbidden_words_in_lean_strings_and_primed_names_pass(self) -> None:
         self.write(PROOFS, 'theorem h\' : True := trivial\ndef msg : String := "no sorry here"\n')
         self.assertEqual(self.run_main(self.root), (0, ""))
