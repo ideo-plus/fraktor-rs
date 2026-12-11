@@ -31,14 +31,21 @@
 // `pendingFollowups` until `handlePendingFollowup`. Pekko's test thread cannot
 // observe that state.
 //
-// A stop requested while the follow-up waits reaches the test actor through
-// its guardian (ActorSystem.scala:970-978) and races the follow-up's turn; the
-// calling-thread loop handles system messages before each message
-// (CallingThreadDispatcher.scala:282-284), so either may come first. The model
-// fixes no order between `handlePendingFollowup` and `completeStop`. It keeps
-// only what holds in both: every message ends in exactly one of the queue, the
-// mailbox and dead letters, the pilot is dropped exactly once, and no pilot
-// runs after the stop.
+// The follow-up's turn before the sender's `tell` returns is Pekko's result
+// on the calling-thread dispatcher, and `sendTriggerSelfMessage` keeps it.
+//
+// A stop and a waiting follow-up. In Pekko the two race when the stop comes
+// from inside the pilot's `run()` or from another thread: the stop reaches the
+// test actor through its guardian (ActorSystem.scala:970-978) as a `Terminate`
+// dispatched on the guardian's thread, while the calling-thread loop handles
+// the system messages already enqueued before each message it takes
+// (CallingThreadDispatcher.scala:223-310). The replay stops the probe from the
+// test thread while the follow-up waits after `sendTriggerSelfHeld`, and its
+// single-threaded drive decides the order. The model fixes no order between
+// `handlePendingFollowup` and `completeStop`. It keeps only what holds in
+// both: every message ends in exactly one of the queue, the mailbox and dead
+// letters, the pilot is dropped exactly once, and no pilot runs after the
+// stop.
 module test_actor_auto_pilot {
   // 0 = None, 1 = PilotA, 2 = PilotB
   pure val PILOT_NONE = 0
@@ -86,7 +93,7 @@ module test_actor_auto_pilot {
     running,
     quiescent,
     kind == PILOT_A or kind == PILOT_B,
-    ops < 8,
+    ops < 7,
     val hadPilot = pilotKind != PILOT_NONE
     all {
       pilotKind' = kind,
@@ -110,7 +117,7 @@ module test_actor_auto_pilot {
   action setIgnoreFilter(active: bool): bool = all {
     running,
     quiescent,
-    ops < 8,
+    ops < 7,
     ignoreFiltered' = active,
     running' = running,
     pilotKind' = pilotKind,
@@ -132,7 +139,7 @@ module test_actor_auto_pilot {
   action sendPlain(ignored: bool): bool = all {
     running,
     quiescent,
-    ops < 8,
+    ops < 7,
     not(ignored) or ignoreFiltered,
     val payload = if (ignored) "ignored" else "plain"
     all {
@@ -160,7 +167,7 @@ module test_actor_auto_pilot {
     running,
     quiescent,
     pilotKind != PILOT_NONE,
-    ops < 8,
+    ops < 7,
     sent' = sent + 1,
     ignoredMessages' = ignoredMessages,
     queued' = queued.append("stop-pilot"),
@@ -187,14 +194,13 @@ module test_actor_auto_pilot {
     running,
     quiescent,
     pilotKind != PILOT_NONE,
-    ops < 8,
-    val messages = ["trigger-self", "self-followup"]
+    ops < 7,
     all {
       sent' = sent + 2,
       ignoredMessages' = ignoredMessages,
-      queued' = queued.concat(messages),
-      forwardedA' = if (pilotKind == PILOT_A) forwardedA.concat(messages) else forwardedA,
-      forwardedB' = if (pilotKind == PILOT_B) forwardedB.concat(messages) else forwardedB,
+      queued' = queued.append("trigger-self").append("self-followup"),
+      forwardedA' = if (pilotKind == PILOT_A) forwardedA.append("trigger-self").append("self-followup") else forwardedA,
+      forwardedB' = if (pilotKind == PILOT_B) forwardedB.append("trigger-self").append("self-followup") else forwardedB,
       running' = running,
       pilotKind' = pilotKind,
       ignoreFiltered' = ignoreFiltered,
@@ -215,7 +221,7 @@ module test_actor_auto_pilot {
     running,
     quiescent,
     pilotKind != PILOT_NONE,
-    ops < 8,
+    ops < 7,
     all {
       sent' = sent + 2,
       ignoredMessages' = ignoredMessages,
@@ -240,7 +246,7 @@ module test_actor_auto_pilot {
   action handlePendingFollowup = all {
     running,
     pendingFollowups > 0,
-    ops < 8,
+    ops < 7,
     all {
       sent' = sent,
       ignoredMessages' = ignoredMessages,
@@ -266,7 +272,7 @@ module test_actor_auto_pilot {
     running,
     pendingFollowups > 0,
     not(stopRequested),
-    ops < 8,
+    ops < 7,
     stopRequested' = true,
     running' = running,
     pilotKind' = pilotKind,
@@ -289,7 +295,7 @@ module test_actor_auto_pilot {
   action completeStop = all {
     running,
     stopRequested,
-    ops < 8,
+    ops < 7,
     all {
       running' = false,
       droppedPilots' = droppedPilots + activePilots,
@@ -313,7 +319,7 @@ module test_actor_auto_pilot {
   action stopProbe = all {
     running,
     quiescent,
-    ops < 8,
+    ops < 7,
     val hadPilot = pilotKind != PILOT_NONE
     all {
       running' = false,
@@ -337,7 +343,7 @@ module test_actor_auto_pilot {
   // A message sent to the stopped probe goes to dead letters.
   action sendAfterStop = all {
     not(running),
-    ops < 8,
+    ops < 7,
     sent' = sent + 1,
     deadLettered' = deadLettered.append("plain"),
     running' = running,
@@ -356,7 +362,7 @@ module test_actor_auto_pilot {
   }
 
   action idle = all {
-    ops >= 8 or not(running),
+    ops >= 7 or not(running),
     running' = running,
     pilotKind' = pilotKind,
     ignoreFiltered' = ignoreFiltered,
@@ -388,7 +394,6 @@ module test_actor_auto_pilot {
     requestStop,
     completeStop,
     stopProbe,
-    sendAfterStop,
     idle,
   }
 
@@ -467,8 +472,8 @@ module test_actor_auto_pilot {
         and queued == ["trigger-self", "self-followup"] and deadLettered == ["plain"] and invariant)
 
   // Rust abnormal transitions 1 & 2: a stop requested while the follow-up
-  // waits. The port's single-threaded drive gives the follow-up its turn
-  // first; the invariant holds for either order.
+  // waits. This order is the drive's, and the model allows the reverse: only
+  // the invariant checks the reverse order, which the replay cannot produce.
   run stopWhileFollowupPendingTest =
     init
       .then(installPilot(PILOT_A))

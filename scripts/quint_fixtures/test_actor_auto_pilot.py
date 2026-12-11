@@ -78,11 +78,11 @@ FIXTURE = Fixture(
             "self_send_unforwarded_on_stop",
             (
                 (
-                    "      queued' = queued.concat(messages),",
+                    "      queued' = queued.append(\"trigger-self\").append(\"self-followup\"),",
                     "      queued' = queued.append(\"trigger-self\"),",
                 ),
                 (
-                    "      forwardedA' = if (pilotKind == PILOT_A) forwardedA.concat(messages) else forwardedA,",
+                    "      forwardedA' = if (pilotKind == PILOT_A) forwardedA.append(\"trigger-self\").append(\"self-followup\") else forwardedA,",
                     "      forwardedA' = if (pilotKind == PILOT_A) forwardedA.append(\"trigger-self\") else forwardedA,",
                 ),
                 (
@@ -106,11 +106,11 @@ FIXTURE = Fixture(
                 (
                     "    running,\n"
                     "    quiescent,\n"
-                    "    ops < 8,\n"
+                    "    ops < 7,\n"
                     "    val hadPilot",
                     "    running,\n"
                     "    not(stopRequested),\n"
-                    "    ops < 8,\n"
+                    "    ops < 7,\n"
                     "    val hadPilot",
                 ),
                 (
