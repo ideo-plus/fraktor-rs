@@ -209,6 +209,7 @@ scenarios:
     mbt_replays: [mbt-replays/actor-event-bus-order.json, mbt-replays/event-bus-classification.json]
     rust_tests:
       - crates/fraktor-actor/tests/event_bus_spec.rs::actor_event_bus_must_unregister_subscriber_only_after_it_unsubscribes_from_all_of_its_subscriptions
+      - crates/fraktor-actor/tests/actor_event_bus_unwatch_timing_test.rs::partial_unsubscribe_emits_unregistered_watch_debug_immediately_as_in_pekko
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/event/EventBus.scala:366-383
       - actor/src/main/scala/org/apache/pekko/event/ActorClassificationUnsubscriber.scala:44-61
@@ -957,13 +958,13 @@ source_cases:
 gaps:
   - id: GAP-ES-004
     kind: partial-in-quint
-    issue: "#2306"
+    issue: "#2506"
     note: >-
-      EventBusSpec.scala:265-275 と対応する Rust 試験は部分解除後の残りの購読への配信と
-      最後の解除後に観測できる Debug ログを確認する。監視解除はモデルにあるが Debug の発行時点は観測しない。
+      部分解除後の残りの購読への配信と Debug ログは Rust 試験で確認済み。
+      ActorClassificationUnsubscriber.scala:55-61 の Unregister 処理時の Debug 発行を Quint と MBT に追加する。
   - id: GAP-ES-005
     kind: negative-control-gap
-    issue: "#2306"
+    issue: "#2507"
     ears_ids: [EARS-ES-032, EARS-ES-033]
     note: >-
       scripts/quint_fixtures/event_bus_classification.py が購読の戻り値と解除後の配信を壊すトレースを生成し、

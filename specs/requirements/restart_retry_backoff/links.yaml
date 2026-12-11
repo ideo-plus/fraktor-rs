@@ -31,8 +31,10 @@ scenarios:
     - restartTimerFire
     - markResetDeadlineOverdue
     - innerFailTerminate
-    mbt_replays:
-    - mbt-replays/stream-restart-retry-backoff.json
+    mbt_replays: []
+    mbt_excluded_reason: >-
+      RestartFlow.scala:305-328 の再起動窓とタイマーは Quint で検証する。
+      RestartSource・RestartFlow・RestartSink の実装と MBT は段 6F（#1893）で接続する。
     rust_tests: []
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/RestartFlow.scala:277-328
@@ -49,7 +51,11 @@ scenarios:
     - retryEmitResult
     mbt_replays:
     - mbt-replays/stream-restart-retry-backoff.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-testkit/tests/retry_flow_spec.rs::retry_flow_with_backoff_should_retry_up_to_max_retries_times_and_then_return_failed_element
+    - crates/fraktor-stream-testkit/tests/retry_flow_spec.rs::backing_off_should_have_min_backoff
+    - crates/fraktor-stream-testkit/tests/retry_flow_spec.rs::backing_off_should_use_min_backoff_for_every_try
+    - crates/fraktor-stream-testkit/tests/retry_flow_spec.rs::backing_off_should_exponentially_backoff_between_retries
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/RetryFlowCoordinator.scala:70-152
   SCN-SRR-003:
@@ -269,68 +275,50 @@ source_cases:
   case: send elements through
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: allow retrying a successful element
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: retry up to maxRetries times and then return failed element
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: send failures through (after retrying)
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: send elements through (with retrying)
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: work with a buffer in the inner flow
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: have min backoff
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: use min backoff for every try
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: exponentially backoff between retries
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/RetryFlowSpec.scala
   case: propagate error from upstream
   scenarios:
   - SCN-SRR-002
-  gaps:
-  - GAP-SRR-002
 gaps:
 - id: GAP-SRR-001
   kind: unported-stage6
   issue: '#1893'
   note: 段 6A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 6F で実施
 - id: GAP-SRR-002
-  kind: cross-stage-dependency
-  issue: '#1748'
-  note: 'RetrySupport::calculate_delay（actor 側 #1748）着地後に段 6F で実バックオフ接続'
+  kind: unported-stage6
+  issue: '#1893'
+  note: >-
+    actor 側の遅延計算は #2401 で実装済み。RetryFlow は #2345 で BackoffDelay とタイマーに接続済み。
+    RestartSource・RestartFlow・RestartSink のバックオフ付き再起動を段 6F で移植する。
