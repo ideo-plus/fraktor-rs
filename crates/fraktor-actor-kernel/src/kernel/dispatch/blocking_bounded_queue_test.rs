@@ -180,7 +180,7 @@ fn a_sender_that_finds_room_is_not_put_among_the_waiters() {
 
 #[test]
 fn a_queue_of_capacity_zero_never_waits() {
-  let queue = BlockingBoundedQueue::new(0, LONG, &SpinLockFactory);
+  let queue = BlockingBoundedQueue::new(0, dilated(LONG), &SpinLockFactory);
   assert!(queue.enqueue(envelope(1)).is_err());
   let mut spent = Duration::ZERO;
   let started = Instant::now();

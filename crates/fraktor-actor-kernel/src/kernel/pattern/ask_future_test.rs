@@ -318,7 +318,7 @@ fn check_delayed_reply(timeout: Duration) {
 
 #[test]
 fn a_reply_after_the_wait_limit_is_available_to_a_later_wait() {
-  check_delayed_reply(Duration::from_secs(2));
+  check_delayed_reply(dilated(Duration::from_secs(2)));
 }
 
 #[test]

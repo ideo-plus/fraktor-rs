@@ -42,17 +42,14 @@ fn test_get_when_terminated() {
   let system = system();
   attach_wait_driver(&system);
   let terminated = system.when_terminated();
+  let limit = TestTimeFactor::from_env().dilated(LIMIT);
   let started = Instant::now();
   system.terminate();
   let outcome = terminated
-    .try_await_result(LIMIT.saturating_sub(started.elapsed()))
+    .try_await_result(limit.saturating_sub(started.elapsed()))
     .expect("the system ends within 2 seconds of terminate");
   assert!(outcome.is_ok(), "{outcome:?}");
-  assert!(
-    started.elapsed() <= TestTimeFactor::from_env().dilated(LIMIT),
-    "the termination took {:?}",
-    started.elapsed()
-  );
+  assert!(started.elapsed() <= limit, "the termination took {:?}", started.elapsed());
 }
 
 #[test]

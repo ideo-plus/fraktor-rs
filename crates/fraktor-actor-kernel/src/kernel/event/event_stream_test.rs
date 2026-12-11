@@ -715,7 +715,7 @@ fn start_default_loggers_waits_the_startup_timeout_for_a_logger_that_does_not_an
 #[cfg(not(feature = "blocking-api"))]
 #[test]
 fn start_default_loggers_times_out_once_the_system_is_idle_without_a_blocking_wait() {
-  let timeout = Duration::from_secs(60);
+  let timeout = dilated(Duration::from_secs(60));
   let mut world = LoggerStartWorld::new("IdleLoggerStart");
   world.stream.set_logger_startup_timeout(timeout);
   let silent = world.logger(None);
@@ -725,14 +725,17 @@ fn start_default_loggers_times_out_once_the_system_is_idle_without_a_blocking_wa
   let started = world.stream.start_default_loggers(slice::from_ref(&silent), LogLevel::Info);
 
   assert!(started.is_err(), "the start fails");
-  let limit = dilated(timeout / 2);
+  let limit = timeout / 2;
   assert!(started_at.elapsed() < limit, "the start waited {:?}", started_at.elapsed());
   let source = world.log_source();
   assert_eq!(
     world.warnings(),
     vec![(
       source,
-      format!("Logger {name} did not respond within Timeout(60000 milliseconds) to InitializeLogger(bus)")
+      format!(
+        "Logger {name} did not respond within Timeout({} milliseconds) to InitializeLogger(bus)",
+        timeout.as_millis()
+      )
     )]
   );
 }

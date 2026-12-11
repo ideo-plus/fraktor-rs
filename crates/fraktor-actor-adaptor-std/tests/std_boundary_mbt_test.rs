@@ -291,9 +291,9 @@ impl Drop for Replay {
     // Release the sleeper. A poller still waiting is left to end by its own
     // limit rather than joined.
     self.signal.notify();
-    self.sleeper.collect(WAKE_WAIT);
-    self.poller.collect(WAKE_WAIT);
-    self.reentry.collect(WAKE_WAIT);
+    self.sleeper.collect(dilated(WAKE_WAIT));
+    self.poller.collect(dilated(WAKE_WAIT));
+    self.reentry.collect(dilated(WAKE_WAIT));
   }
 }
 

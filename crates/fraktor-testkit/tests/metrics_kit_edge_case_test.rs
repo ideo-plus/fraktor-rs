@@ -622,7 +622,11 @@ fn scheduled_reports_print_until_shutdown() {
 
 #[test]
 fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(settings(
+    vec![MetricsReporterKind::Console],
+    TestTimeFactor::from_env().dilated(LONG_INTERVAL),
+    false,
+  ));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   let started = Instant::now();
@@ -672,7 +676,11 @@ fn dropping_the_kit_without_shutdown_stops_the_scheduled_reports() {
 
 #[test]
 fn dropping_the_kit_ends_a_long_wait_at_once() {
-  let (kit, _output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, _output) = captured_kit(settings(
+    vec![MetricsReporterKind::Console],
+    TestTimeFactor::from_env().dilated(LONG_INTERVAL),
+    false,
+  ));
 
   let started = Instant::now();
   drop(kit);
@@ -684,7 +692,11 @@ fn dropping_the_kit_ends_a_long_wait_at_once() {
 
 #[test]
 fn shutdown_metrics_prints_final_report_once_when_started() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(settings(
+    vec![MetricsReporterKind::Console],
+    TestTimeFactor::from_env().dilated(LONG_INTERVAL),
+    false,
+  ));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
   assert_eq!(output.len(), 0, "nothing is printed before the first interval or shutdown");
 
@@ -715,7 +727,7 @@ fn shutdown_metrics_prints_nothing_when_interval_is_zero() {
 
 #[test]
 fn shutdown_metrics_prints_nothing_when_console_reporter_is_disabled() {
-  let (kit, output) = captured_kit(settings(Vec::new(), LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(settings(Vec::new(), TestTimeFactor::from_env().dilated(LONG_INTERVAL), false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.shutdown_metrics();
@@ -725,7 +737,11 @@ fn shutdown_metrics_prints_nothing_when_console_reporter_is_disabled() {
 
 #[test]
 fn second_shutdown_and_drop_do_not_duplicate_final_report() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(settings(
+    vec![MetricsReporterKind::Console],
+    TestTimeFactor::from_env().dilated(LONG_INTERVAL),
+    false,
+  ));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.shutdown_metrics();
@@ -745,7 +761,11 @@ fn second_shutdown_and_drop_do_not_duplicate_final_report() {
 
 #[test]
 fn concurrent_shutdown_metrics_prints_final_report_once_before_return() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(settings(
+    vec![MetricsReporterKind::Console],
+    TestTimeFactor::from_env().dilated(LONG_INTERVAL),
+    false,
+  ));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   let kit = Arc::new(kit);
@@ -796,7 +816,7 @@ fn shutdown_metrics_swallows_io_error_from_final_report() {
 
   let write_attempts = Arc::new(AtomicUsize::new(0));
   let kit = MetricsKit::with_output(
-    settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false),
+    settings(vec![MetricsReporterKind::Console], TestTimeFactor::from_env().dilated(LONG_INTERVAL), false),
     Box::new(BrokenPipeWriter { write_attempts: Arc::clone(&write_attempts) }),
   );
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
@@ -816,7 +836,11 @@ fn shutdown_metrics_swallows_io_error_from_final_report() {
 
 #[test]
 fn dropping_started_kit_without_shutdown_prints_final_report_once() {
-  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  let (kit, output) = captured_kit(settings(
+    vec![MetricsReporterKind::Console],
+    TestTimeFactor::from_env().dilated(LONG_INTERVAL),
+    false,
+  ));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
   assert_eq!(output.len(), 0, "nothing is printed before drop");
 

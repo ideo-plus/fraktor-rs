@@ -160,7 +160,7 @@ struct PayloadThatWaits(mpsc::Receiver<()>);
 
 impl Drop for PayloadThatWaits {
   fn drop(&mut self) {
-    let _ = self.0.recv_timeout(WAIT * 2);
+    let _ = self.0.recv_timeout(dilated(WAIT * 2));
   }
 }
 

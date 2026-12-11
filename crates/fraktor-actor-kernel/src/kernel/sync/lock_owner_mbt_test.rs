@@ -255,7 +255,7 @@ impl LockOwnerDriver {
   }
 
   fn ack(&self, t: &str, within: Duration) -> Result<Option<Ack>> {
-    match self.worker(t)?.acks.recv_timeout(within) {
+    match self.worker(t)?.acks.recv_timeout(dilated(within)) {
       | Ok(ack) => Ok(Some(ack)),
       | Err(RecvTimeoutError::Timeout) => Ok(None),
       | Err(RecvTimeoutError::Disconnected) => Err(mismatch(format!("the worker of {t} ended")).into()),

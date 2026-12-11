@@ -25,6 +25,7 @@ use core::{
 };
 use std::{
   collections::BTreeMap,
+  panic::{self, AssertUnwindSafe},
   sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc,
@@ -176,6 +177,7 @@ impl<'a> Driver<'a> {
   }
 
   fn spawn_sync_wait(&self, timeout: Duration) -> ParkedThread {
+    let timeout = dilated(timeout);
     let sig = Arc::clone(self.signal);
     let (started_tx, started_rx) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -479,4 +481,16 @@ fn tokio_signal_rejects_negative_control_runs() {
       err.detail
     );
   }
+}
+
+#[test]
+fn a_parked_waiter_that_runs_out_its_timeout_fails_the_wake_check() {
+  let signal = Arc::new(TokioSignal::new());
+  let mut driver = Driver::new(&signal);
+  driver.parked_sync = Some(driver.spawn_sync_wait(PARK_WAIT_TIMEOUT));
+  driver.waiter_phase = "Parked";
+
+  let woke = panic::catch_unwind(AssertUnwindSafe(|| driver.step("wakeParked", None, None)));
+
+  assert!(woke.is_err(), "a waiter nobody notified must not pass for one that woke before its timeout");
 }

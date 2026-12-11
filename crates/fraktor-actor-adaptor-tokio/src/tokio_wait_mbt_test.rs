@@ -161,9 +161,9 @@ impl Driver {
       } else if deadline_ticks == 0 {
         Some(Instant::now())
       } else if deadline_ticks == 1 {
-        deadline_after(TIMEOUT_TICK_DURATION)
+        deadline_after(dilated(TIMEOUT_TICK_DURATION))
       } else {
-        deadline_after(LONG_DEADLINE_DURATION)
+        deadline_after(dilated(LONG_DEADLINE_DURATION))
       };
       let outcome = block_until(ControlledFuture { shared }, deadline);
       result_tx.send(outcome).expect("result channel open");
@@ -293,7 +293,7 @@ impl Driver {
         }
       },
       | "advanceTime" => {
-        thread::sleep(TIMEOUT_TICK_DURATION + dilated(Duration::from_millis(40)));
+        thread::sleep(dilated(TIMEOUT_TICK_DURATION + Duration::from_millis(40)));
         self.phase = "Running";
       },
       | "idle" => {},

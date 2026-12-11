@@ -1003,7 +1003,10 @@ fn within_debug_deadline(scenario: impl FnOnce() + Send + 'static) {
     scenario();
     let _ = finished.send(());
   });
-  assert!(result.recv_timeout(DEBUG_WAIT * 4) != Err(RecvTimeoutError::Timeout), "timed out driving the event stream");
+  assert!(
+    result.recv_timeout(TestTimeFactor::from_env().dilated(DEBUG_WAIT * 4)) != Err(RecvTimeoutError::Timeout),
+    "timed out driving the event stream"
+  );
   if let Err(cause) = driver.join() {
     panic::resume_unwind(cause);
   }

@@ -229,7 +229,7 @@ fn constructor_creates_an_empty_queue() {
 #[test]
 fn put_queues_the_messages_in_order_when_not_full() {
   let mut probe = EnvelopeProbe::new();
-  let queue = blocking_queue(&probe, 2, LONG, &[]);
+  let queue = blocking_queue(&probe, 2, TestTimeFactor::from_env().dilated(LONG), &[]);
   let started = Instant::now();
   assert!(offer_waiting(&queue, probe.envelope("Hello")).is_ok());
   assert!(offer_waiting(&queue, probe.envelope("World")).is_ok());
@@ -309,7 +309,7 @@ fn take_wakes_a_sender_waiting_for_room() {
 #[test]
 fn offer_with_timeout_does_not_wait_when_not_full() {
   let mut probe = EnvelopeProbe::new();
-  let queue = blocking_queue(&probe, 1, LONG, &[]);
+  let queue = blocking_queue(&probe, 1, TestTimeFactor::from_env().dilated(LONG), &[]);
   let started = Instant::now();
   assert!(offer_waiting(&queue, probe.envelope("Hello")).is_ok());
   assert!(started.elapsed() < TestTimeFactor::from_env().dilated(LONG) / 2, "a queue with room does not wait");
