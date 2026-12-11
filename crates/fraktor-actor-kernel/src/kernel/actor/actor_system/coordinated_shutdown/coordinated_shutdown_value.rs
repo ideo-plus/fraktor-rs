@@ -115,7 +115,7 @@ impl CoordinatedShutdown {
     Self { shared }
   }
 
-  pub(in crate::kernel::actor::actor_system) fn belongs_to(&self, system: &WeakActorSystem) -> bool {
+  pub(in super::super) fn belongs_to(&self, system: &WeakActorSystem) -> bool {
     self.shared.system.same_system(system)
   }
 
