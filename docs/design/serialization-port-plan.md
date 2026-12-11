@@ -88,7 +88,7 @@ fraktor-actor (バンドル) ──┬──> fraktor-actor-kernel ──┬─�
 | `serializer.rs` | `pub trait Serializer: Send + Sync + 'static`。`fn identifier(&self) -> SerializerId`、`fn class_name(&self) -> &str`、`fn include_manifest(&self) -> bool`、`fn to_binary(&self, message: &Message) -> Result<Vec<u8>, SerializationError>`、`fn from_binary(&self, bytes: &[u8], manifest: Option<&SerializableType>, cx: &mut DeserializeContext<'_>) -> Result<Message, SerializationError>`、`fn as_string_manifest(&self) -> Option<&dyn SerializerWithStringManifest> { None }`、`fn as_byte_buffer(&self) -> Option<&dyn ByteBufferSerializer> { None }`、`fn as_async(&self) -> Option<&dyn AsyncSerializer> { None }` | `Serializer.scala:56-93` | W1 |
 | `serializer_with_string_manifest.rs` | `pub trait SerializerWithStringManifest: Serializer`。`fn manifest(&self, message: &Message) -> String`、`fn from_binary_with_manifest(&self, bytes: &[u8], manifest: &str, cx: &mut DeserializeContext<'_>) -> Result<Message, SerializationError>` | `Serializer.scala:140-186` | W1 |
 | `byte_buffer_serializer.rs` | `pub trait ByteBufferSerializer`。`fn to_binary_into(&self, message: &Message, buf: &mut ByteBuffer) -> Result<(), SerializationError>`、`fn from_binary_buffer(&self, buf: &mut ByteBuffer, manifest: &str, cx: &mut DeserializeContext<'_>) -> Result<Message, SerializationError>` | `Serializer.scala:223-236` | W1 |
-| `serializers.rs` | `pub struct Serializers`。`pub fn manifest_for(serializer: &dyn Serializer, message: &Message, types: &SerializableTypes) -> String` | `Serializer.scala:95-102` | W1 |
+| `serializers.rs` | `pub struct Serializers`。`pub fn manifest_for(serializer: &dyn Serializer, message: &Message, types: &SerializableTypes) -> Result<String, SerializationError>` | `Serializer.scala:95-102` | W1 |
 | `serializable_type.rs` | `pub struct SerializableType { type_id: Option<TypeId>, name: Arc<str> }`。`type_id` が `None` のものは抽象の型（原典の trait や基底クラス）を表す | `EventClass`（`crates/fraktor-actor-kernel/src/kernel/event/event_class.rs:36-66`）と同じ形 | W1 |
 | `serializable_types.rs` | `pub struct SerializableTypes`。`pub fn register<T: Any>(&mut self, name: &str)`、`pub fn register_abstract(&mut self, name: &str)`、`pub fn register_no_verification<T: NoSerializationVerificationNeeded>(&mut self, name: &str)`（W5）、`pub fn declare_subclass(&mut self, child: &str, parent: &str)`、`pub fn by_type_id(&self, TypeId) -> Option<&SerializableType>`、`pub fn by_name(&self, &str) -> Option<&SerializableType>`、`pub fn is_assignable_from(&self, parent: &SerializableType, child: &SerializableType) -> bool` | `Serialization.scala:465`（名前から型）、`:516`（`isAssignableFrom`） | W1（親子は W2） |
 | `serializer_details.rs` | `pub struct SerializerDetails`。`pub fn new(alias: &str, serializer: Arc<dyn Serializer>, use_for: Vec<SerializableType>) -> Self` | `SerializationSetup.scala:48-79` | W1 |
@@ -139,7 +139,7 @@ W7 で `GzipInflaterFactory` の std の実装を足す。実装の方式は外�
 | 規則 | 原典 |
 |:---|:---|
 | 割り当ては「設定の `serialization-bindings`」と「`SerializationSetup` の `useFor`」を合わせて作る。設定の別名が `none` の行は捨てる | `Serialization.scala:462-476`（`none` は `:465`） |
-| 割り当ての列は、狭い型が広い型より前に来るように挿入で並べる。関係の無い型どうしの順は入れた順のまま | `Serialization.scala:513-523` |
+| 割り当ての列は、狭い型が広い型より前に来るように挿入で並べる（新しい型の親である最初の要素の前に挿し、親が無ければ末尾に足す。関係の無い型どうしの順は保証しない） | `Serialization.scala:510-523` |
 | 型から直列化器を探すときは、その型に代入できる割り当てを列の順に集める。0 件なら `NotSerializableException("No configured serialization-bindings for class [...]")` | `Serialization.scala:306-321` |
 | 候補が「1 件」「すべてが先頭の型の親」「すべてが同じ直列化器」のどれかなら先頭を選ぶ（`unique`） | `Serialization.scala:309-314` |
 | そうでなければ Java の直列化器（`JavaSerializer`・`DisabledJavaSerializer`）を候補から外す。外した後に何も残らなければ `NotSerializableException`、残りが `unique` でなければ SECURITY の印つきで「Multiple serializers found」を警告して先頭を選ぶ | `Serialization.scala:322-345` |
@@ -222,7 +222,7 @@ B2 の前例は fraktor の中にすでにある。`EventStream` は、Pekko の
 - `SerializerWithStringManifest` には manifest の文字列をそのまま渡す（`Serialization.scala:213`）。
 - 普通の直列化器で、manifest が空か `include_manifest() == false` なら、型の表を引かずに `None` を渡す（`Serialization.scala:214-221`）。
 - それ以外は、manifest の文字列を型の表の名前として引く。無ければ `NotSerializable("Cannot find manifest class [<manifest>] for serializer with id [<id>].")`（`Serialization.scala:232-235`）。原典のキャッシュ（`:154`、`:206-209`）は、型の表が起動後に変わらないので要らない。
-- 送る側の manifest（`Serializers.manifestFor`、`Serializer.scala:98-101`）は、`include_manifest()` が真なら型の表に登録した名前を使う。名前の無い型を `include_manifest() == true` の直列化器で送ろうとしたら `NotSerializable` を返す。
+- 送る側の manifest（`Serializers.manifestFor`、`Serializer.scala:98-101`）は、`SerializerWithStringManifest`（`as_string_manifest()` が `Some`）なら型の表を引かずに `manifest(message)` の結果をそのまま返す。それ以外の直列化器では、`include_manifest()` が真なら型の表に登録した名前を返し（未登録型なら `NotSerializable` を返す）、偽なら空文字列を返す。
 
 ---
 
@@ -243,7 +243,7 @@ B2 の前例は fraktor の中にすでにある。`EventStream` は、Pekko の
 | C1 | port にスレッドローカルに当たる口を置き、std はスレッドローカル、`no_std` は単一コアの静的変数で実装する | 採らない。`no_std` の静的変数は割り込みと複数の系で壊れる。パニックで減算が抜けると、深さが戻らない（Rust 固有の異常の 2 つ目、未実行の `Drop`） |
 | **C2** | **`from_binary` に `&mut DeserializeContext` を渡し、入れ子の逆直列化は `cx.deserialize_nested` を通す** | **採る。深さは値として呼び出しの中にだけあり、戻れば元に戻る。パニックで抜けても文脈ごと捨てられるので、次の呼び出しに漏れない。`no_std` でもそのまま動く** |
 
-- 深さの規則は原典と同じにする。入る前に 1 足し、足した後に上限を超えたら `NotSerializable("Message exceeds the maximum deserialization nesting depth of [<max>]. Configure with 'pekko.actor.serialization-max-nesting-depth'.")` を返す。抜けるときは成功でも失敗でも 1 引く（`NestedDeserialization.scala:51-61`）。
+- 深さの規則は原典と同じ結果にする。入る前に「今の深さ + 1 > 上限」なら深さを進めず `NotSerializable("Message exceeds the maximum deserialization nesting depth of [<max>]. Configure with 'pekko.actor.serialization-max-nesting-depth'.")` を返す。上限以下なら深さを 1 進めて本体を実行し、本体が成功しても失敗しても抜けるときに 1 引いて元に戻す（原典 `NestedDeserialization.scala:51-61` は可変カウンタを先に 1 足してから `finally` で戻すが、結果の深さと上限 32 で 33 段目が落ちる挙動は一致する）。
 - 深さを足す場所は原典と同じにする。原典が `atNextLevel` を通すのはバイト列の逆直列化（`Serialization.scala:204-243`）だけで、`ByteBufferSerializer` に直接渡す経路（`deserializeByteBuffer`、`:249-276`）は深さを足さない。fraktor も `deserialize_buffer` は深さを足さずに `from_binary_buffer` を呼ぶ。ただし `from_binary_buffer` にも文脈を渡し、その中からの入れ子は外側の深さから数える。原典でも、その中からの入れ子はスレッドの深さから数えるので、振る舞いは同じになる。
 - 非同期の `from_binary_async` には文脈を渡さない。原典の `fromBinaryAsync` も深さを足さず、future の本体は別のスレッドで動きうるので、そこでの深さは 0 から始まる。fraktor も同じく 0 から数える。
 - 原典との違い：原典の深さはスレッドごとで、直列化器が `SerializationExtension` を自分で引いて入れ子を解いても数える。C2 では、文脈を通さずに `Serialization::deserialize` を呼び直すと、深さ 0 から数え直す。これは直列化器の trait の引数が増えることと合わせて、移す段（W4）で `docs/pekko-differences/` に足す候補にする（オーナーの承認が要る。判断 J2）。
@@ -338,10 +338,10 @@ fraktor での置き場：
 | 型（段） | 受けるもの | 返すもの | 定理（翻訳元の `.qnt`） | 原典 |
 |:---|:---|:---|:---|:---|
 | `SerializerIdVerdict`（W1） | 同じ識別子の既存の直列化器があるか、それが同じ値か | `Insert`・`AlreadySame`・`Conflict` | 既存が無ければ `Insert`。既存が別の値なら必ず `Conflict`。`Conflict` の後に表は変わらない（Q1） | `Serialization.scala:534-547` |
-| `BindingChoice`（W2） | 候補の数、候補がすべて先頭の型の親か、すべて同じ直列化器か、Java でない候補の数、Java でない候補が `unique` か、先頭の Java でない候補の位置 | `NoBinding`・`Choose(index)`・`ChooseWithWarning(index)`・`OnlyJava` | 候補 0 なら `NoBinding`。`unique` なら先頭を警告なしで選ぶ。Java でない候補があれば Java の直列化器を選ばない。警告は「`unique` でなく、Java を外しても `unique` でない」ときだけ（Q2） | `Serialization.scala:309-345` |
+| `BindingChoice`（W2） | 候補の数、候補がすべて先頭の型の親か、すべて同じ直列化器か、Java でない候補の数、Java でない候補が `unique` か、先頭の Java でない候補の位置 | `NoBinding`・`Choose(index)`・`ChooseWithWarning(index)`・`OnlyJava` | 候補 0 なら `NoBinding`。`unique` なら先頭（先頭が Java でも）を警告なしで選ぶ。`unique` でなく Java でない候補があれば Java の直列化器を選ばない。警告は「`unique` でなく、Java を外しても `unique` でない」ときだけ（Q2） | `Serialization.scala:309-345` |
 | `JavaSerializerWarning`（W2） | 警告の設定、直列化器が Java のものか、名前が `org.apache.pekko.` か `java.lang.` で始まるか、`warn-on-no-serialization-verification`、型が印を持つか | `bool` | 真になる条件が原典の 5 つの連言と等しい（Q2） | `Serialization.scala:587-600` |
 | `ManifestHandling`（W4） | 直列化器の種類（文字列の manifest か、`include_manifest` の真偽）、manifest が空か | `PassString`・`NoHint`・`ResolveType` | `include_manifest` が偽なら決して `ResolveType` にならない（`serialization/WireManifestClassLoadingSpec.scala:66-71` の目的）。文字列の manifest の直列化器には必ず `PassString`（Q3） | `Serialization.scala:213-236` |
-| `NestingDepth`（W4） | 今の深さ、上限 | `enter` は `Ok(次の深さ)` か `Err(NestingDepthExceeded)`。`exit` は 1 引いた値 | `enter` が失敗するのは「深さ+1 > 上限」のときだけ。`enter` と `exit` の組は深さを元に戻す（失敗した `enter` も、`exit` と組で戻す）。上限 32 の既定で 33 段目だけが落ちる（Q3） | `NestedDeserialization.scala:51-61` |
+| `NestingDepth`（W4） | 今の深さ、上限 | `enter` は `Ok(次の深さ)` か `Err(NestingDepthExceeded)`（失敗時は深さを進めない）。`exit` は 1 引いた値 | `enter` が失敗するのは「深さ+1 > 上限」のときだけで、失敗時は元の深さが保たれる。成功した `enter` と `exit` の組は深さを元に戻す。上限 32 の既定で 33 段目だけが落ちる（Q3） | `NestedDeserialization.scala:51-61` |
 | `VerificationVerdict`（W5） | 印を持つか、免除の前置きに当たるか、直列化器が `DisabledJavaSerializer` か、Java の警告を出す型か | `Deliver`（検査しない）・`Verify`・`SkipLocal`（`DisabledJavaSerializer` で警告なしの型） | 印か前置きがあれば必ず `Deliver`。`Verify` になるのは印も前置きも無いときだけ（Q4） | `actor/src/main/scala/org/apache/pekko/actor/dungeon/Dispatch.scala:181-222` |
 | `MaxDecompressedSize`（W7） | 設定の値（`Unlimited` か符号つきの数） | 上限なしか、0 以上のバイト数 | 負の数は上限なしと同じ。0 以上はその値（Q5） | `Decompression.scala:42-58` |
 | `DecompressionBudget`（W7） | 今の合計、今回読んだ数、上限 | `Continue(新しい合計)`・`Exceeded` | 上限ちょうどは通る。上限+1 で落ちる。上限なしは落ちない。合計は減らない。`Exceeded` の後に読み続けない（Q5） | `Decompression.scala:60-77` |
@@ -352,7 +352,7 @@ fraktor での置き場：
 
 | もの | 理由 | 受け持つもの |
 |:---|:---|:---|
-| 割り当ての列の並べ替え（`Serialization.scala:513-523`） | 列を受ける。今の抽出の実績はスカラーだけ | Q2 の不変条件（「狭い型が先」「関係の無い型の順は入れた順」）と MBT、kernel の単体試験。W2 で、スライスを受ける関数の抽出を試作し、通れば Lean に足す |
+| 割り当ての列の並べ替え（`Serialization.scala:510-523`） | 列を受ける。今の抽出の実績はスカラーだけ | Q2 の不変条件（「狭い型が常に親より先」「親が列に無ければ末尾に足される」）と MBT、kernel の単体試験。W2 で、スライスを受ける関数の抽出を試作し、通れば Lean に足す |
 | 割り当てのキャッシュと警告の回数 | ロックの中の状態 | Q2 |
 | 拡張の生成と再入 | 系の寿命 | Q1 |
 | 送るときの検査の流れとログの再入 | actor の寿命と並行 | Q4 |
@@ -372,11 +372,11 @@ fraktor での置き場：
 | 仕様（段） | 状態 | action | 不変条件の候補 | Rust 固有の異常遷移 3 観点 |
 |:---|:---|:---|:---|:---|
 | Q1 `serialization_extension_creation.qnt`（W1） | 拡張の表（無い・作っている途中・できた・失敗）、識別子の表 | `startCreation`、`registerSerializer(id, value)`、`factoryAccessesExtension`、`finishCreation`、`failCreation` | 識別子の表に同じ ID の別の値が 2 つ入らない。生成の中から引いたら必ず失敗で終わる。失敗は保たれ、後の問い合わせに同じ失敗を返す | ①作っている途中の問い合わせ ②生成の関数がパニックして「作っている途中」が残ること（`actor_system_extensions.rs:88-89` の注記） ③生成の中からの再入 |
-| Q2 `serialization_bindings.qnt`（W2） | 割り当ての列、型の親子、キャッシュ、警告の数 | `addBinding(type, serializer)`、`resolveStart(thread, type)`、`resolveCommit(thread, type)` | 選んだ直列化器は代入できる割り当てのもの。もっとも狭い型のものが先に来る。Java でない候補があれば Java を選ばない。キャッシュの値は最初に入れたもので変わらない。Java の警告は型ごとに 1 回まで。「Multiple serializers found」は同時に解いた数を超えない | ①解いている途中（`resolveStart` と `resolveCommit` の間）に別のスレッドが入る ②該当なし（積んだ仕事が無い） ③該当なし（解く中で利用者のコードを呼ばない） |
+| Q2 `serialization_bindings.qnt`（W2） | 割り当ての列、型の親子、キャッシュ、警告の数 | `addBinding(type, serializer)`、`resolveStart(thread, type)`、`resolveCommit(thread, type)` | 選んだ直列化器は代入できる割り当てのもの。もっとも狭い型のものが先に来る。候補が `unique` でなく Java でない候補があれば Java を選ばない。キャッシュの値は最初に入れたもので変わらない。Java の警告は型ごとに 1 回まで。「Multiple serializers found」は同時に解いた数を超えない | ①解いている途中（`resolveStart` と `resolveCommit` の間）に別のスレッドが入る ②該当なし（積んだ仕事が無い） ③該当なし（解く中で利用者のコードを呼ばない） |
 | Q3 `deserialization_context.qnt`（W4） | 深さ、呼び出しの積み重ね、型の表を引いた回数 | `resolveManifest(kind, manifest)`、`enterNested`、`exitNested`、`failNested`、`panicNested` | `include_manifest` が偽の直列化器では型の表を引かない（引いた回数が増えない）。深さは上限を超えて本体に入らない。呼び出しが全部戻れば深さは 0。パニックの後の次の呼び出しは 0 から始まる（文脈を引数で運ぶ設計の性質。原典に無い Rust 固有の経路と明記する） | ①入れ子の途中 ②パニックで減算が走らないこと（C2 で構造上起きないことを確かめる） ③直列化器の中からの入れ子の呼び出し |
 | Q4 `serialize_messages_verification.qnt`（W5） | 送る列、ロガーの受け箱、ログの列、検査の積み重ね | `send(msg)`、`verify`、`logFromSerializer`、`deliverToLogger`、`failVerification` | 失敗した送りは積まれず、Error がちょうど 1 件出る。ログのイベントの配達は検査に入らない（Ticket 3165）。検査の積み重ねの深さは有限 | ①検査の途中で同じ actor に送る ②検査に失敗したメッセージを捨てる（積まない） ③直列化器がログを出してロガーへの送りから検査に戻る |
 | Q5 `decompression_limit.qnt`（W7） | 合計、残りの入力、上限 | `readChunk(n)`、`finish`、`exceed` | 上限を超えたら読むのをやめる。読んだ量は上限＋塊 1 つを超えない（爆弾の守り）。上限ちょうどは成功 | ①読みの途中 ②展開の口を途中で捨てる ③該当なし |
-| Q6 `async_serializer_sync_call.qnt`（W6） | future の状態、警告の数、待ちの手段の有無 | `callSync`、`pollOnce`、`complete`、`block` | 同期の呼び出し 1 回で警告は 1 回。`blocking-api` があれば必ず値か失敗で終わる。無ければ終わっていない future に失敗を返し、値をでっち上げない（原典に無い Rust 固有の経路と明記する） | ①poll と完了の間 ②終わっていない future を捨てる ③該当なし |
+| Q6 `async_serializer_sync_call.qnt`（W6） | future の状態、警告の数、待ちの手段の有無 | `callSync`、`pollOnce`、`complete`、`block` | 同期の呼び出し 1 回で警告は 1 回。`blocking-api` があり future が完了する場合は必ず値か失敗で終わる（原典の `Await.result(..., Duration.Inf)` と同じく、完了しない future に対する待機期限は設けない）。`blocking-api` が無ければ終わっていない future に失敗を返し、値をでっち上げない（原典に無い Rust 固有の経路と明記する） | ①poll と完了の間 ②終わっていない future を捨てる ③該当なし |
 
 ### 5.2 MBT の再生
 
