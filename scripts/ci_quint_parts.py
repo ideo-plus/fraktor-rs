@@ -25,7 +25,7 @@ import re
 import subprocess
 import sys
 
-PARTS = (("specs", 20), ("mbt", 15), ("fixtures", 15))
+PARTS = (("specs", 20), ("mbt", 15), ("fixtures", 25))
 SPEC_PARTS = {"specs", "fixtures"}
 SPEC_INPUTS = re.compile(
     r"\.qnt$"

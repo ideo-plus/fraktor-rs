@@ -135,3 +135,20 @@
 - **段 1（`#2174`）**: 本定義文書・`scripts/check_mbt_gate.py`・Fail-First 負の対照単体テスト `scripts/check_mbt_gate_test.py` を導入し、`scripts/select_fast_gates.py` 経由で `check_fast_gates.sh` における単体テスト実行を必須化する。
 - **段 2（`#2175`）**: 既存レジストリのゴミ一掃（死んだ登録・重複・`docs/design` `.qnt`・未登録 30 ファイル）および全 `mbt-replays/*.json` の拡張スキーマ一括移行を実施し、`scripts/check_fast_gates.sh` での `scripts/check_mbt_gate.py` 常時実行を有効化する。
 - **段 3（`#2176`）**: `adaptor-tokio` / `adaptor-std` の状態・並行プリミティブを持つ全ファイルに `layer: "io-adaptor"` の Quint 仕様・MBT・負の対照を整備し、全ゲート違反 0 を達成する。
+
+## 7. トレース読み込みと負の対照の規則（`#2306`）
+
+第 2 節の原則 2・4 を、登録の宣言ではなく MBT ソースの中身で確かめる規則を `scripts/check_mbt_gate_traces.py` に置く。既定の `python3 scripts/check_mbt_gate.py` に含まれ、`--trace-rules` を付けるとこの規則だけを流す。
+
+| 違反コード | 検出内容 |
+|---|---|
+| `TRACE_NOT_LOADED` | `mbt-replays/*.json` の再生について、`source` が無い、または登録の `test` が source の関数として解決できない（マクロの本体の中など。ファイル全体では代えない）、または登録の `test` から呼ぶ関数と定数のどこでも、登録の `fixture`/`fixtures` を `include_str!`・`read_to_string`・`fs::read`・`File::open` の引数として読んでいない。引数は Rust のリテラルを復号し、定数と `use ... as` の別名をたどり、パスを解決して登録のパスと比べる（ファイル名だけでは比べない。負の対照の `NEGATIVE_CONTROL_MISSING_TRACE` と同じ読み方）。`mode: quint-connect` の再生（fixture を持たない）は、`.json` の読み込みでは代えられず、登録の test から quint-connect の runner（`run_test`・`run_mbt` などの補助）を呼ばず、登録の test 自身に `#[quint_run]`/`#[quint_test]`（`use ... as` の別名を解決した名前で見る）も無い。文字列や未使用の import の `quint_connect` は数えない |
+| `MBT_FILE_WITHOUT_TRACE` | テスト関数を持つ `*mbt*.rs` / `*_replay_test.rs` が、関数か定数のどこにも `.json` を引数にした `include_str!`・ファイル読み込みを持たず、quint-connect の runner の呼び出しも `#[quint_run]`/`#[quint_test]` も無い（登録の有無を問わない。引数の読み方は `TRACE_NOT_LOADED` と同じ） |
+| `SPEC_WITHOUT_NEGATIVE_CONTROL` | 負でない再生を持つ `spec` に、`role: "negative"` の再生が無い。`negative_controls` に名指されるだけでは数えない（正の再生が自分や別の正の再生を名指して通るのを防ぐ） |
+| `INVALID_TRACE_BASELINE` | ベースラインの行に既知の `code`・`path`・`#N` 形式の `issue` が無い、導入時に無かった issue を書いた、行数が上限（`BASELINE_CEILING`）を超えた、または base のコミットのベースラインに無い `(code, path)` の行を足した |
+
+既知の違反は `scripts/mbt-trace-gate-baseline.json` に 1 違反 1 行で置き、各行に解消する issue（段 4〜11 の `#1889`・`#1891`・`#1893`・`#1895`・`#1896`・`#1898`・`#1900`・`#1901`、旧スキーマの `#2175`）を書く。ベースラインに無い違反は失敗し、違反でなくなった行は `[STALE_TRACE_BASELINE]` として名指しする（失敗にはしない。別の PR が既知の違反を直して先にマージされても main を壊さないため）。ベースラインは縮むだけで、base のコミットのベースラインに無い行は足せない（行を1つ消して別の違反を1つ足す入れ替えも落ちる）。行数の上限（`BASELINE_CEILING`）と使える issue（`BASELINE_ISSUES`）を `scripts/check_mbt_gate_traces.py` に固定した。上限や issue を広げることは除外の追加にあたり、人間の判断を要する。
+
+負の対照が正の再生と同じ fixture を読むことは違反にしない。壊した実装で正のトレースを再生して食い違いを確かめる形（例：`tokio-*-controls`）は正当な負の対照である。
+
+`scripts/check_mbt_gate_traces_test.py` が合成リポジトリでの Fail-First（トレースを読まない MBT の追加、fixture の読み込みの削除、コメントだけの言及、負の対照の削除・正への付け替え、ベースラインの扱い）と、実リポジトリでベースライン外の違反が 0 件であることを確かめる。後者は fast gates の python ゲートで毎回流れる。

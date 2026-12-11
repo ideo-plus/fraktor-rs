@@ -22,6 +22,12 @@ on:
       quint-specs:
         description: Whether quint-parts chose the spec and fixture parts (true, false, or unchanged for a merge group whose change has no Quint input)
         value: ${{ jobs.quint-parts.outputs.specs }}
+      docs-only:
+        description: Whether pr-ci-jobs found a pull_request that changes only Markdown (true, false, or empty when it did not run)
+        value: ${{ jobs.pr-ci-jobs.outputs.docs-only }}
+      docs-check-result:
+        description: Outcome of the docs-check job's fast gates step
+        value: ${{ jobs.docs-check.outputs.last-step-result }}
   # Runs the jobs on a branch without a PR, e.g. to see a test fail before
   # its fix: `gh workflow run ci.yml --ref <branch> -f jobs=check`. Such a
   # run reports no required check. Usage: docs/design/ci-branch-run.md.
@@ -30,7 +36,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, bug-pr-mbt, ignored-tests]
+        options: [all, check, docs-check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, bug-pr-mbt, ignored-tests]
         default: all
       pr_numbers:
         description: PRs that jobs=bug-pr-mbt judges, separated by spaces
@@ -68,7 +74,11 @@ env:
 
 jobs:
   check:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check' }}
+    # A pull_request that changes only Markdown runs docs-check instead
+    # (docs/design/ci-md-only-skip-design.md). An empty output, as in
+    # merge_group and push, runs the check.
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'check') && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
     # Merge groups run on the ephemeral self-hosted runners (`fraktor`),
     # same-repo PRs run on `fraktor-pr` (#2043), and fork PRs / push /
     # workflow_dispatch stay on GitHub's `ubuntu-latest`.
@@ -377,7 +387,9 @@ jobs:
   # their step took a median 6.9 and at most 9.9 minutes on GitHub's runners
   # (pushes to main) and 7.9 to 8.5 minutes on the self-hosted ones (merge
   # groups), and 6 push runs were cut at the 10-minute bound (#1921).
-  # The bound is 15 minutes; it stops a runaway, and what the part runs and
+  # On 2026-12-11 the last 4 finished fixtures jobs took 12.9 to 14.8 of
+  # their 15 minutes on the self-hosted runners (#2453).
+  # The bound is 25 minutes; it stops a runaway, and what the part runs and
   # what makes it pass are unchanged.
   #
   # A PR to main that changes no Quint input runs only the MBT part (#1457):
@@ -387,7 +399,8 @@ jobs:
   # run and their result is part of the workflow's result. The MBT part keeps
   # the job id `quint`, which the MBT replay registrations name.
   quint-parts:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
     # Merge groups run on `fraktor`, same-repo PRs on `fraktor-pr` (#2043),
     # and fork PRs / push / workflow_dispatch stay on `ubuntu-latest`.
     runs-on: >-
@@ -523,6 +536,7 @@ jobs:
       execution-host-link-check: ${{ steps.select.outputs.execution-host-link-check }}
       fsm-timer-scan-coverage: ${{ steps.select.outputs.fsm-timer-scan-coverage }}
       condition-one-coverage: ${{ steps.select.outputs.condition-one-coverage }}
+      docs-only: ${{ steps.select.outputs.docs-only }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -535,6 +549,41 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: python3 scripts/select_pr_ci_jobs.py --event "$EVENT" --base-ref "$BASE_REF" --base HEAD^1 --head HEAD
+
+  # Runs in place of check for a pull_request that changes only Markdown
+  # (docs/design/ci-md-only-skip-design.md). The fast gates hold every check
+  # that reads Markdown; Fraktor CI Gate requires this job's last step then.
+  docs-check:
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' && needs.pr-ci-jobs.outputs.docs-only == 'true' || github.event_name == 'workflow_dispatch' && inputs.jobs == 'docs-check') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      last-step-result: ${{ steps.fast_gates.outcome }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify PR test merge parents
+        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash scripts/verify_pr_test_merge.sh "$GITHUB_SHA" "$GITHUB_BASE_REF" "$BASE_SHA" "$HEAD_SHA"
+          bash scripts/verify_pr_test_merge_test.sh
+      - uses: astral-sh/setup-uv@v6
+      # check_pr_scope_test.py runs node_modules/aislop/dist/cli.js.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: npm ci
+        run: npm ci
+      - name: Pekko source
+        run: bash tools/pekko-source/prepare_pekko_source.sh
+      - name: Fast gates (python, ledger, license, hygiene)
+        id: fast_gates
+        run: bash scripts/check_fast_gates.sh --skip-aislop
 
   # The no_std re-entry of #689. The verify crate sits outside the workspace,
   # so fraktor-actor is built without std there: the default run is the
@@ -629,7 +678,8 @@ jobs:
   # the section with the next value. It runs on the host and, under
   # qemu-user, on armv5te, which has no 64-bit atomics.
   id-allocator:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'id-allocator') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'id-allocator') && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     # A first measured run sets a tighter bound (#221).
     timeout-minutes: 15
@@ -813,7 +863,8 @@ jobs:
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
   windows:
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'windows') }}
+    needs: pr-ci-jobs
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'windows') && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
     runs-on: windows-latest
     # About 3x the slowest successful run in the 200 runs up to 2026-12-04
     # 06:00 UTC, 5.4 minutes (#221). The 6 minutes before left no room for the runner's
