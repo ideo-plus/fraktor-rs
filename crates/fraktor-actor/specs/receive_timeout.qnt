@@ -35,6 +35,23 @@
 // message (I5). The `ReceiveTimeout` is sent by `scheduleOnce` with
 // `Actor.noSender` (`ReceiveTimeout.scala` line 76, `Scheduler.scala`
 // lines 355-359), so its sender is none (I6).
+//
+// Pekko keeps `receiveTimeoutData` in the cell (`ReceiveTimeout.scala`
+// line 34), so `invoke` reaches no shared table for an actor that never set
+// a timeout. The executor of #2322 keeps the state in its table and records
+// in the cell, as `armed`, that the actor set a timeout: the record is made
+// by `setReceiveTimeout` wherever it runs (a handler, `preStart`, a
+// child-terminated hook), survives a restart, and is never cleared while
+// the actor lives. A message of an actor that is not armed is neither
+// cancelled nor checked (I7). A handler that sets the timeout for the
+// first time finds the actor armed after it ran, though not before: the
+// check after the handler then compares the version against the 0 of an
+// actor without state, so the change reschedules even for a
+// `NotInfluenceReceiveTimeout` message (I3). The Rust-specific transitions:
+// the record is made inside the handler, between the cancel and the check
+// (in flight, a re-entry into the executor from the callback); a handler
+// that panics leaves the record, which the restart keeps; a stopped actor
+// drops its cell with the record.
 module receive_timeout {
   type Setting = Undefined | Infinite | Finite
   type Task = Empty | Scheduled | Fired
@@ -43,7 +60,8 @@ module receive_timeout {
   type StartupDelivery = StateTimeout | ReceiveTimeoutZero
   type PoisonPillSends = { before: int, after: int }
   type Action =
-    Init | SetTimeout({ s: Setting }) | ProcessInfluencing | ProcessNotInfluencing
+    Init | SetTimeout({ s: Setting }) | SetTimeoutNotInfluencing({ s: Setting })
+    | ProcessInfluencing | ProcessNotInfluencing
     | DeadlineComes | ProcessReceiveTimeout | Stop | Restart
     | ChildTerminated({ change: bool, hookSetting: Setting })
     | PoisonPillAtZeroTimeout | FsmWithZeroTimeouts
@@ -76,6 +94,8 @@ module receive_timeout {
   var fireSenders: Set[Sender]
   var startupDeliveries: List[StartupDelivery]
   var poisonPillSends: PoisonPillSends
+  // Whether the cell records that the actor set a timeout.
+  var armed: bool
 
   // `checkReceiveTimeout(reschedule)`: the task after the check, and how
   // many schedulings it made.
@@ -85,6 +105,12 @@ module receive_timeout {
       | Undefined => (Empty, 0)
       | Infinite => (Empty, 0)
     }
+
+  // `checkReceiveTimeoutIfNeeded` after a message that left the setting
+  // alone, gated on the cell's record: an actor that is not armed has no
+  // state, so nothing is cancelled or checked.
+  pure def gatedCheck(on: bool, s: Setting, t: Task, reschedule: bool): (Task, int) =
+    if (on) checked(s, if (reschedule) Empty else t, reschedule) else (t, 0)
 
   action init = all {
     setting' = Undefined,
@@ -104,6 +130,7 @@ module receive_timeout {
     fireSenders' = Set(),
     startupDeliveries' = List(),
     poisonPillSends' = { before: 0, after: 0 },
+    armed' = false,
   }
 
   action remember(actionTaken: Action): bool = all {
@@ -124,8 +151,20 @@ module receive_timeout {
 
   // A handler sets the timeout to `s`: the version changes, so the check
   // after the message reschedules a finite setting and cancels any other.
-  action setTimeout(s: Setting): bool = {
-    val after = checked(s, task, true)
+  action setTimeout(s: Setting): bool = setTimeoutIn(s, true, SetTimeout({ s: s }))
+
+  // A `NotInfluenceReceiveTimeout` handler sets the timeout to `s`: nothing
+  // is cancelled before, and the changed version makes the check after
+  // reschedule.
+  action setTimeoutNotInfluencing(s: Setting): bool =
+    setTimeoutIn(s, false, SetTimeoutNotInfluencing({ s: s }))
+
+  // A handler of a message that `influences` the timeout or not sets it to
+  // `s`. The record is read before the handler for the cancel and after it
+  // for the check; a version that changed reschedules either way.
+  action setTimeoutIn(s: Setting, influences: bool, actionTaken: Action): bool = {
+    val cancelled = if (armed and influences) Empty else task
+    val after = checked(s, cancelled, true)
     all {
       alive,
       setting' = s,
@@ -134,15 +173,17 @@ module receive_timeout {
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember(SetTimeout({ s: s })),
+      armed' = true,
+      checkedAndRemember(actionTaken),
     }
   }
 
   // A message that influences the timeout and leaves the setting alone:
   // cancel before, then `checkReceiveTimeout(reschedule = true)`.
   action processInfluencing: bool = {
-    val after = checked(setting, Empty, true)
+    val after = gatedCheck(armed, setting, task, true)
     all {
+      armed' = armed,
       alive,
       task' = after._1,
       epoch' = epoch + after._2,
@@ -157,8 +198,9 @@ module receive_timeout {
   // A `NotInfluenceReceiveTimeout` message that leaves the setting alone:
   // nothing is cancelled, and the check schedules only when no task is set.
   action processNotInfluencing: bool = {
-    val after = checked(setting, task, false)
+    val after = gatedCheck(armed, setting, task, false)
     all {
+      armed' = armed,
       alive,
       task' = after._1,
       epoch' = epoch + after._2,
@@ -187,6 +229,7 @@ module receive_timeout {
     fireSenders' = fireSenders.union(Set(sender)),
     startupDeliveries' = startupDeliveries,
     poisonPillSends' = poisonPillSends,
+    armed' = armed,
     remember(DeadlineComes),
   }
 
@@ -199,6 +242,7 @@ module receive_timeout {
       alive,
       setting' = newSetting,
       settingUnchecked' = (settingUnchecked or newSetting != setting),
+      armed' = (armed or change),
       task' = task, epoch' = epoch, firesThisEpoch' = firesThisEpoch,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
@@ -212,8 +256,9 @@ module receive_timeout {
   // A `ReceiveTimeout` in the mailbox is handled: it is delivered as an
   // ordinary message that influences the timeout.
   action processReceiveTimeout: bool = {
-    val after = checked(setting, Empty, true)
+    val after = gatedCheck(armed, setting, task, true)
     all {
+      armed' = armed,
       alive,
       queued > 0,
       queued' = queued - 1,
@@ -237,6 +282,7 @@ module receive_timeout {
     dropped' = dropped + queued,
     delivered' = delivered, fires' = fires, epoch' = epoch, firesThisEpoch' = firesThisEpoch,
     restarts' = restarts,
+    armed' = false,
     checkedAndRemember(Stop),
   }
 
@@ -263,6 +309,7 @@ module receive_timeout {
     fireSenders' = Set(NoSender),
     startupDeliveries' = List(),
     poisonPillSends' = { before: before, after: after },
+    armed' = false,
     remember(PoisonPillAtZeroTimeout),
   }
 
@@ -288,6 +335,7 @@ module receive_timeout {
     fireSenders' = Set(NoSender),
     startupDeliveries' = order,
     poisonPillSends' = poisonPillSends,
+    armed' = true,
     remember(FsmWithZeroTimeouts),
   }
 
@@ -295,11 +343,14 @@ module receive_timeout {
   // the failed message is checked as usual, and `finishRecreate` runs
   // `checkReceiveTimeout(reschedule = true)`. The setting survives the
   // restart, and so does the mailbox.
-  action restart: bool = {
-    val failed = checked(setting, Empty, true)
+  action restart: bool = restartKeeping(armed)
+
+  action restartKeeping(record: bool): bool = {
+    val failed = gatedCheck(armed, setting, task, true)
     val recreated = checked(setting, failed._1, true)
     all {
       alive,
+      armed' = record,
       task' = recreated._1,
       epoch' = epoch + failed._2 + recreated._2,
       firesThisEpoch' = if (failed._2 + recreated._2 > 0) 0 else firesThisEpoch,
@@ -319,6 +370,7 @@ module receive_timeout {
       queued > 0,
       queued' = queued - 1,
       delivered' = if (setting == Finite) delivered + 1 else delivered,
+      armed' = armed,
       task' = after._1,
       epoch' = epoch + after._2,
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
@@ -341,6 +393,7 @@ module receive_timeout {
     fireSenders' = fireSenders.union(Set(NoSender)),
     startupDeliveries' = startupDeliveries,
     poisonPillSends' = poisonPillSends,
+    armed' = armed,
     remember(DeadlineComes),
   }
 
@@ -353,6 +406,7 @@ module receive_timeout {
     val after = checked(newSetting, Empty, true)
     all {
       alive,
+      armed' = (armed or change),
       setting' = newSetting,
       task' = after._1,
       epoch' = epoch + after._2,
@@ -374,6 +428,7 @@ module receive_timeout {
     val after = checked(setting, Empty, true)
     all {
       alive,
+      armed' = armed,
       task' = after._1,
       epoch' = epoch + after._2,
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
@@ -388,6 +443,7 @@ module receive_timeout {
   // schedules nothing, so the timeout never fires.
   action setTimeoutBugSkips(s: Setting): bool = all {
     alive,
+    armed' = true,
     setting' = s,
     task' = Empty,
     epoch' = epoch,
@@ -404,6 +460,7 @@ module receive_timeout {
     val after = checked(setting, task, false)
     all {
       alive,
+      armed' = armed,
       task' = after._1,
       epoch' = epoch + after._2,
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
@@ -414,12 +471,50 @@ module receive_timeout {
     }
   }
 
+  // Negative control for I3 under the record of #2322: the check after a
+  // `NotInfluenceReceiveTimeout` handler does not compare the version, so
+  // a setting the handler changed reschedules only when no task is set.
+  action setTimeoutNotInfluencingBugIgnoresVersion(s: Setting): bool = {
+    val after = checked(s, task, false)
+    all {
+      alive,
+      setting' = s,
+      task' = after._1,
+      epoch' = epoch + after._2,
+      firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
+      queued' = queued, delivered' = delivered, dropped' = dropped,
+      fires' = fires, alive' = alive, restarts' = restarts,
+      armed' = true,
+      checkedAndRemember(SetTimeoutNotInfluencing({ s: s })),
+    }
+  }
+
+  // Negative control for I3 under the record of #2322: the record is read
+  // only before the handler, so a handler that sets the timeout for the
+  // first time is not checked after it.
+  action setTimeoutBugGateBefore(s: Setting): bool = {
+    val after = if (armed) checked(s, Empty, true) else (task, 0)
+    all {
+      alive,
+      setting' = s,
+      task' = after._1,
+      epoch' = epoch + after._2,
+      firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
+      queued' = queued, delivered' = delivered, dropped' = dropped,
+      fires' = fires, alive' = alive, restarts' = restarts,
+      armed' = true,
+      checkedAndRemember(SetTimeout({ s: s })),
+    }
+  }
+
   // The startup actions each run a fresh actor through one scenario.
   action step = all {
     lastAction != FsmWithZeroTimeouts,
     any {
       nondet s = Set(Undefined, Infinite, Finite).oneOf()
       setTimeout(s),
+      nondet quiet = Set(Undefined, Infinite, Finite).oneOf()
+      setTimeoutNotInfluencing(quiet),
       processInfluencing,
       processNotInfluencing,
       deadlineComes,
@@ -470,8 +565,13 @@ module receive_timeout {
   val setTimeoutMatchesTask = match lastAction {
     | SetTimeout(a) =>
       if (a.s == Finite) task == Scheduled and epoch == prevEpoch + 1 else task == Empty
+    | SetTimeoutNotInfluencing(a) =>
+      if (a.s == Finite) task == Scheduled and epoch == prevEpoch + 1 else task == Empty
     | _ => true
   }
+  // I7: an actor the cell does not record as having set a timeout has no
+  // setting and no task, so skipping its cancel and check changes nothing.
+  val unarmedHasNoState = not(armed) implies (setting == Undefined and task == Empty and not(settingUnchecked))
   // A stopped actor has no deadline.
   val stoppedHasNoDeadline = alive or task == Empty
   // I5: a child's stop does not touch the parent's timeout: the hook
@@ -501,6 +601,7 @@ module receive_timeout {
     and receiveTimeoutHasNoSender
     and poisonPillDropsBothZeroTimeouts
     and fsmStartupStateTimeoutFirst
+    and unarmedHasNoState
 
   run deadlineHasNoSenderTest =
     init
@@ -716,6 +817,51 @@ module receive_timeout {
     init
       .then(setTimeoutBugSkips(Finite))
       .expect(task == Empty and not(setTimeoutMatchesTask) and not(invariant))
+
+  // A `NotInfluenceReceiveTimeout` handler that sets the timeout moves the
+  // deadline ("be able to turn on timeout in NotInfluenceReceiveTimeout
+  // message handler", ReceiveTimeoutSpec.scala:244-258).
+  run notInfluencingSetReschedulesTest =
+    init
+      .then(setTimeout(Finite))
+      .then(setTimeoutNotInfluencing(Finite))
+      .expect(task == Scheduled and epoch == 2 and invariant)
+
+  // The first setting, made by a `NotInfluenceReceiveTimeout` handler,
+  // arms the cell and is scheduled by the check after it.
+  run firstSetInNotInfluencingTest =
+    init
+      .then(setTimeoutNotInfluencing(Finite))
+      .expect(armed and task == Scheduled and epoch == 1 and invariant)
+
+  // The record survives a restart, so the next message reschedules.
+  run restartKeepsTheRecordTest =
+    init
+      .then(setTimeout(Finite))
+      .then(restart)
+      .expect(armed and invariant)
+      .then(processInfluencing)
+      .expect(task == Scheduled and epoch == 4 and invariant)
+
+  // Negative control for I3 (#2322): no version comparison.
+  run bugIgnoresTheVersionTest =
+    init
+      .then(setTimeout(Finite))
+      .then(setTimeoutNotInfluencingBugIgnoresVersion(Finite))
+      .expect(task == Scheduled and epoch == 1 and not(setTimeoutMatchesTask))
+
+  // Negative control for I3 (#2322): the record is read only before.
+  run bugGateBeforeTest =
+    init
+      .then(setTimeoutBugGateBefore(Finite))
+      .expect(armed and task == Empty and not(setTimeoutMatchesTask))
+
+  // Negative control for I7 (#2322): the restart drops the record.
+  run bugRestartForgetsTheRecordTest =
+    init
+      .then(setTimeout(Finite))
+      .then(restartKeeping(false))
+      .expect(not(unarmedHasNoState))
 
   // Negative control for I2.
   run bugNotInfluencingCancelsTest =

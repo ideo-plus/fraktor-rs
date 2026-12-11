@@ -38,7 +38,12 @@ use crate::kernel::{
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},
+  sync::Arc,
 };
+
+use super::cell_activity::CellActivity;
+use super::cell_frame::CellFrame;
+use super::not_influence_snapshot::NotInfluenceSnapshot;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::PanicPayload;
 
@@ -249,6 +254,11 @@ pub(crate) struct ActorCell {
   /// The child whose failure this actor's recorded failure answers for, or
   /// the actor itself for its own failure.
   perpetrator: Option<ActorRef>,
+  /// What the executor's entry of this actor reads without the executor's
+  /// lock.
+  activity: Arc<CellActivity>,
+  /// The `NotInfluenceReceiveTimeout` types this cell looks messages up in.
+  not_influence: NotInfluenceSnapshot,
   /// Restarts used when a parent without a child table (guardian) decides.
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
@@ -257,11 +267,12 @@ pub(crate) struct ActorCell {
 impl ActorCell {
   /// Creates a cell before the actor exists, so the executor can build the
   /// actor under a catcher that already belongs to a cell.
-  pub(crate) fn pending(
+  pub(super) fn pending(
     self_ref: ActorRef,
     parent: Option<ActorRef>,
     props: Props,
     capacities: (CapacityLimit, CapacityLimit),
+    activity: Arc<CellActivity>,
   ) -> Self {
     Self {
       behavior: None,
@@ -278,6 +289,8 @@ impl ActorCell {
       local: CellLocalState::new(capacities),
       system_stash: VecDeque::new(),
       perpetrator: None,
+      activity,
+      not_influence: NotInfluenceSnapshot::empty(),
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -308,6 +321,16 @@ impl ActorCell {
   /// Returns the key of the actor's entry in the executor.
   pub(crate) fn key(&self) -> (u64, u32) {
     self.self_ref.key()
+  }
+
+  /// Returns what this cell shares with the executor's entry of its actor.
+  pub(super) fn activity(&self) -> &CellActivity {
+    &self.activity
+  }
+
+  /// Returns this cell's copy of the `NotInfluenceReceiveTimeout` types.
+  pub(super) fn not_influence_snapshot(&mut self) -> &mut NotInfluenceSnapshot {
+    &mut self.not_influence
   }
 
   /// Returns the handle of the actor that this cell runs.
@@ -453,7 +476,10 @@ impl ActorCell {
   }
 
   /// Hands one message from `sender` to the current behaviour, under
-  /// `catcher` when there is one, and returns how it ended with the sender.
+  /// `catcher` when there is one, and returns how it ended with the sender
+  /// and the copy of the message kept for `pre_restart` when the actor asks
+  /// for one. The delivery's frame covers asking the actor too, so the actor
+  /// reads as running while it answers.
   ///
   /// The context borrows the cell's own handle and behaviour stack, so the
   /// delivery copies neither, and a failure or panic that unwinds out of it
@@ -464,8 +490,10 @@ impl ActorCell {
     message: Message,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,
-  ) -> (HookOutcome, ActorRef, Option<DeathPactException>) {
-    let Self { behavior, stack, self_ref, local, .. } = self;
+  ) -> (HookOutcome, ActorRef, Option<DeathPactException>, Option<Message>) {
+    let Self { behavior, stack, self_ref, local, activity, .. } = self;
+    let _frame = CellFrame::enter(activity);
+    let retained = Self::retains_message(behavior.as_deref()).then(|| message.clone());
     let mut context = ActorContext::new(self_ref, sender, shared, stack, local);
     let outcome = match behavior.as_mut() {
       | Some(behavior) => {
@@ -481,7 +509,7 @@ impl ActorCell {
       behavior.leave_delivery(DeliveryToken::new());
     }
     let (sender, death_pact) = context.into_outcome_parts();
-    (outcome, sender, death_pact)
+    (outcome, sender, death_pact, retained)
   }
 
   /// Runs `pre_restart` on the current behaviour.
@@ -608,7 +636,11 @@ impl ActorCell {
   /// Returns whether the cell's current actor asks the kernel to retain a
   /// clone of the message while `receive` runs.
   pub(crate) fn retains_message_during_receive(&self) -> bool {
-    self.behavior.as_ref().is_none_or(|behavior| behavior.retains_message_during_receive())
+    Self::retains_message(self.behavior.as_deref())
+  }
+
+  fn retains_message(behavior: Option<&dyn Actor>) -> bool {
+    behavior.is_none_or(|behavior| behavior.retains_message_during_receive())
   }
 
   /// Returns the message whose handling failed, which `pre_restart` receives

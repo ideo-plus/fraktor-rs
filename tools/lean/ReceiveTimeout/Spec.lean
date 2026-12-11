@@ -16,6 +16,9 @@ zero-timeout stop, and FSM startup order):
 | `checked(s, t, reschedule)`        | `checked`                     |
 | `init`                             | `initState`                   |
 | `setTimeout(s)`                    | `setTimeout`                  |
+| `setTimeoutNotInfluencing(s)`      | `setTimeoutNotInfluencing`    |
+| `setTimeoutIn(s, influences, a)`   | `setTimeoutIn`                |
+| `gatedCheck(on, s, t, reschedule)` | `gatedCheck`                  |
 | `processInfluencing`               | `processInfluencing`          |
 | `processNotInfluencing`            | `processNotInfluencing`       |
 | `deadlineComes`                    | `deadlineComes`               |
@@ -29,6 +32,10 @@ zero-timeout stop, and FSM startup order):
 | `setTimeoutMatchesTask`            | `SetTimeoutMatchesTask`       |
 | `stoppedHasNoDeadline`             | `StoppedHasNoDeadline`        |
 | `childTerminatedKeepsTask`         | `ChildTerminatedKeepsTask`    |
+| `unarmedHasNoState`                | `UnarmedHasNoState`           |
+
+`armed` is the cell's record that the actor set a receive timeout (#2322): a message of an
+actor that is not armed is neither cancelled nor checked.
 -/
 
 namespace ReceiveTimeout.Spec
@@ -51,6 +58,7 @@ inductive Task where
 inductive Action where
   | init
   | setTimeout (s : Setting)
+  | setTimeoutNotInfluencing (s : Setting)
   | processInfluencing
   | processNotInfluencing
   | deadlineComes
@@ -70,6 +78,7 @@ structure State where
   prevTask : Task
   prevEpoch : Nat
   settingUnchecked : Bool
+  armed : Bool
   deriving DecidableEq, Repr
 
 /-- `pure def checked(s: Setting, t: Task, reschedule: bool): (Task, int)`. -/
@@ -78,6 +87,11 @@ def checked (s : Setting) (t : Task) (reschedule : Bool) : Task × Nat :=
   | .finite => if reschedule || t == .empty then (.scheduled, 1) else (t, 0)
   | .undefined => (.empty, 0)
   | .infinite => (.empty, 0)
+
+/-- `pure def gatedCheck(on, s, t, reschedule)`: the check of a message that left the setting
+alone, skipped for an actor that is not armed. -/
+def gatedCheck (on : Bool) (s : Setting) (t : Task) (reschedule : Bool) : Task × Nat :=
+  if on then checked s (if reschedule then .empty else t) reschedule else (t, 0)
 
 /-- `action init`. -/
 def initState : State :=
@@ -89,24 +103,34 @@ def initState : State :=
     lastAction := .init
     prevTask := .empty
     prevEpoch := 0
-    settingUnchecked := false }
+    settingUnchecked := false
+    armed := false }
 
-/-- `action setTimeout(s)`. Precondition: `st.alive = true`. -/
-def setTimeout (st : State) (s : Setting) : State :=
-  let after := checked s st.task true
+/-- `action setTimeoutIn(s, influences, actionTaken)`. Precondition: `st.alive = true`. -/
+def setTimeoutIn (st : State) (s : Setting) (influences : Bool) (actionTaken : Action) : State :=
+  let after := checked s (if st.armed && influences then .empty else st.task) true
   { setting := s
     task := after.1
     epoch := st.epoch + after.2
     firesThisEpoch := if after.2 > 0 then 0 else st.firesThisEpoch
     alive := st.alive
-    lastAction := .setTimeout s
+    lastAction := actionTaken
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := false }
+    settingUnchecked := false
+    armed := true }
+
+/-- `action setTimeout(s)`. Precondition: `st.alive = true`. -/
+def setTimeout (st : State) (s : Setting) : State :=
+  setTimeoutIn st s true (.setTimeout s)
+
+/-- `action setTimeoutNotInfluencing(s)`. Precondition: `st.alive = true`. -/
+def setTimeoutNotInfluencing (st : State) (s : Setting) : State :=
+  setTimeoutIn st s false (.setTimeoutNotInfluencing s)
 
 /-- `action processInfluencing`. Precondition: `st.alive = true`. -/
 def processInfluencing (st : State) : State :=
-  let after := checked st.setting .empty true
+  let after := gatedCheck st.armed st.setting st.task true
   { setting := st.setting
     task := after.1
     epoch := st.epoch + after.2
@@ -115,11 +139,12 @@ def processInfluencing (st : State) : State :=
     lastAction := .processInfluencing
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := false }
+    settingUnchecked := false
+    armed := st.armed }
 
 /-- `action processNotInfluencing`. Precondition: `st.alive = true`. -/
 def processNotInfluencing (st : State) : State :=
-  let after := checked st.setting st.task false
+  let after := gatedCheck st.armed st.setting st.task false
   { setting := st.setting
     task := after.1
     epoch := st.epoch + after.2
@@ -128,7 +153,8 @@ def processNotInfluencing (st : State) : State :=
     lastAction := .processNotInfluencing
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := false }
+    settingUnchecked := false
+    armed := st.armed }
 
 /-- `action deadlineComes`. Precondition: `st.alive = true ∧ st.task = .scheduled`. -/
 def deadlineComes (st : State) : State :=
@@ -140,7 +166,8 @@ def deadlineComes (st : State) : State :=
     lastAction := .deadlineComes
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := st.settingUnchecked }
+    settingUnchecked := st.settingUnchecked
+    armed := st.armed }
 
 /-- `action childTerminated(change, s)`. Precondition: `st.alive = true`. -/
 def childTerminated (st : State) (change : Bool) (s : Setting) : State :=
@@ -153,11 +180,12 @@ def childTerminated (st : State) (change : Bool) (s : Setting) : State :=
     lastAction := .childTerminated change s
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := st.settingUnchecked || decide (newSetting ≠ st.setting) }
+    settingUnchecked := st.settingUnchecked || decide (newSetting ≠ st.setting)
+    armed := st.armed || change }
 
 /-- `action restart`. Precondition: `st.alive = true`. -/
 def restart (st : State) : State :=
-  let failed := checked st.setting .empty true
+  let failed := gatedCheck st.armed st.setting st.task true
   let recreated := checked st.setting failed.1 true
   { setting := st.setting
     task := recreated.1
@@ -167,7 +195,8 @@ def restart (st : State) : State :=
     lastAction := .restart
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := false }
+    settingUnchecked := false
+    armed := st.armed }
 
 /-- `action stop`. Precondition: `st.alive = true`. -/
 def stop (st : State) : State :=
@@ -179,12 +208,15 @@ def stop (st : State) : State :=
     lastAction := .stop
     prevTask := st.task
     prevEpoch := st.epoch
-    settingUnchecked := false }
+    settingUnchecked := false
+    armed := false }
 
 /-- Single-step transition relation of the pure state machine (`action step`). -/
 inductive Step : State → State → Prop where
   | setTimeout {st : State} (s : Setting) (halive : st.alive = true) :
       Step st (setTimeout st s)
+  | setTimeoutNotInfluencing {st : State} (s : Setting) (halive : st.alive = true) :
+      Step st (setTimeoutNotInfluencing st s)
   | processInfluencing {st : State} (halive : st.alive = true) :
       Step st (processInfluencing st)
   | processNotInfluencing {st : State} (halive : st.alive = true) :
@@ -233,6 +265,9 @@ def SetTimeoutMatchesTask (st : State) : Prop :=
   | .setTimeout s =>
       if s = .finite then st.task = .scheduled ∧ st.epoch = st.prevEpoch + 1
       else st.task = .empty
+  | .setTimeoutNotInfluencing s =>
+      if s = .finite then st.task = .scheduled ∧ st.epoch = st.prevEpoch + 1
+      else st.task = .empty
   | _ => True
 
 /-- `stoppedHasNoDeadline`. -/
@@ -245,6 +280,11 @@ def ChildTerminatedKeepsTask (st : State) : Prop :=
   | .childTerminated _ _ => st.task = st.prevTask ∧ st.epoch = st.prevEpoch
   | _ => True
 
+/-- I7 (`unarmedHasNoState`): an actor whose cell does not record a receive timeout has no
+setting and no task, so skipping its cancel and check changes nothing. -/
+def UnarmedHasNoState (st : State) : Prop :=
+  st.armed = false → st.setting = .undefined ∧ st.task = .empty ∧ st.settingUnchecked = false
+
 /-- Combined safety invariant of the pure state machine. -/
 def Invariant (st : State) : Prop :=
   ScheduledOnlyWhenFinite st ∧
@@ -253,7 +293,8 @@ def Invariant (st : State) : Prop :=
   InfluencingReschedules st ∧
   SetTimeoutMatchesTask st ∧
   StoppedHasNoDeadline st ∧
-  ChildTerminatedKeepsTask st
+  ChildTerminatedKeepsTask st ∧
+  UnarmedHasNoState st
 
 /-- Inductive invariant (safety invariant strengthened with `ScheduledMeansZeroFires`). -/
 def InductiveInvariant (st : State) : Prop :=
