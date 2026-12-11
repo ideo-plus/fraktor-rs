@@ -20,6 +20,7 @@ use core::time::Duration;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::slice;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -28,13 +29,10 @@ use fraktor_actor_adaptor_std::{SenderThreadTrampoline, UnwindCatcher};
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 
-use crate::event_filter::EventFilter;
-use crate::event_filter::EventSinkRegistry;
+use crate::event_filter::{install_listener, EventFilter, EventSinkRegistry};
 use crate::fraktorspec::fraktor_spec_hooks::FraktorSpecHooks;
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use crate::test_kit::expected_messages::ClassOf;
@@ -155,15 +153,8 @@ impl FraktorSpec {
   }
 
   fn install_event_listener(system: &mut ActorSystem) {
-    let registry = Arc::new(EventSinkRegistry::with_dead_letter_subscription());
-    let weak_registry = Arc::downgrade(&registry);
-    let local_dead_letters = system.dead_letters();
-    let listener = system.function_ref("TestkitDeadLetterListener", move |_: Option<&ActorRef>, message: Message| {
-      if let (Some(letter), Some(registry)) = (message.downcast_ref::<DeadLetter>(), weak_registry.upgrade()) {
-        registry.receive_dead_letter(letter, &local_dead_letters);
-      }
-    });
-    system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>());
+    let registry = Arc::new(EventSinkRegistry::with_event_stream_subscription(system.uid()));
+    install_listener(system, &registry);
     system.set_event_sink(registry);
     system.run_until_idle();
   }
@@ -341,19 +332,16 @@ impl FraktorSpec {
     value
   }
 
-  /// Runs `body` while the spec's sink counts the events `filter`
-  /// matches, then checks that the number published is the filter's
-  /// occurrences.
+  /// Runs `body` while counting the log events `filter` matches, then
+  /// checks the count against the filter's occurrences.
   ///
-  /// Counting is all the sink does with a match: the executor offers
-  /// an event to the event stream and to the sink separately, so a
-  /// matching event still reaches the stream's subscribers. The
-  /// intercept verifies the count; it does not suppress delivery. When
-  /// intercepts are nested, filters are checked in LIFO order (inner
-  /// before outer) and only the first matching filter counts each
-  /// event, mirroring Pekko's `TestEventListener.filter`. A filter
-  /// built without [`with_occurrences`](EventFilter::with_occurrences)
-  /// carries `usize::MAX`, which checks no count.
+  /// The spec counts each log delivery to its event stream listener once.
+  /// The sink uses the filters to mute its output. Other stream subscribers
+  /// still receive the events. The most recently armed matching filter
+  /// counts each event, as in Pekko's
+  /// `TestEventListener.filter`. A filter built without
+  /// [`with_occurrences`](EventFilter::with_occurrences) carries
+  /// `usize::MAX`, which checks no count.
   ///
   /// The `FraktorSpec` form of [`EventFilter::intercept`]: the body
   /// receives this spec, so it can call `within`, `expect_msg`, and
@@ -366,20 +354,13 @@ impl FraktorSpec {
   /// number of matching events after the body differs from a finite
   /// filter's occurrences.
   pub fn intercept<R>(&mut self, filter: &EventFilter, body: impl FnOnce(&mut Self) -> R) -> R {
-    let registry = self.event_registry();
-    let id = registry.arm(filter.clone());
-    let _guard = ArmedGuard { registry: registry.clone(), ids: vec![id] };
-    let outcome = body(self);
-    self.system_mut().run_until_idle();
-    let matched = registry.matched(id);
-    filter.assert_matched(matched);
-    outcome
+    self.filter_events(slice::from_ref(filter), body)
   }
 
-  /// Runs `body` while the spec's sink counts the events matched by
+  /// Runs `body` while the spec counts the events matched by
   /// `filters`, then checks that each filter matched its occurrences.
-  /// As with [`intercept`](Self::intercept), a match is only counted;
-  /// the event still reaches the event stream's subscribers.
+  /// As with [`intercept`](Self::intercept), a matching event still
+  /// reaches the event stream's subscribers.
   ///
   /// Mirrors Pekko's `filterEvents(filters)(block)`: every filter is
   /// armed in slice order and evaluated in reverse (LIFO) order, with
@@ -397,15 +378,13 @@ impl FraktorSpec {
   /// finite filter's count after the body differs from its occurrences.
   pub fn filter_events<R>(&mut self, filters: &[EventFilter], body: impl FnOnce(&mut Self) -> R) -> R {
     let registry = self.event_registry();
-    let ids: Vec<usize> = filters.iter().map(|filter| registry.arm(filter.clone())).collect();
-    let _guard = ArmedGuard { registry: registry.clone(), ids: ids.clone() };
-    let outcome = body(self);
-    self.system_mut().run_until_idle();
-    let matched: Vec<usize> = registry.matched_all(&ids);
-    for (filter, count) in filters.iter().zip(matched.iter()) {
-      filter.assert_matched(*count);
-    }
-    outcome
+    let system = self.system_mut();
+    install_listener(system, &registry);
+    registry.with_filters(filters, system.uid(), || {
+      let outcome = body(self);
+      self.system_mut().run_until_idle();
+      outcome
+    })
   }
 
   /// Declares that exception type `child` is a subtype of `parent` for
@@ -461,21 +440,5 @@ struct ScopeReset {
 impl Drop for ScopeReset {
   fn drop(&mut self) {
     *self.scope.borrow_mut() = self.previous;
-  }
-}
-
-/// Disarms the filters an `intercept` or a `filter_events` armed when
-/// the scope ends, so a body that panics leaves no filter behind on
-/// the registry to match the events of a later intercept.
-struct ArmedGuard {
-  registry: Arc<EventSinkRegistry>,
-  ids: Vec<usize>,
-}
-
-impl Drop for ArmedGuard {
-  fn drop(&mut self) {
-    for id in &self.ids {
-      self.registry.disarm(*id);
-    }
   }
 }

@@ -17,14 +17,16 @@
 //! The predicate that a test uses to mute an expected log event.
 
 mod cause_hierarchy;
+mod event_filter_listener;
 mod event_filter_value;
 mod event_sink_registry;
 
 pub use cause_hierarchy::CauseHierarchy;
+pub(crate) use event_filter_listener::install_listener;
 pub use event_filter_value::EventFilter;
 pub use event_sink_registry::EventSinkRegistry;
 
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 
@@ -42,25 +44,20 @@ impl EventFilter {
   ///
   /// Panics when the system has no event sink.
   pub fn intercept_any<R>(&self, system: &mut ActorSystem, body: impl FnOnce() -> R) -> R {
-    let registry = registry_of(system).expect("the actor system has no event sink to intercept");
-    let index = registry.arm(self.clone());
-    let outcome = body();
-    system.run_until_idle();
-    registry.disarm(index);
-    outcome
+    self.clone().with_occurrences(usize::MAX).intercept(system, body)
   }
 
-  /// Runs `body` while muting the events this filter matches, then checks that
-  /// the number of them that was published is the filter's occurrences.
+  /// Runs `body` while muting the events this filter matches, then checks
+  /// the number the listener received from the event stream.
   ///
   /// Mirrors `EventFilter.intercept`, which installs the filter on the event
   /// stream, runs the body, and fails when the number of matching events differs
   /// from the expected count. The expected count is the filter's
   /// `occurrences`, which defaults to `usize::MAX` and so checks no count;
   /// [`with_occurrences`](Self::with_occurrences) narrows it to an exact
-  /// number. The port arms the filter on the registry the system was
-  /// created with, drives the system to completion, reads the count,
-  /// and disarms the filter.
+  /// number. The port ensures the system's listener is subscribed, arms its
+  /// registry, drives the system to idle, checks the count, and disarms the
+  /// filter.
   ///
   /// # Panics
   ///
@@ -68,13 +65,12 @@ impl EventFilter {
   /// events after the body differs from a finite filter's occurrences.
   pub fn intercept<R>(&self, system: &mut ActorSystem, body: impl FnOnce() -> R) -> R {
     let registry = registry_of(system).expect("the actor system has no event sink to intercept");
-    let index = registry.arm(self.clone());
-    let outcome = body();
-    system.run_until_idle();
-    let matched = registry.matched(index);
-    registry.disarm(index);
-    self.assert_matched(matched);
-    outcome
+    install_listener(system, &registry);
+    registry.with_filters(slice::from_ref(self), system.uid(), || {
+      let outcome = body();
+      system.run_until_idle();
+      outcome
+    })
   }
 }
 
