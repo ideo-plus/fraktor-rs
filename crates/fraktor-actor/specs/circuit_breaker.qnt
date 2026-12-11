@@ -164,7 +164,8 @@ module circuit_breaker {
       // backed-off timeout overflows after the reset was scheduled.
       val refused = b.currentResetTimeout > b.resetLimit
       val overflows = not(refused) and b.backoffOverflows
-      val quiet = (refused or overflows) and b.mode != NotifiesQuietOpen
+      val failed = refused or overflows
+      val quiet = failed and b.mode != NotifiesQuietOpen
       { ...b,
         phase: Open,
         resetTimerArmed: not(refused) or b.mode == ArmsRefusedReset,
@@ -172,7 +173,7 @@ module circuit_breaker {
         resetRefusals: if (refused) b.resetRefusals + 1 else b.resetRefusals,
         backoffOverflowReports: if (overflows) b.backoffOverflowReports + 1 else b.backoffOverflowReports,
         currentResetTimeout:
-          if (quiet) b.currentResetTimeout
+          if (failed) b.currentResetTimeout
           else advanceResetTimeout(b.currentResetTimeout, b.currentResetTimeout * b.backoffFactor, b.maxResetTimeout),
         opens: if (quiet) b.opens else b.opens + 1,
       }
@@ -735,7 +736,7 @@ module circuit_breaker {
   run bugNotifiesQuietOpenTest =
     initWith(1, false, false, 0, false, 2, NotifiesQuietOpen)
       .then(manualFail)
-      .expect(not(transitionAccounting))
+      .expect(not(transitionAccounting) and cb.currentResetTimeout == BASE_RESET_TIMEOUT)
 
   run bugNotifiesFailureFirstTest =
     initWith(2, true, false, 5, false, 1, NotifiesFailureFirst)

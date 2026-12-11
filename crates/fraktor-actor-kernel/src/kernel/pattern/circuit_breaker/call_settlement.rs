@@ -64,26 +64,24 @@ impl CallSettlement {
     })
   }
 
-  /// Settles the call by its timer and wakes the waiting poll. Returns
-  /// `false` when the body settled it first.
+  /// Settles the call by its timer. Returns `false` when the body settled it
+  /// first. The poll that waits keeps waiting until the timer takes its
+  /// waker with [`take_waker`](Self::take_waker).
   pub(crate) fn settle_by_timeout(&self) -> bool {
-    let waker = self.state.with(|state| {
+    self.state.with(|state| {
       if state.settled == Settled::Pending {
         state.settled = Settled::ByTimeout;
-        Some(state.waker.take())
-      } else {
-        None
-      }
-    });
-    match waker {
-      | Some(waker) => {
-        if let Some(waker) = waker {
-          waker.wake();
-        }
         true
-      },
-      | None => false,
-    }
+      } else {
+        false
+      }
+    })
+  }
+
+  /// Takes the waker of the poll that waits, for the caller to wake or drop
+  /// outside the lock.
+  pub(crate) fn take_waker(&self) -> Option<Waker> {
+    self.state.with(|state| state.waker.take())
   }
 
   /// Returns whether the timer settled the call.

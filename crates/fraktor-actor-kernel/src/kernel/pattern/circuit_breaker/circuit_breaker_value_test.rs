@@ -23,6 +23,7 @@ use core::mem;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
+use std::panic::panic_any;
 
 use fraktor_actor_kernel_domain::pattern::ResetTimeoutBackoff;
 use fraktor_actor_port::Clock;
@@ -608,6 +609,130 @@ fn a_failure_judgment_that_panics_is_reported_and_the_timer_carries_on() {
     | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
     | other => panic!("expected the call timeout, got {other:?}"),
   }
+}
+
+/// A waker that panics when woken.
+struct PanicsOnWake;
+
+impl task::Wake for PanicsOnWake {
+  fn wake(self: sync::Arc<Self>) {
+    panic!("the waker fails");
+  }
+}
+
+/// A panic value whose drop panics again.
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+  fn drop(&mut self) {
+    panic!("the panic value fails to drop");
+  }
+}
+
+fn count_timeouts(breaker: &CircuitBreaker) -> Arc<AtomicUsize> {
+  let timeouts = Arc::new(AtomicUsize::new(0));
+  breaker.on_call_timeout({
+    let timeouts = Arc::clone(&timeouts);
+    move |_| {
+      timeouts.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  timeouts
+}
+
+#[test]
+fn a_waker_that_panics_is_reported_after_the_timer_counted_the_timeout() {
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(timed(1));
+  let timeouts = count_timeouts(&breaker);
+  let mut call = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
+  let waker = Waker::from(sync::Arc::new(PanicsOnWake));
+  assert!(call.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+
+  scheduler.run(0);
+
+  assert!(breaker.is_open(), "the timeout was counted before the waker ran");
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1);
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 1, "the waker's panic is reported");
+  match call.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
+    | other => panic!("expected the call timeout, got {other:?}"),
+  }
+}
+
+#[test]
+fn a_timeout_listener_that_panics_leaves_the_next_call_timer_to_run() {
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(timed(5));
+  breaker.on_call_timeout(|_| panic!("the timeout listener fails"));
+  let mut first = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
+  let mut second = pin!(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
+  let mut context = Context::from_waker(Waker::noop());
+  assert!(first.as_mut().poll(&mut context).is_pending());
+  assert!(second.as_mut().poll(&mut context).is_pending());
+
+  scheduler.run(0);
+  scheduler.run(1);
+
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 2, "each timer reports its listener's panic and returns");
+  assert_eq!(breaker.current_failure_count(), 2, "both timeouts were counted");
+  for call in [first.as_mut(), second.as_mut()] {
+    match call.poll(&mut context) {
+      | Poll::Ready(Err(error)) => assert!(error.is_timeout()),
+      | other => panic!("expected the call timeout, got {other:?}"),
+    }
+  }
+}
+
+#[test]
+fn a_failure_listener_that_panics_leaves_the_body_outcome_to_the_caller() {
+  for settings in [untimed(5), timed(5)] {
+    let (Fixture { breaker, .. }, executor) = reporting_fixture(settings);
+    breaker.on_call_failure(|_| panic!("the failure listener fails"));
+    breaker.on_call_success(|_| panic!("the success listener fails"));
+
+    assert_eq!(breaker.call_with_sync_circuit_breaker(|| Err::<u8, u8>(7)), Err(CircuitBreakerError::Failed(7)));
+    assert_eq!(breaker.call_with_sync_circuit_breaker(|| Ok::<u8, u8>(1)), Ok(1));
+    let mut call = pin!(breaker.call_with_circuit_breaker(|| async { Err::<u8, u8>(8) }));
+    match call.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+      | Poll::Ready(Err(CircuitBreakerError::Failed(8))) => {},
+      | other => panic!("expected the body's failure, got {other:?}"),
+    }
+    assert_eq!(executor.reports.load(Ordering::SeqCst), 3, "each listener's panic is reported");
+  }
+}
+
+#[test]
+fn a_panic_whose_value_panics_on_drop_still_lets_the_timer_notify_the_timeout() {
+  let (Fixture { scheduler, breaker, .. }, executor) = reporting_fixture(timed(1));
+  let timeouts = count_timeouts(&breaker);
+  let mut call = pin!(breaker.call_with_circuit_breaker_defining_failure(
+    pending::<Result<(), ()>>,
+    |_: &Result<(), CircuitBreakerError<()>>| -> bool { panic_any(PanicsOnDrop) },
+  ));
+  assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+
+  scheduler.run(0);
+
+  assert_eq!(executor.reports.load(Ordering::SeqCst), 1);
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1, "the report's own panic does not stop the timer");
+}
+
+#[test]
+fn a_dropped_call_lets_go_of_its_waker_and_still_times_out() {
+  let Fixture { scheduler, breaker, .. } = fixture(timed(1));
+  let timeouts = count_timeouts(&breaker);
+  let wake = sync::Arc::new(PanicsOnWake);
+  let waker = Waker::from(sync::Arc::clone(&wake));
+  let mut call = Box::pin(breaker.call_with_circuit_breaker(pending::<Result<(), ()>>));
+  assert!(call.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+  drop(waker);
+  assert_eq!(sync::Arc::strong_count(&wake), 2, "the call keeps the waker for its timer");
+
+  drop(call);
+
+  assert_eq!(sync::Arc::strong_count(&wake), 1, "the dropped call let go of the waker");
+  scheduler.run(0);
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1, "the call timer still counts the dropped call");
+  assert!(breaker.is_open());
 }
 
 /// Counts its drop, so a test sees when the breaker drops the listener holding it.

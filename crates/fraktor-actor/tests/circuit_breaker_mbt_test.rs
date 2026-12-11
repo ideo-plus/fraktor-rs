@@ -473,6 +473,9 @@ impl Driver {
     }
     let (future, ended) = match polled {
       | Poll::Ready(Err(CircuitBreakerError::Open(open))) => {
+        if bodies.load(Ordering::SeqCst) != 0 {
+          return Err(String::from("a call the breaker refused ran its body"));
+        }
         let remaining = open.remaining_duration();
         self.rejected_timeout = if origin == Phase::Open {
           if remaining.is_zero() {
@@ -551,8 +554,9 @@ impl Driver {
     let future = match call.future.as_mut() {
       | Some(future) if !call.ended => future,
       | _ => {
+        // Only a dropped call gets here: its timer still settles it.
         self.scheduler.fire(timer);
-        return Ok(());
+        return call.judged_as(Judged::TimedOut);
       },
     };
     *call.script.lock().unwrap() = BodyScript { outcome: Some(Ok(())), race_timer: Some(timer) };

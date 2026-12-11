@@ -29,7 +29,6 @@ use super::{CallSettlement, CircuitBreakerError, CircuitBreakerOpenException, Ci
 use crate::kernel::actor::scheduler::{
   Cancellable, FnSchedulerTask, InlineTaskExecutor, ScheduleError, SchedulerTask, TaskExecutor,
 };
-use crate::kernel::execution_host::catch_unwind;
 use crate::kernel::routing::TimeoutException;
 use crate::kernel::sync::Arc;
 
@@ -82,12 +81,12 @@ enum CallState<T, E> {
 /// drives the body. The call ends once, with the body's outcome or with the
 /// call timeout, whichever comes first. Dropping the future before it ends
 /// leaves its call timer armed, so the breaker still counts the call as timed
-/// out. With a zero call timeout there is no timer, and a dropped call is
+/// out, and lets go of the waker its last poll left. With a zero call timeout there is no timer, and a dropped call is
 /// never counted: a dropped half-open probe keeps the probe taken, as a Pekko
 /// future that never completes does. When the scheduler refuses the call
 /// timer, the body is never created and the call ends with
 /// [`CircuitBreakerError::Unscheduled`].
-#[must_use = "a call does nothing unless polled, and its outcome is lost when dropped"]
+#[must_use = "a call starts when it is made; its outcome is returned only when polled"]
 pub struct CircuitBreakerCall<T, E> {
   state: CallState<T, E>,
 }
@@ -169,12 +168,19 @@ impl<T: 'static, E: 'static> Attempt<T, E> {
         if !settlement.settle_by_timeout() {
           return;
         }
-        if let Some(breaker) = breaker.upgrade() {
-          let timed_out: Result<T, CircuitBreakerError<E>> =
-            Err(CircuitBreakerError::Timeout(call_timeout_exception()));
-          settle_judged(&breaker, origin, start, &*define_failure, &timed_out);
-          breaker.notify_call_timeout(start);
-        }
+        // A call that still waits holds the breaker, so a breaker that is
+        // gone leaves no poll to wake.
+        let Some(breaker) = breaker.upgrade() else {
+          return;
+        };
+        let timed_out: Result<T, CircuitBreakerError<E>> = Err(CircuitBreakerError::Timeout(call_timeout_exception()));
+        settle_judged(&breaker, origin, start, &*define_failure, &timed_out);
+        breaker.settle_reported(|| breaker.notify_call_timeout(start));
+        breaker.settle_reported(|| {
+          if let Some(waker) = settlement.take_waker() {
+            waker.wake();
+          }
+        });
       }
     });
     let parasitic: Arc<dyn TaskExecutor> = Arc::from(Box::new(InlineTaskExecutor::new()) as Box<dyn TaskExecutor>);
@@ -197,13 +203,15 @@ impl<T, E> Attempt<T, E> {
   fn complete(&self, result: Result<T, E>) -> Result<T, CircuitBreakerError<E>> {
     let result = result.map_err(CircuitBreakerError::Failed);
     let Some(timer) = self.timer.as_ref() else {
-      if result.is_ok() {
-        self.breaker.notify_call_success(self.start);
-        self.breaker.call_succeeded(self.origin);
-      } else {
-        self.breaker.notify_call_failure(self.start);
-        self.breaker.call_failed(self.origin);
-      }
+      self.breaker.settle_reported(|| {
+        if result.is_ok() {
+          self.breaker.notify_call_success(self.start);
+          self.breaker.call_succeeded(self.origin);
+        } else {
+          self.breaker.notify_call_failure(self.start);
+          self.breaker.call_failed(self.origin);
+        }
+      });
       return result;
     };
     if !timer.settlement.settle_by_body() {
@@ -212,19 +220,26 @@ impl<T, E> Attempt<T, E> {
     timer.cancellable.cancel();
     settle_judged(&self.breaker, self.origin, self.start, &*timer.define_failure, &result);
     if result.is_err() {
-      self.breaker.notify_call_failure(self.start);
+      self.breaker.settle_reported(|| self.breaker.notify_call_failure(self.start));
     }
     result
   }
 }
 
+impl<T, E> Drop for Attempt<T, E> {
+  /// Lets go of the waker a dropped call left for its call timer, which
+  /// stays armed to count the call as timed out.
+  fn drop(&mut self) {
+    if let Some(timer) = self.timer.as_ref() {
+      drop(timer.settlement.take_waker());
+    }
+  }
+}
+
 /// Pekko's completion callback of a timed call (`CircuitBreaker.scala:828-834`):
-/// judges `result` with `define_failure` and counts it in `origin`. A panic
-/// in the judgment or in what counting it runs (an inline listener) is
-/// reported, as the promise reports a callback that throws and goes on
-/// (`Promise.scala`, `Transformation.handleFailure`), so the timer or poll
-/// that settled the call carries on; what was counted before the panic stays
-/// counted. A host that cannot catch a panic lets it unwind.
+/// judges `result` with `define_failure` and counts it in `origin`, reporting
+/// a panic in the judgment or in what counting it runs (an inline listener)
+/// as [`CircuitBreakerShared::settle_reported`] does.
 fn settle_judged<T, E>(
   breaker: &Arc<CircuitBreakerShared>,
   origin: CircuitBreakerPhase,
@@ -232,7 +247,7 @@ fn settle_judged<T, E>(
   define_failure: &DefineFailureFn<T, E>,
   result: &Result<T, CircuitBreakerError<E>>,
 ) {
-  let settled = catch_unwind(|| {
+  breaker.settle_reported(|| {
     if define_failure(result) {
       breaker.call_failed(origin);
     } else {
@@ -240,9 +255,6 @@ fn settle_judged<T, E>(
       breaker.call_succeeded(origin);
     }
   });
-  if let Err(payload) = settled {
-    breaker.report_settlement_panic(payload);
-  }
 }
 
 impl<T, E> RunningCall<T, E> {

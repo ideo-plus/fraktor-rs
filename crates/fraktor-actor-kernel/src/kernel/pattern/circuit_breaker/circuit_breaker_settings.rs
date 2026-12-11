@@ -40,8 +40,11 @@ impl CircuitBreakerSettings {
   pub const DEFAULT_MAX_RESET_TIMEOUT: Duration = Duration::from_secs(36_500 * 24 * 60 * 60);
 
   /// Creates the settings of a breaker that opens after `max_failures`
-  /// failures, fails a call that takes longer than `call_timeout` (zero for
-  /// no timeout) and waits `reset_timeout` before it lets a probe through.
+  /// failures, arms a call timer of `call_timeout` for each call (none for a
+  /// zero `call_timeout`) and waits `reset_timeout` before it lets a probe
+  /// through. A call ends with the call timeout only when its timer settles
+  /// it before the body does, so a body that outlasts `call_timeout` still
+  /// returns its own outcome while the scheduler has not fired the timer.
   ///
   /// The breaker opens when its failure count reaches `max_failures`
   /// exactly, so a `max_failures` of 0 never opens it, as in Pekko, whose

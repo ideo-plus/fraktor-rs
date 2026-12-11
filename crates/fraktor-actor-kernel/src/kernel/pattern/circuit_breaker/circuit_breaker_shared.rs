@@ -33,7 +33,7 @@ use super::{
 use crate::kernel::actor::scheduler::{
   Cancellable, FnSchedulerTask, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
 };
-use crate::kernel::execution_host::random_u64;
+use crate::kernel::execution_host::{catch_unwind, ignore_unwind, random_u64};
 use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
 
 struct BreakerState {
@@ -274,15 +274,29 @@ impl CircuitBreakerShared {
     self.scheduler.schedule_once(delay, Arc::from(Box::new(task) as Box<dyn SchedulerTask>), self.executor()).map(drop)
   }
 
-  /// Reports a call settlement that panicked, as the promise behind a Pekko
-  /// call reports a completion callback that throws (`Promise.scala`,
-  /// `Transformation.handleFailure`).
-  pub(crate) fn report_settlement_panic(&self, payload: PanicPayload) {
+  /// Runs `settle`, a part of a call's settlement that Pekko runs as a timer
+  /// task or as a completion callback on `parasitic` or the breaker's
+  /// executor (`CircuitBreaker.scala:814-853`), and reports a panic in it,
+  /// as those report a callback that throws (`Promise.scala`,
+  /// `Transformation.handleFailure`) and go on. What `settle` did before the
+  /// panic stays done. A host that cannot catch a panic lets it unwind.
+  pub(crate) fn settle_reported(&self, settle: impl FnOnce()) {
+    if let Err(payload) = catch_unwind(settle) {
+      self.report_settlement_panic(payload);
+    }
+  }
+
+  /// Reports a call settlement that panicked. A report that panics in turn,
+  /// or whose cause panics when dropped, ends the report and not the
+  /// settlement that made it.
+  fn report_settlement_panic(&self, payload: PanicPayload) {
     let message = payload
       .downcast_ref::<&'static str>()
       .map(|text| String::from(*text))
       .or_else(|| payload.downcast_ref::<String>().cloned());
-    self.executor.report_failure_with_cause(message.as_deref(), any::type_name::<PanicPayload>(), Some(payload));
+    ignore_unwind(|| {
+      self.executor.report_failure_with_cause(message.as_deref(), any::type_name::<PanicPayload>(), Some(payload));
+    });
   }
 
   /// Schedules `task` on the scheduler for the call timeout, running it on

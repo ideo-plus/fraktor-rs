@@ -249,7 +249,11 @@ impl CircuitBreaker {
     self.shared.failure_count()
   }
 
-  /// Runs `callback` each time the breaker opens.
+  /// Runs `callback` each time the breaker opens, except when opening fails
+  /// as Pekko's `Open._enter` throws (`CircuitBreaker.scala:1052-1065`,
+  /// `:897-899`): the scheduler refuses the reset, or the backed-off reset
+  /// timeout is a finite duration beyond range. The breaker is open all the
+  /// same, and the failure goes to the executor's `report_failure`.
   pub fn on_open(&self, callback: impl Fn() + Send + Sync + 'static) -> &Self {
     self.shared.add_transition_listener(CircuitBreakerPhase::Open, Arc::from(Box::new(callback) as Box<TransitionFn>));
     self
