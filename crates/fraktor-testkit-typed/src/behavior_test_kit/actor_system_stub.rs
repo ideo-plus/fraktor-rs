@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use fraktor_actor_kernel_domain::actor::Address;
-use fraktor_actor_typed::actor_system::ActorSystemView;
+use fraktor_actor_typed::{actor_ref::ActorRef, actor_system::ActorSystemView, receptionist::ReceptionistCommand};
+
+use crate::behavior_test_kit::test_inbox::{next_uid, TestInbox};
 
 /// Default name used by [`StubbedActorContext`](crate::behavior_test_kit::StubbedActorContext)
 /// for its stubbed system.
@@ -37,6 +39,7 @@ pub struct ActorSystemStub {
   root_path: RootActorPath,
   path: ActorPath,
   terminated: AtomicBool,
+  receptionist_inbox: TestInbox<ReceptionistCommand>,
 }
 
 impl ActorSystemStub {
@@ -45,7 +48,8 @@ impl ActorSystemStub {
   pub fn new(name: &str) -> Self {
     let root_path = RootActorPath::new(Address::new("pekko", name));
     let path = root_path.with_child("user");
-    Self { name: name.to_owned(), root_path, path, terminated: AtomicBool::new(false) }
+    let receptionist_inbox = TestInbox::at(root_path.with_child("receptionist"), next_uid());
+    Self { name: name.to_owned(), root_path, path, terminated: AtomicBool::new(false), receptionist_inbox }
   }
 
   /// Returns the name of this stubbed actor system.
@@ -95,6 +99,16 @@ impl ActorSystemStub {
     self.terminated.load(Ordering::Acquire)
   }
 
+  /// Returns the inbox collecting commands sent to this system's receptionist.
+  pub fn receptionist_inbox(&self) -> &TestInbox<ReceptionistCommand> {
+    &self.receptionist_inbox
+  }
+
+  /// Returns the receptionist reference that delivers to the stub's inbox.
+  pub fn receptionist(&self) -> ActorRef<ReceptionistCommand> {
+    self.receptionist_inbox().actor_ref().clone()
+  }
+
   /// Returns the tree description of this stubbed system.
   ///
   /// Mirrors `ActorSystemStub.printTree`.
@@ -124,5 +138,9 @@ impl ActorSystemView for ActorSystemStub {
 
   fn is_terminated(&self) -> bool {
     self.is_terminated()
+  }
+
+  fn receptionist(&self) -> ActorRef<ReceptionistCommand> {
+    self.receptionist()
   }
 }

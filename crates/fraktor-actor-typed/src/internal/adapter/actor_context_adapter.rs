@@ -92,7 +92,9 @@ impl<'a, 'k, T: Send + 'static> ActorContextAdapter<'a, 'k, T> {
 
   /// Lazily initializes and returns the actor system view for this delivery.
   fn system_view(&self) -> &dyn ActorSystemView {
-    self.system.get_or_init(|| KernelActorSystemView::from_root(self.classic.self_ref().path().root().clone()))
+    self
+      .system
+      .get_or_init(|| KernelActorSystemView::new(self.classic.self_ref().path().root().clone(), self.classic.system()))
   }
 
   /// Returns the children the kernel's context watches.

@@ -19,6 +19,8 @@
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
 use fraktor_actor_kernel_domain::actor::Address;
 
+use crate::{actor_ref::ActorRef, receptionist::ReceptionistCommand};
+
 /// Read-only view of a typed actor system exposed through
 /// [`ActorContext::system`](crate::context::ActorContext::system).
 ///
@@ -45,4 +47,7 @@ pub trait ActorSystemView {
   ///
   /// Mirrors `ActorSystem.isTerminated` and `ActorSystemStub.isTerminated`.
   fn is_terminated(&self) -> bool;
+
+  /// Returns the service receptionist of this system.
+  fn receptionist(&self) -> ActorRef<ReceptionistCommand>;
 }

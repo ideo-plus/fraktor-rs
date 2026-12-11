@@ -17,22 +17,30 @@
 //! Kernel-backed [`ActorSystemView`] exposed by
 //! [`ActorContextAdapter`](crate::internal::adapter::ActorContextAdapter).
 
-use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
+use fraktor_actor_kernel::kernel::actor::{
+  actor_path::{ActorPath, RootActorPath},
+  actor_system::WeakActorSystem,
+};
 use fraktor_actor_kernel_domain::actor::Address;
 
-use crate::actor_system::ActorSystemView;
+use crate::{
+  actor_ref::ActorRef,
+  actor_system::ActorSystemView,
+  receptionist::{Receptionist, ReceptionistCommand},
+};
 
 /// Minimal read-only system view derived from the running actor's root path.
 pub(crate) struct KernelActorSystemView {
   root_path: RootActorPath,
   path: ActorPath,
+  system: WeakActorSystem,
 }
 
 impl KernelActorSystemView {
   /// Builds the system view from the kernel actor's `root_path`.
-  pub(crate) fn from_root(root_path: RootActorPath) -> Self {
+  pub(crate) fn new(root_path: RootActorPath, system: WeakActorSystem) -> Self {
     let path = root_path.with_child("user");
-    Self { root_path, path }
+    Self { root_path, path, system }
   }
 }
 
@@ -51,5 +59,9 @@ impl ActorSystemView for KernelActorSystemView {
 
   fn is_terminated(&self) -> bool {
     false
+  }
+
+  fn receptionist(&self) -> ActorRef<ReceptionistCommand> {
+    Receptionist::for_system(&self.system).actor_ref().clone()
   }
 }

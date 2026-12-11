@@ -34,6 +34,7 @@ use fraktor_actor_typed::{
   context::ActorContext,
   logging::LogLevel,
   props::Props,
+  receptionist::{Receptionist, ServiceKey},
   timer::{TimerKey, TimerMode},
 };
 use fraktor_testkit_typed::behavior_test_kit::{
@@ -73,11 +74,7 @@ struct CookiesForYou {
   nr_cookies: usize,
 }
 
-/// The commands of the original `Parent` that the typed context supports so
-/// far: spawning, stopping, watching children (#1333), message adapters and ask
-/// (#1334), timers and `schedule_once` (#1335), logging (#1336), system
-/// address (#1363), and spawning with `Props` (#1337). The remaining ones come
-/// with the context operations they need (#1338).
+/// Commands of the `Parent` behavior in Pekko's `BehaviorTestKitSpec`.
 #[derive(Clone, Debug, PartialEq)]
 enum Command {
   SpawnChild,
@@ -113,6 +110,7 @@ enum Command {
     reply_to: ActorRef<Arc<dyn Cancellable>>,
   },
   AskForCookiesFrom(ActorRef<CookieDistributorCommand>),
+  RegisterWithReceptionist(String),
 }
 
 /// The original `Parent.init` wrapped in `Behaviors::with_timers` (#1335), with
@@ -201,6 +199,10 @@ fn parent_init() -> Behavior<Command> {
               },
             );
           },
+          | Command::RegisterWithReceptionist(name) => {
+            let key = ServiceKey::new(name);
+            context.system().receptionist().tell(Receptionist::register(&key, context.self_ref()));
+          },
           | Command::Schedule { key, delay, mode, cmd } => match mode {
             | TimerMode::SingleMode => timers.start_single_timer(key, *cmd, delay),
             | TimerMode::FixedDelayMode => timers.start_timer_with_fixed_delay_with_initial(key, *cmd, delay, delay),
@@ -235,6 +237,25 @@ fn parent_init() -> Behavior<Command> {
       },
     )
   })
+}
+
+// BehaviorTestKit's receptionist support must "register with receptionist without crash".
+#[test]
+fn register_with_receptionist_without_crash() {
+  let mut kit = BehaviorTestKit::new(parent_init());
+  kit.run(Command::RegisterWithReceptionist("aladin".to_owned()));
+}
+
+// BehaviorTestKit's receptionist support must "capture Register message in receptionist's inbox".
+#[test]
+fn capture_register_message_in_receptionist_inbox() {
+  let mut kit = BehaviorTestKit::new(parent_init());
+  assert!(!kit.receptionist_inbox().has_messages());
+  kit.run(Command::RegisterWithReceptionist("aladin".to_owned()));
+  assert!(kit.receptionist_inbox().has_messages());
+  let actor = kit.self_inbox().actor_ref().clone();
+  kit.receptionist_inbox().expect_message(Receptionist::register(&ServiceKey::new("aladin"), actor));
+  assert!(!kit.receptionist_inbox().has_messages());
 }
 
 /// The original `Child.Action`, a sealed trait with no case.

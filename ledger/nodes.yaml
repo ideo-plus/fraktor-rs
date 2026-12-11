@@ -166,10 +166,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitSpec
     test_cases_approx: 34
-  status: red
+  status: green
   triage:
-    kind: pending
-    reason: '原典35件のうち33件を behavior_test_kit_spec.rs に書き、原典どおり Behaviors::with_timers で包んだ fixture で回して成功した（#1334 の message adapter・run・ask の10件、#1335 で既存 deferred 4件を昇格し timer・scheduleOnce の4件を追加、#1363 で ActorContext.system と ActorSystemStub により return default address の1件を追加、#1337 で Props を使う3件を追加）。残る2件は typed の口（receptionist は #1338）を待つ（ケースごとの内訳は docs/design/issue-1274-behavior-test-kit-specs.md・docs/design/issue-1333-actor-context-spawn-stop-watch.md §5・docs/design/issue-1336-actor-context-log-and-captured-log-event.md・docs/design/issue-1334-actor-context-message-adapter-and-ask.md・docs/design/issue-1335-typed-timers-and-schedule-once.md）。'
+    kind: ported
+    reason: '原典35件を behavior_test_kit_spec.rs に移植した。#1337 で Props の3件を、#1338 で ActorContext.system からの登録と receptionist inbox の2件を追加した。ケースの内訳は docs/design/issue-1274-behavior-test-kit-specs.md を参照。'
   needs:
     testkit: ['expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['random']
@@ -178,8 +178,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 33
-    passing: 33
+    ported: 35
+    passing: 35
     excluded: []
   rust:
     crate: fraktor-testkit-typed
@@ -204,6 +204,7 @@ nodes:
       kind: auxiliary
       reason: "#1989 で追加した、記録した Effect::Scheduled どうしで値を比べられないとき panic することを確かめる補助試験（docs/pekko-differences/2031-scheduled-equality.yaml）。原典のケースではない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-testkit-typed/src/test/java/org/apache/pekko/actor/testkit/typed/javadsl/BehaviorTestKitTest.java
   name: actor-testkit-typed:BehaviorTestKitTest
   kind: test
@@ -211,10 +212,10 @@ nodes:
     module: actor-testkit-typed
     class: BehaviorTestKitTest
     test_cases_approx: 17
-  status: red
+  status: green
   triage:
-    kind: pending
-    reason: "区分：16件は設計で畳む（BehaviorTestKitSpec へ）、allowAssertionsUsingPartialFunctions は原典に中身が無い、canUseTimerScheduledInJavaApi は対象が Rust に無い。オーナー承認 2026-12-06（元帥経由、msg_6ca015af441c、#1274）。状態は畳み先と同じ red に置き、BehaviorTestKitSpec が green になったら green にする"
+    kind: adapt
+    reason: "オーナー承認済みの16件は BehaviorTestKitSpec へ統合した。allowAssertionsUsingPartialFunctions は原典に中身がなく、canUseTimerScheduledInJavaApi は Rust に対象がない。2026-12-06 承認（元帥経由、msg_6ca015af441c、#1274）。"
   needs:
     testkit: ['receive-message', 'behavior-test-kit', 'test-inbox']
     premise_flags: []
@@ -303,6 +304,7 @@ nodes:
     crate: null
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: actor-testkit-typed/src/test/java/jdocs/org/apache/pekko/actor/testkit/typed/javadsl/JUnitJupiterIntegrationExampleTest.java
   name: actor-testkit-typed:JUnitJupiterIntegrationExampleTest
   kind: test
@@ -9061,10 +9063,10 @@ nodes:
     module: actor-typed-tests
     class: LocalReceptionistSpec
     test_cases_approx: 12
-  status: unported
+  status: green
   triage:
-    kind: pending
-    reason: null
+    kind: ported
+    reason: 'LocalReceptionistSpec と同じファイルの LocalReceptionistBehaviorSpec の全12件を #1338 で移植した。'
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
     premise_flags: ['eventually']
@@ -9072,14 +9074,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 12
+    passing: 12
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-testkit-typed
+    test_file: crates/fraktor-testkit-typed/tests/local_receptionist_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/LogMessagesSpec.scala
   name: actor-typed-tests:LogMessagesSpec
   kind: test
