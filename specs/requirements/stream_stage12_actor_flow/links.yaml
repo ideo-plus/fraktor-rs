@@ -180,9 +180,9 @@ gaps:
   issue: '#1903'
   note: 段 12A は順方向仕様鎖と Quint のみ。fraktor-stream-typed 実装と Spec 移植は段 12B で実施（MapAsyncPartitionedSpec の AnyFlatSpec 22 ケース数え直しは #1846）
 - id: GAP-TAF-002
-  kind: actor-dependency
-  issue: '#1776'
-  note: ActorFlow.ask 内部の pattern.extended.ask（ExplicitAsk）と TimeoutException 変換は #1776 および #1882 依存
+  kind: unported-stage12
+  issue: '#1903'
+  note: ExplicitAsk は #2380 で実装済み。ActorFlow.ask の呼び出しと TimeoutException 変換を段 12B で移植する
 - id: GAP-TAF-003
   kind: cross-stage-dependency
   issue: '#1898'

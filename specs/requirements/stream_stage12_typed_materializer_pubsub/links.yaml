@@ -84,14 +84,10 @@ negative_control_runs:
 source_cases:
 - node: stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/MaterializerForTypedSpec.scala
   case: use system materializer by default
-  scenarios:
-  - SCN-TMP-001
   gaps:
   - GAP-TMP-001
 - node: stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/MaterializerForTypedSpec.scala
   case: allow for custom instances for special cases
-  scenarios:
-  - SCN-TMP-001
   gaps:
   - GAP-TMP-001
 - node: stream-typed/src/test/scala/org/apache/pekko/stream/typed/scaladsl/MaterializerForTypedSpec.scala
@@ -120,13 +116,13 @@ source_cases:
   - GAP-TMP-003
 gaps:
 - id: GAP-TMP-001
-  kind: actor-dependency
-  issue: '#1881'
-  note: ClassicActorSystemProvider 経由の SystemMaterializer / カスタム Materializer 解決は #1881 と段 12B（#1903）依存
+  kind: unported-stage12
+  issue: '#1903'
+  note: ClassicActorSystemProvider は #2351 で実装済み。typed の系で既定とカスタムの Materializer を使う経路を段 12B で移植する
 - id: GAP-TMP-002
-  kind: actor-dependency
-  issue: '#1882'
-  note: ClassicActorContextProvider 経由の ActorContext 束縛 Materializer と AbruptStageTerminationException は #1882 と段 12B（#1903）依存
+  kind: unported-stage12
+  issue: '#1903'
+  note: typed の ActorContext を classic 側で扱うアダプタは #2282 で実装済み。ActorContext 束縛 Materializer と停止時の AbruptStageTerminationException を段 12B で移植する
 - id: GAP-TMP-003
   kind: unported-stage12
   issue: '#1903'

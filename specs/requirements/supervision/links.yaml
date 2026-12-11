@@ -317,7 +317,13 @@ source_cases:
       reason: 親の faultResume による子孫への Resume 伝播（resumeChildren）と全生存アクターの suspend 解除（settledMeansResumed）は actor_termination.qnt（aResumeAnswersThePerpetratorsFailureTest）が持つ
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorHierarchySpec.scala
     case: suspend children while failing
-    gaps: [GAP-SUP-007]
+    other_domain:
+      domain: supervisor_failure_suspend
+      spec: crates/fraktor-actor/specs/supervisor_failure_suspend.qnt
+      reason: >-
+        deciderStartsDuringSuspendTest と descendantsSuspendBeforeDecisionTest を
+        mbt-replays/supervisor-failure-suspend.json で再生する。
+        Rust の suspend_children_while_failing は判断中に応答せず Resume 後に応答することを確認する。
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorHierarchySpec.scala
     case: handle failure in creation when supervision strategy returns Resume and Restart
     other_domain:
@@ -383,16 +389,14 @@ gaps:
     kind: missing-in-quint
     issue: "#724"
     note: システムメッセージ処理中の NonFatal 例外（decider 送出）で後続システムメッセージを失わない振る舞いがどの .qnt にも無い
-  - id: GAP-SUP-007
-    kind: missing-in-quint
-    issue: "#713"
-    note: 監督判定中の子孫メールボックスの suspend と判定後の再開がどの .qnt にも無い
   - id: GAP-SUP-008
-    kind: missing-in-quint
-    issue: "#1835"
-    note: 再起動上限超過による永久失敗・停止と監視者（監督）への Terminated 通知を合わせて扱う遷移がどの .qnt にも無い（#1835・death_watch の GAP-DW-004 と同じ穴）
+    kind: partial-in-quint
+    issue: "#2509"
+    note: >-
+      death_watch.qnt の restartSilentUntilRetryLimitTest は上限超過で外部監視者への通知を再生する。
+      SupervisorHierarchySpec.scala:792-815 のように監督自身が監視する経路を Quint と MBT に追加する。
   - id: GAP-SUP-009
     kind: missing-negative-control
-    issue: "#2306"
+    issue: "#2510"
     ears_ids: [EARS-SUP-008]
     note: deadRevivesViolatesInvariantTest は停止後の蘇生（w.alive == true）だけを破り、停止状態のまま停止回数が増える（w.stops > 1）壊した版を持たない

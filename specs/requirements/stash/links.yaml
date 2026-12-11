@@ -173,5 +173,7 @@ source_cases:
 gaps:
   - id: GAP-STASH-004
     kind: missing-in-quint
-    issue: "#1864"
-    note: 非溢れの通常 stash/unstashAll 経路および context.become/unbecome によるプロトコル切替の証人が bounded_stash.qnt に無い（ActorWithStashSpec.scala:121,129。#1864 からの分離起票候補）
+    issue: "#2508"
+    note: >-
+      ActorWithStashSpec.scala:121-139 の通常時の stash/unstashAll と become/unbecome による
+      プロトコル切り替えを bounded_stash.qnt と MBT に追加する。
