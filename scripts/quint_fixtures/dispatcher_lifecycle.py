@@ -17,7 +17,7 @@ FIXTURE = actor_fixture(
         "closingWhileRescheduledShutsDownTest",
         "droppedTimerShutsDownTest",
     ),
-    fields=("inhabitants", "schedule", "live", "schedulerOpen", "shutdowns", "stranded"),
+    fields=("inhabitants", "schedule", "live", "timers", "schedulerOpen", "shutdowns", "stranded"),
     mutants=(
         Mutant("no_recreate", (), ("noRecreateStrandsTest",)),
         Mutant("ignore_inhabitants", (), ("ignoreInhabitantsShutsBusyTest",)),

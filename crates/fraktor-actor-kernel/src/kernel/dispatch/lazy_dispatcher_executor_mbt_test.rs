@@ -22,7 +22,7 @@
 //! executor, the executors shut down and whether an inhabitant found an
 //! executor are compared with the trace after every step.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 use fraktor_actor_kernel_domain::dispatch::ShutdownSchedule;
 use serde::Deserialize;
@@ -37,6 +37,7 @@ struct State {
   inhabitants: i64,
   schedule: i64,
   live: bool,
+  timers: i64,
   scheduler_open: bool,
   shutdowns: i64,
   stranded: bool,
@@ -101,32 +102,40 @@ fn schedule_code(schedule: ShutdownSchedule) -> i64 {
 fn difference(states: &[State]) -> Option<String> {
   let mut rig = Rig::new();
   let mut inhabitants: Vec<PoolAttachment> = Vec::new();
-  let mut open = true;
+  let mut terminated = false;
   let mut stranded = false;
   for state in states {
     match state.action.as_str() {
       | "init" | "initNoRecreate" | "initIgnoreInhabitants" | "initForgetSchedule" => {},
       | "arrive" => inhabitants.push(PoolAttachment::shared(&rig.dispatcher)),
+      | "use" if terminated => {
+        if rig.dispatcher.execute(Box::new(|| {})).is_ok() {
+          rig.factory.latest().run_all();
+        } else {
+          stranded = true;
+        }
+      },
       | "use" => stranded |= rig.dispatcher.executor().is_none(),
       | "leave" => drop(inhabitants.pop().expect("an inhabitant to leave")),
       | "fire" => rig.pass_timeout(),
       // The scheduler drops the action unrun when it goes away.
       | "dropTimer" => drop(rig.scheduler.take()),
-      | "closeScheduler" => {
-        rig.close_scheduler();
-        open = false;
+      | "closeScheduler" => rig.close_scheduler(),
+      | "terminate" => {
+        rig.dispatcher.terminate();
+        terminated = true;
       },
-      | "terminate" => rig.dispatcher.terminate(),
       | other => panic!("the replay has no action {other}"),
     }
     let lifecycle = rig.dispatcher.lifecycle();
-    let live = rig.dispatcher.current_executor().is_some();
+    let scheduler = rig.scheduler.as_deref();
     let seen = State {
       action: state.action.clone(),
       inhabitants: i64::try_from(lifecycle.inhabitants()).expect("a small count"),
       schedule: schedule_code(lifecycle.schedule()),
-      live,
-      scheduler_open: open,
+      live: rig.dispatcher.current_executor().is_some(),
+      timers: i64::from(scheduler.is_some_and(|scheduler| scheduler.time_until_next_tick().is_some())),
+      scheduler_open: scheduler.is_some_and(|scheduler| !scheduler.is_closed()),
       shutdowns: i64::try_from(rig.factory.shutdowns()).expect("a small count"),
       stranded,
     };

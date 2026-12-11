@@ -24,15 +24,15 @@
 // (actors attached, or tasks running). `timers` is the number of shutdown
 // actions waiting in the scheduler: the three schedule states hold exactly
 // one of them while not UNSCHEDULED. `schedulerOpen` turns false when the
-// system closes its scheduler, which runs the waiting action at once.
+// system closes its scheduler or the scheduler is dropped.
 // `terminate` is fraktor's system termination, which shuts every executor
 // down after the scheduler closed (design doc §4.3 T7).
 //
 // Rust-specific transitions (docs/guides/testing-and-verification.md 4.1):
 // - in-flight: the timer fires between any two other steps, including an
 //   attach that has not yet asked for its executor (`use`).
-// - unrun Drop: `dropTimer` is the scheduler dropping the shutdown action
-//   without running it; the dispatcher treats it as a refused timer.
+// - unrun Drop: `dropTimer` is loss of the scheduler with a queued shutdown
+//   action. The action is dropped unrun and future schedules are refused.
 // - re-entry: shutting an executor down may drop the tasks it queued, whose
 //   inhabitants then leave; `leave` may follow any shutdown step, and the
 //   executor is shut down outside the lock that the decision took.
@@ -182,8 +182,8 @@ module dispatcher_lifecycle {
   // The scheduler runs the shutdown action after `shutdown-timeout`.
   action fire = all { timers > 0, settle(timerFired(mode, current), timers - 1, schedulerOpen, false) }
 
-  // The scheduler drops the shutdown action without running it.
-  action dropTimer = all { timers > 0, settle(scheduleRefused(current), timers - 1, schedulerOpen, false) }
+  // The scheduler is dropped with the shutdown action still pending.
+  action dropTimer = all { timers > 0, settle(scheduleRefused(current), timers - 1, false, false) }
 
   // The system closes its scheduler, which runs the waiting action at once
   // (`TaskRunOnClose`); a timer it asks for again is refused.
@@ -273,10 +273,13 @@ module dispatcher_lifecycle {
     init.then(arrive).then(use).then(leave).then(arrive).then(use).then(leave).then(closeScheduler)
       .expect(not(live) and shutdowns == 1 and timers == 0 and schedule == UNSCHEDULED and invariant)
 
-  // A shutdown action dropped unrun shuts the idle executor down.
+  // Losing the scheduler drops the action unrun. Later work may still
+  // create an executor, whose shutdown is immediate when it goes idle.
   run droppedTimerShutsDownTest =
     init.then(arrive).then(use).then(leave).then(dropTimer)
-      .expect(not(live) and shutdowns == 1 and timers == 0 and invariant)
+      .expect(not(live) and shutdowns == 1 and timers == 0 and not(schedulerOpen) and invariant)
+      .then(arrive).then(use).then(leave)
+      .expect(not(live) and shutdowns == 2 and timers == 0 and schedule == UNSCHEDULED and invariant)
 
   run noRecreateStrandsTest =
     initNoRecreate.then(arrive).then(use).then(leave).then(fire).then(arrive).then(use)

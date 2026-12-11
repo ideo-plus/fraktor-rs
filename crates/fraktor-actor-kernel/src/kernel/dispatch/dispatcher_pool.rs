@@ -54,22 +54,6 @@ impl Drop for ReportDone<'_> {
   }
 }
 
-/// Keeps the ticket of `slot` among the parked ones when handing it to its
-/// executor unwinds, so that the task it was made for keeps a ticket and
-/// runs once the list changes.
-struct ParkOnUnwind<'a> {
-  pool: &'a DispatcherPool,
-  slot: Option<usize>,
-}
-
-impl Drop for ParkOnUnwind<'_> {
-  fn drop(&mut self) {
-    if let Some(slot) = self.slot {
-      self.pool.park(slot);
-    }
-  }
-}
-
 /// The executor of one slot.
 enum PoolSlot {
   /// An executor made once and kept until its slot leaves, as a pinned
@@ -363,18 +347,15 @@ impl DispatcherPool {
     let Some(executor) = entry.as_ref().and_then(PoolSlot::executor) else {
       return false;
     };
-    let mut unwinding = ParkOnUnwind { pool: self, slot: Some(slot) };
     // The retry reads the slot's executor again, as Pekko's reads
     // `executorService` again (`Dispatcher.registerForExecution`).
-    let accepted = match executor.execute((self.ticket)(slot)) {
+    match executor.execute((self.ticket)(slot)) {
       | Ok(()) => true,
       | Err(refused) => match entry.as_ref().and_then(PoolSlot::executor) {
         | Some(again) => again.execute(refused.into_task()).is_ok(),
         | None => false,
       },
-    };
-    unwinding.slot = None;
-    accepted
+    }
   }
 
   /// Records the `BootstrapSetup` [`ExecutionContextExecutor`] backing

@@ -7005,15 +7005,16 @@ PR の 5 手が 60 秒に収まらなくなった（手元で約 390 秒。足�
 - **住人**：共有のプールの slot の mailbox（作ってから閉じるまで）と、`execute_default`・系の `execution_context` のタスク（渡してから終わるか落とされるまで）。mailbox の run の切符は数えない（原典も `registerForExecution` は数えない）
 - **既定の slot は系が住人を 1 つ持つ**：ガーディアンの番は既定の slot で回り、mailbox を持たない。原典ではガーディアンのアクターが既定の dispatcher に付いていて、系が動く間は止まらない。同じにするため、系はプールを作るときに既定の slot の住人を 1 つ取り、系の終了（`DispatcherPool::shutdown`）で放す
 - **実行器は最初の住人が求めたときに作る**：原典の委譲は lazy で、使われない dispatcher はスレッドを持たない。系を作るときに実行器を作らない
-- **作り直せるのは住人を持つ呼び手だけ**：住人がいなければ実行器を作らない。系の終了のあとに残った切符は実行器を作らず、前と同じく断られる。住人を持たずに作ると、停止の予約がもう来ないためスレッドが残る
-- **予約が断られたとき**：系の scheduler が閉じている、もう無い、または期限が長すぎて断られたときは、その場で止める（原典の `IllegalStateException` の枝）。原典は住人が戻っていても止めて作り直させるが、ここでは住人がいないときだけ止める。作り直されるので呼び手には同じに見える
+- **生成中の停止**では、最後の住人が去ったときと系が終了したときに世代を更新する。生成を始めたときと世代が一致する場合だけ実行器を登録する。登録できなかった実行器はロックの外で止める。系の終了後に新たに受け付けるのは `execution_context` のタスクである
+- **生成時の panic** では、渡せなかった run を取り戻して mailbox を idle にする。別の切符がすでに run を取った場合は、同じ slot に切符を戻す
+- **予約が断られたとき**は、scheduler が閉じているか失われていれば、住人のいない実行器をその場で止める。scheduler の上限を超える `shutdown-timeout` は系の起動時に設定エラーになる
 - **予約が実行されずに落とされたとき**：断られたのと同じに扱う（`ShutdownTimer` の `Drop`）。予約を待ったまま止まらない dispatcher を残さないため（Rust 固有の「未実行 Drop」）
 - **系の終了**：scheduler を閉じると待っている停止が走り（`TaskRunOnClose`）、mailbox が閉じて住人が去ると予約は断られてその場で止まる。そのあと `DispatcherPool::shutdown` が既定の slot の住人を放し、残る実行器も止める（T7）。終了のあとに `execution_context` へ渡したタスクは実行器を作り直し、終わると予約が断られてその場で止まる（DispatcherShutdownSpec）
-- **scheduler の駆動**：停止の予約は系の `LightArrayRevolverScheduler` に置く。プールの系はこの wheel を回すスレッドを持たず、`run_until_idle`・`run_one`・ドライバ（`RevolverSchedulerDriver`）が回す。回されない系では、停止は系の終了まで来ない（前と同じ）
+- **scheduler の駆動**では、`DispatcherPrerequisites` とプラットフォームの `ThreadFactory` を持つ系が専用スレッドで `LightArrayRevolverScheduler` を進める。最後の actor が止まった後も期限まで進み、scheduler が閉じるとスレッドが起きて終了する。手動で駆動する系では `run_one` や `run_until_idle` が wheel を進める
 - **Pinned**：アクターごとの実行器は mailbox が閉じたときに止める（#1565）。既定の dispatcher が Pinned の場合、mailbox に属さない仕事の実行器はシステムの終了時に止める（#1566）
 - **`dispatcher_execution_context.qnt` の直し**：停止のあとのタスクが 2 回断られる run（`shutdownCausesDoubleRejectionTest`）は原典と違っていた。作り直して走る run（`shutdownRecreatesExecutorTest`）に替えた
 
-**形式検証**：`crates/fraktor-actor/specs/dispatcher_lifecycle.qnt`（原典だけから書いた。不変条件は予約と待つ停止の対応、閉じた scheduler に予約が無いこと、住人がいる間は止めないこと、住人なしに作らないこと、住人は必ず実行器を得ること、空いた実行器は必ず停止に向かうこと。負の対照は `noRecreate`、`ignoreInhabitants`、`forgetSchedule`）。Lean は `tools/lean/DispatcherLifecycle`（Rust の各手の詳細化、不変条件の帰納、3 つの負の対照の反証）。MBT は `lazy_dispatcher_executor_mbt_test.rs` が本物の `LazyDispatcherExecutor` と `LightArrayRevolverScheduler` で 8 本を再生し、3 つの負の対照が分かれることを確かめる。
+**形式検証**は `crates/fraktor-actor/specs/dispatcher_lifecycle.qnt` が停止予約と住人の関係を定義し、`tools/lean/DispatcherLifecycle` が Rust の状態遷移との対応と不変条件を証明する。MBT は本物の実行器と scheduler で 8 本を再生する。scheduler を破棄した後に再度アイドルになったときも、予約数と停止回数を比較する。負の対照は `noRecreate`、`ignoreInhabitants`、`forgetSchedule` の 3 本である。
 
 ### 11.15 段 7b の配送を段 6 より先に入れる（[Issue #259](https://github.com/ideo-plus/fraktor-rs/issues/259)）
 

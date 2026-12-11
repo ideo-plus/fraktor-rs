@@ -17,6 +17,7 @@
 //! The table of dispatcher definitions a system verifies against.
 
 use alloc::{
+  format,
   string::{String, ToString},
   vec::Vec,
 };
@@ -26,7 +27,7 @@ use fraktor_actor_kernel_domain::dispatch::DefaultDispatcherPolicy;
 use fraktor_actor_port::DispatcherExecutorFactory;
 
 use crate::kernel::{
-  actor::setup::Setup,
+  actor::{check_max_delay, setup::Setup, ConfigurationException},
   dispatch::{DispatcherConfig, DispatcherExecutorRegistration, DispatcherKind, Throughput, DEFAULT_SHUTDOWN_TIMEOUT},
   sync::Arc,
 };
@@ -142,11 +143,20 @@ impl Dispatchers {
   /// as the default dispatcher, whose own default is
   /// [`DEFAULT_SHUTDOWN_TIMEOUT`], as every dispatcher's configuration falls
   /// back to `pekko.actor.default-dispatcher`.
+  /// At startup, the system rejects a timeout outside its scheduler's range.
   #[must_use]
   pub fn with_shutdown_timeout(mut self, id: &str, timeout: Duration) -> Self {
     self.shutdown_timeouts.retain(|(existing, _)| existing != id);
     self.shutdown_timeouts.push((id.to_string(), timeout));
     self
+  }
+
+  pub(crate) fn validate_shutdown_timeouts(&self, tick_duration: Duration) -> Result<(), ConfigurationException> {
+    self.shutdown_timeouts.iter().try_for_each(|(id, timeout)| {
+      check_max_delay(tick_duration, *timeout).map_err(|error| {
+        ConfigurationException::new(format!("Dispatcher [{id}] has an invalid shutdown-timeout: {error}"))
+      })
+    })
   }
 
   /// Returns the `shutdown-timeout` of the dispatcher `id`.

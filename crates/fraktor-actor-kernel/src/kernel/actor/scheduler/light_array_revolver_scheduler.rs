@@ -24,6 +24,7 @@ use core::any::Any;
 use core::time::Duration;
 use fraktor_actor_port::scheduler::SchedulerTick;
 use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use spin::Once;
 
 use super::wheel_state::WheelState;
 use super::{
@@ -36,7 +37,7 @@ use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use fraktor_actor_port::sync::LockFactory;
-use fraktor_actor_port::Clock;
+use fraktor_actor_port::{Clock, ThreadFactory, WakeSignal, WakeSignalFactory};
 
 #[cfg(test)]
 #[path = "light_array_revolver_scheduler_test.rs"]
@@ -118,9 +119,8 @@ impl SchedulerClock {
   }
 }
 
-/// Where the scheduler logs a task that failed while it closed: the message
-/// of the failure, the name of the type of the value the task threw, and the
-/// value itself when the task panicked.
+/// Where the scheduler logs a task failure on its background thread or
+/// during close: the message, payload type, and panic payload.
 pub(crate) type TimerTaskLog = Arc<dyn Fn(Option<String>, &'static str, Option<Box<dyn Any + Send>>) + Send + Sync>;
 
 struct SchedulerInner {
@@ -128,6 +128,7 @@ struct SchedulerInner {
   clock: SchedulerClock,
   failure_catcher: LockCell<Option<Arc<dyn FailureCatcher>>>,
   timer_task_log: LockCell<Option<TimerTaskLog>>,
+  driver_wake: Once<Arc<dyn WakeSignal>>,
   stopped: AtomicBool,
   queue: LockCell<VecDeque<Arc<TaskHolder>>>,
   wheel: LockCell<WheelState>,
@@ -150,6 +151,7 @@ impl SchedulerInner {
       clock,
       failure_catcher: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::failure_catcher", failure_catcher),
       timer_task_log: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::timer_task_log", None),
+      driver_wake: Once::new(),
       stopped: AtomicBool::new(false),
       queue: LockCell::new(SpinLockFactory.new_lock(), "Scheduler::queue", VecDeque::new()),
       clock_generation: AtomicU64::new(0),
@@ -266,7 +268,7 @@ impl SchedulerInner {
     }
   }
 
-  fn next_tick(&self) -> TickOutcome {
+  fn next_tick(&self, background: bool) -> TickOutcome {
     if self.is_closed() {
       return TickOutcome::Stopped;
     }
@@ -290,8 +292,16 @@ impl SchedulerInner {
       }
     };
 
+    let catcher = if background && !tasks_to_run.is_empty() { self.failure_catcher() } else { None };
     for holder in tasks_to_run {
-      holder.execute_task();
+      match &catcher {
+        | Some(catcher) => self.log_task_failure(catcher.run(&mut || {
+          holder.execute_task();
+        })),
+        | None => {
+          holder.execute_task();
+        },
+      }
     }
 
     if self.is_closed() {
@@ -308,21 +318,32 @@ impl SchedulerInner {
     if self.stopped.swap(true, Ordering::AcqRel) {
       return;
     }
+    self.wake_driver();
     let drained = self.wheel.with(|wheel| self.queue.with(|queue| wheel.clear_all(queue)));
     let catcher = self.failure_catcher();
-    let log = self.timer_task_log.with(|log| log.clone());
     for holder in drained {
       if holder.runs_on_close() {
-        if let Some(RunOutcome::Failed { message, cause_type, payload }) =
-          holder.run_on_close_with_catcher(catcher.as_ref())
-        {
-          if let Some(log) = &log {
-            log(message, cause_type, payload);
-          }
+        if let Some(outcome) = holder.run_on_close_with_catcher(catcher.as_ref()) {
+          self.log_task_failure(outcome);
         }
       } else {
         holder.discard();
       }
+    }
+  }
+
+  fn log_task_failure(&self, outcome: RunOutcome) {
+    if let RunOutcome::Failed { message, cause_type, payload } = outcome {
+      let log = self.timer_task_log.with(|log| log.clone());
+      if let Some(log) = log {
+        log(message, cause_type, payload);
+      }
+    }
+  }
+
+  fn wake_driver(&self) {
+    if let Some(signal) = self.driver_wake.get() {
+      signal.notify();
     }
   }
 
@@ -473,6 +494,27 @@ impl LightArrayRevolverScheduler {
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, failure_catcher, true)) }
   }
 
+  /// Starts a threaded system's scheduler. The worker releases the scheduler
+  /// before sleeping, and closing or dropping it wakes the worker to exit.
+  pub(crate) fn start_background(scheduler: &Arc<Self>, threads: &dyn ThreadFactory, signals: &dyn WakeSignalFactory) {
+    let signal = Arc::from(signals.new_signal());
+    let signal = Arc::clone(scheduler.inner.driver_wake.call_once(|| signal));
+    let scheduler = Arc::downgrade(scheduler);
+    threads.spawn(Box::new(move || {
+      while let Some(current) = scheduler.upgrade() {
+        let outcome = current.inner.next_tick(true);
+        drop(current);
+        match outcome {
+          | TickOutcome::Advanced => {},
+          | TickOutcome::Sleep(delay) => {
+            signal.wait(delay);
+          },
+          | TickOutcome::Stopped => break,
+        }
+      }
+    }));
+  }
+
   /// Removes the [`FailureCatcher`] used to catch repeating task panics.
   #[cfg(feature = "test-support")]
   pub(crate) fn clear_failure_catcher(&self) {
@@ -480,10 +522,9 @@ impl LightArrayRevolverScheduler {
     drop(replaced);
   }
 
-  /// Installs the log that a task run while the scheduler closes reports its
-  /// failure to, as Pekko's `LightArrayRevolverScheduler` logs it to the
-  /// system's `log` (`LightArrayRevolverScheduler.scala:188-205`). A
-  /// scheduler without this log drops the failure.
+  /// Installs the log for failures detected by the scheduler while running
+  /// tasks, as Pekko's `LightArrayRevolverScheduler` does during close
+  /// (`LightArrayRevolverScheduler.scala:188-205`).
   pub(crate) fn set_timer_task_log(&self, log: TimerTaskLog) {
     let previous = self.inner.timer_task_log.with(|slot| slot.replace(log));
     drop(previous);
@@ -518,7 +559,7 @@ impl LightArrayRevolverScheduler {
   /// the remaining sleep duration when ahead of the clock, or executes one
   /// wheel bucket and increments the tick counter when due.
   pub(crate) fn next_tick(&self) -> TickOutcome {
-    self.inner.next_tick()
+    self.inner.next_tick(false)
   }
 
   /// Runs every task whose time has come by the scheduler's clock, as the
@@ -576,7 +617,7 @@ impl LightArrayRevolverScheduler {
 /// and whether the scheduler is closed, as the inherent methods do.
 impl SchedulerTick for LightArrayRevolverScheduler {
   fn next_tick(&self) -> TickOutcome {
-    self.inner.next_tick()
+    self.inner.next_tick(false)
   }
 
   fn close(&self) {
@@ -590,6 +631,7 @@ impl SchedulerTick for LightArrayRevolverScheduler {
 
 impl Drop for LightArrayRevolverScheduler {
   fn drop(&mut self) {
+    self.inner.wake_driver();
     self.inner.discard_all();
   }
 }

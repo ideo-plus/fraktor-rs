@@ -114,7 +114,7 @@ inductive Next : System → System → Prop where
   | fire (s : System) (n : Nat) (h : s.timers = n + 1) :
       Next s (settle s (timerFired s.life) n s.schedulerOpen false)
   | dropTimer (s : System) (n : Nat) (h : s.timers = n + 1) :
-      Next s (settle s (scheduleRefused s.life) n s.schedulerOpen false)
+      Next s (settle s (scheduleRefused s.life) n false false)
   | closeWithTimer (s : System) (n : Nat) (hOpen : s.schedulerOpen = true) (h : s.timers = n + 1) :
       Next s (settle s (timerFired s.life) n false false)
   | closeIdle (s : System) (hOpen : s.schedulerOpen = true) (h : s.timers = 0) :

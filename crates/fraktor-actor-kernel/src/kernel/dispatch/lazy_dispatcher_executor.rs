@@ -20,6 +20,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use core::mem;
 use core::time::Duration;
 
 use fraktor_actor_kernel_domain::dispatch::{DispatcherLifecycle, LifecycleStep};
@@ -44,6 +45,9 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 struct LazyState {
   executor: Option<Arc<dyn DispatcherExecutor>>,
   lifecycle: DispatcherLifecycle,
+  /// Invalidates factory calls that started before a transition to idle or termination.
+  generation: u64,
+  terminated: bool,
 }
 
 /// The lifecycle events that may shut the executor down or schedule its
@@ -96,7 +100,7 @@ impl LazyDispatcherExecutor {
       state: LockCell::new(
         SpinLockFactory.new_lock(),
         "LazyDispatcherExecutor::state",
-        LazyState { executor: None, lifecycle: DispatcherLifecycle::new() },
+        LazyState { executor: None, lifecycle: DispatcherLifecycle::new(), generation: 0, terminated: false },
       ),
       this: this.clone(),
     })
@@ -113,41 +117,40 @@ impl LazyDispatcherExecutor {
     self.apply(Event::Detach);
   }
 
-  /// Returns the executor for a caller that holds an inhabitant, made with
-  /// the factory when none exists, or `None` when no inhabitant is left.
+  /// Returns the executor for a mailbox ticket, or `None` if admission
+  /// closed or all inhabitants left.
   pub(crate) fn executor(&self) -> Option<Arc<dyn DispatcherExecutor>> {
-    let (existing, create) = self.state.with(|state| match &state.executor {
-      | Some(executor) => (Some(Arc::clone(executor)), false),
-      | None => {
-        let step = state.lifecycle.ensure_executor();
-        // Live without an executor: another holder is making one. Both make
-        // one, and the second to install it shuts its own down.
-        let making = state.lifecycle.is_live() && state.lifecycle.inhabitants() > 0;
-        (None, step == LifecycleStep::CreateExecutor || making)
-      },
+    self.executor_for(None)
+  }
+
+  /// An execution-context task supplies the generation in which it attached.
+  /// Only newly submitted tasks may use the dispatcher after termination.
+  fn executor_for(&self, task_generation: Option<u64>) -> Option<Arc<dyn DispatcherExecutor>> {
+    let (existing, generation) = self.state.with(|state| {
+      let admitted = task_generation.map_or(!state.terminated, |generation| generation == state.generation);
+      if !admitted || state.lifecycle.inhabitants() == 0 {
+        return (None, None);
+      }
+      (state.executor.as_ref().map(Arc::clone), Some(state.generation))
     });
-    if existing.is_some() || !create {
+    if existing.is_some() {
       return existing;
     }
-    let made: Arc<dyn DispatcherExecutor> = Arc::from(self.factory.create(&self.name));
-    let installed = self.state.with(|state| {
-      if let Some(winner) = &state.executor {
-        return Err(Arc::clone(winner));
+    let generation = generation?;
+    let mut made = Some(Arc::from(self.factory.create(&self.name)));
+    let executor = self.state.with(|state| {
+      if state.generation != generation {
+        return None;
       }
-      state.lifecycle.ensure_executor();
-      Ok(state.executor.replace(Arc::clone(&made)))
+      if state.lifecycle.ensure_executor() == LifecycleStep::CreateExecutor {
+        mem::swap(&mut state.executor, &mut made);
+      }
+      state.executor.as_ref().map(Arc::clone)
     });
-    match installed {
-      | Ok(previous) => {
-        drop(previous);
-        Some(made)
-      },
-      | Err(winner) => {
-        made.shutdown();
-        drop(made);
-        Some(winner)
-      },
+    if let Some(unused) = made {
+      unused.shutdown();
     }
+    executor
   }
 
   /// Runs `task` on the executor, as an inhabitant until it ends, and tries
@@ -156,22 +159,25 @@ impl LazyDispatcherExecutor {
   ///
   /// # Errors
   ///
-  /// Returns the task when the executor refused it twice. Its inhabitant has
-  /// left by then.
+  /// Returns the task when its admission expired or the executor refused it
+  /// twice. Its inhabitant leaves when the returned task is dropped.
   pub(crate) fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
-    self.attach();
+    let generation = self.state.with(|state| {
+      state.lifecycle.attach();
+      state.generation
+    });
     let cleanup = TaskCleanup { target: self.this.clone() };
     let invocation: Box<dyn FnOnce() + Send> = Box::new(move || {
       let cleanup = cleanup;
       task();
       drop(cleanup);
     });
-    let Some(executor) = self.executor() else {
+    let Some(executor) = self.executor_for(Some(generation)) else {
       return Err(RejectedExecution::new(invocation));
     };
     match executor.execute(invocation) {
       | Ok(()) => Ok(()),
-      | Err(refused) => match self.executor() {
+      | Err(refused) => match self.executor_for(Some(generation)) {
         | Some(again) => again.execute(refused.into_task()),
         | None => Err(refused),
       },
@@ -197,6 +203,12 @@ impl LazyDispatcherExecutor {
 
   fn apply(&self, event: Event) {
     let (step, retired) = self.state.with(|state| {
+      if matches!(event, Event::Terminate) {
+        state.terminated = true;
+      }
+      if matches!(event, Event::Terminate) || (matches!(event, Event::Detach) && state.lifecycle.inhabitants() == 1) {
+        state.generation = state.generation.wrapping_add(1);
+      }
       let step = match event {
         | Event::Detach => state.lifecycle.detach(),
         | Event::TimerFired => state.lifecycle.shutdown_timer_fired(),

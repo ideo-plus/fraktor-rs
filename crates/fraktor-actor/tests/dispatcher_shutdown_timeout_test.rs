@@ -36,7 +36,7 @@ use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
-use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::DispatcherExecutorFactory;
@@ -129,7 +129,7 @@ fn an_idle_dispatcher_stops_its_threads_after_its_shutdown_timeout_and_starts_ag
   first.tell("hello", system.dead_letters());
   let name = replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the actor ran on the pool");
   assert!(name.starts_with(&prefix), "ran on {name:?}");
-  system.stop(&first);
+  first.tell(PoisonPill, system.dead_letters());
   assert!(
     await_cond(settings.dilated(Duration::from_secs(5)), || factory.running(&[&prefix]) == 0),
     "the idle dispatcher stops its threads"
@@ -162,7 +162,8 @@ fn an_actor_attaching_within_the_shutdown_timeout_keeps_the_threads() {
   let first = system.actor_of(echo(&replies).with_dispatcher(POOL));
   first.tell("hello", system.dead_letters());
   replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the actor ran on the pool");
-  system.stop(&first);
+  first.tell(PoisonPill, system.dead_letters());
+  assert!(await_cond(settings.dilated(Duration::from_secs(5)), || system.is_actor_terminated(&first)));
   let second = system.actor_of(echo(&replies).with_dispatcher(POOL));
   second.tell("hello again", system.dead_letters());
   replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the new actor runs on the pool");
