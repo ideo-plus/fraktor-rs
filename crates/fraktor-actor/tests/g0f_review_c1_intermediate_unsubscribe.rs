@@ -30,6 +30,7 @@
 // This test checks only that claim.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -65,6 +66,6 @@ fn g0f_review_c1_unsubscribed_intermediate_channel_is_not_revived() {
   // the removed subscription does not come back.
   bus.publish(Grandchild);
 
-  probe.expect_no_message(wait());
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(wait()));
   spec.terminate();
 }

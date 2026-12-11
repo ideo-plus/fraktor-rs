@@ -19,6 +19,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
@@ -142,7 +143,7 @@ fn re_listen_after_deafen_resumes_delivery() {
   broadcaster.tell(Unsubscribe::new(listener.clone()), sender.clone());
   broadcaster.tell("missed", sender.clone());
 
-  probe.expect_no_message(no_delivery_timeout());
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(no_delivery_timeout()));
 
   broadcaster.tell(Subscribe::new(listener.clone()), sender.clone());
   broadcaster.tell("resumed", sender);
@@ -215,7 +216,7 @@ fn stopped_listener_without_deafen_does_not_block_live_listeners() {
   let (msg, observed_sender) = live_probe.expect_msg_type::<(&'static str, ActorRef)>();
   assert_eq!(msg, "after-stop");
   assert_eq!(observed_sender, broadcaster);
-  dead_probe.expect_no_message(no_delivery_timeout());
+  dead_probe.expect_no_message(TestTimeFactor::from_env().dilated(no_delivery_timeout()));
 
   spec.terminate();
 }

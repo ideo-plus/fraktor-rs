@@ -37,6 +37,7 @@ use fraktor_actor_kernel::kernel::{
   routing::{DefaultOptimalSizeExploringResizer, GetRoutees, OptimalSizeExploringResizer, Routee, Routees},
 };
 use fraktor_actor_port::Clock;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -300,7 +301,9 @@ impl Harness {
 fn fetch_routees(system: &mut ActorSystem, router: &ActorRef) -> Vec<Routee> {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("router answers GetRoutees");
+  let reply = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("router answers GetRoutees");
   reply.downcast_ref::<Routees>().expect("Routees reply").routees().to_vec()
 }
 

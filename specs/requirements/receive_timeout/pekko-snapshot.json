@@ -1,0 +1,89 @@
+{
+  "commit": "9fbd2283b1cf701c90a1223bf621942c191db61f",
+  "files": {
+    "actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala": {
+      "cases": [
+        {
+          "line": 84,
+          "name": "classify messages that do not influence the timeout"
+        },
+        {
+          "line": 90,
+          "name": "get timeout"
+        },
+        {
+          "line": 105,
+          "name": "carry the configured timeout duration"
+        },
+        {
+          "line": 122,
+          "name": "reschedule timeout after regular receive"
+        },
+        {
+          "line": 144,
+          "name": "be able to turn off timeout if desired"
+        },
+        {
+          "line": 167,
+          "name": "not receive timeout message when not specified"
+        },
+        {
+          "line": 180,
+          "name": "get timeout while receiving NotInfluenceReceiveTimeout messages"
+        },
+        {
+          "line": 202,
+          "name": "get timeout while receiving only NotInfluenceReceiveTimeout messages"
+        },
+        {
+          "line": 220,
+          "name": "get timeout while receiving NotInfluenceReceiveTimeout messages scheduled with Timers"
+        },
+        {
+          "line": 244,
+          "name": "be able to turn on timeout in NotInfluenceReceiveTimeout message handler"
+        },
+        {
+          "line": 260,
+          "name": "be able to turn off timeout in NotInfluenceReceiveTimeout message handler"
+        },
+        {
+          "line": 278,
+          "name": "remove / change existing timeout while handling a NotInfluenceReceiveTimeout message"
+        },
+        {
+          "line": 297,
+          "name": "work correctly if the timeout is changed multiple times while handling a NotInfluenceReceiveTimeout message"
+        },
+        {
+          "line": 330,
+          "name": "get the timeout when scheduled immediately on restart"
+        },
+        {
+          "line": 343,
+          "name": "Will cancel receive timeout task if stopped"
+        }
+      ],
+      "lines": 352
+    },
+    "actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala": {
+      "lines": 753
+    },
+    "actor/src/main/scala/org/apache/pekko/actor/FSM.scala": {
+      "lines": 1026
+    },
+    "actor/src/main/scala/org/apache/pekko/actor/LightArrayRevolverScheduler.scala": {
+      "lines": 450
+    },
+    "actor/src/main/scala/org/apache/pekko/actor/Scheduler.scala": {
+      "lines": 534
+    },
+    "actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala": {
+      "lines": 360
+    },
+    "actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala": {
+      "lines": 104
+    }
+  },
+  "ref": "v2.0.0"
+}

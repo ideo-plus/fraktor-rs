@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::kernel::tests::dilated;
 use std::{sync::mpsc, thread, time::Duration};
 
 use super::ReentrantGuard;
@@ -43,9 +44,12 @@ fn another_thread_waits_until_the_holder_leaves() {
       entered.send(()).expect("the test is still waiting");
     })
   };
-  assert!(entries.recv_timeout(Duration::from_millis(100)).is_err(), "the other context waits while the guard is held");
+  assert!(
+    entries.recv_timeout(dilated(Duration::from_millis(100))).is_err(),
+    "the other context waits while the guard is held"
+  );
   drop(held);
-  entries.recv_timeout(Duration::from_secs(10)).expect("the other context enters once the holder left");
+  entries.recv_timeout(dilated(Duration::from_secs(10))).expect("the other context enters once the holder left");
   waiter.join().expect("the waiting thread ends");
 }
 

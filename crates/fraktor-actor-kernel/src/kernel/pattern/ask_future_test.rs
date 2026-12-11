@@ -16,6 +16,7 @@
 
 //! Unit tests for [`AskFuture`](super::AskFuture).
 
+use crate::kernel::tests::dilated;
 use alloc::vec::Vec;
 use core::time::Duration;
 use std::sync::mpsc;
@@ -144,16 +145,20 @@ fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
   let released = Mutex::new(released);
   let blocker = system.function_ref("blocker", move |_: Option<&ActorRef>, _: Message| {
     entered.send(()).unwrap();
-    released.lock().unwrap().recv_timeout(Duration::from_secs(4)).expect("the test releases the blocked watcher");
+    released
+      .lock()
+      .unwrap()
+      .recv_timeout(dilated(Duration::from_secs(4)))
+      .expect("the test releases the blocked watcher");
   });
   let notices = Sink::default();
   let sink = notices.clone();
   let quiet = system.function_ref("quiet", move |_: Option<&ActorRef>, message: Message| sink.record(message));
-  let timeout = Timeout::new(Duration::from_millis(100));
+  let timeout = Timeout::new(dilated(Duration::from_millis(100)));
   let _first = responder.ask_with_timeout("first", timeout);
   let first = ask_sender.take();
   drop(first.send_system_message(SystemMessage::Watch { watchee: first.clone(), watcher: blocker }));
-  blocked.recv_timeout(Duration::from_secs(2)).expect("the first watcher received its notice");
+  blocked.recv_timeout(dilated(Duration::from_secs(2))).expect("the first watcher received its notice");
 
   let _second = responder.ask_with_timeout("second", timeout);
   let second_replier = ask_sender.take();
@@ -267,7 +272,7 @@ fn a_reply_to_the_piped_sender_is_dropped_and_the_result_is_unchanged() {
     1,
     "the responder should receive only the original question, never the piped reply"
   );
-  assert_eq!(future.await_result(core::time::Duration::from_secs(1)), "answer");
+  assert_eq!(future.await_result(dilated(Duration::from_secs(1))), "answer");
 }
 
 #[test]
@@ -278,7 +283,7 @@ fn an_unanswered_ask_on_a_registered_driver_times_out_within_max() {
   system.attach_wait_driver();
   let silent = system.actor_of(Props::new(|| SilentActor));
 
-  let max = time::Duration::from_millis(300);
+  let max = dilated(Duration::from_millis(300));
   let started = time::Instant::now();
   let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| silent.ask("question").await_result(max)));
   let elapsed = started.elapsed();
@@ -286,14 +291,14 @@ fn an_unanswered_ask_on_a_registered_driver_times_out_within_max() {
   assert!(outcome.is_err(), "an unanswered ask should panic with the timeout");
   // `drive_until` spends up to `max` driving the shard; the fallback wait must
   // reuse that budget, so the total stays close to `max`, not `2 * max`.
-  assert!(elapsed < max + core::time::Duration::from_millis(250), "waited {elapsed:?}, more than about one {max:?}");
+  assert!(elapsed < max + dilated(Duration::from_millis(250)), "waited {elapsed:?}, more than about one {max:?}");
 }
 
 struct DelayedReply;
 
 impl Actor for DelayedReply {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
-    thread::sleep(Duration::from_millis(150));
+    thread::sleep(dilated(Duration::from_millis(150)));
     context.sender().tell(message, context.self_ref());
     Ok(())
   }
@@ -305,7 +310,7 @@ fn check_delayed_reply(timeout: Duration) {
   let actor = system.actor_of(Props::new(|| DelayedReply));
   let ask = actor.ask_with_timeout("question", Timeout::new(timeout));
 
-  let first = ask.try_await_result(Duration::from_millis(100));
+  let first = ask.try_await_result(dilated(Duration::from_millis(100)));
   assert!(matches!(first, Err(AskError::WaitTimedOut)), "{first:?}");
   assert!(ask.is_completed(), "the actor should have replied during the first wait");
   assert_eq!(ask.try_await_result(Duration::ZERO).expect("the reply arrived within the ask deadline"), "question");
@@ -313,7 +318,7 @@ fn check_delayed_reply(timeout: Duration) {
 
 #[test]
 fn a_reply_after_the_wait_limit_is_available_to_a_later_wait() {
-  check_delayed_reply(Duration::from_secs(2));
+  check_delayed_reply(dilated(Duration::from_secs(2)));
 }
 
 #[test]
@@ -321,11 +326,11 @@ fn an_explicit_ask_deadline_is_used_instead_of_a_fixed_timeout() {
   let mut system = system();
   system.attach_wait_driver();
   let actor = system.actor_of(Props::new(|| SilentActor));
-  let timeout = Duration::from_millis(40);
+  let timeout = dilated(Duration::from_millis(40));
   let started = Instant::now();
   let ask = actor.ask_with_timeout("question", Timeout::new(timeout));
 
-  let outcome = ask.try_await_result(Duration::from_millis(150));
+  let outcome = ask.try_await_result(dilated(Duration::from_millis(150)));
   assert!(matches!(outcome, Err(AskError::AskTimedOut(_))), "{outcome:?}");
   assert!(started.elapsed() >= timeout);
 }
@@ -396,28 +401,28 @@ fn watched_ask(system: &mut ActorSystem, timeout: Timeout) -> (AskFuture, ActorR
   (future, replier, responder, notices, started)
 }
 
-/// Waits at most `max` for `notices` to hold at least `count` messages, and
+/// Waits at most the dilated `max` for `notices` to hold at least `count` messages, and
 /// returns how many it holds then.
 fn wait_for_notices(notices: &Sink, count: usize, max: Duration) -> usize {
-  let deadline = Instant::now() + max;
+  let deadline = Instant::now() + dilated(max);
   loop {
     let held = notices.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len();
     if held >= count || Instant::now() >= deadline {
       return held;
     }
-    thread::sleep(Duration::from_millis(2));
+    thread::sleep(dilated(Duration::from_millis(2)));
   }
 }
 
 #[test]
 fn a_watcher_gets_its_notice_at_the_deadline_without_a_drive() {
   let mut system = system();
-  let (_future, _replier, _responder, notices, started) =
-    watched_ask(&mut system, Timeout::new(Duration::from_millis(50)));
+  let timeout = dilated(Duration::from_millis(50));
+  let (_future, _replier, _responder, notices, started) = watched_ask(&mut system, Timeout::new(timeout));
 
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1, "the notice came without a drive");
-  assert!(started.elapsed() >= Duration::from_millis(50), "the notice came before the deadline");
-  thread::sleep(Duration::from_millis(100));
+  assert!(started.elapsed() >= timeout, "the notice came before the deadline");
+  thread::sleep(dilated(Duration::from_millis(100)));
   assert_eq!(notices.take().len(), 1, "the notice came once");
 }
 
@@ -427,7 +432,7 @@ fn a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock() {
   let mut system = ActorSystem::new("AskFutureClockless", boundary.clone());
   boundary.armed.store(true, Ordering::SeqCst);
   let (_future, _replier, _responder, notices, _started) =
-    watched_ask(&mut system, Timeout::new(Duration::from_millis(50)));
+    watched_ask(&mut system, Timeout::new(dilated(Duration::from_millis(50))));
 
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1, "the notice came in real time");
 }
@@ -436,16 +441,16 @@ fn a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock() {
 fn a_reply_racing_the_deadline_gives_the_watcher_one_notice() {
   for _ in 0..5 {
     let mut system = system();
-    let (future, replier, responder, notices, _started) =
-      watched_ask(&mut system, Timeout::new(Duration::from_millis(20)));
+    let timeout = dilated(Duration::from_millis(20));
+    let (future, replier, responder, notices, _started) = watched_ask(&mut system, Timeout::new(timeout));
     let racer = thread::spawn(move || {
-      thread::sleep(Duration::from_millis(20));
+      thread::sleep(timeout);
       replier.tell("answer", responder);
     });
     racer.join().expect("the reply thread ends");
 
     assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1);
-    thread::sleep(Duration::from_millis(60));
+    thread::sleep(dilated(Duration::from_millis(60)));
     assert_eq!(notices.take().len(), 1, "the reply and the deadline gave one notice together");
     assert!(matches!(future.try_await_result(Duration::ZERO), Ok(_) | Err(AskError::AskTimedOut(_))));
   }
@@ -455,11 +460,11 @@ fn a_reply_racing_the_deadline_gives_the_watcher_one_notice() {
 fn a_reply_before_a_long_deadline_gives_one_notice_and_cancels_the_deadline() {
   let mut system = system();
   let (future, replier, responder, notices, _started) =
-    watched_ask(&mut system, Timeout::new(Duration::from_millis(300)));
+    watched_ask(&mut system, Timeout::new(dilated(Duration::from_millis(300))));
   replier.tell("answer", responder);
 
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
-  thread::sleep(Duration::from_millis(500));
+  thread::sleep(dilated(Duration::from_millis(500)));
   assert_eq!(notices.take().len(), 1, "the cancelled deadline gave no second notice");
   assert_eq!(future.try_await_result(Duration::ZERO).expect("the reply"), "answer");
 }
@@ -469,7 +474,7 @@ fn a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply() {
   let mut system = system();
   let (_future, replier, responder, notices, _started) = watched_ask(&mut system, Timeout::new(Duration::MAX));
 
-  thread::sleep(Duration::from_millis(100));
+  thread::sleep(dilated(Duration::from_millis(100)));
   assert!(notices.take().is_empty(), "a deadline beyond the clock's range never comes");
   replier.tell("answer", responder);
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
@@ -488,19 +493,19 @@ fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
   let (waiting, wait_started) = mpsc::channel::<()>();
   let reply = thread::spawn(move || {
     wait_started.recv().expect("the wait is about to start");
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(dilated(Duration::from_millis(50)));
     replier.tell("answer", responder);
   });
 
   waiting.send(()).expect("the reply thread waits for the signal");
   let waited = Instant::now();
-  let answer = future.try_await_result(Duration::from_secs(5)).expect("the reply arrives");
+  let answer = future.try_await_result(dilated(Duration::from_secs(5))).expect("the reply arrives");
   let elapsed = waited.elapsed();
   reply.join().expect("the reply thread ends");
 
   assert_eq!(answer, "answer");
   assert!(
-    elapsed < Duration::from_millis(500),
+    elapsed < dilated(Duration::from_millis(500)),
     "the reply woke the wait at once, not after a sleep slice: {elapsed:?}"
   );
 }
@@ -519,7 +524,7 @@ fn an_ask_to_the_root_guardian_returns_a_future_instead_of_panicking() {
   let system = system();
   let root = system.resolve_actor_ref(&system.dead_letters().path().parent());
 
-  let ask = root.ask_with_timeout("question", Timeout::new(Duration::from_millis(10)));
+  let ask = root.ask_with_timeout("question", Timeout::new(dilated(Duration::from_millis(10))));
 
   assert!(ask.try_await_result(Duration::ZERO).is_err(), "the root guardian does not answer");
 }
@@ -536,7 +541,7 @@ fn an_ask_to_dead_letters_fails_at_once_naming_the_recipient() {
   let system = system();
   let dead_letters = system.dead_letters();
 
-  let future = dead_letters.ask_with_timeout(42_i32, Timeout::new(Duration::from_secs(30)));
+  let future = dead_letters.ask_with_timeout(42_i32, Timeout::new(dilated(Duration::from_secs(30))));
 
   assert!(future.is_completed(), "an ask to dead letters completes at once");
   assert_eq!(
@@ -552,7 +557,7 @@ fn an_ask_to_a_path_that_resolved_to_no_actor_fails_at_once() {
   let unknown = system.dead_letters().path().parent().with_child("user").with_child("unknown");
   let empty = system.resolve_actor_ref(&unknown);
 
-  let future = empty.ask_with_timeout(2.5_f64, Timeout::new(Duration::from_secs(30)));
+  let future = empty.ask_with_timeout(2.5_f64, Timeout::new(dilated(Duration::from_secs(30))));
 
   assert!(future.is_completed(), "an ask to an empty reference completes at once");
   assert!(ask_timed_out(future.try_await_result(Duration::ZERO)).starts_with("Recipient [Actor["));
@@ -583,7 +588,7 @@ fn an_ask_with_a_zero_timeout_fails_as_an_illegal_argument_and_sends_nothing() {
   let future = target.ask_with_timeout("foo", Timeout::new(Duration::ZERO));
   system.run_until_idle();
 
-  match future.try_await_result(Duration::from_secs(1)) {
+  match future.try_await_result(dilated(Duration::from_secs(1))) {
     | Err(AskError::Failed(cause)) => {
       let cause = cause.downcast_ref::<NonPositiveAskTimeoutError>().expect("a NonPositiveAskTimeoutError");
       assert_eq!(
@@ -607,7 +612,7 @@ fn a_selection_ask_with_a_zero_timeout_names_the_selection() {
   let future = selection.ask_with_timeout("foo", Timeout::new(Duration::ZERO));
   system.run_until_idle();
 
-  match future.try_await_result(Duration::from_secs(1)) {
+  match future.try_await_result(dilated(Duration::from_secs(1))) {
     | Err(AskError::Failed(cause)) => assert_eq!(
       alloc::string::ToString::to_string(&cause),
       alloc::format!("Timeout length must be positive, question not sent to [{selection}]. Message of type [&str].")
@@ -637,12 +642,14 @@ fn an_expired_ask_names_its_target_deadline_and_message_type() {
   system.attach_wait_driver();
   let silent = system.actor_of_named(Props::new(|| SilentActor), "silent").expect("spawn silent");
 
-  let future = silent.ask_with_timeout(17_i32, Timeout::new(Duration::from_millis(50)));
+  let timeout = dilated(Duration::from_millis(50));
+  let future = silent.ask_with_timeout(17_i32, Timeout::new(timeout));
+  let millis = timeout.as_millis();
 
   assert_eq!(
-    ask_timed_out(future.try_await_result(Duration::from_secs(5))),
+    ask_timed_out(future.try_await_result(dilated(Duration::from_secs(5)))),
     alloc::format!(
-      "Ask timed out on [{silent}] after [50 ms]. Message of type [i32]. A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
+      "Ask timed out on [{silent}] after [{millis} ms]. Message of type [i32]. A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
     )
   );
   assert!(alloc::string::ToString::to_string(&silent.path()).ends_with("/user/silent"));
@@ -655,11 +662,11 @@ fn an_ask_of_a_wrapped_message_names_the_payload_type() {
   let silent = system.actor_of(Props::new(|| SilentActor));
   let target = system.function_ref("target", |_: Option<&ActorRef>, _: Message| {});
 
-  let expired = silent.ask_with_timeout(Message::new(17_i32), Timeout::new(Duration::from_millis(20)));
+  let expired = silent.ask_with_timeout(Message::new(17_i32), Timeout::new(dilated(Duration::from_millis(20))));
   let not_sent = target.ask_with_timeout(Message::new(17_i32), Timeout::new(Duration::ZERO));
   let terminated = system.dead_letters().ask(Message::new(17_i32));
 
-  assert!(ask_timed_out(expired.try_await_result(Duration::from_secs(5))).contains("Message of type [i32]."));
+  assert!(ask_timed_out(expired.try_await_result(dilated(Duration::from_secs(5)))).contains("Message of type [i32]."));
   match not_sent.try_await_result(Duration::ZERO) {
     | Err(AskError::Failed(cause)) => {
       assert!(alloc::string::ToString::to_string(&cause).ends_with("Message of type [i32]."), "{cause}");

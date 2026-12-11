@@ -16,6 +16,7 @@
 
 //! Cross-system DeathWatch and EventStream unsubscriber regression tests (refs #449).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -252,7 +253,7 @@ fn r3_event_stream_debug_watching_and_unwatching_for_cross_system_probe() {
   assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<EventA>()));
   sys_a.system_mut().run_until_idle();
   fish_for_debug(&mut a1, &format!("unsubscribing {} from channel", a2_ref.path()));
-  a1.expect_no_message(NO_MSG_WINDOW);
+  a1.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   assert!(stream.unsubscribe(Some(a2_ref.clone()), EventClass::of::<EventB>()));
   sys_a.system_mut().run_until_idle();
@@ -294,7 +295,7 @@ fn r4_event_stream_auto_unsubscribes_ask_replier_after_reply() {
 
   let future = actor.ask("ping");
   sys.run_until_idle();
-  let reply = future.await_result(WAIT_TIMEOUT);
+  let reply = future.await_result(TestTimeFactor::from_env().dilated(WAIT_TIMEOUT));
   assert_eq!(reply.downcast_ref::<&'static str>(), Some(&"pong"));
   sys.run_until_idle();
 
@@ -338,8 +339,8 @@ fn r5_cross_system_normal_actors_watch_watch_with_and_unwatch() {
   sys_a.run_until_idle();
 
   // Live targets must NOT have produced premature Terminated notices.
-  probe_a.expect_no_message(NO_MSG_WINDOW);
-  probe_b.expect_no_message(NO_MSG_WINDOW);
+  probe_a.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
+  probe_b.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   // Unwatch target_b3 before stopping it.
   watcher_a.tell(WatchCmd::Unwatch(target_b3.clone()), dl_a);
@@ -349,7 +350,7 @@ fn r5_cross_system_normal_actors_watch_watch_with_and_unwatch() {
   sys_b.stop(&target_b3);
   sys_b.run_until_idle();
   sys_a.run_until_idle();
-  probe_a.expect_no_message(NO_MSG_WINDOW);
+  probe_a.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   // Stop target_b1 -> watcher_a gets Terminated(target_b1, true, false).
   sys_b.stop(&target_b1);
@@ -448,7 +449,7 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
   watcher_a.tell(WatchCmd::Watch(user_guardian_b.clone()), dl_a.clone());
   sys_a.run_until_idle();
   sys_b.run_until_idle();
-  probe_a.expect_no_message(NO_MSG_WINDOW);
+  probe_a.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   // Remove fref_b -> watcher_a gets Terminated(fref_b, true, false).
   host_b.tell("remove", sys_b.dead_letters());
@@ -593,11 +594,14 @@ fn r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout() {
 
   watcher_a.tell(WatchCmd::Watch(replier1.clone()), sys_a.dead_letters());
   sys_a.run_until_idle();
-  probe_a.expect_no_message(NO_MSG_WINDOW);
+  probe_a.expect_no_message(TestTimeFactor::from_env().dilated(NO_MSG_WINDOW));
 
   responder_b.tell("reply", sys_b.dead_letters());
   sys_b.run_until_idle();
-  assert_eq!(fut1.await_result(WAIT_TIMEOUT).downcast_ref::<&'static str>(), Some(&"done"));
+  assert_eq!(
+    fut1.await_result(TestTimeFactor::from_env().dilated(WAIT_TIMEOUT)).downcast_ref::<&'static str>(),
+    Some(&"done")
+  );
   sys_a.run_until_idle();
   let obs1 = probe_a.expect_msg_type::<ObservedTerminated>();
   assert_eq!(
@@ -612,7 +616,8 @@ fn r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout() {
   assert_eq!(obs2, ObservedTerminated { target: replier1, existence_confirmed: true, address_terminated: false });
 
   // (c) The timeout notifies the watcher before any caller observes the future.
-  let fut3 = responder_b.ask_with_timeout("hold", Timeout::new(Duration::from_millis(100)));
+  let fut3 =
+    responder_b.ask_with_timeout("hold", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_millis(100))));
   sys_b.run_until_idle();
   let replier3 = captured.lock().unwrap().take().expect("replier3 captured");
 

@@ -27,6 +27,7 @@
 //! model's wake-up count (`epoch`) is compared through what it means for each
 //! blocked sender: whether it was woken since it blocked.
 
+use crate::kernel::tests::dilated;
 use alloc::{
   boxed::Box,
   collections::{BTreeMap, VecDeque},
@@ -98,7 +99,7 @@ fn full_mailbox_with_sender_waiting() -> (Arc<BlockingBoundedQueue>, Arc<Mailbox
     let mailbox = Arc::clone(&mailbox);
     thread::spawn(move || mailbox.enqueue(envelope("b")).err().map(|refused| name(&refused)))
   };
-  thread::sleep(SETTLE);
+  thread::sleep(dilated(SETTLE));
   (queue, mailbox, sender)
 }
 

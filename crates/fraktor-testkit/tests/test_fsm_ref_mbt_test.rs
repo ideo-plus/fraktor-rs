@@ -79,6 +79,7 @@ use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use serde::Deserialize;
 
 use fraktor_actor::adaptor;
@@ -402,7 +403,7 @@ fn replay(trace: Vec<Step>, progress: &Progress) -> Result<(), ReplayFailure> {
 }
 
 /// Replays `trace` on a thread of its own, and fails with the step it had
-/// reached when it does not answer within REPLAY_LIMIT.
+/// reached when it does not answer within the scaled replay limit.
 fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), ReplayFailure> {
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
@@ -410,9 +411,10 @@ fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), ReplayFailur
   thread::spawn(move || {
     let _ = answer.send(replay(trace, &reached));
   });
-  match answered.recv_timeout(REPLAY_LIMIT) {
+  let replay_limit = TestTimeFactor::from_env().dilated(REPLAY_LIMIT);
+  match answered.recv_timeout(replay_limit) {
     | Ok(result) => result,
-    | Err(_) => panic!("{label}: no answer within {REPLAY_LIMIT:?}, last at {}", progress.lock().unwrap()),
+    | Err(_) => panic!("{label}: no answer within {replay_limit:?}, last at {}", progress.lock().unwrap()),
   }
 }
 

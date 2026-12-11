@@ -31,6 +31,7 @@
 // the model part-way through a sequence cannot pass for the final one.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
@@ -623,7 +624,7 @@ fn an_earlier_state_timer_fires_once_after_a_second_set_state() {
   fsm.set_state(None, None, None);
   spec.await_cond(|| timeouts.load(Ordering::SeqCst) == 1, SETTLE_MAX);
   settle(&mut spec, &fsm);
-  spec.test_kit_mut().expect_no_message(Duration::from_millis(300));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(300)));
   settle(&mut spec, &fsm);
   assert_eq!(timeouts.load(Ordering::SeqCst), 1);
   assert_eq!(fsm.state_name(), 2);
@@ -639,7 +640,7 @@ fn a_state_timer_cancelled_by_a_message_does_not_fire() {
   fsm.set_state(None, None, Some(Duration::from_millis(50)));
   fsm.tell("stay", no_sender(&spec));
   settle(&mut spec, &fsm);
-  spec.test_kit_mut().expect_no_message(Duration::from_millis(300));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(300)));
   settle(&mut spec, &fsm);
   assert_eq!(timeouts.load(Ordering::SeqCst), 0);
   assert_eq!(fsm.state_name(), 1);
@@ -656,7 +657,7 @@ fn a_cancelled_or_replaced_timer_does_not_deliver() {
   fsm.start_single_timer("replaced", Message::new("first"), Duration::from_millis(50));
   fsm.start_single_timer("replaced", Message::new("second"), Duration::from_millis(100));
   spec.await_cond(|| received.lock().unwrap().contains(&"second"), SETTLE_MAX);
-  spec.test_kit_mut().expect_no_message(Duration::from_millis(200));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   settle(&mut spec, &fsm);
   assert_eq!(*received.lock().unwrap(), vec!["second"]);
   spec.terminate();
@@ -686,7 +687,7 @@ fn a_single_timer_leaves_the_table_after_it_fires_and_a_repeating_one_stays() {
   assert!(!fsm.is_timer_active("rate"));
   assert!(!fsm.is_timer_active("delay"));
   let (rate, delay) = (count(&received, "rate"), count(&received, "delay"));
-  spec.test_kit_mut().expect_no_message(Duration::from_millis(100));
+  spec.test_kit_mut().expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   settle(&mut spec, &fsm);
   assert_eq!(count(&received, "rate"), rate);
   assert_eq!(count(&received, "delay"), delay);

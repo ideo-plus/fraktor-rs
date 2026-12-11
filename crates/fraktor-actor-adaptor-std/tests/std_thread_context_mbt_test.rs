@@ -43,6 +43,9 @@ use fraktor_actor_port::sync::{LockFactory, RawLock};
 use fraktor_actor_port::ExecutionHost;
 use serde::Deserialize;
 
+mod test_support;
+use test_support::dilated;
+
 const DRAWS: usize = 8;
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -101,7 +104,7 @@ impl Worker {
   fn call<T: Send + 'static>(&self, command: impl FnOnce() -> T + Send + 'static) -> T {
     let (result_tx, result_rx) = channel();
     self.send(Box::new(move || result_tx.send(command()).expect("the replay waits for the result")));
-    result_rx.recv_timeout(WAIT).expect("the worker answers")
+    result_rx.recv_timeout(dilated(WAIT)).expect("the worker answers")
   }
 }
 
@@ -178,7 +181,7 @@ impl Replay {
       });
       result_tx.send(acquired).unwrap_or(());
     }));
-    self.last_try = match result.recv_timeout(WAIT) {
+    self.last_try = match result.recv_timeout(dilated(WAIT)) {
       | Ok(true) => "Acquired",
       | Ok(false) => "Refused",
       | Err(_) => "Hung",
@@ -211,7 +214,7 @@ impl Replay {
         sections.fetch_add(1, Ordering::SeqCst);
       });
     }));
-    entered.recv_timeout(WAIT).expect("thread 1 enters the section");
+    entered.recv_timeout(dilated(WAIT)).expect("thread 1 enters the section");
     self.release = Some(release);
   }
 

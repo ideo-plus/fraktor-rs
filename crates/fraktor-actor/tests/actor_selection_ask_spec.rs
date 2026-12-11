@@ -25,6 +25,7 @@
 
 use core::any::type_name;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -76,7 +77,7 @@ fn r1_selection_ask_succeeds_with_wait_driver_and_manual_drive() {
     let echo = system.actor_of_named(echo_actor_props(), "echo").expect("spawn echo");
     let selection = system.actor_selection(&echo.path());
 
-    let reply = selection.ask("ping").await_result(Duration::from_secs(1));
+    let reply = selection.ask("ping").await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
     assert_eq!(reply, "ping");
   }
 
@@ -105,7 +106,7 @@ fn r2_selection_ask_with_timeout_expires_on_silent_actor() {
   let mut silent = TestProbe::new(&mut system);
   let selection = system.actor_selection(&silent.ref_handle().path());
 
-  let timeout = Duration::from_millis(40);
+  let timeout = TestTimeFactor::from_env().dilated(Duration::from_millis(40));
   let started = Instant::now();
   let future = selection.ask_with_timeout("ping", Timeout::new(timeout));
   silent.expect_msg(&"ping");
@@ -146,7 +147,8 @@ fn r3_selection_ask_with_identify_returns_actor_identity() {
   let echo = system.actor_of_named(echo_actor_props(), "select-echo").expect("spawn echo");
   let selection = system.actor_selection(&echo.path());
 
-  let reply = selection.ask(Identify::new(42_u32)).await_result(Duration::from_secs(1));
+  let reply =
+    selection.ask(Identify::new(42_u32)).await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   let identity = reply.downcast_ref::<ActorIdentity>().expect("reply should be ActorIdentity");
   assert_eq!(identity.correlation_id().downcast_ref::<u32>(), Some(&42_u32));
   assert_eq!(identity.actor_ref(), Some(&echo));
@@ -158,36 +160,39 @@ fn r4_resolve_one_matches_single_actor_child_and_user_guardian() {
   attach_wait_driver(&system);
 
   let parent = system.actor_of_named(Props::new(|| ParentActor), "parent").expect("spawn parent");
-  let child_msg = parent.ask(SpawnChild(String::from("child"))).await_result(Duration::from_secs(1));
+  let child_msg = parent
+    .ask(SpawnChild(String::from("child")))
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
   let child = child_msg.downcast_ref::<ActorRef>().expect("parent replies with child ActorRef").clone();
 
   let parent_resolved = system
     .actor_selection(&parent.path())
-    .resolve_one(Timeout::new(Duration::from_secs(1)))
-    .try_await_result(Duration::from_secs(1))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .expect("parent should resolve");
   assert_eq!(parent_resolved, parent);
 
   let child_resolved = system
     .actor_selection(&child.path())
-    .resolve_one(Timeout::new(Duration::from_secs(1)))
-    .try_await_result(Duration::from_secs(1))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .expect("child should resolve");
   assert_eq!(child_resolved, child);
 
   let user_path = root_of(&system).with_child("user");
   let user_resolved = system
     .actor_selection(&user_path)
-    .resolve_one(Timeout::new(Duration::from_secs(1)))
-    .try_await_result(Duration::from_secs(1))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .expect("user guardian should resolve");
   assert_eq!(user_resolved.path(), user_path);
 
   // Manual driving path (without wait driver)
   let mut manual_system = new_system("ResolveOneManualSpec");
   let target = manual_system.actor_of_named(echo_actor_props(), "target").expect("spawn target");
-  let future: ResolveOneFuture =
-    manual_system.actor_selection(&target.path()).resolve_one(Timeout::new(Duration::from_secs(1)));
+  let future: ResolveOneFuture = manual_system
+    .actor_selection(&target.path())
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))));
   manual_system.run_until_idle();
   assert!(future.is_completed());
   assert_eq!(future.try_await_result(Duration::ZERO), Ok(target));
@@ -203,10 +208,14 @@ fn r5_resolve_one_returns_actor_not_found_immediately_for_missing_and_stopped() 
   let missing_selection = spec.system().actor_selection(&missing_path);
   let started = Instant::now();
   let err = missing_selection
-    .resolve_one(Timeout::new(Duration::from_secs(2)))
-    .try_await_result(Duration::from_secs(2))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(2))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
     .expect_err("missing path must fail with ActorNotFound");
-  assert!(started.elapsed() < Duration::from_millis(500), "should fail immediately, took {:?}", started.elapsed());
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_millis(500)),
+    "should fail immediately, took {:?}",
+    started.elapsed()
+  );
   assert_eq!(err.not_found().expect("an ActorNotFound").path(), &missing_path);
   assert!(err.to_string().contains(&missing_path.to_string()), "display `{err}` should contain path `{missing_path}`");
 
@@ -222,10 +231,14 @@ fn r5_resolve_one_returns_actor_not_found_immediately_for_missing_and_stopped() 
   let stopped_err = spec
     .system()
     .actor_selection(&dead.path())
-    .resolve_one(Timeout::new(Duration::from_secs(2)))
-    .try_await_result(Duration::from_secs(2))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(2))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
     .expect_err("stopped actor must fail with ActorNotFound");
-  assert!(started.elapsed() < Duration::from_millis(500), "should fail immediately, took {:?}", started.elapsed());
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_millis(500)),
+    "should fail immediately, took {:?}",
+    started.elapsed()
+  );
   assert_eq!(stopped_err.not_found().expect("an ActorNotFound").path(), &dead.path());
 }
 
@@ -237,13 +250,13 @@ fn r6_resolve_one_wildcard_multiple_matches_returns_first_actor() {
   let parent = system.actor_of_named(Props::new(|| ParentActor), "parent").expect("spawn parent");
   let c1 = parent
     .ask(SpawnChild(String::from("c1")))
-    .await_result(Duration::from_secs(1))
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .downcast_ref::<ActorRef>()
     .expect("c1 ref")
     .clone();
   let c2 = parent
     .ask(SpawnChild(String::from("c2")))
-    .await_result(Duration::from_secs(1))
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .downcast_ref::<ActorRef>()
     .expect("c2 ref")
     .clone();
@@ -251,8 +264,8 @@ fn r6_resolve_one_wildcard_multiple_matches_returns_first_actor() {
   let wildcard = parent.path().with_child("*");
   let resolved = system
     .actor_selection(&wildcard)
-    .resolve_one(Timeout::new(Duration::from_secs(1)))
-    .try_await_result(Duration::from_secs(1))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(1))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
     .expect("wildcard matching multiple children should resolve to one of them");
   assert!(resolved == c1 || resolved == c2, "resolved {resolved} should be either {c1} or {c2}");
 }
@@ -263,28 +276,34 @@ fn r7_resolve_one_wildcard_zero_matches_before_and_after_fanout() {
   attach_wait_driver(&system);
 
   let parent = system.actor_of_named(Props::new(|| ParentActor), "parent").expect("spawn parent");
-  let _b1 = parent.ask(SpawnChild(String::from("b1"))).await_result(Duration::from_secs(1));
-  let _b2 = parent.ask(SpawnChild(String::from("b2"))).await_result(Duration::from_secs(1));
+  let _b1 =
+    parent.ask(SpawnChild(String::from("b1"))).await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
+  let _b2 =
+    parent.ask(SpawnChild(String::from("b2"))).await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
 
   // Before fan-out: zero matches sends ActorIdentity(_, None) immediately
   let no_match = parent.path().with_child("no_match*");
   let started = Instant::now();
   let err = system
     .actor_selection(&no_match)
-    .resolve_one(Timeout::new(Duration::from_secs(2)))
-    .try_await_result(Duration::from_secs(2))
+    .resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(2))))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
     .expect_err("unmatched wildcard before fan-out must fail with ActorNotFound");
-  assert!(started.elapsed() < Duration::from_millis(500), "should fail immediately, took {:?}", started.elapsed());
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_millis(500)),
+    "should fail immediately, took {:?}",
+    started.elapsed()
+  );
   assert_eq!(err.not_found().expect("an ActorNotFound").path(), &no_match);
 
   // After fan-out: wildcard_fan_out == true suppresses emptyRef, so timeout yields ActorNotFound
   let after_fanout = parent.path().with_child("*").with_child("missing");
-  let timeout = Duration::from_millis(50);
+  let timeout = TestTimeFactor::from_env().dilated(Duration::from_millis(50));
   let started = Instant::now();
   let err = system
     .actor_selection(&after_fanout)
     .resolve_one(Timeout::new(timeout))
-    .try_await_result(Duration::from_millis(250))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_millis(250)))
     .expect_err("unmatched path after wildcard fan-out must fail with ActorNotFound");
   assert!(started.elapsed() >= timeout, "elapsed {:?} should be at least {:?}", started.elapsed(), timeout);
   assert_eq!(err.not_found().expect("an ActorNotFound").path(), &after_fanout);
@@ -299,7 +318,7 @@ fn r8_resolve_one_zero_timeout_returns_actor_not_found() {
 
   let err = selection
     .resolve_one(Timeout::new(Duration::ZERO))
-    .try_await_result(Duration::from_millis(100))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_millis(100)))
     .expect_err("zero timeout must fail with ActorNotFound");
   assert_eq!(err.not_found().expect("an ActorNotFound").path(), &echo.path());
 }
@@ -322,9 +341,13 @@ fn r9_selection_ask_and_resolve_one_after_system_termination_fail_at_once_as_the
 
   let terminated = system.terminate();
   system.run_until_idle();
-  terminated.try_await_result(Duration::from_secs(1)).expect("system should terminate").expect("clean termination");
+  terminated
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("system should terminate")
+    .expect("clean termination");
 
-  let ask = selection.ask_with_timeout("ping", Timeout::new(Duration::from_secs(60)));
+  let ask =
+    selection.ask_with_timeout("ping", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(60))));
   assert!(ask.is_completed(), "the ask fails before it returns");
   match ask.try_await_result(Duration::ZERO) {
     | Err(AskError::Failed(cause)) => assert_eq!(
@@ -334,7 +357,7 @@ fn r9_selection_ask_and_resolve_one_after_system_termination_fail_at_once_as_the
     | other => panic!("expected the refusal of a stopped scheduler, got {other:?}"),
   }
 
-  let resolve = selection.resolve_one(Timeout::new(Duration::from_secs(60)));
+  let resolve = selection.resolve_one(Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(60))));
   assert!(resolve.is_completed(), "the resolve fails before it returns");
   assert_eq!(
     resolve.try_await_result(Duration::ZERO),
@@ -355,9 +378,12 @@ fn actor_ref_ask_after_system_termination_fails_at_once_as_recipient_terminated(
 
   let terminated = system.terminate();
   system.run_until_idle();
-  terminated.try_await_result(Duration::from_secs(1)).expect("system should terminate").expect("clean termination");
+  terminated
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("system should terminate")
+    .expect("clean termination");
 
-  let ask = echo.ask_with_timeout("ping", Timeout::new(Duration::from_secs(60)));
+  let ask = echo.ask_with_timeout("ping", Timeout::new(TestTimeFactor::from_env().dilated(Duration::from_secs(60))));
   assert!(ask.is_completed(), "the ask fails before it returns");
   match ask.try_await_result(Duration::ZERO) {
     | Err(AskError::AskTimedOut(cause)) => assert_eq!(
@@ -383,7 +409,8 @@ fn selection_ask_keeps_each_reply_address_across_clock_replacement() {
   let mut target = TestProbe::new(&mut system);
   let selection = system.actor_selection(&target.ref_handle().path());
 
-  let timed = selection.ask_with_timeout("timed", Timeout::new(Duration::from_secs(60)));
+  let timeout = Timeout::new(Duration::from_secs(60));
+  let timed = selection.ask_with_timeout("timed", timeout);
   target.expect_msg(&"timed");
   let timed_replier = target.last_message().sender().clone();
   let untimed = selection.ask("untimed");
@@ -408,7 +435,8 @@ fn resolve_one_completes_identify_queued_before_clock_replacement() {
   system.set_clock(Arc::new(FixedClock(Duration::from_secs(10))));
   let target = system.actor_of_named(echo_actor_props(), "target").expect("spawn target");
   let path = target.path();
-  let pending = system.actor_selection(&path).resolve_one(Timeout::new(Duration::from_secs(60)));
+  let timeout = Timeout::new(Duration::from_secs(60));
+  let pending = system.actor_selection(&path).resolve_one(timeout);
 
   system.set_clock(Arc::new(FixedClock(Duration::from_secs(120))));
   let error = pending.try_await_result(Duration::ZERO).expect_err("Identify is still queued");

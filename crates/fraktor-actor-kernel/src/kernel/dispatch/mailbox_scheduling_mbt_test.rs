@@ -54,6 +54,7 @@
 //! `reenter` change nothing here, and whether the lock is held at a step is
 //! kept by the spec's invariants alone.
 
+use crate::kernel::tests::dilated;
 use alloc::{
   boxed::Box,
   collections::{BTreeMap, VecDeque},
@@ -637,7 +638,7 @@ impl Driver for SchedulingDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn mailbox_scheduling_mbt() {
-  finishes_within(DEADLINE, "the replay of mailbox_scheduling", || {
+  finishes_within(dilated(DEADLINE), "the replay of mailbox_scheduling", || {
     let driver = SchedulingDriver::default();
     let wins = Arc::clone(&driver.wins);
     let drops = Arc::clone(&driver.drops);
@@ -659,7 +660,7 @@ type Mutant = TraceMutant<'static, SchedulingState>;
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn mailbox_scheduling_mbt_rejects_each_mutant() {
-  finishes_within(DEADLINE, "the mutants of mailbox_scheduling", || {
+  finishes_within(dilated(DEADLINE), "the mutants of mailbox_scheduling", || {
     assert_rejects_mutants(
       "mailbox_scheduling",
       SPEC,

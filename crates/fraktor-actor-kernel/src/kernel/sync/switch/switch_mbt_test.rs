@@ -27,6 +27,7 @@
 //! the model's contexts; the waiting of another context is tested in
 //! `crates/fraktor-actor/tests/switch_extra_test.rs`.
 
+use crate::kernel::tests::dilated;
 use alloc::{format, vec::Vec};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -159,7 +160,7 @@ impl WorkerHandle {
       .ok_or_else(|| io::Error::other("switch worker channel closed"))?
       .send(cmd)
       .map_err(io::Error::other)?;
-    match self.ack_rx.recv_timeout(ACK_TIMEOUT) {
+    match self.ack_rx.recv_timeout(dilated(ACK_TIMEOUT)) {
       | Ok(ack) => Ok(ack),
       | Err(mpsc::RecvTimeoutError::Timeout) => {
         self.timed_out = true;

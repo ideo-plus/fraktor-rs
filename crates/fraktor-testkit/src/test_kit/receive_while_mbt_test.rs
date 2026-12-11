@@ -14,55 +14,53 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Model-based tests that replay `specs/receive_while.qnt` traces against a
-//! real [`TestKit::receive_while`] via `quint-connect`.
+//! Model-based tests that replay `specs/receive_while.qnt` traces against
+//! [`TestProbe::receive_while`], [`TestProbe::fish_for_message`],
+//! [`TestProbe::fish_for_specific_message`], and [`TestProbe::expect_no_message`]
+//! via `quint-connect`.
 //!
-//! One trace is one call. The call cannot be stopped in the middle, so the
-//! replay decides what the call sees before it runs: a message reaches the test
-//! actor when the model's call takes it (`takeAccepted`) or puts it back
-//! (`putBackRejected`), and every other message that arrives before the call
-//! ends reaches it after the call, as if it had arrived after the wait timed
-//! out. The call itself runs at the action that ends it in the model
-//! (`limitReached`, `putBackRejected`, `timeOutMax`, `timeOutIdle`), with the
-//! model's limit, a short `max` (and `idle` when bounded), and a pick that
-//! accepts even messages. Before the call there is
-//! `last` from before (`init` makes the kit receive `previous` when it is a
-//! message), and after it every message that arrives reaches the test actor at
-//! once.
+//! One trace is one call (`MODE_RECEIVE_WHILE`, `MODE_FISH`, or
+//! `MODE_EXPECT_NO_MESSAGE`). Initial messages and arrivals reach the real
+//! test actor immediately. The action that ends the call runs the blocking
+//! Rust API and compares its result, last message and remaining queue.
+//! `tick` and the individual picks inside the call advance the model only.
 //!
-//! Before the call ends there is nothing of it to observe, so the compared
-//! state is `done` alone. Once it has ended: `picked` (what the call
-//! returned), `last` (the kit's last message right after the call, `-1` for
-//! none), and `queue` (what the test actor holds, read by receiving it).
-//!
-//! The negative control replays a copy of the spec whose call takes one
-//! message more than its limit.
+//! Negative controls replay mutants for each mode:
+//! - `receive_while` taking one message past its limit,
+//! - `fish_for_message` leaving a non-matching message in the queue,
+//! - `expect_no_message` failing without pulling the unexpected head.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+  io::Error as IoError,
+  panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+  sync::Arc,
+  time::Duration,
+};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
-use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::{actor::actor_system::ActorSystem, message::Message};
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use super::super::TestKit;
 use crate::{
-  test_kit::ReceiveWhile,
-  tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
+  test_kit::{ReceiveWhile, TestProbe},
+  test_kit_extension::TestKitSettings,
+  tests::{assert_rejected_as_named, assert_rejects_mutants, pick, run_mbt, MbtMutant, Mutant},
 };
 
-use core::mem;
-use std::io;
 const SPEC: &str = "specs/receive_while.qnt";
 const SEED: &str = "0x5ec";
-const SAMPLES: usize = 60;
+const SAMPLES: usize = 90;
 const STEPS: usize = 12;
-const WAIT: Duration = Duration::from_millis(20);
+const TICK: Duration = Duration::from_millis(10);
+const MODE_RECEIVE_WHILE: i64 = 0;
+const MODE_FISH: i64 = 1;
+const MODE_EXPECT_NO_MESSAGE: i64 = 2;
 
 #[derive(Debug, Eq, Deserialize)]
 struct ReceiveWhileState {
   done: bool,
+  failed: bool,
   picked: Vec<i64>,
   last: i64,
   queue: Vec<i64>,
@@ -71,7 +69,11 @@ struct ReceiveWhileState {
 impl PartialEq for ReceiveWhileState {
   fn eq(&self, other: &Self) -> bool {
     self.done == other.done
-      && (!self.done || (self.picked == other.picked && self.last == other.last && self.queue == other.queue))
+      && (!self.done
+        || (self.failed == other.failed
+          && self.picked == other.picked
+          && self.last == other.last
+          && self.queue == other.queue))
   }
 }
 
@@ -79,70 +81,117 @@ fn even(message: &Message) -> Option<i64> {
   message.downcast_ref::<i64>().copied().filter(|value| value % 2 == 0)
 }
 
+fn is_even(message: &Message) -> bool {
+  even(message).is_some()
+}
+
+fn catch_testkit_failure<T>(expected: &str, call: impl FnOnce() -> T) -> Option<T> {
+  match catch_unwind(AssertUnwindSafe(call)) {
+    | Ok(value) => Some(value),
+    | Err(payload) => {
+      let message =
+        payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied());
+      if message.is_some_and(|message| message.contains(expected)) {
+        None
+      } else {
+        resume_unwind(payload);
+      }
+    },
+  }
+}
+
+struct Ended {
+  failed: bool,
+  picked: Vec<i64>,
+  last: i64,
+}
+
 struct Call {
-  kit: TestKit,
-  limit: Option<usize>,
-  idle: bool,
-  /// Messages that arrived and have not reached the test actor.
-  waiting: Vec<i64>,
-  /// What the call returned and the last message right after it, once it
-  /// has ended.
-  ended: Option<(Vec<i64>, i64)>,
+  system: ActorSystem,
+  probe: TestProbe,
+  mode: i64,
+  use_specific_fish: bool,
+  limits: ReceiveWhile,
+  /// What the call returned, whether it failed, and the last message right after it.
+  ended: Option<Ended>,
   /// What the test actor holds after the call, in order.
   queue: Vec<i64>,
 }
 
 impl Call {
-  fn new(first: i64, second: i64, previous: i64, limit: i64, idle: bool) -> Result<Self> {
-    let mut kit = TestKit::new(ActorSystem::new("ReceiveWhileMbt", Arc::new(ChannelBoundary::new())));
+  fn new(step: &Step) -> Result<Self> {
+    let mut system = ActorSystem::new("ReceiveWhileMbt", Arc::new(ChannelBoundary::new()));
+    let mut probe = TestProbe::new(&mut system);
+    let mode = pick(step, "callMode")?;
+    let previous: i64 = pick(step, "previous")?;
     if previous >= 0 {
-      kit.test_actor().tell(previous, kit.test_actor());
-      let received = kit.expect_msg_type::<i64>();
+      let actor = probe.ref_handle();
+      actor.tell(previous, actor.no_sender());
+      let received = probe.expect_msg_type::<i64>();
       if received != previous {
-        return Err(io::Error::other(format!("the kit received {received}, not {previous}")).into());
+        return Err(IoError::other(format!("the kit received {received}, not {previous}")).into());
       }
     }
-    let limit = if limit < 0 { None } else { Some(usize::try_from(limit)?) };
-    Ok(Self { kit, limit, idle, waiting: vec![first, second], ended: None, queue: Vec::new() })
-  }
-
-  fn deliver_next(&mut self) -> Result {
-    if self.waiting.is_empty() {
-      return Err(io::Error::other("no message is waiting").into());
+    let limit: i64 = pick(step, "l")?;
+    let idle_budget: i64 = pick(step, "idleB")?;
+    let mut limits = ReceiveWhile::new().max(TICK * pick::<u32>(step, "maxB")?);
+    if limit >= 0 {
+      limits = limits.messages(usize::try_from(limit)?);
     }
-    let message = self.waiting.remove(0);
-    self.kit.test_actor().tell(message, self.kit.test_actor());
-    Ok(())
+    if idle_budget >= 0 {
+      limits = limits.idle(TestKitSettings::from_system(&system).dilated(TICK * u32::try_from(idle_budget)?));
+    }
+    let mut call =
+      Self { system, probe, mode, use_specific_fish: previous % 2 != 0, limits, ended: None, queue: Vec::new() };
+    if mode == MODE_RECEIVE_WHILE || !pick::<bool>(step, "startEmpty")? {
+      call.arrive(pick(step, "first")?);
+      call.arrive(pick(step, "second")?);
+    }
+    Ok(call)
   }
 
   fn end(&mut self) {
-    let mut limits = ReceiveWhile::new().max(WAIT);
-    if self.idle {
-      limits = limits.idle(WAIT);
-    }
-    if let Some(limit) = self.limit {
-      limits = limits.messages(limit);
-    }
-    let picked = self.kit.receive_while(limits, even);
-    let last = self.kit.last_message().and_then(|last| last.downcast_ref::<i64>().copied()).unwrap_or(-1);
-    self.ended = Some((picked, last));
-    for message in mem::take(&mut self.waiting) {
-      self.kit.test_actor().tell(message, self.kit.test_actor());
-    }
+    let (failed, picked) = match self.mode {
+      | MODE_RECEIVE_WHILE => (false, self.probe.receive_while(self.limits, even)),
+      | MODE_FISH => {
+        let outcome = if self.use_specific_fish {
+          catch_testkit_failure("during fishForSpecificMessage", || self.probe.fish_for_specific_message(TICK, even))
+        } else {
+          catch_testkit_failure("during fishForMessage", || {
+            let matched = self.probe.fish_for_message(TICK, is_even);
+            matched.downcast_ref::<i64>().copied().expect("matched message carries i64")
+          })
+        };
+        (outcome.is_none(), outcome.into_iter().collect())
+      },
+      | MODE_EXPECT_NO_MESSAGE => {
+        let wait = TestKitSettings::from_system(&self.system).dilated(TICK);
+        let outcome = catch_testkit_failure("received unexpected message", || self.probe.expect_no_message(wait));
+        (outcome.is_none(), Vec::new())
+      },
+      | other => panic!("unexpected mode {other}"),
+    };
+    let last = catch_testkit_failure("no message has been received yet", || {
+      *self.probe.last_message().downcast_ref::<i64>().expect("last message carries i64")
+    })
+    .unwrap_or(-1);
+    self.ended = Some(Ended { failed, picked, last });
     self.drain();
   }
 
   fn arrive(&mut self, message: i64) {
-    if self.ended.is_none() {
-      self.waiting.push(message);
-    } else {
-      self.kit.test_actor().tell(message, self.kit.test_actor());
+    let actor = self.probe.ref_handle();
+    actor.tell(message, actor.no_sender());
+    self.system.run_until_idle();
+    if self.ended.is_some() {
       self.drain();
     }
   }
 
   fn drain(&mut self) {
-    let held = self.kit.receive_while(ReceiveWhile::new().max(WAIT), |message| message.downcast_ref::<i64>().copied());
+    let held = self.probe.receive_while(ReceiveWhile::new().max(Duration::ZERO), |message| {
+      Some(*message.downcast_ref::<i64>().expect("queued message carries i64"))
+    });
     self.queue.extend(held);
   }
 }
@@ -154,15 +203,18 @@ struct ReceiveWhileDriver {
 
 impl ReceiveWhileDriver {
   fn call(&mut self) -> Result<&mut Call> {
-    self.call.as_mut().ok_or_else(|| io::Error::other("no call before init").into())
+    self.call.as_mut().ok_or_else(|| IoError::other("no call before init").into())
   }
 }
 
 impl State<ReceiveWhileDriver> for ReceiveWhileState {
   fn from_driver(driver: &ReceiveWhileDriver) -> Result<Self> {
-    let call = driver.call.as_ref().ok_or_else(|| io::Error::other("no call before init"))?;
-    let (picked, last) = call.ended.clone().unwrap_or_default();
-    Ok(Self { done: call.ended.is_some(), picked, last, queue: call.queue.clone() })
+    let call = driver.call.as_ref().ok_or_else(|| IoError::other("no call before init"))?;
+    let (failed, picked, last) = match &call.ended {
+      | Some(ended) => (ended.failed, ended.picked.clone(), ended.last),
+      | None => (false, Vec::new(), -1),
+    };
+    Ok(Self { done: call.ended.is_some(), failed, picked, last, queue: call.queue.clone() })
   }
 }
 
@@ -174,13 +226,7 @@ impl Driver for ReceiveWhileDriver {
     // quint 0.32 names that state after the step action instead of `init`.
     if step.nondet_picks.get("l").is_some() {
       self.call = None;
-      self.call = Some(Call::new(
-        pick(step, "first")?,
-        pick(step, "second")?,
-        pick(step, "previous")?,
-        pick(step, "l")?,
-        pick::<i64>(step, "idleB")? >= 0,
-      )?);
+      self.call = Some(Call::new(step)?);
       return Ok(());
     }
     match step.action_taken.as_str() {
@@ -188,15 +234,16 @@ impl Driver for ReceiveWhileDriver {
         let message = pick(step, "m")?;
         self.call()?.arrive(message);
       },
-      | "tick" => {},
-      | "takeAccepted" => self.call()?.deliver_next()?,
-      | "putBackRejected" => {
-        let call = self.call()?;
-        call.deliver_next()?;
-        call.end();
-      },
-      | "limitReached" | "timeOutMax" | "timeOutIdle" => self.call()?.end(),
-      | other => return Err(io::Error::other(format!("unexpected receive_while action `{other}`")).into()),
+      | "tick" | "takeAccepted" | "fishDiscard" => {},
+      | "putBackRejected"
+      | "fishMatch"
+      | "expectNoMessageFail"
+      | "limitReached"
+      | "timeOutMax"
+      | "timeOutIdle"
+      | "fishTimeOut"
+      | "expectNoMessagePass" => self.call()?.end(),
+      | other => return Err(IoError::other(format!("unexpected receive_while action `{other}`")).into()),
     }
     Ok(())
   }
@@ -206,7 +253,7 @@ impl Driver for ReceiveWhileDriver {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn receive_while_matches_quint_spec() {
   run_mbt("receive_while_matches_quint_spec", SPEC, SEED, SAMPLES, STEPS, ReceiveWhileDriver::default())
-    .expect("receive_while follows the model");
+    .expect("receive_while, fish_for_message, and expect_no_message follow the model");
 }
 
 #[test]
@@ -225,5 +272,41 @@ fn rust_rejects_traces_that_take_one_message_past_the_limit() {
     ReceiveWhileDriver::default(),
     |model, rust| (model.done, &model.picked, model.last) != (rust.done, &rust.picked, rust.last),
     |observed| run_mbt("receive_while_past_limit", mutant.spec(), SEED, SAMPLES, STEPS, observed),
+  );
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_fish_leaving_non_matching_message_in_queue() {
+  assert_rejects_mutants::<ReceiveWhileDriver>(
+    SPEC,
+    SEED,
+    SAMPLES,
+    STEPS,
+    &[MbtMutant {
+      name: "receive_while_fish_keeps_non_matching",
+      from: "action fishMatch = fishMatchWithRetainedDiscards(false)",
+      to: "action fishMatch = fishMatchWithRetainedDiscards(true)",
+      at: "fishMatch",
+      differs: |model, rust| model.queue.len() > rust.queue.len(),
+    }],
+  );
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_expect_no_message_leaving_unexpected_message_queued() {
+  assert_rejects_mutants::<ReceiveWhileDriver>(
+    SPEC,
+    SEED,
+    SAMPLES,
+    STEPS,
+    &[MbtMutant {
+      name: "receive_while_expect_no_message_keeps_head",
+      from: "action expectNoMessageFail = expectNoMessageFailWithRetainedHead(false)",
+      to: "action expectNoMessageFail = expectNoMessageFailWithRetainedHead(true)",
+      at: "expectNoMessageFail",
+      differs: |model, rust| model.queue.len() == rust.queue.len() + 1,
+    }],
   );
 }

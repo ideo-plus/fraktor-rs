@@ -98,6 +98,7 @@ class FastGatesTest(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         actual = {gate for gate, command in GATE_COMMANDS.items() if command in calls}
         self.assertEqual(actual, set(expected), "\n".join(calls))
+        self.assertEqual("uv run python3 scripts/check_test_time_factor.py" in calls, "hygiene" in expected)
         needs_pekko = bool({"ledger", "license"} & set(expected)) and not (self.repo / "pekko/.git").exists()
         self.assertEqual("prepare_pekko_source.sh " in calls, needs_pekko)
         self.assertFalse(any(call.startswith("cargo ") for call in calls), calls)
@@ -120,6 +121,8 @@ class FastGatesTest(unittest.TestCase):
             "scripts/src-hygiene-allow-baseline.json": ("ledger", "hygiene"),
             "scripts/check_ignored_tests.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_ignored_tests_test.py": ("python", "ledger", "aislop"),
+            "scripts/check_test_time_factor.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/test-time-factor-baseline.json": ("ledger", "hygiene"),
             "scripts/ignored_tests_scan.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/review_bot_wait.py": ("python", "ledger", "aislop"),
             "scripts/check_typed_actor_context_tests.py": ("python", "ledger", "hygiene", "aislop"),
@@ -128,7 +131,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
             "scripts/check_domain_lean_coverage.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_domain_lean_coverage_test.py": ("python", "ledger", "aislop"),
-            "tools/lean/targets.json": ("public-api", "python", "hygiene"),
+            "tools/lean/targets/PoolDrain.json": ("public-api", "python", "hygiene"),
             "tools/lean/PoolDrain/Proofs.lean": ("public-api", "python", "hygiene"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
             "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),
@@ -146,8 +149,10 @@ class FastGatesTest(unittest.TestCase):
         for path, gates in cases.items():
             with self.subTest(path=path):
                 changed = self.write(path)
-                self.assert_gates(*gates)
-                changed.unlink()
+                try:
+                    self.assert_gates(*gates)
+                finally:
+                    changed.unlink()
 
     def test_registered_mbt_source_selects_the_python_gate(self) -> None:
         source = "crates/a/tests/port_contract/tick_shutdown_replay.rs"

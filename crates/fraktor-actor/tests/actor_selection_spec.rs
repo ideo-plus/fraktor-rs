@@ -515,7 +515,8 @@ fn an_actor_selection_sends_messages_with_correct_sender() {
   assert!(actors.contains(&c1));
   assert!(actors.contains(&c2));
   assert_ne!(actors[0], actors[1]);
-  f.spec.test_kit_mut().expect_no_message(Duration::from_millis(200));
+  let no_message_window = f.dilated(Duration::from_millis(200));
+  f.spec.test_kit_mut().expect_no_message(no_message_window);
   f.spec.terminate();
 }
 
@@ -531,7 +532,8 @@ fn an_actor_selection_drops_messages_which_cannot_be_delivered() {
   assert_eq!(seen_sender, c2);
   let last_sender = f.spec.test_kit_mut().last_message().expect("a message arrived").sender().clone();
   assert_eq!(last_sender, c21);
-  f.spec.test_kit_mut().expect_no_message(Duration::from_millis(200));
+  let no_message_window = f.dilated(Duration::from_millis(200));
+  f.spec.test_kit_mut().expect_no_message(no_message_window);
   f.spec.terminate();
 }
 

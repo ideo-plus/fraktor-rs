@@ -17,6 +17,7 @@
 //! Ports all 13 cases of Pekko v2.0.0
 //! `actor-tests/src/test/scala/org/apache/pekko/pattern/BackoffSupervisorSpec.scala`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -157,13 +158,22 @@ fn on_failure_options(props: Props, max_nr_of_retries: i32) -> BackoffOnFailureO
 fn current_child(system: &mut ActorSystem, supervisor: &ActorRef) -> Option<ActorRef> {
   let fut = supervisor.ask(GetCurrentChild);
   system.run_until_idle();
-  fut.await_result(Duration::from_secs(1)).downcast_ref::<CurrentChild>().expect("CurrentChild").actor_ref().cloned()
+  fut
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .downcast_ref::<CurrentChild>()
+    .expect("CurrentChild")
+    .actor_ref()
+    .cloned()
 }
 
 fn restart_count(system: &mut ActorSystem, supervisor: &ActorRef) -> u32 {
   let fut = supervisor.ask(GetRestartCount);
   system.run_until_idle();
-  fut.await_result(Duration::from_secs(1)).downcast_ref::<RestartCount>().expect("RestartCount").count()
+  fut
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .downcast_ref::<RestartCount>()
+    .expect("RestartCount")
+    .count()
 }
 
 // Case 1 (Original L69-81): "start child again when it stops when using `Backoff.onStop`".
@@ -313,7 +323,13 @@ fn reply_to_sender_if_reply_while_stopped_is_specified() {
 
   let reply = supervisor.ask("boom");
   system.run_until_idle();
-  assert_eq!(*reply.await_result(Duration::from_secs(1)).downcast_ref::<&'static str>().unwrap(), "child was stopped");
+  assert_eq!(
+    *reply
+      .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .downcast_ref::<&'static str>()
+      .unwrap(),
+    "child was stopped"
+  );
 }
 
 struct StoppedHandler;
@@ -348,7 +364,13 @@ fn use_provided_actor_while_stopped_and_with_handler_while_stopped_is_specified(
 
   let reply = supervisor.ask("still there?");
   system.run_until_idle();
-  assert_eq!(*reply.await_result(Duration::from_secs(1)).downcast_ref::<&'static str>().unwrap(), "not here!");
+  assert_eq!(
+    *reply
+      .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+      .downcast_ref::<&'static str>()
+      .unwrap(),
+    "not here!"
+  );
 }
 
 // Case 8 (Original L246-270): "not reply to sender if replyWhileStopped is NOT specified".

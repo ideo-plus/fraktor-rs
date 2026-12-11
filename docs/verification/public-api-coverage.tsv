@@ -859,6 +859,7 @@ pub fn fraktor_actor::adaptor::SpawnedActorSystem::when_terminated(&self) -> Ter
 pub fn fraktor_actor::adaptor::TracingLogger::new() -> Self	gap-host-sync
 pub fn fraktor_actor::adaptor::attach_wait_driver(system: &ActorSystem)	gap-host-sync
 pub fn fraktor_actor::adaptor::spawn_system<T>(handle: &Handle, name: &str, setup: ActorSystemSetup, initialize: impl FnOnce(&mut ActorSystem) -> T) -> (SpawnedActorSystem, T)	gap-host-sync
+pub fn fraktor_actor::adaptor::std_dispatcher_prerequisites() -> DispatcherPrerequisites	data-value
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::exit_on_fatal_error(&self) -> !	gap-host-sync
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::monotonic_time(&self) -> Duration	gap-host-sync
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::new() -> Self	gap-host-sync
@@ -1899,6 +1900,7 @@ pub fn fraktor_actor_kernel::kernel::dispatch::ClassifiedEnvelope::priority(&sel
 pub fn fraktor_actor_kernel::kernel::dispatch::ControlAwareQueue::new(is_control: impl Fn(&Message) -> bool + Send + Sync + 'static, locks: &dyn LockFactory) -> Self	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::DispatchFailureReporting::report<E>(event_stream: &EventStream, event: E) where E: LogEvent + Any + Send + Sync	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites::new(signals: Arc<dyn WakeSignalFactory>) -> Self	gap-actor-mailbox
+pub fn fraktor_actor_kernel::kernel::dispatch::DispatcherPrerequisites::with_lock_factory(self, locks: Arc<dyn LockFactory>) -> Self	data-value
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::default_id(&self) -> &str	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::has_dispatcher(&self, id: &str) -> bool	gap-actor-mailbox
 pub fn fraktor_actor_kernel::kernel::dispatch::Dispatchers::kind_of(&self, id: &str) -> Option<DispatcherKind>	gap-actor-mailbox
@@ -3642,6 +3644,7 @@ pub fn fraktor_testkit::test_kit_extension::TestKitSettings::from_system(_system
 pub fn fraktor_testkit::test_kit_extension::TestKitSettings::single_expect_default_timeout(&self) -> Duration	gap-testkit-state
 pub fn fraktor_testkit::test_kit_extension::TestKitSettings::test_event_filter_leeway(&self) -> Duration	gap-testkit-state
 pub fn fraktor_testkit::test_kit_extension::TestKitSettings::test_time_factor(&self) -> f64	gap-testkit-state
+pub fn fraktor_testkit::test_kit_extension::TestTimeFactor::dilated(self, duration: Duration) -> Duration	testkit-time-factor
 pub fn fraktor_testkit::test_kit_extension::TestTimeFactor::from_env() -> Self	gap-testkit-state
 pub fn fraktor_testkit::test_kit_extension::TestTimeFactor::new(factor: f64) -> Self	gap-testkit-state
 pub fn fraktor_testkit_typed::TestException::message(&self) -> &str	gap-testkit-state

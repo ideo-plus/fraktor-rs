@@ -16,6 +16,7 @@
 
 //! Unit tests for the blocking wait on a termination future.
 
+use crate::kernel::tests::dilated;
 use alloc::string::ToString;
 use core::time::Duration;
 use std::sync::Arc;
@@ -40,10 +41,10 @@ fn wait_times_out_while_the_system_still_runs() {
     ActorSystem::with_setup("TerminationWaitUnitSpec", Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty());
   let future = system.when_terminated();
 
-  assert_eq!(future.try_await_result(Duration::from_millis(10)), Err(TerminationWaitError::WaitTimedOut));
+  assert_eq!(future.try_await_result(dilated(Duration::from_millis(10))), Err(TerminationWaitError::WaitTimedOut));
   assert!(!future.is_completed());
 
   let terminated = system.terminate_and_run().result().expect("terminate completes the future").expect("normal end");
   assert!(terminated.existence_confirmed());
-  assert_eq!(future.try_await_result(Duration::from_millis(10)), Ok(Ok(terminated)));
+  assert_eq!(future.try_await_result(dilated(Duration::from_millis(10))), Ok(Ok(terminated)));
 }

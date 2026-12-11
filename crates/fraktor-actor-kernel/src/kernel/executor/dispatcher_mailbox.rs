@@ -34,7 +34,7 @@ use alloc::{
 use fraktor_actor_kernel_domain::dispatch::{
   DefaultDispatcherPolicy, DispatcherLookupVerdict, DispatcherRef, DispatcherSelection,
 };
-use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
+use fraktor_actor_port::{sync::LockFactory, DispatcherExecutor, DispatcherExecutorFactory, PanicPayload};
 
 use super::{
   actor_cell::ActorCell,
@@ -61,7 +61,7 @@ use crate::kernel::{
     Dispatchers, ExecutionContextExecutor, LoggerQueue, Mailbox, MessageDispatcher, MessageQueue, RunLimits,
     SystemMessage, Throughput, Ticket, UnboundedQueue, UnstartedQueue, DEFAULT_DISPATCHER_ID,
   },
-  sync::{Arc, LockCell, SpinLockFactory},
+  sync::{Arc, LockCell},
 };
 
 use crate::kernel::actor::setup::ActorSystemSetup;
@@ -858,7 +858,8 @@ impl SharedTables {
       MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::Custom(_, MailboxSemantics::BoundedDeque)
     );
     let control = Arc::clone(&self.control_messages);
-    let build = move || Self::new_queue(&kind, bounded_capacity, push_timeout, &control);
+    let locks = Arc::clone(&self.locks);
+    let build = move || Self::new_queue(&kind, bounded_capacity, push_timeout, &control, &*locks);
     let (queue, unstarted) = if attached {
       let unstarted = Arc::new(UnstartedQueue::new(Box::new(build)));
       (Arc::clone(&unstarted) as Arc<dyn MessageQueue>, Some(unstarted))
@@ -871,7 +872,7 @@ impl SharedTables {
       RunLimits::new(pool.map_or(manual_throughput, |(_, throughput, _)| throughput))
     };
     let mailbox =
-      Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
+      Mailbox::for_actor(queue, limits, &*self.locks, Arc::downgrade(&self.manual), self.dead_letter_route());
     let mailbox = match unstarted {
       | Some(unstarted) => mailbox.with_unstarted_queue(unstarted),
       | None => mailbox,
@@ -890,20 +891,21 @@ impl SharedTables {
     bounded_capacity: usize,
     push_timeout: PushTimeout,
     control: &Arc<LockCell<BTreeSet<TypeId>>>,
+    locks: &dyn LockFactory,
   ) -> Arc<dyn MessageQueue> {
     match kind {
-      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(locks)),
       | MailboxKind::Bounded | MailboxKind::BoundedDeque => match push_timeout {
-        | PushTimeout::Immediate => Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory)),
+        | PushTimeout::Immediate => Arc::new(BoundedQueue::new(bounded_capacity, locks)),
         | PushTimeout::Finite(_) | PushTimeout::Infinite => {
-          Arc::new(BlockingBoundedQueue::with_push_timeout(bounded_capacity, push_timeout, &SpinLockFactory))
+          Arc::new(BlockingBoundedQueue::with_push_timeout(bounded_capacity, push_timeout, locks))
         },
       },
       | MailboxKind::UnboundedControlAware => {
         let table = Arc::clone(control);
         Arc::new(ControlAwareQueue::new(
           move |message| table.with(|table| table.contains(&message.payload_type_id())),
-          &SpinLockFactory,
+          locks,
         ))
       },
       | MailboxKind::BoundedControlAware => {
@@ -912,11 +914,11 @@ impl SharedTables {
           bounded_capacity,
           push_timeout,
           move |message| table.with(|table| table.contains(&message.payload_type_id())),
-          &SpinLockFactory,
+          locks,
         ))
       },
-      | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
-      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
+      | MailboxKind::Logger => Arc::new(LoggerQueue::new(locks)),
+      | MailboxKind::Custom(factory, _) => factory.create_queue(locks),
     }
   }
 

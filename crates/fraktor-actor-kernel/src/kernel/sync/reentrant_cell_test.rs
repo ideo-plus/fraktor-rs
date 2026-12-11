@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::kernel::tests::dilated;
 use std::{
   panic::{self, AssertUnwindSafe},
   sync::{mpsc, Arc},
@@ -76,10 +77,10 @@ fn another_thread_waits_until_the_holder_leaves() {
     entered.borrow().push(2);
     done_tx.send(()).expect("the test waits");
   });
-  assert!(done_rx.recv_timeout(WINDOW).is_err(), "the other thread must wait while the lock is held");
+  assert!(done_rx.recv_timeout(dilated(WINDOW)).is_err(), "the other thread must wait while the lock is held");
   held.borrow().push(1);
   drop(held);
-  done_rx.recv_timeout(PATIENCE).expect("the other thread enters once the holder leaves");
+  done_rx.recv_timeout(dilated(PATIENCE)).expect("the other thread enters once the holder leaves");
   waiter.join().expect("the other thread");
   assert_eq!(*cell.enter().borrow(), vec![1, 2]);
 }
@@ -96,7 +97,7 @@ fn suspend_frees_every_level_and_resume_takes_them_back() {
     other.enter().borrow().push(1);
     entered_tx.send(()).expect("the test waits");
   });
-  entered_rx.recv_timeout(PATIENCE).expect("another thread enters while the lock is suspended");
+  entered_rx.recv_timeout(dilated(PATIENCE)).expect("another thread enters while the lock is suspended");
   entering.join().expect("the other thread");
   let inner = suspended.resume();
   inner.borrow().push(2);
@@ -107,9 +108,9 @@ fn suspend_frees_every_level_and_resume_takes_them_back() {
     late.enter().borrow().push(3);
     done_tx.send(()).expect("the test waits");
   });
-  assert!(done_rx.recv_timeout(WINDOW).is_err(), "the outer level is held again after resume");
+  assert!(done_rx.recv_timeout(dilated(WINDOW)).is_err(), "the outer level is held again after resume");
   drop(outer);
-  done_rx.recv_timeout(PATIENCE).expect("the lock is free after the outer level");
+  done_rx.recv_timeout(dilated(PATIENCE)).expect("the lock is free after the outer level");
   waiter.join().expect("the late thread");
   assert_eq!(*cell.enter().borrow(), vec![1, 2, 3]);
 }
@@ -131,9 +132,9 @@ fn a_suspended_wait_that_unwinds_gives_the_enclosing_levels_back() {
     other.enter().borrow().push(2);
     done_tx.send(()).expect("the test waits");
   });
-  assert!(done_rx.recv_timeout(WINDOW).is_err(), "the outer level is still held");
+  assert!(done_rx.recv_timeout(dilated(WINDOW)).is_err(), "the outer level is still held");
   drop(outer);
-  done_rx.recv_timeout(PATIENCE).expect("the lock is free after the outer level");
+  done_rx.recv_timeout(dilated(PATIENCE)).expect("the lock is free after the outer level");
   waiter.join().expect("the other thread");
 }
 

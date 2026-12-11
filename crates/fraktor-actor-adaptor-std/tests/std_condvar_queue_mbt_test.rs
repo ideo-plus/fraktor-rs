@@ -39,6 +39,9 @@ use fraktor_actor_adaptor_std::CondvarQueueCondition;
 use fraktor_actor_port::{ConditionTicket, QueueCondition};
 use serde::Deserialize;
 
+mod test_support;
+use test_support::dilated;
+
 /// The limit of a timed wait the model expects to run out.
 const TIMED_WAIT: Duration = Duration::from_millis(200);
 /// The limit of a timed wait the model expects a signal to end. The port lets
@@ -98,7 +101,7 @@ struct Replay {
 impl Replay {
   fn new() -> Self {
     Self {
-      window: STILL_BLOCKED,
+      window: dilated(STILL_BLOCKED),
       condition: Arc::new(CondvarQueueCondition::new()),
       slots: vec![Slot::Idle, Slot::Idle, Slot::Idle],
     }
@@ -130,7 +133,7 @@ impl Replay {
   fn await_for(&mut self, index: usize, expected: &str) {
     let ticket = self.ticket(index);
     let limit = if expected == "Woken" { SIGNALLED_WAIT } else { TIMED_WAIT };
-    let left = self.condition.await_signal_for(ticket, limit);
+    let left = self.condition.await_signal_for(ticket, dilated(limit));
     self.slots[index] = if left.is_zero() { Slot::TimedOut } else { Slot::Woken };
   }
 
@@ -173,7 +176,7 @@ impl Replay {
     }
     for (index, phase) in expected.iter().enumerate() {
       if phase == "Woken" {
-        self.collect(index, |returned| returned.recv_timeout(WAKE_WAIT).is_ok());
+        self.collect(index, |returned| returned.recv_timeout(dilated(WAKE_WAIT)).is_ok());
       }
     }
   }
@@ -228,7 +231,7 @@ fn replay(name: &str, negative: bool) -> Result<(), Diverged> {
   let mut replay = Replay::new();
   for (index, row) in rows.iter().enumerate() {
     if negative && index + 1 == rows.len() {
-      replay.window = NEGATIVE_WINDOW;
+      replay.window = dilated(NEGATIVE_WINDOW);
     }
     replay.step(&row.action, &row.s.phases);
     replay.observe(&row.s.phases);

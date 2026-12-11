@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -498,7 +499,9 @@ fn pool_routee_constructor_runs_once_per_routee_and_sees_its_installed_reference
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
 
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers GetRoutees");
+  let reply = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("the router answers GetRoutees");
   let routees = reply.downcast_ref::<Routees>().expect("the reply is Routees").clone();
   let listed: Vec<ActorRef> = routees
     .routees()

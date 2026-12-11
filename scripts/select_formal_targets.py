@@ -19,11 +19,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import lean_verify_ci  # noqa: E402
 import mbt_registry  # noqa: E402
 import quint_full_frame  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-LEAN_TARGETS_PATH = Path("tools/lean/targets.json")
 
 
 def git_output(root: Path, *args: str) -> bytes:
@@ -81,24 +81,23 @@ def select_quint_targets(
 
 
 def select_lean_targets(root: Path, changed: set[str], *, run_all: bool) -> list[dict]:
-    manifest_path = root / LEAN_TARGETS_PATH
-    if not manifest_path.is_file():
+    if not (root / lean_verify_ci.TARGETS_DIR).is_dir():
         return []
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    targets = data.get("targets", [])
+    targets = lean_verify_ci.load_targets(root)
     if run_all:
         return [{**t, "rust_changed": bool(t.get("extract"))} for t in targets]
     if not changed:
         return []
-    shared = data.get("shared_lean_paths", [])
-    shared_hit = any(fnmatchcase(path, pattern) for path in changed for pattern in shared)
+    shared_hit = any(fnmatchcase(path, pattern) for path in changed for pattern in lean_verify_ci.SHARED_LEAN_PATHS)
     selected = []
     for target in targets:
         rust_hit = any(
-            fnmatchcase(path, pattern) for path in changed for pattern in target.get("rust_paths", [])
+            fnmatchcase(path, pattern) for path in changed for pattern in target["rust_paths"]
         )
         lean_hit = any(
-            fnmatchcase(path, pattern) for path in changed for pattern in target.get("lean_paths", [])
+            fnmatchcase(path, pattern)
+            for path in changed
+            for pattern in (*target["lean_paths"], lean_verify_ci.target_file(target["name"]))
         )
         if shared_hit or rust_hit or lean_hit:
             selected.append({**target, "rust_changed": bool(rust_hit and target.get("extract"))})

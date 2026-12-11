@@ -54,9 +54,10 @@ impl Actor for Responder {
 #[test]
 fn allow_to_access_an_explicit_reference_to_actor_to_respond_to() {
   let mut spec = FraktorSpec::new("ExplicitAskSpec");
+  let timeout = spec.test_kit_settings().dilated(TIMEOUT);
   let target = spec.system_mut().actor_of(Props::new(|| Responder));
-  let future = target.ask_with_reply_to(Request, Timeout::new(TIMEOUT));
-  let response = future.try_await_result(TIMEOUT).expect("the target responds to the explicit reference");
+  let future = target.ask_with_reply_to(Request, Timeout::new(timeout));
+  let response = future.try_await_result(timeout).expect("the target responds to the explicit reference");
   assert_eq!(response.downcast_ref::<Response>(), Some(&Response(target)));
   spec.terminate();
 }
@@ -65,10 +66,11 @@ fn allow_to_access_an_explicit_reference_to_actor_to_respond_to() {
 #[test]
 fn work_for_actor_selection() {
   let mut spec = FraktorSpec::new("ExplicitAskSpec");
+  let timeout = spec.test_kit_settings().dilated(TIMEOUT);
   let target = spec.system_mut().actor_of_named(Props::new(|| Responder), "select-echo").expect("spawn select-echo");
   let selection = spec.system().actor_selection_from_string("/user/select-echo");
-  let future = selection.ask_with_reply_to(Request, Timeout::new(TIMEOUT));
-  let response = future.try_await_result(TIMEOUT).expect("the selected target responds to the explicit reference");
+  let future = selection.ask_with_reply_to(Request, Timeout::new(timeout));
+  let response = future.try_await_result(timeout).expect("the selected target responds to the explicit reference");
   assert_eq!(response.downcast_ref::<Response>(), Some(&Response(target)));
   spec.terminate();
 }

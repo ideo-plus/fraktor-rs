@@ -16,6 +16,7 @@
 
 //! Core supervision tests mirroring Apache Pekko `SupervisionSpec.scala` (#2196).
 
+use fraktor_testkit_typed::TestKitSettings;
 use std::{
   error::Error,
   fmt,
@@ -298,7 +299,7 @@ fn live_death_pact_exception_is_recoverable_with_supervise() {
   doomed.tell("stop".to_string());
   probe.expect_terminated(&doomed);
   // Wait briefly for watcher to process Terminated -> DeathPactException -> Restart
-  thread::sleep(Duration::from_millis(80));
+  thread::sleep(TestKitSettings::new().dilated(Duration::from_millis(80)));
   watcher.tell(Msg::Ping(probe.actor_ref().clone()));
   assert_eq!(probe.receive_message(), "pong-2");
 }
@@ -559,7 +560,7 @@ fn live_signal_handler_failure_receives_pre_restart() {
 
   doomed.tell(());
   probe.expect_terminated(&doomed);
-  thread::sleep(Duration::from_millis(60));
+  thread::sleep(TestKitSettings::new().dilated(Duration::from_millis(60)));
   actor.tell(());
   assert_eq!(probe.receive_message(), 1);
 }
@@ -622,7 +623,7 @@ fn live_outer_resume_on_inner_backoff_start_failure_clears_restarting_state() {
   actor.tell("after-3");
   let unhandled = unhandled_probe.receive_messages(3);
   assert_eq!(unhandled.len(), 3);
-  started_probe.expect_no_message_within(Duration::from_millis(50));
+  started_probe.expect_no_message_within(TestKitSettings::new().dilated(Duration::from_millis(50)));
 }
 
 #[test]

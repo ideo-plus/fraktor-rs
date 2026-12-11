@@ -52,7 +52,7 @@ lock-callback の (a)「ガードが生きている間の代入で、行き先�
 
 ## 流し方
 
-証明は `tools/lean` の lake の project の `SynCheck` ライブラリ（`tools/lean/lakefile.lean`、`srcDir := "syn-check"`）で、ほかの証明と Aeneas の release・Mathlib を共有する。CI は `.github/workflows/lean-verify.yml` で、judge を訳し直して `SynCheck/Judge.lean` と比べ、訳し直した物に対して証明を通す。手元では、Aeneas の release とビルド済みの Mathlib へ `tools/lean` から symlink を張れば、Mathlib をビルドし直さずに済む（Aeneas は CI と同じ `nightly-2026.12.04-bdd300b` を使う）。
+証明は `tools/lean` の lake の project の `SynCheck` ライブラリ（`tools/lean/targets/SynCheck.json` の `"src_dir": "syn-check"`）で、ほかの証明と Aeneas の release・Mathlib を共有する。CI は `.github/workflows/lean-verify.yml` で、judge を訳し直して `SynCheck/Judge.lean` と比べ、訳し直した物に対して証明を通す。手元では、Aeneas の release とビルド済みの Mathlib へ `tools/lean` から symlink を張れば、Mathlib をビルドし直さずに済む（Aeneas は CI と同じ `nightly-2026.12.04-bdd300b` を使う）。
 
 ```sh
 cd tools/lean

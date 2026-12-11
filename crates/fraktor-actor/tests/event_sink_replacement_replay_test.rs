@@ -21,6 +21,7 @@
 // trace is what had happened by then, so each is a prefix of what the replay
 // records.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   any::Any,
   sync::{
@@ -106,7 +107,7 @@ fn observe() -> Vec<String> {
     let seen = log.lock().unwrap().clone();
     done.send(seen).expect("the test waits for the installs");
   });
-  match finished.recv_timeout(Duration::from_secs(10)) {
+  match finished.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10))) {
     | Ok(seen) => seen,
     | Err(RecvTimeoutError::Timeout) => {
       panic!("set_event_sink did not return: the replaced sink's drop waited on the lock it was dropped under")

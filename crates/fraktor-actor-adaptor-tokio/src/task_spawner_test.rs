@@ -24,6 +24,7 @@ use tokio::task::{yield_now, JoinError, JoinHandle};
 use tokio::time::timeout;
 
 use super::TokioSpawner;
+use crate::tests::dilated;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -32,7 +33,7 @@ fn runtime() -> Runtime {
 }
 
 fn join<T>(runtime: &Runtime, task: JoinHandle<T>) -> Result<T, JoinError> {
-  runtime.block_on(async { timeout(TEST_TIMEOUT, task).await.expect("the task finishes") })
+  runtime.block_on(async { timeout(dilated(TEST_TIMEOUT), task).await.expect("the task finishes") })
 }
 
 #[test]
@@ -88,7 +89,7 @@ struct DropProbe {
 
 impl Drop for DropProbe {
   fn drop(&mut self) {
-    self.handed_off.recv_timeout(TEST_TIMEOUT).expect("the dropper returns while Drop is in progress");
+    self.handed_off.recv_timeout(dilated(TEST_TIMEOUT)).expect("the dropper returns while Drop is in progress");
     self.completed.send((thread::current().id(), Handle::try_current().is_ok())).expect("the test observes Drop");
   }
 }
@@ -107,7 +108,7 @@ fn detached_dropper_completes_on_another_thread_with_runtime_context() {
     caller
   });
 
-  let (drop_thread, has_runtime) = result.recv_timeout(TEST_TIMEOUT).expect("the detached Drop finishes");
+  let (drop_thread, has_runtime) = result.recv_timeout(dilated(TEST_TIMEOUT)).expect("the detached Drop finishes");
   assert_ne!(drop_thread, caller);
   assert!(has_runtime, "Drop runs with a Tokio runtime context");
 }

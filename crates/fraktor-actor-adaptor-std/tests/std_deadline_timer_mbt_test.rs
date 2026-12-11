@@ -42,6 +42,9 @@ use fraktor_actor_adaptor_std::StdExecutionHost;
 use fraktor_actor_port::{DeadlineDecision, DeadlineJob, DeadlineTimer};
 use serde::Deserialize;
 
+mod test_support;
+use test_support::dilated;
+
 const SOON: Duration = Duration::from_secs(1);
 const PAST_SOON: Duration = Duration::from_millis(1500);
 const CONVERGE: Duration = Duration::from_secs(3);
@@ -131,7 +134,7 @@ struct Replay {
 impl Replay {
   fn new() -> Self {
     Self {
-      window: SETTLE,
+      window: dilated(SETTLE),
       log: SharedLog::default(),
       kinds: BTreeMap::new(),
       stops: BTreeMap::new(),
@@ -168,7 +171,7 @@ impl Replay {
       | ("scheduleDue", "Delivers") => self.schedule(Kind::Delivers, Duration::ZERO),
       | ("scheduleDue", "BlockingDelivery") => self.schedule(Kind::BlockingDelivery, Duration::ZERO),
       | ("scheduleDue", "Reschedules") => self.schedule(Kind::Reschedules, Duration::ZERO),
-      | ("scheduleSoon", "") => self.schedule(Kind::NoDelivery, SOON),
+      | ("scheduleSoon", "") => self.schedule(Kind::NoDelivery, dilated(SOON)),
       | ("cancel", id) => {
         let stop = self.stops.remove(&id.parse().expect("a decision id")).expect("the decision was scheduled");
         stop();
@@ -177,7 +180,7 @@ impl Replay {
         let stop = self.stops.remove(&id.parse().expect("a decision id")).expect("the decision was scheduled");
         drop(stop);
       },
-      | ("elapse", "") => thread::sleep(PAST_SOON),
+      | ("elapse", "") => thread::sleep(dilated(PAST_SOON)),
       | ("releaseDelivery", "") => self.gates.clear(),
       | (other, _) => panic!("unknown action in std_deadline_timer trace: {action} ({other})"),
     }
@@ -204,7 +207,7 @@ impl Replay {
   /// Waits until the real timer reaches `expected`, and stays there for a
   /// while, or until the limit passes.
   fn converge(&self, expected: &Observed) -> Observed {
-    let limit = Instant::now() + CONVERGE;
+    let limit = Instant::now() + dilated(CONVERGE);
     loop {
       let actual = self.actual();
       if &actual == expected {
@@ -216,7 +219,7 @@ impl Replay {
       } else if Instant::now() >= limit {
         return actual;
       } else {
-        thread::sleep(POLL);
+        thread::sleep(dilated(POLL));
       }
     }
   }
@@ -254,7 +257,7 @@ fn replay(name: &str, negative: bool) -> Result<(), Diverged> {
   let mut replay = Replay::new();
   for (index, row) in rows.iter().enumerate() {
     if negative && index + 1 == rows.len() {
-      replay.window = NEGATIVE_WINDOW;
+      replay.window = dilated(NEGATIVE_WINDOW);
     }
     replay.step(&row.action);
     replay.check(index, &row.action, &row.s)?;

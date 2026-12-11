@@ -46,6 +46,7 @@
 //   Pekko only refuses the delivery that is the stash's newest entry.
 // - A stash that the stop hook returns to the mailbox is released by the stop.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -219,7 +220,7 @@ fn a_stop_releases_the_stash_and_a_new_actor_does_not_inherit_it() {
   next.tell("b", sender.clone());
   next.tell("go", sender);
   probe.expect_msg("b");
-  probe.expect_no_message(Duration::from_millis(200));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   spec.terminate();
 }
 
@@ -312,7 +313,7 @@ fn an_unwatch_after_unstash_all_cancels_the_unstashed_terminated() {
   spec.system_mut().actor_of(TerminatedStasher::props(probe.ref_handle(), true));
 
   probe.expect_msg("terminated");
-  probe.expect_no_message(Duration::from_millis(200));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   spec.terminate();
 }
 
@@ -385,7 +386,7 @@ fn replayed_notices(target_count: usize) -> (Vec<ActorRef>, Vec<ActorRef>) {
   for _ in 0..target_count {
     probe.expect_msg("replayed");
   }
-  probe.expect_no_message(Duration::from_millis(200));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   let replayed = replayed.lock().unwrap().clone();
   spec.terminate();
   (targets, replayed)
@@ -441,7 +442,7 @@ fn a_delivery_may_stash_again_after_unstash_all() {
   restasher.tell("item", spec.system().dead_letters());
 
   expect_texts(&mut probe, &["item", "item", "item"]);
-  probe.expect_no_message(Duration::from_millis(200));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
   spec.terminate();
 }
 

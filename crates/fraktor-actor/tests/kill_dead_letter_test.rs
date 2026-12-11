@@ -20,6 +20,7 @@
 // rather than `SuppressedDeadLetter`.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor::logging::{Info, LogEvent, LogLevel};
@@ -78,19 +79,19 @@ fn kill_sent_to_stopped_actor_is_published_as_dead_letter_not_suppressed() {
 
   let dead: DeadLetter = dead_listener.expect_msg_type();
   assert_kill_dead_letter(&dead, &test_actor, &dead_actor);
-  dead_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
-  suppressed_listener.expect_no_message(no_message_window());
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   let all_dead: DeadLetter = all_listener.expect_msg_type();
   assert_kill_dead_letter(&all_dead, &test_actor, &dead_actor);
-  all_listener.expect_no_message(no_message_window());
+  all_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   let info: Info = info_listener.expect_msg_type();
   assert_eq!(info.level(), LogLevel::Info);
   assert_eq!(info.marker_name(), Some("pekkoDeadLetter"));
   assert_eq!(info.log_source(), dead_actor.path().to_string());
-  info_listener.expect_no_message(no_message_window());
+  info_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }
@@ -111,8 +112,8 @@ fn kill_sent_to_dead_letters_and_unresolved_selection_is_dead_letter() {
 
   let direct: DeadLetter = dead_listener.expect_msg_type();
   assert_kill_dead_letter(&direct, &test_actor, &dead_letters);
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   let selection = spec.system().actor_selection(&dead_actor.path());
   selection.tell(Kill, test_actor.clone());
@@ -121,8 +122,8 @@ fn kill_sent_to_dead_letters_and_unresolved_selection_is_dead_letter() {
   assert_eq!(unresolved.message().downcast_ref::<Kill>(), Some(&Kill), "the selection message must be Kill");
   assert_eq!(unresolved.sender(), &test_actor, "the selection sender must match");
   assert_eq!(unresolved.recipient().path(), dead_actor.path(), "the selection recipient path must match");
-  dead_listener.expect_no_message(no_message_window());
-  suppressed_listener.expect_no_message(no_message_window());
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }
@@ -153,8 +154,8 @@ fn poison_pill_and_registered_suppression_remain_suppressed() {
   assert_eq!(registered.sender(), &test_actor);
   assert_eq!(registered.recipient(), &dead_letters);
 
-  suppressed_listener.expect_no_message(no_message_window());
-  dead_listener.expect_no_message(no_message_window());
+  suppressed_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
+  dead_listener.expect_no_message(TestTimeFactor::from_env().dilated(no_message_window()));
 
   spec.terminate();
 }

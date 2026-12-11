@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_mbt_gate as gate  # noqa: E402
+import check_mbt_gate_scan as gate_scan  # noqa: E402
 
 
 def write_text(root: Path, rel: str, content: str) -> None:
@@ -1088,6 +1089,100 @@ fn sample_rejects_mutant() {
 }
 ''')
         self.assert_fails_with("NEGATIVE_CONTROL_MISSING_TRACE", "mbt-replays/sample-mutants.json")
+
+    def test_char_literal_quote_does_not_leave_trailing_comment_unstripped(self) -> None:
+        self.write_negative_control("""\
+#[test]
+fn sample_rejects_mutant() {
+  let _q = '"'; // " match action { "init" => Ok(()), _ => {} }
+  let mismatch = replay_fixture(include_str!("sample_traces.json")).expect_err("mutant must diverge");
+  assert_eq!(mismatch.action, "step");
+}
+""")
+        self.assertEqual(run_cli(self.root), (0, ""))
+
+
+class StripCommentsLexTest(unittest.TestCase):
+    def test_char_literal_quote_does_not_start_fake_string(self) -> None:
+        source = "let q = '\"'; // a \"comment\"\nlet s = \"x\"; // gone?\n"
+        stripped = gate_scan.strip_comments(source)
+        self.assertNotIn("comment", stripped)
+        self.assertNotIn("gone?", stripped)
+        self.assertIn("let q = '\"';", stripped)
+        self.assertIn('let s = "x";', stripped)
+
+    def test_char_literal_escapes_and_byte_chars_do_not_break_comments(self) -> None:
+        source = (
+            "let a = '\\''; // c1\n"
+            "let b = '\\\"'; // c2\n"
+            "let c = '\\\\'; // c3\n"
+            "let d = b'\"'; // \"c4\"\n"
+            "let e = '\\x22'; // c5\n"
+            "let f = '\\u{00_22}'; // c6\n"
+        )
+        stripped = gate_scan.strip_comments(source)
+        for marker in ("c1", "c2", "c3", "c4", "c5", "c6"):
+            self.assertNotIn(marker, stripped)
+
+    def test_raw_strings_preserve_comment_tokens_and_raw_idents_do_not_open_strings(self) -> None:
+        source = (
+            'let a = r"// keep1"; // drop1\n'
+            'let b = r#"/* keep2 */ "quoted""#; /* drop2 */\n'
+            'let c = br#"// keep3"#; // drop3\n'
+            'let d = cr#"/* keep4 */"#; // drop4\n'
+            'let r#match = "ok"; // drop5\n'
+        )
+        stripped = gate_scan.strip_comments(source)
+        for kept in ("keep1", "keep2", "keep3", "keep4", "r#match"):
+            self.assertIn(kept, stripped)
+        for dropped in ("drop1", "drop2", "drop3", "drop4", "drop5"):
+            self.assertNotIn(dropped, stripped)
+
+    def test_string_escapes_distinguish_escaped_quote_from_escaped_backslash(self) -> None:
+        source = (
+            'let a = "escaped \\" // keep_in_str"; // drop_after_str\n'
+            'let b = "escaped \\\\"; // drop_after_backslash\n'
+        )
+        stripped = gate_scan.strip_comments(source)
+        self.assertIn("keep_in_str", stripped)
+        self.assertNotIn("drop_after_str", stripped)
+        self.assertNotIn("drop_after_backslash", stripped)
+
+    def test_lifetimes_are_not_misread_as_char_literals(self) -> None:
+        source = (
+            "fn borrow<'a, 'b>(x: &'a str, y: &'b str) -> &'a str where 'a: 'b {\n"
+            "  let _s: &'static str = \"// keep_static\"; // drop_lifetime_comment\n"
+            "  let _ = (x, y); // drop_end\n"
+            "  x\n"
+            "}\n"
+        )
+        stripped = gate_scan.strip_comments(source)
+        self.assertIn("fn borrow<'a, 'b>", stripped)
+        self.assertIn("keep_static", stripped)
+        self.assertNotIn("drop_lifetime_comment", stripped)
+        self.assertNotIn("drop_end", stripped)
+
+    def test_nested_block_comments_are_stripped(self) -> None:
+        source = "let x = /* outer /* inner */ still_comment */ 1; // tail\n"
+        stripped = gate_scan.strip_comments(source)
+        self.assertNotIn("outer", stripped)
+        self.assertNotIn("inner", stripped)
+        self.assertNotIn("still_comment", stripped)
+        self.assertNotIn("tail", stripped)
+        self.assertIn("let x =", stripped)
+        self.assertIn("1;", stripped)
+
+    def test_lex_rust_preserves_offsets_and_masks_literals_without_masking_lifetimes(self) -> None:
+        source = "fn f<'a>(_s: &'a str) { let _ = ('}', '\\u{7d}', r#\"}\"#, \"}\"); // }\n}\n"
+        code, masked = gate_scan.lex_rust(source)
+        self.assertEqual(len(code), len(source))
+        self.assertEqual(len(masked), len(source))
+        self.assertIn("'a", masked)
+        open_brace = masked.index("{") + 1
+        self.assertEqual(
+            gate_scan.extract_brace_body(code, open_brace).strip(),
+            "let _ = ('}', '\\u{7d}', r#\"}\"#, \"}\");",
+        )
 
 
 if __name__ == "__main__":

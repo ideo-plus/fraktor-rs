@@ -593,6 +593,12 @@ source_cases:
   gaps:
   - GAP-STT-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowGroupedWithinSpec.scala
+  case: append zero weighted elements to a full group before timeout received, if downstream hasn't pulled yet
+  scenarios:
+  - SCN-STT-002
+  gaps:
+  - GAP-STT-001
+- node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowGroupedWithinSpec.scala
   case: not emit an empty group if first element is heavier than maxWeight
   scenarios:
   - SCN-STT-002

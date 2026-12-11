@@ -22,6 +22,7 @@
 //! These are those tests: the shape of the report, the stack it carries, and
 //! the outcome of a watch.
 
+use crate::test_kit_extension::TestTimeFactor;
 use std::io;
 use std::io::Write;
 use std::sync::Arc;
@@ -168,7 +169,7 @@ fn the_outcome_and_the_output_agree_whichever_of_cancel_and_expiry_comes_first()
     for delay in 0..=6 {
       let out = Captured::default();
       let coroner = watch(Duration::from_millis(duration), "Race", out.clone());
-      thread::sleep(Duration::from_millis(delay));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(delay)));
 
       coroner.cancel();
 

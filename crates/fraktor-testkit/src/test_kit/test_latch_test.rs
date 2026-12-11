@@ -130,7 +130,7 @@ fn ready_returns_at_once_when_the_latch_is_open() {
 
   latch.ready(&system, Duration::from_secs(5));
 
-  assert!(started.elapsed() < Duration::from_secs(1));
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_secs(1)));
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn ready_returns_when_another_thread_opens_the_latch() {
   let latch = latch(1, &system);
   let other = latch.clone();
   let opener = thread::spawn(move || {
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
     other.count_down();
   });
 
@@ -180,12 +180,13 @@ fn ready_waits_for_the_dilated_max() {
   let system = system();
   let factor = TestTimeFactor::new(3.0);
   let latch = TestLatch::new(1, TestKitSettings::with_time_factor(factor));
+  let max = TestTimeFactor::from_env().dilated(Duration::from_millis(100));
   let started = Instant::now();
 
-  let failure = catch_unwind(AssertUnwindSafe(|| latch.ready(&system, Duration::from_millis(100))))
+  let failure = catch_unwind(AssertUnwindSafe(|| latch.ready(&system, max)))
     .expect_err("ready returned although the latch stayed closed");
 
-  assert!(started.elapsed() >= Duration::from_millis(300));
+  assert!(started.elapsed() >= factor.dilated(max));
   assert!(failure_text(failure).contains("with time factor of 3"));
 }
 
@@ -268,7 +269,7 @@ struct CountDownLate {
 
 impl Actor for CountDownLate {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
     self.latch.count_down();
     Ok(())
   }

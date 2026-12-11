@@ -19,6 +19,7 @@
 //! `LoggingReceive` logs only at levels the stream admits, so it shows the
 //! level the system set (#1556).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -90,7 +91,7 @@ fn assert_logged(setup: ActorSystemSetup, level: LogLevel) {
 
 fn assert_not_logged(setup: ActorSystemSetup, level: LogLevel) {
   let (_system, mut probe) = line_probe(setup, level);
-  probe.expect_no_message(QUIET);
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(QUIET));
 }
 
 #[test]

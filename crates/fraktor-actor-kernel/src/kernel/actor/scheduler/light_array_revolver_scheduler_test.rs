@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::kernel::tests::dilated;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -1192,7 +1193,7 @@ fn replacing_the_failure_catcher_drops_the_old_one_outside_the_lock() {
     done_tx.send(()).ok();
   });
   assert!(
-    done_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+    done_rx.recv_timeout(dilated(Duration::from_secs(5))).is_ok(),
     "set_failure_catcher dropped the replaced catcher under its lock, and the catcher's drop spun on that lock"
   );
 }

@@ -28,6 +28,7 @@
 //! handles `Resize` before the routees run.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{
   atomic::{AtomicUsize, Ordering},
   Arc, Mutex,
@@ -99,7 +100,8 @@ fn round_robin(resizer: DefaultResizer) -> RouterConfig {
 fn routee_size(system: &mut ActorSystem, router: &ActorRef) -> usize {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  let reply =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the router answers");
   reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().len()
 }
 

@@ -38,23 +38,31 @@
 // whose `logFailure` (`FaultHandling.scala:404-422`) publishes an `Error`
 // ("Kill") from the target's path; `killErrors` counts them. No other stop
 // logs one.
+//
+// TestProbeSpec.scala:200-210 watches an already stopped target and receives
+// Terminated after the messages already in the observer's queue. The reply
+// scenarios (TestProbeSpec.scala:32-56) use the sender of the last received
+// message, including the sender that completes an ask future.
 module test_actor_auto_receive {
   type Event =
     | WatchTarget | SendMessage | SendIdentify | SetAutoPilot | SendAutoPilotStop
     | SpawnWithStrategy | SpawnWithoutStrategy | SendKill | SendPoisonPill | StopTarget
-    | SendIdentifyFromAnotherThread | SendKillFromAnotherThread | StopWithMessageInHand | Idle
+    | SendIdentifyFromAnotherThread | SendKillFromAnotherThread | StopWithMessageInHand
+    | WatchStoppedWithNonEmptyQueue | ReplyToSender | ReplyToAskFuture | Idle
 
   type Mutation =
     | Correct | QueueIdentify | QueueKill | FailSender | TerminatedFirst | SilentKill
     | KeepQueue | KeepQueueButCount | LoseInHand | LoseInHandButCount
     | SkipLiveIdentity | SkipStoppedThreadIdentity | ContinueAutoPilot | IgnoreStrategy
+    | DropLateTerminated | UseStaleReplySender
 
   pure val mutation: Mutation = Correct
 
   pure val events = Set(
     WatchTarget, SendMessage, SendIdentify, SetAutoPilot, SendAutoPilotStop,
     SpawnWithStrategy, SpawnWithoutStrategy, SendKill, SendPoisonPill, StopTarget,
-    SendIdentifyFromAnotherThread, SendKillFromAnotherThread, StopWithMessageInHand, Idle,
+    SendIdentifyFromAnotherThread, SendKillFromAnotherThread, StopWithMessageInHand,
+    WatchStoppedWithNonEmptyQueue, ReplyToSender, ReplyToAskFuture, Idle,
   )
 
   type Expected = {
@@ -64,6 +72,9 @@ module test_actor_auto_receive {
     killReceived: bool,
     autoPilotHandled: int,
     supervisedChildren: int,
+    nonEmptyWatchOrdered: int,
+    repliedToSender: int,
+    repliedToFuture: int,
   }
 
   var running: bool
@@ -81,6 +92,9 @@ module test_actor_auto_receive {
   var autoPilotHandled: int
   var spawnedChildren: int
   var supervisedChildren: int
+  var nonEmptyWatchOrdered: int
+  var repliedToSender: int
+  var repliedToFuture: int
   var expected: Expected
 
   action init = all {
@@ -99,9 +113,13 @@ module test_actor_auto_receive {
     autoPilotHandled' = 0,
     spawnedChildren' = 0,
     supervisedChildren' = 0,
+    nonEmptyWatchOrdered' = 0,
+    repliedToSender' = 0,
+    repliedToFuture' = 0,
     expected' = {
       queued: 0, liveIdentifies: 0, stoppedIdentifies: 0,
       killReceived: false, autoPilotHandled: 0, supervisedChildren: 0,
+      nonEmptyWatchOrdered: 0, repliedToSender: 0, repliedToFuture: 0,
     },
   }
 
@@ -126,6 +144,9 @@ module test_actor_auto_receive {
       | SendIdentifyFromAnotherThread => sent < 4
       | SendKillFromAnotherThread => running
       | StopWithMessageInHand => running and sent < 4
+      | WatchStoppedWithNonEmptyQueue => not(running) and not(watched) and sent < 4
+      | ReplyToSender => running and not(autoPilotActive) and queued == 0 and sent < 4
+      | ReplyToAskFuture => running and not(autoPilotActive) and queued == 0 and sent < 4
       | Idle => sent >= 4
     }
 
@@ -143,6 +164,11 @@ module test_actor_auto_receive {
     val spawnsWithStrategy = event == SpawnWithStrategy
     val spawns = spawnsWithStrategy or event == SpawnWithoutStrategy
     val stops = (kill and not(queuesKill)) or event == SendPoisonPill or event == StopTarget or inHand
+    val watchesStopped = event == WatchStoppedWithNonEmptyQueue
+    val lateTerminated = watchesStopped and fault != DropLateTerminated
+    val repliesToSender = event == ReplyToSender
+    val repliesToFuture = event == ReplyToAskFuture
+    val usesStaleSender = fault == UseStaleReplySender and expected.repliedToSender + expected.repliedToFuture > 0
     val entersQueue = (running and plain) or endAutoPilot or inHand
     val pilotRuns = (running and plain and autoPilotActive) or endAutoPilot
     val pilotContinues = event == SendMessage and running and fault == ContinueAutoPilot
@@ -162,16 +188,18 @@ module test_actor_auto_receive {
       else drained
     all {
       running' = (running and not(stops)),
-      watched' = (watched or event == WatchTarget),
+      watched' = (watched or event == WatchTarget or watchesStopped),
       queued' = queued + countIf(entersQueue or queuesIdentify),
       deadLetters' = deadLetters + drained + countIf(not(running) and plain),
-      terminated' = terminated + countIf(stops and watched),
+      terminated' = terminated + countIf((stops and watched) or lateTerminated),
       identified' = identified + countIf(identify and running and not(queuesIdentify) and fault != SkipLiveIdentity),
       unidentified' = unidentified + countIf(identify and not(running)),
-      sent' = sent + countIf(plain or identifyEvent or endAutoPilot or spawns or inHand or senderFails),
+      sent' = sent + countIf(plain or identifyEvent or endAutoPilot or spawns or inHand or senderFails
+        or watchesStopped or repliesToSender or repliesToFuture),
       senderFailed' = (senderFailed or senderFails),
       lettersBeforeTerminated' =
-        if (not(stops)) lettersBeforeTerminated
+        if (lateTerminated) deadLetters
+        else if (not(stops)) lettersBeforeTerminated
         else if (watched) deadLetters + drainedBeforeTerminated
         else 0,
       killErrors' = killErrors + countIf(kill and stops and fault != SilentKill),
@@ -179,6 +207,9 @@ module test_actor_auto_receive {
       autoPilotHandled' = autoPilotHandled + countIf(pilotRuns or pilotContinues),
       spawnedChildren' = spawnedChildren + countIf(spawns),
       supervisedChildren' = supervisedChildren + countIf(spawnsWithStrategy and fault != IgnoreStrategy),
+      nonEmptyWatchOrdered' = nonEmptyWatchOrdered + countIf(lateTerminated),
+      repliedToSender' = repliedToSender + countIf(repliesToSender and not(usesStaleSender)),
+      repliedToFuture' = repliedToFuture + countIf(repliesToFuture),
       expected' = {
         queued: expected.queued + countIf((running and event == SendMessage) or endAutoPilot or inHand),
         liveIdentifies: expected.liveIdentifies + countIf(identifyEvent and running),
@@ -186,6 +217,9 @@ module test_actor_auto_receive {
         killReceived: expected.killReceived or kill,
         autoPilotHandled: expected.autoPilotHandled + countIf((running and event == SendMessage and autoPilotActive) or endAutoPilot),
         supervisedChildren: expected.supervisedChildren + countIf(spawnsWithStrategy),
+        nonEmptyWatchOrdered: expected.nonEmptyWatchOrdered + countIf(watchesStopped),
+        repliedToSender: expected.repliedToSender + countIf(repliesToSender),
+        repliedToFuture: expected.repliedToFuture + countIf(repliesToFuture),
       },
     }
   }
@@ -222,6 +256,9 @@ module test_actor_auto_receive {
   action sendIdentifyFromAnotherThread = take(SendIdentifyFromAnotherThread, mutation)
   action sendKillFromAnotherThread = take(SendKillFromAnotherThread, mutation)
   action stopWithAMessageInHand = take(StopWithMessageInHand, mutation)
+  action watchStoppedWithNonEmptyQueue = take(WatchStoppedWithNonEmptyQueue, mutation)
+  action replyToSender = take(ReplyToSender, mutation)
+  action replyToAskFuture = take(ReplyToAskFuture, mutation)
 
   action stopBugKeepsTheQueue = take(StopTarget, KeepQueue)
   action sendFromAnotherThreadBugSenderFails = take(SendIdentifyFromAnotherThread, FailSender)
@@ -250,10 +287,13 @@ module test_actor_auto_receive {
   val autoPilotMatchesContract = autoPilotHandled == expected.autoPilotHandled
   val supervisedMatchesContract =
     supervisedChildren == expected.supervisedChildren and supervisedChildren <= spawnedChildren
+  val nonEmptyWatchMatchesContract = nonEmptyWatchOrdered == expected.nonEmptyWatchOrdered
+  val replyMatchesContract = repliedToSender == expected.repliedToSender and repliedToFuture == expected.repliedToFuture
   val invariant =
     lettersOnlyAfterTheStop and queueLeftToDeadLetters and watcherToldOnce and senderNeverFails
       and queueBeforeTerminated and killLogsOneError and killStopsTarget and identifyAnswered
       and queueMatchesContract and autoPilotMatchesContract and supervisedMatchesContract
+      and nonEmptyWatchMatchesContract and replyMatchesContract
 
   run identifyIsAnsweredByTheTargetTest =
     init
@@ -390,4 +430,34 @@ module test_actor_auto_receive {
     init
       .then(spawnChildBugIgnoresStrategy)
       .expect(running and spawnedChildren == 1 and supervisedChildren == 0 and not(supervisedMatchesContract) and not(invariant))
+
+  run watchWhenQueueNonEmptyPreservesOrderTest =
+    init
+      .then(sendMessage)
+      .then(stopTarget)
+      .then(watchStoppedWithNonEmptyQueue)
+      .expect(not(running) and watched and terminated == 1 and nonEmptyWatchOrdered == 1 and invariant)
+
+  run lastSenderReplyOrderTest =
+    init
+      .then(replyToSender)
+      .then(replyToAskFuture)
+      .then(replyToSender)
+      .expect(running and repliedToFuture == 1 and repliedToSender == 2 and invariant)
+
+  run bugWatchNonEmptyDropsTerminatedTest =
+    init
+      .then(sendMessage)
+      .then(stopTarget)
+      .then(take(WatchStoppedWithNonEmptyQueue, DropLateTerminated))
+      .expect(not(running) and watched and terminated == 0 and nonEmptyWatchOrdered == 0
+        and not(nonEmptyWatchMatchesContract) and not(invariant))
+
+  run bugReplyUsesStaleSenderTest =
+    init
+      .then(replyToSender)
+      .then(replyToAskFuture)
+      .then(take(ReplyToSender, UseStaleReplySender))
+      .expect(running and repliedToSender == 1 and repliedToFuture == 1
+        and not(replyMatchesContract) and not(invariant))
 }
