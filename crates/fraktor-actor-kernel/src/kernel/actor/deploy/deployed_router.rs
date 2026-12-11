@@ -16,11 +16,11 @@
 
 //! The router a deployment section was interpreted into.
 
-use super::default_resizer::DefaultResizer;
-use super::group_kind::GroupKind;
-use crate::kernel::actor::CustomRouterConfig;
-use crate::kernel::actor::PoolKind;
-use crate::kernel::sync::Arc;
+use super::{deployed_resizer::DeployedResizer, group_kind::GroupKind};
+use crate::kernel::{
+  actor::{CustomRouterConfig, PoolKind},
+  sync::Arc,
+};
 
 /// The interpretation result a [`Deploy`](super::Deploy) holds for its
 /// router.
@@ -45,7 +45,7 @@ pub enum DeployedRouter {
     /// negative value is held as written.
     nr_of_instances: i32,
     /// The resizer, for the kinds that read one.
-    resizer: Option<DefaultResizer>,
+    resizer: Option<DeployedResizer>,
     /// Whether the pool uses the pool dispatcher. Balancing pools
     /// never do: the original's constructor does not read it.
     use_pool_dispatcher: bool,

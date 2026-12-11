@@ -16,10 +16,14 @@
 
 //! The resizer a pool router consults to grow and shrink its pool.
 
-use core::any::Any;
-use core::fmt;
+use alloc::boxed::Box;
+use core::{any::Any, fmt, ptr};
 
-use crate::kernel::{actor::deploy::DefaultResizer, routing::Routee, sync::Arc};
+use crate::kernel::{
+  actor::deploy::DefaultResizer,
+  routing::{DefaultOptimalSizeExploringResizer, OptimalSizeExploringResizer, Routee},
+  sync::Arc,
+};
 
 /// Decides when and by how much a pool router changes its number of routees.
 ///
@@ -27,8 +31,6 @@ use crate::kernel::{actor::deploy::DefaultResizer, routing::Routee, sync::Arc};
 /// asks it, for every message that is not a management message, whether it
 /// is time to resize; when it is and no resize is in progress, the head
 /// resizes the pool by the number [`Resizer::resize`] returns.
-use alloc::boxed::Box;
-use core::ptr;
 pub trait Resizer: Any + Send + Sync {
   /// Returns whether it is time to resize.
   ///
@@ -53,6 +55,14 @@ pub trait Resizer: Any + Send + Sync {
   fn clamp(&self, proposed_size: i32) -> i32 {
     proposed_size.max(1)
   }
+
+  /// Returns this resizer as an [`OptimalSizeExploringResizer`], when it is one.
+  ///
+  /// Mirrors `ResizablePoolCell.tryReportMessageCount`'s pattern match
+  /// (`routing/Resizer.scala:330-335`).
+  fn as_optimal_size_exploring(&self) -> Option<&dyn OptimalSizeExploringResizer> {
+    None
+  }
 }
 
 impl dyn Resizer {
@@ -68,10 +78,17 @@ impl dyn Resizer {
   /// [`DefaultResizer`], a case class, by its values; any other resizer
   /// only to itself.
   pub(crate) fn equals_as_pekko(&self, other: &dyn Resizer) -> bool {
-    match (self.downcast_ref::<DefaultResizer>(), other.downcast_ref::<DefaultResizer>()) {
-      | (Some(mine), Some(theirs)) => mine == theirs,
-      | _ => ptr::addr_eq(self, other),
+    if let (Some(mine), Some(theirs)) = (self.downcast_ref::<DefaultResizer>(), other.downcast_ref::<DefaultResizer>())
+    {
+      return mine == theirs;
     }
+    if let (Some(mine), Some(theirs)) = (
+      self.downcast_ref::<DefaultOptimalSizeExploringResizer>(),
+      other.downcast_ref::<DefaultOptimalSizeExploringResizer>(),
+    ) {
+      return mine == theirs;
+    }
+    ptr::addr_eq(self, other)
   }
 
   /// Returns whether two optional resizers are equal as the original's
@@ -94,9 +111,12 @@ impl fmt::Debug for dyn Resizer {
   /// Shows a [`DefaultResizer`] with its values and any other resizer by
   /// its type's name.
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self.downcast_ref::<DefaultResizer>() {
-      | Some(resizer) => resizer.fmt(formatter),
-      | None => formatter.write_str("Resizer"),
+    if let Some(resizer) = self.downcast_ref::<DefaultResizer>() {
+      return resizer.fmt(formatter);
     }
+    if let Some(resizer) = self.downcast_ref::<DefaultOptimalSizeExploringResizer>() {
+      return resizer.fmt(formatter);
+    }
+    formatter.write_str("Resizer")
   }
 }

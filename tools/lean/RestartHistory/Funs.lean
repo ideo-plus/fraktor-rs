@@ -50,6 +50,15 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
     core.time.Duration.Insts.CoreCmpPartialOrdDuration
 }
 
+/-- Trait implementation: [core::time::{impl core::fmt::Debug for core::time::Duration}]
+    Source: '/rustc/library/core/src/time.rs', lines 1699:0-1699:28
+    Name pattern: [core::fmt::Debug<core::time::Duration>] -/
+@[reducible, rust_trait_impl "core::fmt::Debug<core::time::Duration>"]
+def core.time.Duration.Insts.CoreFmtDebug : core.fmt.Debug core.time.Duration
+  := {
+  fmt := core.time.Duration.Insts.CoreFmtDebug.fmt
+}
+
 /-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 21:9-21:14
     Visibility: public -/
@@ -771,6 +780,212 @@ def dispatch.dispatcher_selection.DispatcherSelection.resolve_for_user_guardian
   if b
   then ok dispatch.dispatcher_selection.DispatcherSelection.UseDefault
   else ok dispatch.dispatcher_selection.DispatcherSelection.FromProps
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:9-33:14
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone.clone
+  (self : dispatch.push_timeout.PushTimeout) :
+  Result dispatch.push_timeout.PushTimeout
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:9-33:14 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone : core.clone.Clone
+  dispatch.push_timeout.PushTimeout := {
+  clone := dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::marker::Copy for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:16-33:20 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreMarkerCopy : core.marker.Copy
+  dispatch.push_timeout.PushTimeout := {
+  cloneInst := dispatch.push_timeout.PushTimeout.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout> for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:22-33:31
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout.eq
+  (self : dispatch.push_timeout.PushTimeout)
+  (other : dispatch.push_timeout.PushTimeout) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | dispatch.push_timeout.PushTimeout.Immediate => ok true
+    | dispatch.push_timeout.PushTimeout.Finite __self_0 =>
+      match other with
+      | dispatch.push_timeout.PushTimeout.Immediate => ok true
+      | dispatch.push_timeout.PushTimeout.Finite __arg1_0 =>
+        core.time.Duration.Insts.CoreCmpPartialEqDuration.eq __self_0 __arg1_0
+      | dispatch.push_timeout.PushTimeout.Infinite => ok true
+    | dispatch.push_timeout.PushTimeout.Infinite => ok true
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout> for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:22-33:31 -/
+@[reducible]
+impl_def dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout :
+  core.cmp.PartialEq dispatch.push_timeout.PushTimeout
+  dispatch.push_timeout.PushTimeout := {
+  eq := dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:22-33:31 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq dispatch.push_timeout.PushTimeout := {
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:33-33:35
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : dispatch.push_timeout.PushTimeout) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::cmp::Eq for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:33-33:35 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreCmpEq : core.cmp.Eq
+  dispatch.push_timeout.PushTimeout := {
+  partialEqInst :=
+    dispatch.push_timeout.PushTimeout.Insts.CoreCmpPartialEqPushTimeout
+  assert_fields_are_eq :=
+    dispatch.push_timeout.PushTimeout.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::fmt::Debug for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:37-33:42
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreFmtDebug.fmt
+  (self : dispatch.push_timeout.PushTimeout) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | dispatch.push_timeout.PushTimeout.Immediate =>
+    core.fmt.Formatter.write_str f (toStr "Immediate")
+  | dispatch.push_timeout.PushTimeout.Finite __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared core.time.Duration.Insts.CoreFmtDebug)
+        __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "Finite") __self_01
+  | dispatch.push_timeout.PushTimeout.Infinite =>
+    core.fmt.Formatter.write_str f (toStr "Infinite")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::fmt::Debug for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 33:37-33:42 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreFmtDebug : core.fmt.Debug
+  dispatch.push_timeout.PushTimeout := {
+  fmt := dispatch.push_timeout.PushTimeout.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::DEFAULT]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 45:2-45:66
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.push_timeout.PushTimeout.DEFAULT
+  : Result dispatch.push_timeout.PushTimeout := do
+  let d ← core.time.Duration.from_secs 10#u64
+  ok (dispatch.push_timeout.PushTimeout.Finite d)
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::ZERO]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 48:2-48:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.push_timeout.PushTimeout.ZERO
+  : dispatch.push_timeout.PushTimeout :=
+  dispatch.push_timeout.PushTimeout.Immediate
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::INFINITE]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 51:2-51:44
+    Visibility: public -/
+@[global_simps, irreducible]
+def dispatch.push_timeout.PushTimeout.INFINITE
+  : dispatch.push_timeout.PushTimeout :=
+  dispatch.push_timeout.PushTimeout.Infinite
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::from_duration]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 56:2-62:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.from_duration
+  (duration : core.time.Duration) :
+  Result dispatch.push_timeout.PushTimeout
+  := do
+  let b ← core.time.Duration.is_zero duration
+  if b
+  then ok dispatch.push_timeout.PushTimeout.Immediate
+  else ok (dispatch.push_timeout.PushTimeout.Finite duration)
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::from_signed_nanos]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 68:2-76:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.from_signed_nanos
+  (nanos : Std.I64) : Result dispatch.push_timeout.PushTimeout := do
+  if nanos < 0#i64
+  then ok dispatch.push_timeout.PushTimeout.Infinite
+  else
+    if nanos = 0#i64
+    then ok dispatch.push_timeout.PushTimeout.Immediate
+    else
+      let i ← core.num.I64.unsigned_abs nanos
+      let d ← core.time.Duration.from_nanos i
+      ok (dispatch.push_timeout.PushTimeout.Finite d)
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::resolve]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 84:2-95:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.resolve
+  (explicit : Option dispatch.push_timeout.PushTimeout)
+  (default_mailbox : Option dispatch.push_timeout.PushTimeout)
+  (is_bounded_capacity_id : Bool) :
+  Result dispatch.push_timeout.PushTimeout
+  := do
+  if is_bounded_capacity_id
+  then ok dispatch.push_timeout.PushTimeout.Immediate
+  else
+    match explicit with
+    | none =>
+      match default_mailbox with
+      | none => dispatch.push_timeout.PushTimeout.DEFAULT
+      | some timeout => ok timeout
+    | some timeout => ok timeout
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::is_immediate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 99:2-101:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.is_immediate
+  (self : dispatch.push_timeout.PushTimeout) : Result Bool := do
+  match self with
+  | dispatch.push_timeout.PushTimeout.Immediate => ok true
+  | dispatch.push_timeout.PushTimeout.Finite _ => ok false
+  | dispatch.push_timeout.PushTimeout.Infinite => ok false
+
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::default::Default for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}::default]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 105:2-107:3
+    Visibility: public -/
+def dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault.default
+  : Result dispatch.push_timeout.PushTimeout := do
+  dispatch.push_timeout.PushTimeout.DEFAULT
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::dispatch::push_timeout::{impl core::default::Default for fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 104:0-108:1 -/
+@[reducible]
+def dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault :
+  core.default.Default dispatch.push_timeout.PushTimeout := {
+  default := dispatch.push_timeout.PushTimeout.Insts.CoreDefaultDefault.default
+}
 
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::{impl core::clone::Clone for fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 25:9-25:14
@@ -1744,6 +1959,537 @@ def executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq :
     executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:9-35:14
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_machine_state.FsmMachineState) :
+  Result fsm.fsm_machine_state.FsmMachineState
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:9-35:14 -/
+@[reducible]
+def fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone :
+  core.clone.Clone fsm.fsm_machine_state.FsmMachineState := {
+  clone := fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:16-35:20 -/
+@[reducible]
+def fsm.fsm_machine_state.FsmMachineState.Insts.CoreMarkerCopy :
+  core.marker.Copy fsm.fsm_machine_state.FsmMachineState := {
+  cloneInst := fsm.fsm_machine_state.FsmMachineState.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 79:2-101:3
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.new
+  (initial_state : Std.U32) (initial_data : Std.U32) :
+  Result fsm.fsm_machine_state.FsmMachineState
+  := do
+  ok
+    {
+      state := initial_state,
+      data := initial_data,
+      stop_reason := none,
+      next_state_data := none,
+      alive := true,
+      handler_calls := 0#u32,
+      since_clear := 0#u32,
+      last_handler_reason := none,
+      last_handler_state := 0#u32,
+      last_handler_data := 0#u32,
+      last_stop_arg_reason := none,
+      last_stop_arg_state := 0#u32,
+      last_stop_arg_data := 0#u32,
+      last_from := initial_state,
+      last_to := initial_state,
+      transition_prev_data := initial_data,
+      transition_next_data := initial_data,
+      notified_on_last_step := false,
+      stayed_on_last_step := false
+    }
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 40:2-48:3
+    Visibility: public -/
+def fsm.fsm_termination_decision.FsmTerminationDecision.decide
+  (stop_reason_recorded : Bool) (has_current : Bool) (has_target : Bool)
+  (has_data : Bool) :
+  Result fsm.fsm_termination_decision.FsmTerminationDecision
+  := do
+  if stop_reason_recorded
+  then
+    ok
+      {
+        proceed := false,
+        invoke_handler := false,
+        use_target_state := false,
+        use_new_data := false
+      }
+  else
+    let has_next_name ← if has_target
+                          then ok true
+                          else ok has_current
+    let invoke_handler ← if has_data
+                           then ok true
+                           else ok has_current
+    if has_next_name
+    then
+      ok
+        {
+          proceed := true,
+          invoke_handler,
+          use_target_state := has_target,
+          use_new_data := has_data
+        }
+    else
+      ok
+        {
+          proceed := true,
+          invoke_handler := false,
+          use_target_state := has_target,
+          use_new_data := has_data
+        }
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::terminate]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 104:2-140:3
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.terminate
+  (self : fsm.fsm_machine_state.FsmMachineState)
+  (reason : fsm.fsm_stop_kind.FsmStopKind) (target : Option Std.U32)
+  (data : Option Std.U32) (keeps_running : Bool) :
+  Result (fsm.fsm_termination_decision.FsmTerminationDecision ×
+    fsm.fsm_machine_state.FsmMachineState)
+  := do
+  let b := core.option.Option.is_some self.stop_reason
+  let b1 := core.option.Option.is_some target
+  let b2 := core.option.Option.is_some data
+  let decision ←
+    fsm.fsm_termination_decision.FsmTerminationDecision.decide b self.alive b1
+      b2
+  if decision.proceed
+  then
+    let next_state ←
+      match target with
+      | none => ok self.state
+      | some s => ok s
+    let next_data ← match data with
+                      | none => ok self.data
+                      | some d => ok d
+    if decision.invoke_handler
+    then
+      let i ← lift (core.num.U32.saturating_add self.handler_calls 1#u32)
+      let i1 ← lift (core.num.U32.saturating_add self.since_clear 1#u32)
+      ok (decision,
+        {
+          self
+            with
+            state := next_state,
+            data := next_data,
+            stop_reason := (some reason),
+            alive := keeps_running,
+            handler_calls := i,
+            since_clear := i1,
+            last_handler_reason := (some reason),
+            last_handler_state := next_state,
+            last_handler_data := next_data,
+            last_stop_arg_reason := (some reason),
+            last_stop_arg_state := next_state,
+            last_stop_arg_data := next_data
+        })
+    else
+      ok (decision,
+        { self with stop_reason := (some reason), alive := keeps_running })
+  else ok (decision, { self with alive := keeps_running })
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 42:2-48:3
+    Visibility: public -/
+def fsm.fsm_transition_decision.FsmTransitionDecision.decide
+  (has_current : Bool) (is_goto : Bool) (target_exists : Bool)
+  (state_changed : Bool) :
+  Result fsm.fsm_transition_decision.FsmTransitionDecision
+  := do
+  if has_current
+  then
+    if target_exists
+    then
+      if is_goto
+      then
+        ok
+          {
+            moved := true,
+            reported := true,
+            clears_stop_reason := true,
+            clears_next_state_data := true
+          }
+      else
+        ok
+          {
+            moved := true,
+            reported := state_changed,
+            clears_stop_reason := true,
+            clears_next_state_data := true
+          }
+    else
+      ok
+        {
+          moved := false,
+          reported := false,
+          clears_stop_reason := false,
+          clears_next_state_data := false
+        }
+  else
+    ok
+      {
+        moved := false,
+        reported := false,
+        clears_stop_reason := false,
+        clears_next_state_data := false
+      }
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::make_transition]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 143:2-185:3
+    Visibility: public -/
+def fsm.fsm_machine_state.FsmMachineState.make_transition
+  (self : fsm.fsm_machine_state.FsmMachineState) (target : Option Std.U32)
+  (data : Option Std.U32) (target_exists : Bool) :
+  Result (fsm.fsm_transition_decision.FsmTransitionDecision ×
+    fsm.fsm_machine_state.FsmMachineState)
+  := do
+  let is_goto := core.option.Option.is_some target
+  let (self1, next_state) ←
+    match target with
+    | none => ok (self, self.state)
+    | some s => ok (self, s)
+  let decision ←
+    fsm.fsm_transition_decision.FsmTransitionDecision.decide self1.alive
+      is_goto target_exists (self1.state != next_state)
+  if decision.moved
+  then
+    let next_data ← match data with
+                      | none => ok self1.data
+                      | some d => ok d
+    let (i, i1, i2, i3, b, b1) ←
+      if decision.reported
+      then ok (self1.state, next_state, self1.data, next_data, true, false)
+      else
+        ok (self1.last_from, self1.last_to, self1.transition_prev_data,
+          self1.transition_next_data, false, true)
+    let o ←
+      if decision.clears_next_state_data
+      then ok none
+      else ok self1.next_state_data
+    if decision.clears_stop_reason
+    then
+      ok (decision,
+        {
+          self1
+            with
+            state := next_state,
+            data := next_data,
+            stop_reason := none,
+            next_state_data := o,
+            since_clear := 0#u32,
+            last_stop_arg_reason := none,
+            last_from := i,
+            last_to := i1,
+            transition_prev_data := i2,
+            transition_next_data := i3,
+            notified_on_last_step := b,
+            stayed_on_last_step := b1
+        })
+    else
+      ok (decision,
+        {
+          self1
+            with
+            state := next_state,
+            data := next_data,
+            next_state_data := o,
+            last_from := i,
+            last_to := i1,
+            transition_prev_data := i2,
+            transition_next_data := i3,
+            notified_on_last_step := b,
+            stayed_on_last_step := b1
+        })
+  else ok (decision, self1)
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:9-23:14
+    Visibility: public -/
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_stop_kind.FsmStopKind) :
+  Result fsm.fsm_stop_kind.FsmStopKind
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:9-23:14 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone : core.clone.Clone
+  fsm.fsm_stop_kind.FsmStopKind := {
+  clone := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:16-23:20 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreMarkerCopy : core.marker.Copy
+  fsm.fsm_stop_kind.FsmStopKind := {
+  cloneInst := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::fmt::Debug for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:22-23:27
+    Visibility: public -/
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreFmtDebug.fmt
+  (self : fsm.fsm_stop_kind.FsmStopKind) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | fsm.fsm_stop_kind.FsmStopKind.Normal =>
+    core.fmt.Formatter.write_str f (toStr "Normal")
+  | fsm.fsm_stop_kind.FsmStopKind.Shutdown =>
+    core.fmt.Formatter.write_str f (toStr "Shutdown")
+  | fsm.fsm_stop_kind.FsmStopKind.Failure =>
+    core.fmt.Formatter.write_str f (toStr "Failure")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::fmt::Debug for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:22-23:27 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreFmtDebug : core.fmt.Debug
+  fsm.fsm_stop_kind.FsmStopKind := {
+  fmt := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind> for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:29-23:38
+    Visibility: public -/
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind.eq
+  (self : fsm.fsm_stop_kind.FsmStopKind)
+  (other : fsm.fsm_stop_kind.FsmStopKind) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind> for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:29-23:38 -/
+@[reducible]
+impl_def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind :
+  core.cmp.PartialEq fsm.fsm_stop_kind.FsmStopKind
+  fsm.fsm_stop_kind.FsmStopKind := {
+  eq := fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:29-23:38 -/
+@[reducible]
+def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq fsm.fsm_stop_kind.FsmStopKind := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 23:40-23:42 -/
+@[reducible]
+impl_def fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpEq : core.cmp.Eq
+  fsm.fsm_stop_kind.FsmStopKind := {
+  partialEqInst :=
+    fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpPartialEqFsmStopKind
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    fsm.fsm_stop_kind.FsmStopKind.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:9-26:14
+    Visibility: public -/
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_termination_decision.FsmTerminationDecision) :
+  Result fsm.fsm_termination_decision.FsmTerminationDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:9-26:14 -/
+@[reducible]
+def fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone :
+  core.clone.Clone fsm.fsm_termination_decision.FsmTerminationDecision := {
+  clone :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:16-26:20 -/
+@[reducible]
+def fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreMarkerCopy :
+  core.marker.Copy fsm.fsm_termination_decision.FsmTerminationDecision := {
+  cloneInst :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision> for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:22-26:31
+    Visibility: public -/
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision.eq
+  (self : fsm.fsm_termination_decision.FsmTerminationDecision)
+  (other : fsm.fsm_termination_decision.FsmTerminationDecision) :
+  Result Bool
+  := do
+  if self.proceed = other.proceed
+  then
+    if self.invoke_handler = other.invoke_handler
+    then
+      if self.use_target_state = other.use_target_state
+      then ok (self.use_new_data = other.use_new_data)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision> for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:22-26:31 -/
+@[reducible]
+impl_def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision
+  : core.cmp.PartialEq fsm.fsm_termination_decision.FsmTerminationDecision
+  fsm.fsm_termination_decision.FsmTerminationDecision := {
+  eq :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:22-26:31 -/
+@[reducible]
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  fsm.fsm_termination_decision.FsmTerminationDecision := {
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:33-26:35
+    Visibility: public -/
+def
+  fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : fsm.fsm_termination_decision.FsmTerminationDecision) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 26:33-26:35 -/
+@[reducible]
+def fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpEq :
+  core.cmp.Eq fsm.fsm_termination_decision.FsmTerminationDecision := {
+  partialEqInst :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpPartialEqFsmTerminationDecision
+  assert_fields_are_eq :=
+    fsm.fsm_termination_decision.FsmTerminationDecision.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:9-27:14
+    Visibility: public -/
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone.clone
+  (self : fsm.fsm_transition_decision.FsmTransitionDecision) :
+  Result fsm.fsm_transition_decision.FsmTransitionDecision
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:9-27:14 -/
+@[reducible]
+def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone :
+  core.clone.Clone fsm.fsm_transition_decision.FsmTransitionDecision := {
+  clone :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::marker::Copy for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:16-27:20 -/
+@[reducible]
+def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreMarkerCopy :
+  core.marker.Copy fsm.fsm_transition_decision.FsmTransitionDecision := {
+  cloneInst :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision> for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:22-27:31
+    Visibility: public -/
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision.eq
+  (self : fsm.fsm_transition_decision.FsmTransitionDecision)
+  (other : fsm.fsm_transition_decision.FsmTransitionDecision) :
+  Result Bool
+  := do
+  if self.moved = other.moved
+  then
+    if self.reported = other.reported
+    then
+      if self.clears_stop_reason = other.clears_stop_reason
+      then ok (self.clears_next_state_data = other.clears_next_state_data)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision> for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:22-27:31 -/
+@[reducible]
+impl_def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision
+  : core.cmp.PartialEq fsm.fsm_transition_decision.FsmTransitionDecision
+  fsm.fsm_transition_decision.FsmTransitionDecision := {
+  eq :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:22-27:31 -/
+@[reducible]
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  fsm.fsm_transition_decision.FsmTransitionDecision := {
+}
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:33-27:35
+    Visibility: public -/
+def
+  fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : fsm.fsm_transition_decision.FsmTransitionDecision) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::{impl core::cmp::Eq for fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 27:33-27:35 -/
+@[reducible]
+def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq :
+  core.cmp.Eq fsm.fsm_transition_decision.FsmTransitionDecision := {
+  partialEqInst :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpPartialEqFsmTransitionDecision
+  assert_fields_are_eq :=
+    fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14
     Visibility: public -/
@@ -2412,6 +3158,550 @@ def routing.consistent_hash_ring.ConsistentHashRing.clockwise_index
     then ok (some search_pos)
     else ok (some 0#usize)
 
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCloneClone.clone
+  (self : routing.optimal_resizer_action.OptimalResizerAction) :
+  Result routing.optimal_resizer_action.OptimalResizerAction
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:9-23:14 -/
+@[reducible]
+def routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCloneClone :
+  core.clone.Clone routing.optimal_resizer_action.OptimalResizerAction := {
+  clone :=
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:16-23:20 -/
+@[reducible]
+def routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreMarkerCopy :
+  core.marker.Copy routing.optimal_resizer_action.OptimalResizerAction := {
+  cloneInst :=
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction> for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:22-23:31
+    Visibility: public -/
+def
+  routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpPartialEqOptimalResizerAction.eq
+  (self : routing.optimal_resizer_action.OptimalResizerAction)
+  (other : routing.optimal_resizer_action.OptimalResizerAction) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction> for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:22-23:31 -/
+@[reducible]
+impl_def
+  routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpPartialEqOptimalResizerAction
+  : core.cmp.PartialEq routing.optimal_resizer_action.OptimalResizerAction
+  routing.optimal_resizer_action.OptimalResizerAction := {
+  eq :=
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpPartialEqOptimalResizerAction.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpPartialEqOptimalResizerAction
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:22-23:31 -/
+@[reducible]
+def
+  routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  routing.optimal_resizer_action.OptimalResizerAction := {
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:33-23:35 -/
+@[reducible]
+impl_def routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpEq :
+  core.cmp.Eq routing.optimal_resizer_action.OptimalResizerAction := {
+  partialEqInst :=
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpPartialEqOptimalResizerAction
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreCmpEq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:37-23:42
+    Visibility: public -/
+def routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreFmtDebug.fmt
+  (self : routing.optimal_resizer_action.OptimalResizerAction)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | routing.optimal_resizer_action.OptimalResizerAction.Downsize =>
+    core.fmt.Formatter.write_str f (toStr "Downsize")
+  | routing.optimal_resizer_action.OptimalResizerAction.NoChange =>
+    core.fmt.Formatter.write_str f (toStr "NoChange")
+  | routing.optimal_resizer_action.OptimalResizerAction.Explore =>
+    core.fmt.Formatter.write_str f (toStr "Explore")
+  | routing.optimal_resizer_action.OptimalResizerAction.Optimize =>
+    core.fmt.Formatter.write_str f (toStr "Optimize")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_action::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::optimal_resizer_action::OptimalResizerAction}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_action.rs', lines 23:37-23:42 -/
+@[reducible]
+def routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreFmtDebug :
+  core.fmt.Debug routing.optimal_resizer_action.OptimalResizerAction := {
+  fmt :=
+    routing.optimal_resizer_action.OptimalResizerAction.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:9-27:14
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCloneClone.clone
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result routing.optimal_resizer_policy.OptimalResizerPolicy
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:9-27:14 -/
+@[reducible]
+def routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCloneClone :
+  core.clone.Clone routing.optimal_resizer_policy.OptimalResizerPolicy := {
+  clone :=
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:16-27:20 -/
+@[reducible]
+def routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreMarkerCopy :
+  core.marker.Copy routing.optimal_resizer_policy.OptimalResizerPolicy := {
+  cloneInst :=
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy> for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:22-27:31
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpPartialEqOptimalResizerPolicy.eq
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (other : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result Bool
+  := do
+  if self.lower_bound = other.lower_bound
+  then
+    if self.upper_bound = other.upper_bound
+    then
+      if self.action_interval_nanos = other.action_interval_nanos
+      then ok (self.downsize_after_nanos = other.downsize_after_nanos)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy> for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:22-27:31 -/
+@[reducible]
+impl_def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpPartialEqOptimalResizerPolicy
+  : core.cmp.PartialEq routing.optimal_resizer_policy.OptimalResizerPolicy
+  routing.optimal_resizer_policy.OptimalResizerPolicy := {
+  eq :=
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpPartialEqOptimalResizerPolicy.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpPartialEqOptimalResizerPolicy
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:22-27:31 -/
+@[reducible]
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  routing.optimal_resizer_policy.OptimalResizerPolicy := {
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:33-27:35
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:33-27:35 -/
+@[reducible]
+def routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpEq :
+  core.cmp.Eq routing.optimal_resizer_policy.OptimalResizerPolicy := {
+  partialEqInst :=
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpPartialEqOptimalResizerPolicy
+  assert_fields_are_eq :=
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:37-27:42
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreFmtDebug.fmt
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU32 self.lower_bound
+  let dyn1 := Dyn.mk _ core.fmt.DebugU32 self.upper_bound
+  let dyn2 := Dyn.mk _ core.fmt.DebugU64 self.action_interval_nanos
+  let dyn3 :=
+    Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.downsize_after_nanos
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr
+    "OptimalResizerPolicy lower_bound upper_bound action_interval_nanos downsize_after_nanos")
+    dyn dyn1 dyn2 dyn3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 27:37-27:42 -/
+@[reducible]
+def routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreFmtDebug :
+  core.fmt.Debug routing.optimal_resizer_policy.OptimalResizerPolicy := {
+  fmt :=
+    routing.optimal_resizer_policy.OptimalResizerPolicy.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 38:2-40:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.new
+  (lower_bound : Std.U32) (upper_bound : Std.U32)
+  (action_interval_nanos : Std.U64) (downsize_after_nanos : Std.U64) :
+  Result routing.optimal_resizer_policy.OptimalResizerPolicy
+  := do
+  ok { lower_bound, upper_bound, action_interval_nanos, downsize_after_nanos }
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::lower_bound]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 44:2-46:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.impl.lower_bound
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result Std.U32
+  := do
+  ok self.lower_bound
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::upper_bound]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 50:2-52:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.impl.upper_bound
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result Std.U32
+  := do
+  ok self.upper_bound
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::action_interval_nanos]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 56:2-58:3
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.impl.action_interval_nanos
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result Std.U64
+  := do
+  ok self.action_interval_nanos
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::downsize_after_nanos]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 62:2-64:3
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.impl.downsize_after_nanos
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy) :
+  Result Std.U64
+  := do
+  ok self.downsize_after_nanos
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::is_time_for_resize]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 72:2-83:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.is_time_for_resize
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (check_time_nanos : Option Std.U64) (now_nanos : Std.U64) :
+  Result Bool
+  := do
+  match check_time_nanos with
+  | none => ok true
+  | some last =>
+    if now_nanos > last
+    then let i ← now_nanos - last
+         ok (i > self.action_interval_nanos)
+    else ok false
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::highest_utilization]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 45:2-47:3
+    Visibility: public -/
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.impl.highest_utilization
+  (self : routing.underutilization_snapshot.UnderutilizationSnapshot) :
+  Result Std.U32
+  := do
+  ok self.highest_utilization
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::start_nanos]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 39:2-41:3
+    Visibility: public -/
+def routing.underutilization_snapshot.UnderutilizationSnapshot.impl.start_nanos
+  (self : routing.underutilization_snapshot.UnderutilizationSnapshot) :
+  Result Std.U64
+  := do
+  ok self.start_nanos
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 33:2-35:3
+    Visibility: public -/
+def routing.underutilization_snapshot.UnderutilizationSnapshot.new
+  (start_nanos : Std.U64) (highest_utilization : Std.U32) :
+  Result routing.underutilization_snapshot.UnderutilizationSnapshot
+  := do
+  ok { start_nanos, highest_utilization }
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::next_underutilization_streak]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 90:2-107:3
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.next_underutilization_streak
+  (prev : Option routing.underutilization_snapshot.UnderutilizationSnapshot)
+  (now_nanos : Std.U64) (utilized : Std.U32) (current_size : Std.U32) :
+  Result (Option routing.underutilization_snapshot.UnderutilizationSnapshot)
+  := do
+  if utilized = current_size
+  then ok none
+  else
+    match prev with
+    | none =>
+      let us ←
+        routing.underutilization_snapshot.UnderutilizationSnapshot.new
+          now_nanos utilized
+      ok (some us)
+    | some streak =>
+      let i ←
+        routing.underutilization_snapshot.UnderutilizationSnapshot.impl.highest_utilization
+          streak
+      let highest ← if utilized > i
+                      then ok utilized
+                      else ok i
+      let i1 ←
+        routing.underutilization_snapshot.UnderutilizationSnapshot.impl.start_nanos
+          streak
+      let us ←
+        routing.underutilization_snapshot.UnderutilizationSnapshot.new i1
+          highest
+      ok (some us)
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::processed_messages]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 114:2-127:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.processed_messages
+  (prev_message_count : Std.U64) (message_counter : Std.U64)
+  (prev_total_queue : Std.U64) (total_queue : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let lhs ←
+    lift (core.num.U64.saturating_add message_counter prev_total_queue)
+  let rhs ← lift (core.num.U64.saturating_add prev_message_count total_queue)
+  if lhs > rhs
+  then let i ← lhs - rhs
+       ok (some i)
+  else ok none
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::should_record_performance]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 134:2-148:3
+    Visibility: public -/
+def
+  routing.optimal_resizer_policy.OptimalResizerPolicy.should_record_performance
+  (fully_utilized : Bool) (had_underutilization_streak : Bool)
+  (has_check_time : Bool) (processed : Option Std.U64) :
+  Result Bool
+  := do
+  if fully_utilized
+  then
+    if had_underutilization_streak
+    then ok false
+    else
+      if has_check_time
+      then
+        match processed with
+        | none => ok false
+        | some count => ok (count > 0#u64)
+      else ok false
+  else ok false
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::should_downsize]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 152:2-164:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.should_downsize
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (streak : Option routing.underutilization_snapshot.UnderutilizationSnapshot)
+  (now_nanos : Std.U64) :
+  Result Bool
+  := do
+  match streak with
+  | none => ok false
+  | some s =>
+    let start ←
+      routing.underutilization_snapshot.UnderutilizationSnapshot.impl.start_nanos
+        s
+    if now_nanos > start
+    then let i ← now_nanos - start
+         ok (i > self.downsize_after_nanos)
+    else ok false
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::select_action]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 168:2-185:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.select_action
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (streak : Option routing.underutilization_snapshot.UnderutilizationSnapshot)
+  (now_nanos : Std.U64) (perf_log_empty : Bool) (stop_exploring : Bool)
+  (choose_explore : Bool) :
+  Result routing.optimal_resizer_action.OptimalResizerAction
+  := do
+  let b ←
+    routing.optimal_resizer_policy.OptimalResizerPolicy.should_downsize self
+      streak now_nanos
+  if b
+  then ok routing.optimal_resizer_action.OptimalResizerAction.Downsize
+  else
+    if perf_log_empty
+    then ok routing.optimal_resizer_action.OptimalResizerAction.NoChange
+    else
+      let b1 := core.option.Option.is_some streak
+      if b1
+      then ok routing.optimal_resizer_action.OptimalResizerAction.NoChange
+      else
+        if stop_exploring
+        then ok routing.optimal_resizer_action.OptimalResizerAction.Optimize
+        else
+          if choose_explore
+          then ok routing.optimal_resizer_action.OptimalResizerAction.Explore
+          else ok routing.optimal_resizer_action.OptimalResizerAction.Optimize
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::downsize_delta]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 189:2-195:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.downsize_delta
+  (current_size : Std.I32) (downsize_to : Std.I32) : Result Std.I32 := do
+  if downsize_to < current_size
+  then downsize_to - current_size
+  else ok 0#i32
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::optimize_movement]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 202:2-205:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.optimize_movement
+  (current_size : Std.I32) (optimal_size : Std.I32) : Result Std.I32 := do
+  let diff ← optimal_size - current_size
+  let i ← diff / 2#i32
+  let i1 ← diff % 2#i32
+  i + i1
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::explore_delta]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 209:2-216:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.explore_delta
+  (sampled_step : Std.I32) (scale_down : Bool) : Result Std.I32 := do
+  let change ← if sampled_step < 1#i32
+                 then ok 1#i32
+                 else ok sampled_step
+  if scale_down
+  then -. change
+  else ok change
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::bound_as_int]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 114:0-120:1 -/
+def routing.resizer_bounds.bound_as_int
+  (bound : Std.U32) : Result Std.I32 := do
+  let i ← lift (IScalar.hcast .U32 core.num.I32.MAX)
+  if bound > i
+  then ok core.num.I32.MAX
+  else ok (UScalar.hcast .I32 bound)
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_size]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 79:2-89:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.clamp_size
+  (self : routing.resizer_bounds.ResizerBounds) (proposed_size : Std.I32) :
+  Result Std.I32
+  := do
+  let lower ← routing.resizer_bounds.bound_as_int self.lower_bound
+  let upper ← routing.resizer_bounds.bound_as_int self.upper_bound
+  if proposed_size < lower
+  then ok lower
+  else if proposed_size > upper
+       then ok upper
+       else ok proposed_size
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 38:2-40:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.new
+  (lower_bound : Std.U32) (upper_bound : Std.U32)
+  (messages_per_resize : Std.U32) :
+  Result routing.resizer_bounds.ResizerBounds
+  := do
+  ok { lower_bound, upper_bound, messages_per_resize }
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::clamp_size]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 220:2-222:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.clamp_size
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (proposed_size : Std.I32) :
+  Result Std.I32
+  := do
+  let rb ←
+    routing.resizer_bounds.ResizerBounds.new self.lower_bound self.upper_bound
+      1#u32
+  routing.resizer_bounds.ResizerBounds.clamp_size rb proposed_size
+
+/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_delta]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 99:2-110:3
+    Visibility: public -/
+def routing.resizer_bounds.ResizerBounds.clamp_delta
+  (self : routing.resizer_bounds.ResizerBounds) (current_size : Std.I32)
+  (delta : Std.I32) :
+  Result Std.I32
+  := do
+  let proposed ← lift (core.num.I32.wrapping_add current_size delta)
+  let lower ← routing.resizer_bounds.bound_as_int self.lower_bound
+  let upper ← routing.resizer_bounds.bound_as_int self.upper_bound
+  if proposed < lower
+  then
+    let i ← lift (core.num.I32.wrapping_sub lower proposed)
+    ok (core.num.I32.wrapping_add delta i)
+  else
+    if proposed > upper
+    then
+      let i ← lift (core.num.I32.wrapping_sub proposed upper)
+      ok (core.num.I32.wrapping_sub delta i)
+    else ok delta
+
+/-- [fraktor_actor_kernel_domain::routing::optimal_resizer_policy::{fraktor_actor_kernel_domain::routing::optimal_resizer_policy::OptimalResizerPolicy}::clamp_delta]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/optimal_resizer_policy.rs', lines 226:2-228:3
+    Visibility: public -/
+def routing.optimal_resizer_policy.OptimalResizerPolicy.clamp_delta
+  (self : routing.optimal_resizer_policy.OptimalResizerPolicy)
+  (current_size : Std.I32) (proposed_delta : Std.I32) :
+  Result Std.I32
+  := do
+  let rb ←
+    routing.resizer_bounds.ResizerBounds.new self.lower_bound self.upper_bound
+      1#u32
+  routing.resizer_bounds.ResizerBounds.clamp_delta rb current_size
+    proposed_delta
+
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 28:9-28:14
     Visibility: public -/
@@ -2512,16 +3802,6 @@ def routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug : core.fmt.Debug
   fmt := routing.resizer_bounds.ResizerBounds.Insts.CoreFmtDebug.fmt
 }
 
-/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::new]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 38:2-40:3
-    Visibility: public -/
-def routing.resizer_bounds.ResizerBounds.new
-  (lower_bound : Std.U32) (upper_bound : Std.U32)
-  (messages_per_resize : Std.U32) :
-  Result routing.resizer_bounds.ResizerBounds
-  := do
-  ok { lower_bound, upper_bound, messages_per_resize }
-
 /-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::lower_bound]:
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 44:2-46:3
     Visibility: public -/
@@ -2555,52 +3835,6 @@ def routing.resizer_bounds.ResizerBounds.is_time_for_resize
   then ok false
   else let rem ← message_counter % interval
        ok (rem = 0#u64)
-
-/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::bound_as_int]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 114:0-120:1 -/
-def routing.resizer_bounds.bound_as_int
-  (bound : Std.U32) : Result Std.I32 := do
-  let i ← lift (IScalar.hcast .U32 core.num.I32.MAX)
-  if bound > i
-  then ok core.num.I32.MAX
-  else ok (UScalar.hcast .I32 bound)
-
-/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_size]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 79:2-89:3
-    Visibility: public -/
-def routing.resizer_bounds.ResizerBounds.clamp_size
-  (self : routing.resizer_bounds.ResizerBounds) (proposed_size : Std.I32) :
-  Result Std.I32
-  := do
-  let lower ← routing.resizer_bounds.bound_as_int self.lower_bound
-  let upper ← routing.resizer_bounds.bound_as_int self.upper_bound
-  if proposed_size < lower
-  then ok lower
-  else if proposed_size > upper
-       then ok upper
-       else ok proposed_size
-
-/-- [fraktor_actor_kernel_domain::routing::resizer_bounds::{fraktor_actor_kernel_domain::routing::resizer_bounds::ResizerBounds}::clamp_delta]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/routing/resizer_bounds.rs', lines 99:2-110:3
-    Visibility: public -/
-def routing.resizer_bounds.ResizerBounds.clamp_delta
-  (self : routing.resizer_bounds.ResizerBounds) (current_size : Std.I32)
-  (delta : Std.I32) :
-  Result Std.I32
-  := do
-  let proposed ← lift (core.num.I32.wrapping_add current_size delta)
-  let lower ← routing.resizer_bounds.bound_as_int self.lower_bound
-  let upper ← routing.resizer_bounds.bound_as_int self.upper_bound
-  if proposed < lower
-  then
-    let i ← lift (core.num.I32.wrapping_sub lower proposed)
-    ok (core.num.I32.wrapping_add delta i)
-  else
-    if proposed > upper
-    then
-      let i ← lift (core.num.I32.wrapping_sub proposed upper)
-      ok (core.num.I32.wrapping_sub delta i)
-    else ok delta
 
 /-- [fraktor_actor_kernel_domain::routing::tail_chopping_schedule::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::tail_chopping_schedule::TailChoppingSchedule}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/routing/tail_chopping_schedule.rs', lines 27:9-27:14
@@ -2911,6 +4145,121 @@ def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug.fmt
 def routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug :
   core.fmt.Debug routing.tail_chopping_step.TailChoppingStep := {
   fmt := routing.tail_chopping_step.TailChoppingStep.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:9-24:14
+    Visibility: public -/
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCloneClone.clone
+  (self : routing.underutilization_snapshot.UnderutilizationSnapshot) :
+  Result routing.underutilization_snapshot.UnderutilizationSnapshot
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::clone::Clone for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:9-24:14 -/
+@[reducible]
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCloneClone
+  : core.clone.Clone routing.underutilization_snapshot.UnderutilizationSnapshot
+  := {
+  clone :=
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::marker::Copy for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:16-24:20 -/
+@[reducible]
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreMarkerCopy
+  : core.marker.Copy routing.underutilization_snapshot.UnderutilizationSnapshot
+  := {
+  cloneInst :=
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot> for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:22-24:31
+    Visibility: public -/
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpPartialEqUnderutilizationSnapshot.eq
+  (self : routing.underutilization_snapshot.UnderutilizationSnapshot)
+  (other : routing.underutilization_snapshot.UnderutilizationSnapshot) :
+  Result Bool
+  := do
+  if self.start_nanos = other.start_nanos
+  then ok (self.highest_utilization = other.highest_utilization)
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot> for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:22-24:31 -/
+@[reducible]
+impl_def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpPartialEqUnderutilizationSnapshot
+  : core.cmp.PartialEq
+  routing.underutilization_snapshot.UnderutilizationSnapshot
+  routing.underutilization_snapshot.UnderutilizationSnapshot := {
+  eq :=
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpPartialEqUnderutilizationSnapshot.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpPartialEqUnderutilizationSnapshot
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:22-24:31 -/
+@[reducible]
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  routing.underutilization_snapshot.UnderutilizationSnapshot := {
+}
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:33-24:35
+    Visibility: public -/
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : routing.underutilization_snapshot.UnderutilizationSnapshot) :
+  Result Unit
+  := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::cmp::Eq for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:33-24:35 -/
+@[reducible]
+def routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpEq
+  : core.cmp.Eq routing.underutilization_snapshot.UnderutilizationSnapshot := {
+  partialEqInst :=
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpPartialEqUnderutilizationSnapshot
+  assert_fields_are_eq :=
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:37-24:42
+    Visibility: public -/
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreFmtDebug.fmt
+  (self : routing.underutilization_snapshot.UnderutilizationSnapshot)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.start_nanos
+  let dyn1 :=
+    Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) self.highest_utilization
+  core.fmt.Formatter.debug_struct_field2_finish f (toStr
+    "UnderutilizationSnapshot start_nanos highest_utilization") dyn dyn1
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::routing::underutilization_snapshot::{impl core::fmt::Debug for fraktor_actor_kernel_domain::routing::underutilization_snapshot::UnderutilizationSnapshot}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/routing/underutilization_snapshot.rs', lines 24:37-24:42 -/
+@[reducible]
+def
+  routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreFmtDebug
+  : core.fmt.Debug routing.underutilization_snapshot.UnderutilizationSnapshot
+  := {
+  fmt :=
+    routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreFmtDebug.fmt
 }
 
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::clone]:

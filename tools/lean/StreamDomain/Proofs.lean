@@ -57,6 +57,18 @@ Proofs about `fraktor-stream-kernel-domain` (#1884) against the Stage 1A Quint s
 | `buffer_drop_strategies_never_fail` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `bufEnqueue` (`overflow ∈ {0, 1, 2}` → `phase' = 0`), `bufferSizeNeverExceedsCap` |
 | `batch_budget_defers_when_cost_exceeds_left` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `batchPushDeferPending` (`hasAgg`, `cost > batchLeft`), `batchPendingBackpressures` |
 | `batch_flush_restores_budget_after_emit` | `crates/fraktor-stream-kernel/specs/rate_buffer_ops.qnt` | `batchPullFlush` (`not(hasPending)` → `batchLeft' = 2`, `hasAgg' = false`), `batchPreservesPendingOnFlush` |
+| `length_field_too_large_precedes_negative` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `lengthFieldDecision`, `frameWithinMaximum` |
+| `length_field_negative_ignored_when_computed` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `lengthFieldDecision` (`custom`) |
+| `length_field_below_minimum_rejected` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `lengthFieldDecision` |
+| `length_field_accept_iff` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `lengthFieldDecision` |
+| `delimiter_overflow_monotonic` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `delimiterOverflow` / `pushByte`, `frameWithinMaximum` |
+| `outer_byte_class_closed` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `outerByteClass` / `jsonOpen`, `jsonDepthNonNegative` |
+| `parse_loop_fails_after_limit` | `crates/fraktor-stream-kernel/specs/io_framing.qnt` | `parseNoProgress` (`RECURSION_LIMIT`), `parseLoopBounded` |
+| `chunk_read_short_or_empty_is_eof` | `crates/fraktor-stream-kernel/specs/io_file.qnt` | `isEndOfFile`, `sourceCompletesAfterAllChunks` |
+| `dispatcher_override_wins` | `crates/fraktor-stream-kernel/specs/io_file.qnt` | `selectDispatcher` |
+| `sink_pull_gate_needs_two_free_slots` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `mayPull`, `atMostOnePullOutstanding` |
+| `sink_pull_gate_no_double_pull` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `mayPull`, `atMostOnePullOutstanding` |
+| `read_request_valid_iff` | `crates/fraktor-stream-kernel/specs/io_stream_converters.qnt` | `readArgsValid` |
 -/
 import StreamDomain.Types
 import StreamDomain.Funs
@@ -988,5 +1000,205 @@ theorem batch_flush_restores_budget_after_emit (b : BatchBudget) :
     buffering.batch_budget.BatchBudget.flush_and_reseed b none =
       ok { max := b.max, left := b.max, has_agg := false, has_pending := false } := by
   simp [buffering.batch_budget.BatchBudget.flush_and_reseed, buffering.batch_budget.BatchBudget.new]
+
+-- ============================================================================
+-- 12. Stage 10 framing, ByteStringParser, FileIO and StreamConverters judgments
+--     (`io_framing.qnt`, `io_file.qnt`, `io_stream_converters.qnt`, #1900)
+-- ============================================================================
+
+abbrev LengthFieldDecision := framing.length_field_decision.LengthFieldDecision
+abbrev FrameLengthLimit := framing.frame_length_limit.FrameLengthLimit
+abbrev OuterByteClass := framing.outer_byte_class.OuterByteClass
+abbrev ParseRecursionBudget := byte_string_parser.parse_recursion_budget.ParseRecursionBudget
+abbrev ChunkRead := file_io.chunk_read.ChunkRead
+abbrev DispatcherSelection := file_io.dispatcher_selection.DispatcherSelection
+abbrev SinkPullGate := converters.sink_pull_gate.SinkPullGate
+abbrev ReadRequest := converters.read_request.ReadRequest
+
+/- Informal: the maximum-size check comes first in `lengthFieldDecision`, so a frame larger than
+the maximum is rejected as too large whatever the decoded length (`Framing.scala:432-434`). -/
+theorem length_field_too_large_precedes_negative (p f m x : I32) (c : Bool) (h : x.val < f.val) :
+    framing.length_field_decision.LengthFieldDecision.decide p f m x c = ok .FrameTooLarge := by
+  unfold framing.length_field_decision.LengthFieldDecision.decide
+  have hgt : f > x := by scalar_tac
+  simp [hgt]
+
+/- Informal: with `computeFrameSize` (`custom` in Quint) the negative-length branch is skipped, so
+the decision is never `NegativeLength` (`Framing.scala:435`, #27884). -/
+theorem length_field_negative_ignored_when_computed (p f m x : I32) :
+    framing.length_field_decision.LengthFieldDecision.decide p f m x true ≠ ok .NegativeLength := by
+  unfold framing.length_field_decision.LengthFieldDecision.decide
+  by_cases h1 : f > x
+  · simp [h1]
+  · by_cases h2 : f < m
+    · simp [h1, h2]
+    · simp [h1, h2]
+
+/- Informal: a frame within the maximum, with no negative length to report, is rejected below the
+minimum chunk size `lengthFieldOffset + lengthFieldLength` (`Framing.scala:437-439`). -/
+theorem length_field_below_minimum_rejected (p f m x : I32) (c : Bool)
+    (hmax : f.val ≤ x.val) (hlen : c = true ∨ 0 ≤ p.val) (hmin : f.val < m.val) :
+    framing.length_field_decision.LengthFieldDecision.decide p f m x c = ok .BelowMinimumChunk := by
+  unfold framing.length_field_decision.LengthFieldDecision.decide
+  have h1 : ¬ (f > x) := by scalar_tac
+  have h2 : f < m := by scalar_tac
+  cases c with
+  | true => simp [h1, h2]
+  | false =>
+    have hp : 0 ≤ p.val := by simpa using hlen
+    have h3 : ¬ (p < 0#i32) := by scalar_tac
+    simp [h1, h2, h3]
+
+/- Informal: `lengthFieldDecision` accepts exactly when the frame is within the maximum, the
+length is not negative (or was computed), and the frame covers the length field. -/
+theorem length_field_accept_iff (p f m x : I32) (c : Bool) :
+    framing.length_field_decision.LengthFieldDecision.decide p f m x c = ok .Accept ↔
+      (f.val ≤ x.val ∧ (c = true ∨ 0 ≤ p.val) ∧ m.val ≤ f.val) := by
+  unfold framing.length_field_decision.LengthFieldDecision.decide
+  by_cases h1 : f > x
+  · have : ¬ f.val ≤ x.val := by scalar_tac
+    simp [h1, this]
+  · have hx : f.val ≤ x.val := by scalar_tac
+    by_cases h2 : f < m
+    · have hm : ¬ m.val ≤ f.val := by scalar_tac
+      cases c <;> by_cases h3 : p < 0#i32 <;> simp [h1, h2, h3, hm]
+    · have hm : m.val ≤ f.val := by scalar_tac
+      cases c with
+      | true => simp [h1, h2, hx, hm]
+      | false =>
+        by_cases h3 : p < 0#i32
+        · have hp : ¬ 0 ≤ p.val := by scalar_tac
+          simp [h1, h3]
+          intro _ hp'
+          exact absurd hp' hp
+        · have hp : 0 ≤ p.val := by scalar_tac
+          simp [h1, h2, h3, hx, hp, hm]
+
+/- Informal: `delimiterOverflow` is monotonic: once an unterminated run exceeds the maximum, any
+longer run exceeds it too (`Framing.scala:271-281`). -/
+theorem delimiter_overflow_monotonic (l : FrameLengthLimit) (a b : I32) (hab : a.val ≤ b.val)
+    (ha : framing.frame_length_limit.FrameLengthLimit.is_exceeded_by l a = ok true) :
+    framing.frame_length_limit.FrameLengthLimit.is_exceeded_by l b = ok true := by
+  unfold framing.frame_length_limit.FrameLengthLimit.is_exceeded_by at *
+  have hgt : a > l.maximum := by simpa using ha
+  have hgt' : b > l.maximum := by scalar_tac
+  simp [hgt']
+
+/- Informal: `outerByteClass` partitions the outer bytes into exactly three classes: an object
+start, a skipped byte, or an invalid byte (`JsonObjectParser.scala:171-181`). -/
+theorem outer_byte_class_closed (c s : Bool) :
+    (framing.outer_byte_class.OuterByteClass.of c s = ok .ObjectStart ↔ c = true) ∧
+    (framing.outer_byte_class.OuterByteClass.of c s = ok .Skip ↔ (c = false ∧ s = true)) ∧
+    (framing.outer_byte_class.OuterByteClass.of c s = ok .Invalid ↔ (c = false ∧ s = false)) := by
+  cases c <;> cases s <;> simp [framing.outer_byte_class.OuterByteClass.of]
+
+/-- `n` consecutive parse steps without output, as `ByteStringParser.doParse` takes them. -/
+def parseStepsWithoutOutput : Nat → ParseRecursionBudget → Result (Option ParseRecursionBudget)
+  | 0, b => ok (some b)
+  | n + 1, b => do
+    let r ← byte_string_parser.parse_recursion_budget.ParseRecursionBudget.try_step b
+    match r with
+    | none => ok none
+    | some b' => parseStepsWithoutOutput n b'
+
+/- Informal: a budget with `remaining < n` cannot take `n` steps; each successful step lowers
+`remaining` by one, and the step at zero fails. -/
+private theorem parse_steps_fail_when_over_budget (n : Nat) :
+    ∀ (b : ParseRecursionBudget), b.remaining.val < n →
+      parseStepsWithoutOutput n b ⦃ r => r = none ⦄ := by
+  induction n with
+  | zero => intro b h; exact absurd h (Nat.not_lt_zero _)
+  | succ k ih =>
+    intro b h
+    simp only [parseStepsWithoutOutput]
+    unfold byte_string_parser.parse_recursion_budget.ParseRecursionBudget.try_step
+    split
+    · simp [WP.spec_ok]
+    · step as ⟨ i, hi ⟩
+      have hlt : i.val < k := by scalar_tac
+      exact ih { remaining := i } hlt
+
+/- Informal: with `RECURSION_LIMIT` steps allowed, the loop that keeps producing no element fails
+at the latest on step `RECURSION_LIMIT + 1` (`parseLoopBounded`, `ByteStringParser.scala:108-114`). -/
+theorem parse_loop_fails_after_limit (limit : U32) :
+    (do
+      let b ← byte_string_parser.parse_recursion_budget.ParseRecursionBudget.new limit
+      parseStepsWithoutOutput (limit.val + 1) b) ⦃ r => r = none ⦄ := by
+  simp only [byte_string_parser.parse_recursion_budget.ParseRecursionBudget.new, bind_ok]
+  exact parse_steps_fail_when_over_budget (limit.val + 1) { remaining := limit } (Nat.lt_succ_self _)
+
+/- Informal: `isEndOfFile` holds for a read of zero or fewer bytes and for a read shorter than the
+chunk (`IOSources.scala:117-128`). -/
+theorem chunk_read_short_or_empty_is_eof (r : ChunkRead)
+    (h : r.read_bytes.val ≤ 0 ∨ r.read_bytes.val < r.chunk_size.val) :
+    file_io.chunk_read.ChunkRead.is_end_of_file r = ok true := by
+  unfold file_io.chunk_read.ChunkRead.is_end_of_file
+  by_cases h0 : r.read_bytes <= 0#i32
+  · simp [h0]
+  · have hlt : r.read_bytes < r.chunk_size := by scalar_tac
+    simp [h0, hlt]
+
+/- Informal: `selectDispatcher` picks the attribute's dispatcher whenever one is given, and the
+blocking-io default otherwise. -/
+theorem dispatcher_override_wins (o : Bool) :
+    file_io.dispatcher_selection.DispatcherSelection.select o =
+      ok (if o then .Attribute else .BlockingIo) := by
+  cases o <;> rfl
+
+/- Informal: `mayPull` keeps one slot for the terminal marker, so with at most one free slot the
+stage does not pull (`InputStreamSinkStage.scala:78-80`). -/
+theorem sink_pull_gate_needs_two_free_slots (g : SinkPullGate) (h : g.queue_remaining.val ≤ 1) :
+    converters.sink_pull_gate.SinkPullGate.may_pull g = ok false := by
+  unfold converters.sink_pull_gate.SinkPullGate.may_pull
+  have hle : ¬ (g.queue_remaining > 1#i32) := by scalar_tac
+  simp [hle]
+
+/- Informal: `mayPull` never pulls while a pull is outstanding (`atMostOnePullOutstanding`). -/
+theorem sink_pull_gate_no_double_pull (g : SinkPullGate) (h : g.already_pulled = true) :
+    converters.sink_pull_gate.SinkPullGate.may_pull g = ok false := by
+  unfold converters.sink_pull_gate.SinkPullGate.may_pull
+  by_cases hq : g.queue_remaining > 1#i32 <;> simp [hq, h]
+
+/- Informal: `readArgsValid` accepts exactly a non-empty array with `[begin, begin + length)` inside
+it (`InputStreamSinkStage.scala:158-160`). -/
+theorem read_request_valid_iff (r : ReadRequest) :
+    converters.read_request.ReadRequest.is_valid r ⦃ v =>
+      v = true ↔ (0 < r.array_length.val ∧ 0 ≤ r.begin.val ∧ 0 ≤ r.length.val ∧
+        r.begin.val + r.length.val ≤ r.array_length.val) ⦄ := by
+  unfold converters.read_request.ReadRequest.is_valid
+  split
+  · split
+    · split
+      · split
+        · step as ⟨ i, hi ⟩
+          constructor
+          · intro hl
+            refine ⟨?_, ?_, ?_, ?_⟩ <;> scalar_tac
+          · rintro ⟨_, _, _, hle⟩
+            scalar_tac
+        · simp only [WP.spec_ok]
+          constructor
+          · intro hc; cases hc
+          · rintro ⟨_, _, _, hle⟩
+            exfalso
+            scalar_tac
+      · simp only [WP.spec_ok]
+        constructor
+        · intro hc; cases hc
+        · rintro ⟨_, _, hl, _⟩
+          exfalso
+          scalar_tac
+    · simp only [WP.spec_ok]
+      constructor
+      · intro hc; cases hc
+      · rintro ⟨_, hb, _, _⟩
+        exfalso
+        scalar_tac
+  · simp only [WP.spec_ok]
+    constructor
+    · intro hc; cases hc
+    · rintro ⟨ha, _, _, _⟩
+      exfalso
+      scalar_tac
 
 end StreamDomain.Proofs

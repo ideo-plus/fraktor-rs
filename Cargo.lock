@@ -288,12 +288,33 @@ name = "fraktor-examples"
 version = "0.0.0"
 dependencies = [
  "fraktor-actor",
+ "fraktor-actor-adaptor-std",
  "fraktor-actor-kernel",
  "fraktor-actor-port",
  "fraktor-actor-typed",
  "fraktor-stream-kernel",
  "fraktor-testkit",
  "fraktor-testkit-typed",
+ "tokio",
+]
+
+[[package]]
+name = "fraktor-stream"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor",
+ "fraktor-actor-kernel",
+ "fraktor-stream-adaptor-std",
+ "fraktor-stream-kernel",
+ "fraktor-stream-port",
+ "fraktor-stream-testkit",
+]
+
+[[package]]
+name = "fraktor-stream-adaptor-std"
+version = "0.0.0"
+dependencies = [
+ "fraktor-stream-port",
 ]
 
 [[package]]
@@ -305,6 +326,7 @@ dependencies = [
  "fraktor-actor-kernel",
  "fraktor-actor-port",
  "fraktor-stream-kernel-domain",
+ "fraktor-stream-port",
  "portable-atomic",
  "portable-atomic-util",
  "serde",
@@ -314,6 +336,10 @@ dependencies = [
 
 [[package]]
 name = "fraktor-stream-kernel-domain"
+version = "0.0.0"
+
+[[package]]
+name = "fraktor-stream-port"
 version = "0.0.0"
 
 [[package]]

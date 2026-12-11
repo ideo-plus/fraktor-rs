@@ -25,13 +25,17 @@ use alloc::{
 use core::time::Duration;
 
 use super::split_deployment_path;
-use crate::kernel::actor::deploy::{
-  DefaultResizer, Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, GroupKind, NumberOfInstances,
-  ResizerSection, RouterSelection, Scope,
+use crate::kernel::{
+  actor::{
+    deploy::{
+      DefaultResizer, Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, GroupKind, NumberOfInstances,
+      ResizerSection, RouterSelection, Scope,
+    },
+    supervision::{Directive, SupervisorStrategy},
+    FromConfig, PoolKind, Props, RouterConfig,
+  },
+  collections::wildcard_index::WildcardIndexError,
 };
-use crate::kernel::actor::supervision::{Directive, SupervisorStrategy};
-use crate::kernel::actor::{FromConfig, PoolKind, Props, RouterConfig};
-use crate::kernel::collections::wildcard_index::WildcardIndexError;
 
 fn deploy_value(path: &str) -> Deploy {
   Deploy {
@@ -188,7 +192,7 @@ fn a_negative_pressure_threshold_is_held_as_written() {
   let deployer = Deployer::from_sections([("/svc".to_string(), section)]).expect("a negative threshold builds");
   match &deployer.lookup_path("/svc").expect("deployed").router {
     | DeployedRouter::Pool { resizer, .. } => {
-      assert_eq!(resizer.as_ref().expect("the resizer is on").pressure_threshold(), -1);
+      assert_eq!(resizer.as_ref().and_then(|r| r.as_default()).expect("the resizer is on").pressure_threshold(), -1);
     },
     | other => panic!("expected a pool, got {other:?}"),
   }
@@ -210,7 +214,12 @@ fn a_negative_count_is_held_as_written() {
 
 fn config_pool(resizer: Option<super::DefaultResizer>) -> Deploy {
   Deploy {
-    router: DeployedRouter::Pool { kind: PoolKind::Random, nr_of_instances: 4, resizer, use_pool_dispatcher: true },
+    router: DeployedRouter::Pool {
+      kind: PoolKind::Random,
+      nr_of_instances: 4,
+      resizer: resizer.map(super::DeployedResizer::Default),
+      use_pool_dispatcher: true,
+    },
     ..deploy_value("/config")
   }
 }

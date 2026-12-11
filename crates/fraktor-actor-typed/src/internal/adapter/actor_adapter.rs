@@ -25,6 +25,7 @@ use core::{
 
 use fraktor_actor_kernel::kernel::{
   actor::{
+    deploy::DISPATCHER_SAME_AS_PARENT,
     dispatch_settings::DispatchSettings,
     supervision::{ActorError, FailureCause, SupervisorStrategy},
     Actor, ActorContext as ClassicActorContext, Props, Terminated as ClassicTerminated,
@@ -35,16 +36,16 @@ use fraktor_actor_typed_domain::behavior::NextBehaviorStep;
 
 use crate::{
   actor_ref::ActorRef,
-  behavior::{Behavior, Behaviors, ChildFailed, Signal, Terminated},
+  behavior::{Behavior, Behaviors, ChildFailed, MessageAdaptionFailure, Signal, Terminated},
   internal::{
     adapter::{
       ActorAdapterState, ActorContextAdapter, AdaptMessage, AdaptWithRegisteredMessageAdapter, CarriedMessage,
       ClassicRef, ErasedWatchMessage, KernelActorLogger, SupervisionRegistry,
     },
-    supervision::{SupervisorSignal, TypedActorFailedError},
+    supervision::{FailureMatcher, SupervisorSignal, TypedActorFailedError},
     timer::{ActorTimersHandle, TimerMsg},
   },
-  props::{MailboxSelector, Props as TypedProps},
+  props::{DispatcherSelector, MailboxSelector, Props as TypedProps},
 };
 
 /// A kernel actor that lets a typed behavior handle its messages and
@@ -67,6 +68,10 @@ use crate::{
 /// actor sent as it is, and stops itself when its behavior fails instead of
 /// failing to its parent, as Pekko's `ActorAdapter` does with
 /// `rethrowTypedFailure = false`.
+///
+/// A message adapter's function that fails, and a message of another type,
+/// are handed to the behavior as [`MessageAdaptionFailure`], whose default
+/// handling fails the behavior under its own supervision.
 pub(crate) struct ActorAdapter<T: 'static> {
   behavior: Behavior<T>,
   on_failure: Option<Behavior<T>>,
@@ -118,26 +123,33 @@ impl<T: Send + 'static> ActorAdapter<T> {
   where
     T: Clone + Sync,
   {
-    Self::with_mailbox(Self::props_from(behavior, Some(classic_message::<T>), false), props)
+    Self::apply_typed_props(Self::props_from(behavior, Some(classic_message::<T>), false), props)
   }
 
   /// Returns the kernel recipe of an actor that runs `behavior` as `props`
   /// choose.
   ///
-  /// Mirrors `PropsAdapter.apply` (`PropsAdapter.scala:34-47`): a bounded
-  /// selector becomes the kernel mailbox id `bounded-capacity:<N>`, and a
-  /// selector from configuration names its id.
+  /// Mirrors `PropsAdapter.apply` (`PropsAdapter.scala:34-50`): a bounded
+  /// mailbox selector becomes `bounded-capacity:<N>`, a mailbox selector from
+  /// configuration names its id, and the first [`DispatcherSelector`] selects
+  /// the default dispatcher, a configured dispatcher path, or
+  /// `DISPATCHER_SAME_AS_PARENT`.
   pub(crate) fn props_with(behavior: Behavior<T>, props: &TypedProps) -> Props {
-    Self::with_mailbox(Self::props(behavior), props)
+    Self::apply_typed_props(Self::props(behavior), props)
   }
 
-  fn with_mailbox(classic: Props, props: &TypedProps) -> Props {
-    match props.mailbox() {
+  fn apply_typed_props(classic: Props, props: &TypedProps) -> Props {
+    let classic = match props.mailbox() {
       | None => classic,
       | Some(MailboxSelector::Bounded(capacity)) => {
         classic.with_mailbox(&format!("{}{capacity}", DispatchSettings::BOUNDED_CAPACITY_PREFIX))
       },
       | Some(MailboxSelector::FromConfig(path)) => classic.with_mailbox(path),
+    };
+    match props.first_dispatcher() {
+      | None | Some(DispatcherSelector::Default) => classic,
+      | Some(DispatcherSelector::FromConfig(path)) => classic.with_dispatcher(path),
+      | Some(DispatcherSelector::SameAsParent) => classic.with_dispatcher(DISPATCHER_SAME_AS_PARENT),
     }
   }
 
@@ -177,12 +189,38 @@ impl<T: Send + 'static> ActorAdapter<T> {
       .or_else(|| self.state.message_adapters.iter().find(|(ty, _)| *ty == TypeId::of::<Box<dyn Any + Send>>()))
       .map(|(_, f)| Arc::clone(f));
     if let Some(adapt) = adapter {
-      let adapted = adapt(payload);
-      self.handle_any_message(classic, adapted)?;
+      self.with_safely_adapted(classic, move || adapt(payload), Self::handle_any_message)?;
     } else {
       classic.unhandled(CarriedMessage::new(payload));
     }
     Ok(())
+  }
+
+  /// Runs `adapt`, and hands what it returns to `body`, or its failure to the
+  /// behavior as [`MessageAdaptionFailure`].
+  ///
+  /// Mirrors `ActorAdapter.withSafelyAdapted` (`ActorAdapter.scala:202-222`):
+  /// the failure goes through the signal handlers, so the behavior's
+  /// supervision decides what it does. A failure is caught where the
+  /// execution host can catch a panic, as `Behaviors::supervise` catches one.
+  fn with_safely_adapted<U>(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    adapt: impl FnOnce() -> U,
+    body: impl FnOnce(&mut Self, &mut ClassicActorContext<'_>, U) -> Result<(), ActorError>,
+  ) -> Result<(), ActorError> {
+    match FailureMatcher::run_intercepted(|| Ok(adapt())) {
+      | Ok(adapted) => body(self, classic, adapted),
+      | Err(exception) => self.adaption_failed(classic, exception),
+    }
+  }
+
+  fn adaption_failed(
+    &mut self,
+    classic: &mut ClassicActorContext<'_>,
+    exception: ActorError,
+  ) -> Result<(), ActorError> {
+    self.handle_signal(classic, &Signal::MessageAdaptionFailure(MessageAdaptionFailure::new(exception)))
   }
 
   fn handle_signal(&mut self, classic: &mut ClassicActorContext<'_>, signal: &Signal) -> Result<(), ActorError> {
@@ -362,16 +400,14 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
         classic.remove_function_ref(&reply);
       }
       if let Some(run) = adapt.take() {
-        let adapted = run();
-        self.handle_message(classic, adapted)?;
+        self.with_safely_adapted(classic, run, Self::handle_message)?;
       }
     } else if let Some(adapt) = message.downcast_ref::<AdaptMessage<Box<dyn Any + Send>>>() {
       if let Some(reply) = adapt.take_completed_reply() {
         classic.remove_function_ref(&reply);
       }
       if let Some(run) = adapt.take() {
-        let adapted = run();
-        self.handle_any_message(classic, adapted)?;
+        self.with_safely_adapted(classic, run, Self::handle_any_message)?;
       }
     } else if let Some(registered) = message.downcast_ref::<AdaptWithRegisteredMessageAdapter>() {
       if let Some(payload) = registered.take() {
@@ -392,7 +428,13 @@ impl<T: Send + 'static> Actor for ActorAdapter<T> {
           if let Some(message) = self.classic_message.and_then(|read| read(&message)) {
             self.handle_message(classic, message)?;
           } else {
-            panic!("a typed actor cannot handle a message of type {}", message.payload_type_name());
+            // Pekko's cast of a message of another class fails inside the
+            // behavior, under its supervision.
+            let exception = ActorError::message(format!(
+              "a typed actor cannot handle a message of type {}",
+              message.payload_type_name()
+            ));
+            self.adaption_failed(classic, exception)?;
           }
         },
       }

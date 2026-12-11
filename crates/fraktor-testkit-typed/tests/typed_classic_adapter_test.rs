@@ -17,7 +17,8 @@
 //! Regression tests of the public adapter (#1882) beyond `AdapterSpec`.
 //!
 //! - A typed parent started through the adapter keeps stopping its typed
-//!   children after the kernel has restarted it, as Pekko tells a typed
+//!   children after the kernel has restarted it, on the failure of a sibling
+//!   under an all-for-one strategy, as Pekko tells a typed
 //!   child by the class of its actor, which a restart does not change
 //!   (`ActorAdapter.scala:244-265`).
 //! - A typed actor started through the adapter stops itself when its
@@ -25,10 +26,11 @@
 //!   `rethrowTypedFailure = false` makes it (`ActorAdapter.scala:172-176`),
 //!   and the behavior a failed unstash left behind is the one sent
 //!   `PostStop`.
-//! - An anonymous typed child a classic parent starts through the adapter
-//!   is stopped when its message adapter's function fails, as Pekko hands
-//!   that failure to the child's stopping supervision
-//!   (`ActorAdapter.scala:202-215`).
+//! - A typed child a classic parent starts through the adapter, anonymous
+//!   or named, is stopped without consulting the parent when its message
+//!   adapter's function fails or it is sent a message of another type, as
+//!   Pekko hands that failure to the child's stopping supervision as
+//!   `MessageAdaptionFailure` (`ActorAdapter.scala:202-215`).
 //! - A classic child a typed parent watches through its classic context is
 //!   signalled with `ChildFailed` after a failure, as one watched through the
 //!   typed context is (`ActorAdapter.scala:272-277`).
@@ -38,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef as ClassicActorRef;
-use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, Directive, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, Directive, RestartWindow, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext as ClassicActorContext, Props as ClassicProps};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_typed::actor_ref::ActorRef;
@@ -76,17 +78,72 @@ fn is_terminated<T>(reference: &ActorRef<T>) -> bool {
   reference.to_classic().is_some_and(|classic| classic.is_terminated())
 }
 
+/// A classic actor that fails when it is told `fail`.
+struct Sibling;
+
+impl Actor for Sibling {
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      return Err(ActorError::from(TestException::new("sibling fails")));
+    }
+    Ok(())
+  }
+}
+
+/// A classic actor that starts a typed parent through the adapter next to a
+/// classic sibling, and restarts both when either fails.
+///
+/// A typed actor started through the adapter stops on any failure of its own
+/// (`package.scala:111-130`), so the kernel restarts it only on the failure
+/// of a sibling under an all-for-one strategy.
+struct AllForOneParent {
+  parent: Arc<Mutex<Option<ActorRef<ParentMsg>>>>,
+  sibling: Arc<Mutex<Option<ClassicActorRef>>>,
+  child: Arc<Mutex<Option<ActorRef<ChildMsg>>>>,
+}
+
+impl Actor for AllForOneParent {
+  fn pre_start(&mut self, context: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
+    let parent_ref = context.spawn_anonymous(parent(Arc::clone(&self.child)), &Props::empty());
+    *self.parent.lock().unwrap() = Some(parent_ref);
+    *self.sibling.lock().unwrap() = Some(context.actor_of_anonymous(ClassicProps::new(|| Sibling)));
+    Ok(())
+  }
+
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded)
+  }
+}
+
 #[test]
 fn an_adapted_parent_stops_its_typed_child_after_the_parent_was_restarted() {
   let mut spec = FraktorSpec::new("AdapterRestartedParent");
+  let parent_slot = Arc::new(Mutex::new(None));
+  let sibling_slot = Arc::new(Mutex::new(None));
   let child = Arc::new(Mutex::new(None));
-  let parent_ref = spec.system_mut().spawn_anonymous(parent(Arc::clone(&child)), &Props::empty());
+  let props = {
+    let parent = Arc::clone(&parent_slot);
+    let sibling = Arc::clone(&sibling_slot);
+    let child = Arc::clone(&child);
+    ClassicProps::new(move || AllForOneParent {
+      parent: Arc::clone(&parent),
+      sibling: Arc::clone(&sibling),
+      child: Arc::clone(&child),
+    })
+  };
+  spec.system_mut().actor_of(props);
+  spec.system_mut().run_until_idle();
+  let parent_ref: ActorRef<ParentMsg> = parent_slot.lock().unwrap().clone().expect("the typed parent was started");
   parent_ref.tell(ParentMsg::SpawnChild);
   spec.system_mut().run_until_idle();
-  // A message the parent cannot read fails it; the user guardian restarts it.
-  parent_ref.to_classic().expect("the parent runs in a kernel system").to_typed::<u32>().tell(7);
+  let sibling: ClassicActorRef = sibling_slot.lock().unwrap().clone().expect("the sibling was started");
+  sibling.tell("fail", sibling.no_sender());
   spec.system_mut().run_until_idle();
-  assert!(!is_terminated(&parent_ref), "the user guardian restarts the parent");
+  assert!(!is_terminated(&parent_ref), "the all-for-one strategy restarts the parent");
   let child = child.lock().unwrap().clone().expect("the parent started its child");
   assert!(!is_terminated(&child), "the restart leaves the child alive");
   child.tell(ChildMsg::Fail);
@@ -239,51 +296,108 @@ fn a_classic_child_watched_through_the_classic_context_is_signalled_with_child_f
   spec.terminate();
 }
 
-/// A classic parent with the default strategy that starts a typed child
-/// whose message adapter panics.
+/// How the typed child a classic parent starts through the adapter fails to
+/// take a message.
+#[derive(Clone, Copy, Debug)]
+enum AdaptionFailure {
+  /// Its message adapter's function panics.
+  AdapterPanics,
+  /// A classic actor sends it a message of another type.
+  WrongType,
+}
+
+/// A classic parent that starts a typed child through the adapter, records
+/// whether its own decider was consulted, and answers with `Restart`, the
+/// classic default.
 struct AdapterParent {
+  consulted: Arc<AtomicBool>,
   adapter: Arc<Mutex<Option<ActorRef<u32>>>>,
   child: Arc<Mutex<Option<ActorRef<ChildMsg>>>>,
+  named: bool,
 }
 
 impl Actor for AdapterParent {
   fn receive(&mut self, context: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
     if message.downcast_ref::<&'static str>() == Some(&"spawn") {
       let adapter = Arc::clone(&self.adapter);
-      let child = context.spawn_anonymous(
-        Behaviors::setup(move |context| {
-          let reference =
-            context.message_adapter(|_: u32| -> ChildMsg { panic_any(TestException::new("adapt fails")) });
-          *adapter.lock().unwrap() = Some(reference);
-          failing_child()
-        }),
-        &Props::empty(),
-      );
+      let behavior = Behaviors::setup(move |context| {
+        let reference = context.message_adapter(|_: u32| -> ChildMsg { panic_any(TestException::new("adapt fails")) });
+        *adapter.lock().unwrap() = Some(reference);
+        failing_child()
+      });
+      let child = if self.named {
+        context.spawn(behavior, "typed", &Props::empty()).expect("the name is free")
+      } else {
+        context.spawn_anonymous(behavior, &Props::empty())
+      };
       *self.child.lock().unwrap() = Some(child);
     }
     Ok(())
   }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    let consulted = Arc::clone(&self.consulted);
+    SupervisorStrategy::default_strategy().with_decider(move |_child: &ClassicActorRef, _cause| {
+      consulted.store(true, Ordering::SeqCst);
+      Directive::Restart
+    })
+  }
 }
 
-#[test]
-fn an_anonymous_adapted_typed_child_whose_message_adapter_fails_is_stopped() {
+fn adapted_child_that_cannot_adapt_stops(named: bool, failure: AdaptionFailure) {
   let mut spec = FraktorSpec::new("AdapterAdaptionFailure");
+  let consulted = Arc::new(AtomicBool::new(false));
   let adapter = Arc::new(Mutex::new(None));
   let child = Arc::new(Mutex::new(None));
   let props = {
+    let consulted = Arc::clone(&consulted);
     let adapter = Arc::clone(&adapter);
     let child = Arc::clone(&child);
-    ClassicProps::new(move || AdapterParent { adapter: Arc::clone(&adapter), child: Arc::clone(&child) })
+    ClassicProps::new(move || AdapterParent {
+      consulted: Arc::clone(&consulted),
+      adapter: Arc::clone(&adapter),
+      child: Arc::clone(&child),
+      named,
+    })
   };
   let parent = spec.system_mut().actor_of(props);
   parent.tell("spawn", parent.no_sender());
   spec.system_mut().run_until_idle();
   let adapter = adapter.lock().unwrap().clone().expect("the child registered its adapter");
   let child = child.lock().unwrap().clone().expect("the parent started its child");
-  adapter.tell(1);
+  match failure {
+    | AdaptionFailure::AdapterPanics => adapter.tell(1),
+    | AdaptionFailure::WrongType => {
+      child.to_classic().expect("the child runs in a kernel system").to_typed::<u32>().tell(7);
+    },
+  }
   spec.system_mut().run_until_idle();
-  assert!(is_terminated(&child), "a failure of the adapted child's message adapter stops the child");
+  assert!(is_terminated(&child), "a child that cannot adapt a message stops ({failure:?}, named: {named})");
+  assert!(
+    !consulted.load(Ordering::SeqCst),
+    "the failure to adapt is not handed to the classic parent ({failure:?}, named: {named})"
+  );
   spec.terminate();
+}
+
+#[test]
+fn an_anonymous_adapted_typed_child_whose_message_adapter_fails_is_stopped() {
+  adapted_child_that_cannot_adapt_stops(false, AdaptionFailure::AdapterPanics);
+}
+
+#[test]
+fn a_named_adapted_typed_child_whose_message_adapter_fails_is_stopped() {
+  adapted_child_that_cannot_adapt_stops(true, AdaptionFailure::AdapterPanics);
+}
+
+#[test]
+fn an_anonymous_adapted_typed_child_sent_a_message_of_another_type_is_stopped() {
+  adapted_child_that_cannot_adapt_stops(false, AdaptionFailure::WrongType);
+}
+
+#[test]
+fn a_named_adapted_typed_child_sent_a_message_of_another_type_is_stopped() {
+  adapted_child_that_cannot_adapt_stops(true, AdaptionFailure::WrongType);
 }
 
 #[test]

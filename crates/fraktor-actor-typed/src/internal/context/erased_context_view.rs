@@ -20,6 +20,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
   any::{Any, TypeId},
   convert::Infallible,
+  fmt,
   marker::PhantomData,
   time::Duration,
 };
@@ -34,8 +35,12 @@ use crate::{
   actor_system::ActorSystemView,
   behavior::Behavior,
   context::{ActorContext, AskRequest, ChildBehavior, ErasedMessageAdapter, ScheduleOncePayload},
-  internal::context::{ErasedActorContext, ErasedTimerSchedulerView},
+  internal::{
+    adapter::ErasedWatchMessage,
+    context::{ErasedActorContext, ErasedTimerSchedulerView},
+  },
   logging::ActorLogger,
+  props::Props,
   timer::TimerScheduler,
 };
 
@@ -155,8 +160,13 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
     self.erased.child(name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    self.erased.spawn_child(behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_child(behavior, name, props)
   }
 
   fn classic_actor_of(
@@ -187,13 +197,24 @@ impl<U: Send + 'static> ActorContext<U> for ErasedContextView<'_, U> {
   where
     U: PartialEq,
   {
-    fn eq_typed<U: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
-      match (left.downcast_ref::<U>(), right.downcast_ref::<U>()) {
-        | (Some(l), Some(r)) => l == r,
-        | _ => false,
-      }
-    }
-    self.erased.watch_ref_with_eq(other, Box::new(message), eq_typed::<U>);
+    self.erased.watch_ref_with_described(
+      other,
+      Box::new(message),
+      eq_typed::<U>,
+      ErasedWatchMessage::describe_type::<U>,
+    );
+  }
+
+  fn watch_ref_with_debug(&mut self, other: &ActorRef<Infallible>, message: U)
+  where
+    U: PartialEq + fmt::Debug,
+  {
+    self.erased.watch_ref_with_described(
+      other,
+      Box::new(message),
+      eq_typed::<U>,
+      ErasedWatchMessage::describe_debug::<U>,
+    );
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -323,8 +344,13 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     self.erased.child(name)
   }
 
-  fn spawn_child(&mut self, behavior: ChildBehavior, name: Option<&str>) -> ActorRef<Box<dyn Any + Send>> {
-    self.erased.spawn_child(behavior, name)
+  fn spawn_child(
+    &mut self,
+    behavior: ChildBehavior,
+    name: Option<&str>,
+    props: Props,
+  ) -> ActorRef<Box<dyn Any + Send>> {
+    self.erased.spawn_child(behavior, name, props)
   }
 
   fn classic_actor_of(
@@ -362,6 +388,16 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
     eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
   ) {
     self.erased.watch_ref_with_eq(other, message, eq_fn);
+  }
+
+  fn watch_ref_with_described(
+    &mut self,
+    other: &ActorRef<Infallible>,
+    message: Box<dyn Any + Send>,
+    eq_fn: fn(&(dyn Any + Send), &(dyn Any + Send)) -> bool,
+    describe: fn(Option<&(dyn Any + Send)>, &mut fmt::Formatter<'_>) -> fmt::Result,
+  ) {
+    self.erased.watch_ref_with_described(other, message, eq_fn, describe);
   }
 
   fn log(&self) -> &dyn ActorLogger {
@@ -492,5 +528,13 @@ impl<U: Send + 'static> ErasedActorContext for ErasedContextView<'_, U> {
 
   fn restart_stash_capacity(&self) -> usize {
     self.erased.restart_stash_capacity()
+  }
+}
+
+/// Compares two boxed messages as values of `U`.
+fn eq_typed<U: PartialEq + 'static>(left: &(dyn Any + Send), right: &(dyn Any + Send)) -> bool {
+  match (left.downcast_ref::<U>(), right.downcast_ref::<U>()) {
+    | (Some(l), Some(r)) => l == r,
+    | _ => false,
   }
 }

@@ -22,7 +22,8 @@ module bounded_stash {
   pure val TerminatedId = 0
 
   type Termination = { introduced: bool, registered: bool, resends: int }
-  type Action = Init | Tell | StashTerminated | StashNext | UnstashAll | HandleOne | ResendTerminated | Stop
+  type Action = Init | Tell | StashTerminated | StashNext | StashOverflow | StashTwice | UnstashAll | PreRestart
+    | HandleOne | ResendTerminated | Stop
   type Buffer = { count: int, slots: List[int] }
   pure val EmptySlot = -1
   pure val EmptyBuffer: Buffer = { count: 0, slots: [EmptySlot, EmptySlot, EmptySlot, EmptySlot] }
@@ -40,10 +41,12 @@ module bounded_stash {
   var overflowOrderKept: bool
   var termination: Termination
   var resentReceives: int
+  var lastError: str
   var lastAction: Action
 
   action init = all {
     lastAction' = Init,
+    lastError' = "none",
     stashed' = EmptyBuffer,
     queued' = EmptyBuffer,
     dead' = EmptyDeadLetters,
@@ -60,6 +63,7 @@ module bounded_stash {
   // what lets the model build a queued backlog for `unstashAll`.
   action tell = all {
     lastAction' = Tell,
+    lastError' = "none",
     not(stopped),
     queued.count < MailboxCap,
     queued' = appendBuffer(queued, nextId),
@@ -76,6 +80,7 @@ module bounded_stash {
 
   action stashTerminated = all {
     lastAction' = StashTerminated,
+    lastError' = "none",
     not(stopped),
     nextId == 0,
     stashed' = appendBuffer(EmptyBuffer, TerminatedId),
@@ -90,26 +95,53 @@ module bounded_stash {
     resentReceives' = resentReceives,
   }
 
-  // The actor stashes the oldest queued message.
+  action receiveHead(act: Action, copies: int, error: str): bool = {
+    val id = queued.slots[0]
+    all {
+      lastAction' = act,
+      lastError' = error,
+      not(stopped),
+      queued.count > 0,
+      queued' = tailBuffer(queued),
+      stashed' = if (copies == 0) stashed
+        else if (copies == 1) appendBuffer(stashed, id)
+        else appendBuffer(appendBuffer(stashed, id), id),
+      handled' = if (copies == 0) handled.append(id) else handled,
+      dead' = dead,
+      nextId' = nextId,
+      issuedIds' = issuedIds,
+      stopped' = stopped,
+      overflowOrderKept' = overflowOrderKept,
+      termination' = consumeRegistration(id),
+      resentReceives' = resentReceives,
+    }
+  }
+
   action stashNextWith(capacity: int): bool = all {
-    lastAction' = StashNext,
-    not(stopped),
-    queued.count > 0,
     stashed.count < capacity,
-    stashed' = appendBuffer(stashed, queued.slots[0]),
-    queued' = tailBuffer(queued),
-    dead' = dead,
-    handled' = handled,
-    nextId' = nextId,
-    issuedIds' = issuedIds,
-    stopped' = stopped,
-    overflowOrderKept' = overflowOrderKept,
-    termination' = consumeRegistration(queued.slots[0]),
-    resentReceives' = resentReceives,
+    receiveHead(StashNext, 1, "none"),
   }
 
   action stashNext = stashNextWith(StashCap)
   action stashNextBugOffByOne = stashNextWith(StashCap + 1)
+
+  // ActorWithBoundedStashSpec: a full stash rejects the delivered message.
+  action stashOverflowWith(error: str): bool = all {
+    stashed.count == StashCap,
+    receiveHead(StashOverflow, 0, error),
+  }
+
+  action stashOverflow = stashOverflowWith("stash_overflow")
+  action stashOverflowBugNoError = stashOverflowWith("none")
+
+  // ActorWithStashSpec: the second stash call in the same receive is rejected.
+  action stashTwiceWith(copies: int, error: str): bool = all {
+    stashed.count < StashCap,
+    receiveHead(StashTwice, copies, error),
+  }
+
+  action stashTwice = stashTwiceWith(1, "double_stash")
+  action stashTwiceBugAllowsDuplicate = stashTwiceWith(2, "none")
 
   // A fourth slot lets the off-by-one mutant exceed the modeled stash capacity.
   pure def makeBuffer(count: int, idAt: int => int): Buffer = {
@@ -147,13 +179,14 @@ module bounded_stash {
   // code, "newest" is the negative control. The newest `room` stashed
   // messages are prepended to the mailbox; the rest go to dead
   // letters, newest victim first.
-  action unstashAllWith(drop: str, registerOverflow: bool): bool = all {
+  action unstashAllAs(act: Action, drop: str, registerOverflow: bool): bool = all {
     not(stopped),
     val room = MailboxCap - queued.count
     val partition = partitionStash(stashed, room, drop)
     val registeredIds = if (registerOverflow) stashed else partition.keep
     all {
-      lastAction' = UnstashAll,
+      lastAction' = act,
+      lastError' = "none",
       dead' = appendDeadLetters(dead, partition.victims, true),
       queued' = concatBuffers(partition.keep, queued),
       stashed' = EmptyBuffer,
@@ -167,28 +200,37 @@ module bounded_stash {
     }
   }
 
+  action unstashAllWith(drop: str, registerOverflow: bool): bool =
+    unstashAllAs(UnstashAll, drop, registerOverflow)
+
   action unstashAll = unstashAllWith("oldest", true)
   action unstashAllBugNewest = unstashAllWith("newest", true)
   action unstashAllBugLosesTerminated = unstashAllWith("oldest", false)
 
-  action handleOne = all {
-    lastAction' = HandleOne,
+  // The old incarnation returns its stash to the mailbox before replacement.
+  action preRestart = unstashAllAs(PreRestart, "oldest", true)
+
+  action preRestartBugSkipsUnstash = all {
+    lastAction' = PreRestart,
+    lastError' = "none",
     not(stopped),
-    queued.count > 0,
-    handled' = handled.append(queued.slots[0]),
-    queued' = tailBuffer(queued),
-    stashed' = stashed,
+    stashed' = EmptyBuffer,
+    queued' = queued,
     dead' = dead,
+    handled' = handled,
     nextId' = nextId,
     issuedIds' = issuedIds,
     stopped' = stopped,
     overflowOrderKept' = overflowOrderKept,
-    termination' = consumeRegistration(queued.slots[0]),
+    termination' = termination,
     resentReceives' = resentReceives,
   }
 
+  action handleOne = receiveHead(HandleOne, 0, "none")
+
   action resendTerminated = all {
     lastAction' = ResendTerminated,
+    lastError' = "none",
     not(stopped),
     queued.count == 0,
     deadHasTerminated,
@@ -216,6 +258,7 @@ module bounded_stash {
     val stashPublished = appendDeadLetters(victimsPublished, partition.keep, false)
     all {
       lastAction' = Stop,
+      lastError' = "none",
       dead' = appendDeadLetters(stashPublished, queued, false),
       queued' = EmptyBuffer,
       stashed' = EmptyBuffer,
@@ -234,6 +277,7 @@ module bounded_stash {
   // The defect that drops the stash on stop instead of returning it.
   action stopBugDropsStash = all {
     lastAction' = Stop,
+    lastError' = "none",
     not(stopped),
     dead' = appendDeadLetters(dead, queued, false),
     queued' = EmptyBuffer,
@@ -248,18 +292,22 @@ module bounded_stash {
   }
 
   action replayStep = any {
-    init, tell, stashTerminated, stashNext, unstashAll, handleOne, resendTerminated, stop,
+    init, tell, stashTerminated, stashNext, stashOverflow, stashTwice, unstashAll, preRestart, handleOne,
+    resendTerminated, stop,
   }
 
-  // Start at the same init as the suffix after any reset, and skip empty
-  // unstashes that only change lastAction. Every invariant state is reached
-  // in at most the original number of steps.
+  // Start at the same init as the suffix after any reset. Empty unstashes and
+  // restarts only clear the error and change the action tag, so they cannot
+  // introduce an invariant violation.
   action step = any {
     all { stopped, init },
     tell,
     stashTerminated,
     stashNext,
+    stashOverflow,
+    stashTwice,
     all { stashed.count > 0, unstashAll },
+    all { stashed.count > 0, preRestart },
     handleOne,
     resendTerminated,
     stop,
@@ -270,6 +318,9 @@ module bounded_stash {
   action stepBugUnstashLosesTerminated = any { step, unstashAllBugLosesTerminated }
   action stepBugStopDropsNewest = any { step, stopWith("newest") }
   action stepBugStopDropsStash = any { step, stopBugDropsStash }
+  action stepBugStashOverflowNoError = any { step, stashOverflowBugNoError }
+  action stepBugStashTwiceAllowsDuplicate = any { step, stashTwiceBugAllowsDuplicate }
+  action stepBugPreRestartSkipsUnstash = any { step, preRestartBugSkipsUnstash }
 
   pure def bufferContains(buffer: Buffer, id: int): bool =
     activeSlots(buffer).exists(i => buffer.slots[i] == id)
@@ -300,7 +351,15 @@ module bounded_stash {
   val overflowedTerminatedCanBeReceived =
     (not(stopped) and deadHasTerminated) implies
       (if (termination.resends == 0) termination.registered else not(termination.registered) and resentReceives == 1)
-  val invariant = stashWithinCapacity and noLossNoDuplication and deadLettersAreOldestOnOverflow and overflowedTerminatedCanBeReceived
+  val overflowReportsError = (lastAction == StashOverflow) implies (lastError == "stash_overflow")
+  val doubleStashReportsError = (lastAction == StashTwice) implies (lastError == "double_stash")
+  val invariant =
+    stashWithinCapacity
+      and noLossNoDuplication
+      and deadLettersAreOldestOnOverflow
+      and overflowedTerminatedCanBeReceived
+      and overflowReportsError
+      and doubleStashReportsError
 
   run overflowDropsTheOldestTest =
     init
@@ -324,7 +383,7 @@ module bounded_stash {
       .then(stashNext).then(stashNext).then(stashNext)
       .then(tell).then(tell)
       .then(unstashAllBugNewest)
-      .expect(not(deadLettersAreOldestOnOverflow))
+      .expect(not(deadLettersAreOldestOnOverflow) and not(invariant))
 
   run bugOffByOneCapacityTest =
     init
@@ -356,4 +415,46 @@ module bounded_stash {
       .then(handleOne).then(handleOne).then(handleOne)
       .then(resendTerminated)
       .expect(dead == { count: 1, entries: Set((0, TerminatedId)) } and resentReceives == 0 and not(overflowedTerminatedCanBeReceived))
+
+  run stashOverflowRejectsAtCapacityTest =
+    init
+      .then(tell).then(tell).then(tell)
+      .then(stashNext).then(stashNext).then(stashNext)
+      .then(tell)
+      .then(stashOverflow)
+      .expect(stashed.slots.slice(0, stashed.count) == [0, 1, 2]
+        and handled == [3] and lastError == "stash_overflow" and invariant)
+
+  run doubleStashRejectedTest =
+    init.then(tell).then(stashTwice)
+      .expect(stashed.slots.slice(0, stashed.count) == [0]
+        and queued.count == 0 and lastError == "double_stash" and invariant)
+
+  run preRestartUnstashesAllTest =
+    init
+      .then(tell).then(tell)
+      .then(stashNext).then(stashNext)
+      .then(tell).then(preRestart)
+      .then(handleOne).then(handleOne).then(handleOne)
+      .expect(stashed.count == 0 and queued.count == 0 and handled == [0, 1, 2] and not(stopped) and invariant)
+
+  run bugStashOverflowNoErrorTest =
+    init
+      .then(tell).then(tell).then(tell)
+      .then(stashNext).then(stashNext).then(stashNext)
+      .then(tell)
+      .then(stashOverflowBugNoError)
+      .expect(not(overflowReportsError) and not(invariant))
+
+  run bugDoubleStashAllowedTest =
+    init.then(tell).then(stashTwiceBugAllowsDuplicate)
+      .expect(stashed.slots.slice(0, stashed.count) == [0, 0]
+        and not(noLossNoDuplication) and not(doubleStashReportsError) and not(invariant))
+
+  run bugPreRestartSkipsUnstashTest =
+    init
+      .then(tell).then(tell)
+      .then(stashNext).then(stashNext)
+      .then(tell).then(preRestartBugSkipsUnstash)
+      .expect(stashed.count == 0 and queued.count == 1 and not(noLossNoDuplication) and not(invariant))
 }

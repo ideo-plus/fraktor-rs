@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: 節の `optimal-size-exploring-resizer` と `DefaultOptimalSizeExploringResizer`
-pekko_source: '`routing/Resizer.scala:80-90`（`Resizer.fromConfig`）、`routing/OptimalSizeExploringResizer.scala`、`routing/Resizer.scala:330-335`（`tryReportMessageCount`）'
-current_behavior: 原典は節の `optimal-size-exploring-resizer.enabled = on` で `DefaultOptimalSizeExploringResizer` を作る。fraktor はこの resizer を持たず、それだけを有効にした Pool の節を `Deployer` が `DeployError::UnsupportedOptimalSizeExploringResizer` で拒む。`resizer` と両方を有効にした節は原典どおり `ResizerInitializationException` に当たる `DeployError::ResizerInitialization` で拒む（#1357）。既定は off なので、使わない利用者には差が無い
-issue: '#1693'
-resolution_plan: '#1693 で resizer の本体と `MetricsBasedResizerSpec` を移して戻す'
-status: open

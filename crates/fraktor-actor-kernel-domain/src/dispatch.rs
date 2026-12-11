@@ -14,8 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Pure judgments for built-in dispatchers, default-dispatcher `Pinned`
-//! policy (#1566), and parent dispatcher inheritance (`..`).
+//! Dispatcher selection and bounded-mailbox policies.
 
 mod actor_executor_placement;
 mod default_dispatcher_policy;
@@ -23,6 +22,7 @@ mod dispatcher_kind_tag;
 mod dispatcher_lookup_verdict;
 mod dispatcher_ref;
 mod dispatcher_selection;
+mod push_timeout;
 
 #[cfg(test)]
 mod dispatcher_ref_test;
@@ -35,3 +35,4 @@ pub use dispatcher_kind_tag::DispatcherKindTag;
 pub use dispatcher_lookup_verdict::DispatcherLookupVerdict;
 pub use dispatcher_ref::DispatcherRef;
 pub use dispatcher_selection::DispatcherSelection;
+pub use push_timeout::PushTimeout;

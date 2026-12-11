@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: Apache-2.0
+# stash の結び（#2088）。読むのは tools/requirements-trace/requirements_trace.py。
+# シナリオから EARS への結びは scenarios.feature のタグが正で、ここには書かない。
+domain: stash
+domain_code: STASH
+quint:
+  spec: crates/fraktor-actor/specs/bounded_stash.qnt
+  invariant_root: invariant
+  # モデル検査用の step では省く、空の stash に対する unstashAll も MBT は再生する。
+  step_action: replayStep
+  model_internal: [init]
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+# この領域が全部のケースを受け持つ台帳（ledger/nodes.yaml）のノード。
+# typed Stash 系の原典ケースは、対応する仕様に other_domain で結ぶ。
+ledger:
+  nodes:
+    - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
+    - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
+
+scenarios:
+  SCN-STASH-001:
+    quint_runs: [overflowDropsTheOldestTest]
+    quint_invariants: [stashWithinCapacity, noLossNoDuplication, deadLettersAreOldestOnOverflow]
+    quint_actions: [tell, stashNext, unstashAll]
+    mbt_replays: [mbt-replays/bounded-stash.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs::bounded_stash_dead_letters_on_unstash_overflow_via_dispatcher
+      - crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs::bounded_stash_dead_letters_on_unstash_overflow_via_mailbox
+      - crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs::bounded_stash_resolves_stash_capacity_through_dispatcher_aliases
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-251
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:122-136
+  SCN-STASH-002:
+    quint_runs: [stopReturnsTheStashInOrderTest]
+    quint_invariants: [noLossNoDuplication]
+    quint_actions: [tell, stashNext, stop]
+    mbt_replays: [mbt-replays/bounded-stash.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs::bounded_stash_stop_counts_the_queued_backlog_against_the_mailbox_capacity
+      - crates/fraktor-actor/tests/context_stash_test.rs::a_stop_releases_the_stash_and_a_new_actor_does_not_inherit_it
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:93-101
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:133-136
+  SCN-STASH-003:
+    quint_runs: [overflowedTerminatedIsReceivedOnceTest]
+    quint_invariants: [overflowedTerminatedCanBeReceived, noLossNoDuplication]
+    quint_actions: [stashTerminated, tell, unstashAll, handleOne, resendTerminated]
+    mbt_replays: [mbt-replays/bounded-stash.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/context_stash_test.rs::an_unstashed_terminated_is_received_again
+      - crates/fraktor-actor/tests/context_stash_test.rs::two_stashed_terminated_for_one_target_are_received_again_once
+    pekko_sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:265-276
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:186-190
+
+# 壊した版で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
+negative_control_runs:
+  bugOffByOneCapacityTest:
+    ears_ids: [EARS-STASH-001]
+    breaks: [stashWithinCapacity]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+  bugNewestDroppedTest:
+    ears_ids: [EARS-STASH-002]
+    breaks: [deadLettersAreOldestOnOverflow]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+  bugStopDropsStashTest:
+    ears_ids: [EARS-STASH-003]
+    breaks: [noLossNoDuplication]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+  bugOverflowLosesTerminatedRegistrationTest:
+    ears_ids: [EARS-STASH-004]
+    breaks: [overflowedTerminatedCanBeReceived]
+    mbt_replays: [mbt-replays/bounded-stash-mutants.json]
+
+# 原典のケース。台帳のノードの id とケースの名前で名指しする（ledger/nodes.yaml 自体は変更しない）。
+source_cases:
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
+    case: end up in DeadLetters in case of a capacity violation when configured via dispatcher
+    scenarios: [SCN-STASH-001, SCN-STASH-002]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
+    case: end up in DeadLetters in case of a capacity violation when configured via mailbox
+    scenarios: [SCN-STASH-001, SCN-STASH-002]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
+    case: throw a StashOverflowException in case of a stash capacity violation when configured via dispatcher
+    gaps: [GAP-STASH-001]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
+    case: throw a StashOverflowException in case of a stash capacity violation when configured via mailbox
+    gaps: [GAP-STASH-001]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala
+    case: get stash capacity from aliased dispatchers
+    scenarios: [SCN-STASH-001, SCN-STASH-002]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
+    case: stash messages
+    gaps: [GAP-STASH-004]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
+    case: support protocols
+    gaps: [GAP-STASH-004]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
+    case: throw an IllegalStateException if the same messages is stashed twice
+    gaps: [GAP-STASH-002]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
+    case: process stashed messages after restart
+    gaps: [GAP-STASH-003]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
+    case: re-receive unstashed Terminated messages
+    scenarios: [SCN-STASH-003]
+  - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala
+    case: enforce capacity
+    other_domain:
+      domain: stash_buffer
+      spec: crates/fraktor-actor-typed/specs/stash_buffer.qnt
+      reason: typed StashBuffer の容量・FIFO・clear・unstash 振る舞いは stash_buffer.qnt が持つ（#1805・#1935 で不変条件と性能を整備済み）
+  - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala
+    case: process elements in the right order
+    other_domain:
+      domain: stash_buffer
+      spec: crates/fraktor-actor-typed/specs/stash_buffer.qnt
+      reason: typed StashBuffer の FIFO 順序を stash_buffer.qnt の firstInFirstOut が検証する（#1805）
+  - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashSpec.scala
+    case: signal PostStop to the latest unstashed behavior on failure
+    other_domain:
+      domain: stash_unstash_failure
+      spec: crates/fraktor-actor-typed/specs/stash_unstash_failure.qnt
+      reason: typed unstash 中の失敗時 PostStop 配送先は stash_unstash_failure.qnt が持つ（負の対照と PreRestart は #1906 で追跡中）
+
+# 結べない理由。issue で追う。
+gaps:
+  - id: GAP-STASH-001
+    kind: missing-in-quint
+    issue: "#1864"
+    note: bounded_stash.qnt は満杯時の stashNext をガードで抑止するだけで StashOverflowException の送出遷移と不変条件を持たない（ActorWithBoundedStashSpec.scala:164,169）
+  - id: GAP-STASH-002
+    kind: missing-in-quint
+    issue: "#1864"
+    note: 同一メッセージを二度 stash した際の IllegalStateException 拒否が bounded_stash.qnt に無い（ActorWithStashSpec.scala:141）
+  - id: GAP-STASH-003
+    kind: missing-in-quint
+    issue: "#1864"
+    note: preRestart 時の unstashAll と再起動後の退避メッセージ処理が bounded_stash.qnt に無い（ActorWithStashSpec.scala:149）
+  - id: GAP-STASH-004
+    kind: missing-in-quint
+    issue: "#1864"
+    note: 非溢れの通常 stash/unstashAll 経路および context.become/unbecome によるプロトコル切替の証人が bounded_stash.qnt に無い（ActorWithStashSpec.scala:121,129。#1864 からの分離起票候補）

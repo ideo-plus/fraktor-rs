@@ -18,35 +18,51 @@
 
 use std::convert::Infallible;
 
-use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior};
+use fraktor_actor_typed::{actor_ref::ActorRef, behavior::Behavior, context::ChildBehavior, props::Props};
 
 /// A child the behavior spawned under a generated name.
 ///
-/// Mirrors `Effect.SpawnedAnonymous`, without the props the typed context
-/// does not take yet (#1337). Two of them are equal when they spawned the
-/// same behavior; the reference of the child does not count, as in Pekko.
+/// Mirrors `Effect.SpawnedAnonymous`. Two of them are equal when they spawned
+/// the same behavior with equal [`Props`]; the reference of the child does not
+/// count, as in Pekko.
 #[derive(Clone, Debug)]
 pub struct SpawnedAnonymous {
   behavior: ChildBehavior,
+  props: Props,
   child: Option<ActorRef<Infallible>>,
 }
 
 impl SpawnedAnonymous {
-  /// Expects a child that runs `behavior`.
+  /// Expects a child that runs `behavior` with [`Props::empty`].
   ///
   /// Mirrors `Effect.SpawnedAnonymous(behavior)`, which has no reference.
   pub fn new<U: Send + 'static>(behavior: Behavior<U>) -> Self {
-    Self { behavior: ChildBehavior::new(behavior), child: None }
+    Self::with_props(behavior, Props::empty())
   }
 
-  /// Records that the child `child` runs `behavior`.
-  pub(crate) fn of(behavior: ChildBehavior, child: ActorRef<Infallible>) -> Self {
-    Self { behavior, child: Some(child) }
+  /// Expects a child that runs `behavior` with `props`.
+  ///
+  /// Mirrors `Effect.SpawnedAnonymous(behavior, props)`, which has no
+  /// reference.
+  pub fn with_props<U: Send + 'static>(behavior: Behavior<U>, props: impl Into<Props>) -> Self {
+    Self { behavior: ChildBehavior::new(behavior), props: props.into(), child: None }
+  }
+
+  /// Records that the child `child` runs `behavior` with `props`.
+  pub(crate) fn of(behavior: ChildBehavior, props: Props, child: ActorRef<Infallible>) -> Self {
+    Self { behavior, props, child: Some(child) }
   }
 
   /// Returns the behavior the child runs.
   pub fn behavior(&self) -> &ChildBehavior {
     &self.behavior
+  }
+
+  /// Returns the [`Props`] the child was spawned with.
+  ///
+  /// Mirrors `Effect.SpawnedAnonymous.props`.
+  pub fn props(&self) -> &Props {
+    &self.props
   }
 
   /// Returns the reference of the child, when the effect was recorded.
@@ -59,7 +75,7 @@ impl SpawnedAnonymous {
 
 impl PartialEq for SpawnedAnonymous {
   fn eq(&self, other: &Self) -> bool {
-    self.behavior == other.behavior
+    self.behavior == other.behavior && self.props == other.props
   }
 }
 

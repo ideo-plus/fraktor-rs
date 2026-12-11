@@ -35,8 +35,16 @@ MUTANTS = {
     "mark-fired-noop": (STATE, "  pub fn mark_fired(&mut self) {\n    self.task = ReceiveTimeoutTask::Fired;\n  }",
                         "  pub fn mark_fired(&mut self) {\n  }"),
     # Spec I2: processNotInfluencing cancels and reschedules like processInfluencing.
-    "spec-not-influencing-cancels": (SPEC, "  let after := checked st.setting st.task false",
-                                     "  let after := checked st.setting .empty true"),
+    "spec-not-influencing-cancels": (SPEC, "  let after := gatedCheck st.armed st.setting st.task false",
+                                     "  let after := gatedCheck st.armed st.setting .empty true"),
+    # Spec I7 (#2322): a restart drops the cell's record of the receive timeout.
+    "spec-restart-forgets-record": (SPEC, "    lastAction := .restart\n    prevTask := st.task\n"
+                                    "    prevEpoch := st.epoch\n    settingUnchecked := false\n    armed := st.armed }",
+                                    "    lastAction := .restart\n    prevTask := st.task\n"
+                                    "    prevEpoch := st.epoch\n    settingUnchecked := false\n    armed := false }"),
+    # Spec I7 (#2322): setting the timeout does not make the cell's record.
+    "spec-set-does-not-arm": (SPEC, "    settingUnchecked := false\n    armed := true }",
+                              "    settingUnchecked := false\n    armed := st.armed }"),
     # Spec I4: deadlineComes keeps task scheduled.
     "spec-deadline-keeps-scheduled": (SPEC, "def deadlineComes (st : State) : State :=\n"
                                       "  { setting := st.setting\n    task := .fired",

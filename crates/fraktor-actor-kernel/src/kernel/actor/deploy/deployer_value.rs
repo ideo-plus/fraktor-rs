@@ -16,26 +16,20 @@
 
 //! The deployer: typed sections in, deployments out, lookup by path.
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::time::Duration;
 
-use super::custom_router_registry::CustomRouterRegistry;
-use super::default_resizer::DefaultResizer;
-use super::deploy_error::DeployError;
-use super::deploy_value::Deploy;
-use super::deployed_router::DeployedRouter;
-use super::deployment_section::DeploymentSection;
-use super::group_kind::GroupKind;
-use super::number_of_instances::NumberOfInstances;
-use super::resizer_section::ResizerSection;
-use super::router_selection::RouterSelection;
-use super::scope::Scope;
-use crate::kernel::actor::actor_path::ActorPath;
-use crate::kernel::actor::setup::Setup;
-use crate::kernel::actor::InvalidActorNameException;
-use crate::kernel::actor::PoolKind;
-use crate::kernel::collections::wildcard_index::WildcardIndex;
+use super::{
+  custom_router_registry::CustomRouterRegistry, default_resizer::DefaultResizer, deploy_error::DeployError,
+  deploy_value::Deploy, deployed_resizer::DeployedResizer, deployed_router::DeployedRouter,
+  deployment_section::DeploymentSection, group_kind::GroupKind, number_of_instances::NumberOfInstances,
+  resizer_section::ResizerSection, router_selection::RouterSelection, scope::Scope,
+};
+use crate::kernel::{
+  actor::{actor_path::ActorPath, setup::Setup, InvalidActorNameException, PoolKind},
+  collections::wildcard_index::WildcardIndex,
+  routing::DefaultOptimalSizeExploringResizer,
+};
 
 #[cfg(test)]
 #[path = "deployer_value_test.rs"]
@@ -249,17 +243,16 @@ fn read_count(section: &DeploymentSection) -> Result<i32, DeployError> {
 /// # Errors
 ///
 /// Returns [`DeployError::InvalidResizer`] when the values fail the
-/// constructor's validation, [`DeployError::ResizerInitialization`] when
-/// both resizers are enabled, and
-/// [`DeployError::UnsupportedOptimalSizeExploringResizer`] when only the
-/// optimal-size-exploring resizer is.
-fn read_resizer(section: &DeploymentSection) -> Result<Option<DefaultResizer>, DeployError> {
-  match (&section.resizer, section.optimal_size_exploring_resizer_enabled) {
-    | (Some(_), true) => Err(DeployError::ResizerInitialization {
+/// constructor's validation and [`DeployError::ResizerInitialization`] when
+/// both resizers are enabled.
+fn read_resizer(section: &DeploymentSection) -> Result<Option<DeployedResizer>, DeployError> {
+  match (&section.resizer, &section.optimal_size_exploring_resizer) {
+    | (Some(_), Some(_)) => Err(DeployError::ResizerInitialization {
       reason: String::from("cannot enable both resizer and optimal-size-exploring-resizer"),
     }),
-    | (None, true) => Err(DeployError::UnsupportedOptimalSizeExploringResizer),
-    | (None, false) => Ok(None),
+    | (None, None) => Ok(None),
+    | (None, Some(optimal)) => DefaultOptimalSizeExploringResizer::from_section(optimal)
+      .map(|resizer| Some(DeployedResizer::OptimalSizeExploring(resizer))),
     | (
       Some(ResizerSection {
         lower_bound,
@@ -270,7 +263,7 @@ fn read_resizer(section: &DeploymentSection) -> Result<Option<DefaultResizer>, D
         backoff_rate,
         messages_per_resize,
       }),
-      false,
+      None,
     ) => DefaultResizer::new(
       *lower_bound,
       *upper_bound,
@@ -280,7 +273,7 @@ fn read_resizer(section: &DeploymentSection) -> Result<Option<DefaultResizer>, D
       *backoff_rate,
       *messages_per_resize,
     )
-    .map(Some),
+    .map(|resizer| Some(DeployedResizer::Default(resizer))),
   }
 }
 
@@ -307,7 +300,7 @@ fn interpret(
   key: &str,
   routers: &CustomRouterRegistry,
 ) -> Result<DeployedRouter, DeployError> {
-  let pool = |kind: PoolKind, resizer: Option<DefaultResizer>, use_pool_dispatcher: bool| {
+  let pool = |kind: PoolKind, resizer: Option<DeployedResizer>, use_pool_dispatcher: bool| {
     Ok(DeployedRouter::Pool { kind, nr_of_instances: read_count(section)?, resizer, use_pool_dispatcher })
   };
   match &section.router {

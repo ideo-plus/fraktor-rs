@@ -17,9 +17,10 @@
 //! MBT replay of `crates/fraktor-actor-typed/specs/typed_classic_adapter.qnt`
 //! (#1882) against the public adapter of `fraktor-actor-typed`.
 //!
-//! A typed parent started through `ClassicActorSystemOps::spawn_anonymous`
-//! starts a classic child with `TypedActorContextOps::actor_of` and a typed
-//! child with `spawn_anonymous`; the test tells them through `to_typed`,
+//! A typed parent started through `ClassicActorContextOps::spawn_anonymous`,
+//! next to a classic sibling under an all-for-one strategy, starts a classic
+//! child with `TypedActorContextOps::actor_of` and a typed child with
+//! `spawn_anonymous`; the test tells them through `to_typed`,
 //! `to_classic` and typed references, and drives the system to rest after
 //! each action, then compares what it observes with the run's state.
 
@@ -30,11 +31,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef as ClassicActorRef;
-use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
+use fraktor_actor_kernel::kernel::actor::supervision::{ActorError, RestartWindow, SupervisorStrategy};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext as ClassicActorContext, Props as ClassicProps};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_typed::actor_ref::ActorRef;
-use fraktor_actor_typed::adapter::{ClassicActorRefOps, ClassicActorSystemOps, TypedActorContextOps, TypedActorRefOps};
+use fraktor_actor_typed::adapter::{
+  ClassicActorContextOps, ClassicActorRefOps, TypedActorContextOps, TypedActorRefOps,
+};
 use fraktor_actor_typed::behavior::{Behavior, Behaviors, Signal};
 use fraktor_actor_typed::context::ActorContext;
 use fraktor_actor_typed::props::Props;
@@ -240,18 +243,73 @@ fn parent_receive(shared: Arc<Shared>) -> Behavior<ParentCmd> {
   )
 }
 
+/// A classic actor that fails when it is told `fail`.
+struct Sibling;
+
+impl Actor for Sibling {
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      return Err(ActorError::from(TestException::new("sibling fails")));
+    }
+    Ok(())
+  }
+}
+
+/// Starts the typed parent through the adapter next to a classic sibling and
+/// restarts both when either fails: a typed actor started through the
+/// adapter stops on a failure of its own, so the kernel restarts it only
+/// under an all-for-one strategy.
+struct Grandparent {
+  shared: Arc<Shared>,
+  parent: Arc<Mutex<Option<ActorRef<ParentCmd>>>>,
+  sibling: Arc<Mutex<Option<ClassicActorRef>>>,
+}
+
+impl Actor for Grandparent {
+  fn pre_start(&mut self, context: &mut ClassicActorContext<'_>) -> Result<(), ActorError> {
+    let parent_ref = context.spawn_anonymous(parent(Arc::clone(&self.shared)), &Props::empty());
+    *self.parent.lock().unwrap() = Some(parent_ref);
+    *self.sibling.lock().unwrap() = Some(context.actor_of_anonymous(ClassicProps::new(|| Sibling)));
+    Ok(())
+  }
+
+  fn receive(&mut self, _context: &mut ClassicActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded)
+  }
+}
+
 struct Harness {
   spec: FraktorSpec,
   shared: Arc<Shared>,
   parent: ActorRef<ParentCmd>,
+  sibling: ClassicActorRef,
 }
 
 impl Harness {
   fn new() -> Self {
     let mut spec = FraktorSpec::new("TypedClassicAdapterMbt");
     let shared = Arc::new(Shared::default());
-    let parent = spec.system_mut().spawn_anonymous(parent(Arc::clone(&shared)), &Props::empty());
-    let mut harness = Self { spec, shared, parent };
+    let parent_slot = Arc::new(Mutex::new(None));
+    let sibling_slot = Arc::new(Mutex::new(None));
+    let props = {
+      let shared = Arc::clone(&shared);
+      let parent = Arc::clone(&parent_slot);
+      let sibling = Arc::clone(&sibling_slot);
+      ClassicProps::new(move || Grandparent {
+        shared: Arc::clone(&shared),
+        parent: Arc::clone(&parent),
+        sibling: Arc::clone(&sibling),
+      })
+    };
+    spec.system_mut().actor_of(props);
+    spec.system_mut().run_until_idle();
+    let parent = parent_slot.lock().unwrap().clone().expect("the grandparent started the typed parent");
+    let sibling = sibling_slot.lock().unwrap().clone().expect("the grandparent started the sibling");
+    let mut harness = Self { spec, shared, parent, sibling };
     harness.drive();
     harness
   }
@@ -298,9 +356,9 @@ impl Harness {
       },
       | "stopClassic" => self.parent.tell(ParentCmd::Stop(Child::Classic)),
       | "stopTyped" => self.parent.tell(ParentCmd::Stop(Child::Typed)),
-      // A raw message of another type fails the parent, and the user
-      // guardian restarts it.
-      | "restartAdapted" => self.parent_classic().to_typed::<u32>().tell(0),
+      // The parent's sibling fails, and the all-for-one strategy of their
+      // classic parent restarts the parent too.
+      | "restartAdapted" => self.sibling.tell("fail", self.sibling.no_sender()),
       | other => panic!("unknown action: {other}"),
     }
     self.drive();
