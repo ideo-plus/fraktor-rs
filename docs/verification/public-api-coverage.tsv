@@ -1135,6 +1135,7 @@ pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::compare_to(&sel
 pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::downgrade(&self) -> WeakActorRef	gap-actor-executor
 pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::forward(&self, message: Message, context: &mut ActorContext<'_>)	gap-actor-executor
 pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::is_mailbox_closed(&self) -> bool	gap-actor-executor
+pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::is_mailbox_suspended(&self) -> bool	stored-value
 pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::is_terminated(&self) -> bool	gap-actor-executor
 pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::no_sender(&self) -> ActorRef	gap-actor-executor
 pub fn fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef::path(&self) -> ActorPath	gap-actor-executor
