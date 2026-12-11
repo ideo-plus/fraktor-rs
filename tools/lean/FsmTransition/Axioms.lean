@@ -28,6 +28,8 @@ import FsmTransition
 #print axioms FsmTransition.Proofs.transition_stay_refines
 #print axioms FsmTransition.Proofs.transition_missing_target_refines
 #print axioms FsmTransition.Proofs.goto_reports_transition
+#print axioms FsmTransition.Proofs.notified_are_live_listeners
 #print axioms FsmTransition.Proofs.stay_notifies_nobody
 #print axioms FsmTransition.Proofs.next_state_data_cleared_after_transition
 #print axioms FsmTransition.Proofs.on_transition_saw_prev_and_next_data
+#print axioms FsmTransition.Proofs.on_transition_saw_prev_and_toggled_next_data

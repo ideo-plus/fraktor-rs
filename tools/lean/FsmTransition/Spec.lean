@@ -1,4 +1,6 @@
 import HeavyQueueGuard
+import Mathlib.Data.Finset.Filter
+import Mathlib.Data.Finset.SDiff
 /-
 The FSM termination and pure transition specification, translated from the
 Quint models:
@@ -7,7 +9,7 @@ Quint models:
   `stoppedShowsNothing`; transitions: `stopFromState`, `stopWithData`,
   `stopExternally`, `gotoMissing`, `tick`, `bump`)
 - `crates/fraktor-actor/specs/fsm_transition.qnt` (Classification P pure
-  invariants: `notifiedAreLiveListeners` / reported-on-goto,
+  invariants: `notifiedAreLiveListeners`,
   `stayNotifiesNobody`, `nextStateDataClearedAfterTransition`,
   `onTransitionSawPrevAndNextData`; transitions: `tick`, `gotoSameState`,
   `stay`, plus unregistered-target rejection)
@@ -175,6 +177,11 @@ def transitionStep (s : MachineState) (target data : Option Nat) (targetExists :
       else s3
     (d, s4)
 
+/-- Live recipients of a reported transition (`liveNotified` in `fsm_transition.qnt`).
+`listeners` and `pending` are snapshots taken at the transition. -/
+def transitionRecipients (reported : Bool) (listeners pending : Finset Nat) : Finset Nat :=
+  if reported then listeners.filter (· ∉ pending) else ∅
+
 /-! ## `fsm_termination.qnt` invariants -/
 
 /-- `oncePerReason`: the termination handler runs at most once per recorded reason. -/
@@ -230,8 +237,7 @@ def NextStateDataCleared (s : MachineState) : Prop :=
 def StayNotifiesNobody (s : MachineState) : Prop :=
   s.stayedOnLastStep = true → s.notifiedOnLastStep = false
 
-/-- `onTransitionSawPrevAndNextData`: when the last step reported a transition,
-`transitionNextData` equals the current `stateData`. -/
+/-- After a reported transition, `transitionNextData` equals the current `stateData`. -/
 def OnTransitionSawNextData (s : MachineState) : Prop :=
   s.notifiedOnLastStep = true → s.transitionNextData = s.data
 

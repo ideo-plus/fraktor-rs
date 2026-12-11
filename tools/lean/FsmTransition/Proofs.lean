@@ -29,10 +29,10 @@ specification translated from:
 | `fsm_transition.qnt` `gotoSameState` (#1856)       | `transition_goto_same_state_refines`           |
 | `fsm_transition.qnt` `stay`                        | `transition_stay_refines`                      |
 | `fsm_transition.qnt` missing target rejection      | `transition_missing_target_refines`            |
-| `fsm_transition.qnt` `notifiedAreLiveListeners` (P)| `goto_reports_transition`                      |
+| `fsm_transition.qnt` `notifiedAreLiveListeners` (P)| `notified_are_live_listeners`                   |
 | `fsm_transition.qnt` `stayNotifiesNobody`          | `stay_notifies_nobody`                         |
 | `fsm_transition.qnt` `nextStateDataClearedAfterTransition` | `next_state_data_cleared_after_transition` |
-| `fsm_transition.qnt` `onTransitionSawPrevAndNextData` | `on_transition_saw_prev_and_next_data`      |
+| `fsm_transition.qnt` `onTransitionSawPrevAndNextData` | `on_transition_saw_prev_and_toggled_next_data` |
 
 The refinement theorems assume `handler_calls < U32.max` and
 `since_clear < U32.max` so `saturating_add(1)` agrees with unbounded `Nat`
@@ -686,8 +686,7 @@ theorem transition_missing_target_refines
     rw [hS]; simp [transitionStep, transitionDecision]
   exact ⟨d, s', hTrans, hNotMov, hNotRep, hUnchanged⟩
 
-/-- `notifiedAreLiveListeners` (Classification P): every valid `goto` (whether
-to a new state or to the current state) reports the transition. -/
+/-- Every valid `goto` reports its source and target, including a `goto` to the current state. -/
 theorem goto_reports_transition
     (s : MachineState) (nextState : Nat) (data : Option Nat) (hAlive : s.alive = true) :
     (transitionStep s (some nextState) data true).1.reported = true ∧
@@ -696,12 +695,25 @@ theorem goto_reports_transition
     (transitionStep s (some nextState) data true).2.lastTo = nextState := by
   simp [transitionStep, transitionDecision, hAlive]
 
-/-- `stayNotifiesNobody`: `stay` never reports a transition. -/
+/-- `notifiedAreLiveListeners`: a valid `goto` selects exactly the subscribed listeners
+with no pending stop notice. Compare membership after reducing the report decision. -/
+theorem notified_are_live_listeners
+    (s : MachineState) (nextState : Nat) (data : Option Nat) (hAlive : s.alive = true)
+    (listeners pending : Finset Nat) :
+    transitionRecipients (transitionStep s (some nextState) data true).1.reported listeners pending =
+      listeners \ pending := by
+  apply Finset.ext
+  intro listener
+  simp [transitionRecipients, (goto_reports_transition s nextState data hAlive).1]
+
+/-- `stayNotifiesNobody`: `stay` reports no transition and selects no recipients. -/
 theorem stay_notifies_nobody
-    (s : MachineState) (data : Option Nat) (hAlive : s.alive = true) :
+    (s : MachineState) (data : Option Nat) (hAlive : s.alive = true)
+    (listeners pending : Finset Nat) :
     StayNotifiesNobody (transitionStep s none data true).2 ∧
-    (transitionStep s none data true).1.reported = false := by
-  simp [StayNotifiesNobody, transitionStep, transitionDecision, hAlive]
+    (transitionStep s none data true).1.reported = false ∧
+    transitionRecipients (transitionStep s none data true).1.reported listeners pending = ∅ := by
+  simp [StayNotifiesNobody, transitionRecipients, transitionStep, transitionDecision, hAlive]
 
 /-- `nextStateDataClearedAfterTransition`: `nextStateData` is always `none`
 after a successful transition. -/
@@ -710,13 +722,26 @@ theorem next_state_data_cleared_after_transition
     NextStateDataCleared (transitionStep s target data true).2 := by
   cases target <;> simp [NextStateDataCleared, transitionStep, transitionDecision, hAlive]
 
-/-- `onTransitionSawPrevAndNextData`: after a reported `goto` transition,
-`transitionPrevData` is the old data and `transitionNextData` equals the new data. -/
+/-- A valid `goto` records the previous data and the supplied next data. -/
 theorem on_transition_saw_prev_and_next_data
     (s : MachineState) (nextState nextData : Nat) (hAlive : s.alive = true) :
     OnTransitionSawNextData (transitionStep s (some nextState) (some nextData) true).2 ∧
     (transitionStep s (some nextState) (some nextData) true).2.transitionPrevData = s.data ∧
     (transitionStep s (some nextState) (some nextData) true).2.transitionNextData = nextData := by
   simp [OnTransitionSawNextData, transitionStep, transitionDecision, hAlive]
+
+/-- `onTransitionSawPrevAndNextData` for `tick` and `gotoSameState`. Both actions
+choose `1 - stateData`, which differs from the old data in each binary case. -/
+theorem on_transition_saw_prev_and_toggled_next_data
+    (s : MachineState) (nextState : Nat) (hAlive : s.alive = true)
+    (hData : s.data = 0 ∨ s.data = 1) :
+    let s' := (transitionStep s (some nextState) (some (1 - s.data)) true).2
+    s'.transitionPrevData = s.data ∧
+    s'.transitionNextData = 1 - s.data ∧
+    s'.transitionPrevData ≠ s'.transitionNextData ∧
+    s'.transitionNextData = s'.data := by
+  have hChanged : s.data ≠ 1 - s.data := by
+    rcases hData with h | h <;> simp [h]
+  simp [transitionStep, transitionDecision, hAlive, hChanged]
 
 end FsmTransition.Proofs

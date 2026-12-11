@@ -4,11 +4,9 @@ or the translated Spec one way at a time and check that the proofs no longer bui
 usage: python3 mutants.py [name ...]   (run from tools/lean/FsmTransition; it enters
 heavy-queue through ../scripts/build.sh, #1697)
 
-A code mutant edits the Rust source in the working tree, translates it with
-RestartHistory/extract.sh, and puts the source back before anything else runs, also when
-the translation fails. A Spec mutant edits the copy of Spec.lean only. Each mutant is then
-built with lake in a scratch copy of the tools/lean project that reuses the Aeneas release
-and the built packages.
+Each code mutant edits and translates a temporary copy of the Rust crate.
+Each Spec mutant edits a temporary copy of Spec.lean. Lake builds the proofs
+in the temporary project using the shared Aeneas release and built packages.
 """
 import os
 import shutil
@@ -19,11 +17,11 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 LEAN = os.path.dirname(HERE)
 REPO = os.path.dirname(os.path.dirname(LEAN))
-FSM = os.path.join(REPO, "crates/fraktor-actor-kernel-domain/src/fsm")
+DOMAIN_CRATE = "crates/fraktor-actor-kernel-domain"
+FSM = os.path.join(DOMAIN_CRATE, "src", "fsm")
 TERM_DECISION = os.path.join(FSM, "fsm_termination_decision.rs")
 TRANS_DECISION = os.path.join(FSM, "fsm_transition_decision.rs")
 MACHINE = os.path.join(FSM, "fsm_machine_state.rs")
-EXTRACT = os.path.join(LEAN, "RestartHistory", "extract.sh")
 SPEC = "Spec"
 
 MUTANTS = {
@@ -81,6 +79,11 @@ MUTANTS = {
         "reported := isGoto || stateChanged",
         "reported := true",
     ),
+    "spec-goto-omits-recipients": (
+        SPEC,
+        "if reported then listeners.filter",
+        "if false && reported then listeners.filter",
+    ),
     # Spec mutant: terminate ignores stopReasonRecorded guard.
     "spec-terminate-ignores-guard": (
         SPEC,
@@ -92,7 +95,7 @@ MUTANTS = {
 
 def project(work):
     """A copy of tools/lean with only what FsmTransition needs."""
-    root = os.path.join(work, "lean")
+    root = os.path.join(work, "tools", "lean")
     os.makedirs(root)
     for name in (
         "lakefile.lean",
@@ -126,37 +129,39 @@ def project(work):
 
 
 def replace_once(path, old, new, name):
-    text = open(path, encoding="utf-8").read()
+    with open(path, encoding="utf-8") as source:
+        text = source.read()
     assert text.count(old) == 1, f"{name}: pattern not found once in {path}"
-    open(path, "w", encoding="utf-8").write(text.replace(old, new))
-    return text
+    with open(path, "w", encoding="utf-8") as source:
+        source.write(text.replace(old, new))
 
 
 def run(name, target, old, new):
-    work = tempfile.mkdtemp(prefix=f"fsm-mutant-{name}-")
-    root = project(work)
-    if target == SPEC:
-        replace_once(os.path.join(root, "FsmTransition", "Spec.lean"), old, new, name)
-    else:
-        original = replace_once(target, old, new, name)
-        try:
+    with tempfile.TemporaryDirectory(prefix=f"fsm-mutant-{name}-") as work:
+        root = project(work)
+        if target == SPEC:
+            replace_once(os.path.join(root, "FsmTransition", "Spec.lean"), old, new, name)
+        else:
+            shutil.copytree(os.path.join(REPO, DOMAIN_CRATE), os.path.join(work, DOMAIN_CRATE),
+                            ignore=shutil.ignore_patterns("target"))
+            with open(os.path.join(work, "Cargo.toml"), "w", encoding="utf-8") as manifest:
+                manifest.write(f'[workspace]\nmembers = ["{DOMAIN_CRATE}"]\nresolver = "2"\n\n[workspace.lints]\n')
+            replace_once(os.path.join(work, target), old, new, name)
+            extract = os.path.join(work, "extract")
             ex = subprocess.run(
-                ["bash", EXTRACT],
+                ["bash", os.path.join(root, "RestartHistory", "extract.sh")],
                 capture_output=True,
                 text=True,
-                env=dict(os.environ, OUT=os.path.join(work, "extract")),
+                env=dict(os.environ, OUT=extract),
             )
-        finally:
-            open(target, "w", encoding="utf-8").write(original)
-        if ex.returncode != 0:
-            return f"EXTRACT-FAILED\n{ex.stdout[-2000:]}"
-        for f in ("Types.lean", "Funs.lean"):
-            shutil.copy(os.path.join(work, "extract", f), os.path.join(root, "RestartHistory", f))
-    env = dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4"))
-    b = subprocess.run(["lake", "build", "FsmTransition"], cwd=root, env=env, capture_output=True, text=True)
+            if ex.returncode != 0:
+                return "EXTRACT-FAILED\n" + (ex.stdout + ex.stderr)[-2000:]
+            for f in ("Types.lean", "Funs.lean"):
+                shutil.copy(os.path.join(extract, f), os.path.join(root, "RestartHistory", f))
+        env = dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4"))
+        b = subprocess.run(["lake", "build", "FsmTransition"], cwd=root, env=env, capture_output=True, text=True)
     out = b.stdout + b.stderr
     errors = [l for l in out.splitlines() if l.startswith("error: FsmTransition/")]
-    shutil.rmtree(work, ignore_errors=True)
     if b.returncode == 0:
         return "SURVIVED"
     proof = [l for l in errors if l.startswith("error: FsmTransition/Proofs.lean:") and "failed to open file" not in l]
@@ -171,5 +176,14 @@ if __name__ == "__main__":
     build = os.path.join(LEAN, "scripts", "build.sh")
     if subprocess.run([build, "in-ticket"]).returncode != 0:
         os.execv(build, [build, "run", sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
-    for name in sys.argv[1:] or list(MUTANTS):
-        print(f"{name}: {run(name, *MUTANTS[name])}", flush=True)
+    selected = sys.argv[1:] or list(MUTANTS)
+    if "control" not in selected:
+        selected.insert(0, "control")
+    passed = True
+    for name in selected:
+        result = run(name, *MUTANTS[name])
+        print(f"{name}: {result}", flush=True)
+        expected = result == "SURVIVED" if name == "control" else result.startswith("KILLED ")
+        if not expected:
+            passed = False
+    sys.exit(0 if passed else 1)
