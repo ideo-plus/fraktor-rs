@@ -23,6 +23,10 @@ use fraktor_stream_kernel_domain::graph_ops::GraphWiringError;
 use super::{GraphDsl, GraphStage};
 use crate::kernel::attributes::Attributes;
 
+#[cfg(test)]
+#[path = "graph_fragment_test.rs"]
+mod tests;
+
 type AddGraph<S, M> = Box<dyn FnOnce(&mut GraphDsl, &Attributes) -> Result<(S, M), GraphWiringError>>;
 
 /// A one-shot graph blueprint with typed open ports `S` and materialized value `M`.
@@ -45,7 +49,11 @@ impl<S: 'static, M: 'static> GraphFragment<S, M> {
     self.add_with_attributes(builder, &Attributes::none())
   }
 
-  pub(crate) fn add_with_attributes(
+  /// Installs this graph once under attributes inherited from an enclosing fragment.
+  ///
+  /// A fragment built with [`GraphFragment::new`] passes the attributes it receives here so that
+  /// nested fragments inherit them.
+  pub fn add_with_attributes(
     self,
     builder: &mut GraphDsl,
     inherited: &Attributes,

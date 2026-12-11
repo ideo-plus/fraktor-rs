@@ -3044,6 +3044,7 @@ pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::via<R: 'static, N: '
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFlow::via_mat<R: 'static, N: 'static, V: 'static>(self, next: GraphFlow<O, R, N>, combine: impl FnOnce(M, N) -> V + 'static) -> GraphFlow<I, R, V>	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFragment::add_attributes(mut self, attributes: Attributes) -> Self	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFragment::add_to(self, builder: &mut GraphDsl) -> Result<(S, M), GraphWiringError>	stream-graph-fragment-composition
+pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFragment::add_with_attributes(self, builder: &mut GraphDsl, inherited: &Attributes) -> Result<(S, M), GraphWiringError>	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFragment::async_boundary(self) -> Self	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFragment::from_stage<G: GraphStage<Shape = S>>(stage: G) -> Self	stream-graph-fragment-composition
 pub fn fraktor_stream_kernel::kernel::graph_ops::GraphFragment::map_materialized_value<N: 'static>(self, map: impl FnOnce(M) -> N + 'static) -> GraphFragment<S, N>	stream-graph-fragment-composition
