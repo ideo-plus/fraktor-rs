@@ -5,7 +5,7 @@ requirements:
   - id: SRS-STASH-000
     parent: null
     title: Pekko v2.0.0 との Stash 振る舞い互換
-    description: Classic アクターの Stash（退避・戻し・上限・停止時解放・Terminated 再受信）について、Apache Pekko v2.0.0 と外部から観察できる振る舞いが同じであること。
+    description: Classic アクターの Stash（退避・戻し・上限・停止時と再起動時の解放・Terminated 再受信）について、Apache Pekko v2.0.0 と外部から観察できる振る舞いが同じであること。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:70-284
@@ -13,8 +13,8 @@ requirements:
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:119-192
   - id: SRS-STASH-001
     parent: SRS-STASH-000
-    title: Stash 容量上限の維持
-    description: 有界 Stash を持つアクターは、設定された stash 容量の上限を超える件数のメッセージを退避しないこと。
+    title: Stash の容量上限と満杯時の退避拒否
+    description: 有界 Stash の退避件数を設定容量以下に保ち、満杯時に新しいメッセージの退避を試みた場合は容量超過エラーを通知すること。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:181-189
@@ -48,3 +48,21 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:265-276
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:83-98
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:186-190
+  - id: SRS-STASH-005
+    parent: SRS-STASH-000
+    title: 同じ受信メッセージの二重退避の拒否
+    description: 同じ受信メッセージに対する二度目の stash を拒み、二重退避エラーを通知すること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:174-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:48-60
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:141-147
+  - id: SRS-STASH-006
+    parent: SRS-STASH-000
+    title: 再起動後の退避メッセージの処理
+    description: preRestart で unstashAll を呼び、メールボックスに戻った退避済みメッセージを再起動後に処理できるようにすること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:83-91
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-226
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:149-184

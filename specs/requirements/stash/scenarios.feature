@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # language: ja
-機能: Classic アクターの Stash（容量上限・unstashAll 溢れ・停止時解放・Terminated 再受信）
+機能: Classic アクターの Stash
   bounded_stash.qnt の不変条件・遷移・証人からリバースで起こした受け入れの具体例（reverse-draft）。
   壊した版で不変条件が破れる run（負の対照）はシナリオにせず、links.yaml の negative_control_runs で EARS に結ぶ。
 
@@ -23,3 +23,25 @@
     前提 アクターが Terminated メッセージを退避しており、メールボックスが通常メッセージ 3 件で満杯である
     もし アクターが unstashAll を呼んで Terminated が DeadLetters へ溢れ、通常メッセージ 3 件を処理した後に Terminated を 2 回再送する
     ならば 再送された Terminated は 1 回だけ受信され、2 回目は受信されない
+
+  @SCN-STASH-004 @EARS-STASH-001 @EARS-STASH-005 @status:reverse-draft
+  シナリオ: 満杯の Stash に退避しようとすると容量超過エラーになる
+    前提 容量 3 の Stash にメッセージ 0・1・2 が順に退避されている
+    もし アクターが受信したメッセージ 3 を退避しようとする
+    ならば 退避は容量超過エラーで拒否される
+    かつ Stash にはメッセージ 0・1・2 がこの順で残る
+
+  @SCN-STASH-005 @EARS-STASH-006 @status:reverse-draft
+  シナリオ: 同じ受信メッセージの二度目の退避はエラーになる
+    前提 アクターがメッセージ 0 を受信して退避した
+    もし 同じ受信処理中にアクターがメッセージ 0 をもう一度退避しようとする
+    ならば 二度目の退避は二重退避エラーで拒否される
+    かつ Stash にはメッセージ 0 が 1 件だけ入っている
+
+  @SCN-STASH-006 @EARS-STASH-007 @status:reverse-draft
+  シナリオ: 再起動後に退避したメッセージを先に処理する
+    前提 アクターはメッセージ 0・1 を順に退避しており、メールボックスにはメッセージ 2 が待っている
+    かつ メールボックスには退避した 2 件を戻す空きがある
+    もし アクターの再起動時に preRestart が呼ばれる
+    ならば Stash は空になる
+    かつ 再起動後のアクターはメッセージ 0・1・2 をこの順で処理する
