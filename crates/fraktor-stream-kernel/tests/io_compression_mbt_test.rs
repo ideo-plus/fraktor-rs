@@ -116,11 +116,10 @@ struct Pipeline {
 }
 
 impl Pipeline {
-  fn new(stage: Box<dyn FlowStage>, auto_demand: bool) -> Self {
+  fn new(operator: StageLogic, auto_demand: bool) -> Self {
     let observed = Shared::default();
     let mut upstream = StageLogic::new(vec![], vec![0]);
     upstream.set_out_handler(0, Box::new(ManualUpstream));
-    let operator = stage.create_logic(0, 1, &Attributes::none());
     let mut collector = StageLogic::new(vec![1], vec![]);
     collector.set_in_handler(0, Box::new(Collector { observed: observed.clone(), auto_demand }));
     let mut interpreter = GraphInterpreter::new(
@@ -160,6 +159,15 @@ impl Pipeline {
   fn complete(&mut self) {
     self.interpreter.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
     self.interpreter.execute(LIMIT);
+  }
+
+  fn complete_with_output_demand(&mut self) {
+    let bytes_before = self.emitted_bytes();
+    self.request();
+    let available = self.interpreter.with_stage_context(1, |cx| cx.is_available_out(OutletId::new(0)));
+    assert_eq!(available, Some(true), "the decoder's outlet has demand");
+    assert_eq!(self.emitted_bytes(), bytes_before, "the buffered output must still be pending at finish");
+    self.complete();
   }
 
   fn cancel(&mut self) {
@@ -334,7 +342,8 @@ fn compressor_closes_exactly_once_when_a_codec_callback_panics() {
     let log = Arc::new(Mutex::new(PortLog { panic_on_push, panic_on_finish: !panic_on_push, ..PortLog::default() }));
     let compressor_log = log.clone();
     let stage = CompressorStage::new(move || Ok(Box::new(ScriptedCompressor(compressor_log))), false);
-    let mut pipeline = Pipeline::new(Box::new(stage), false);
+    let operator = Box::new(stage).create_logic(0, 1, &Attributes::none());
+    let mut pipeline = Pipeline::new(operator, false);
     if panic_on_push {
       pipeline.send(b"data");
     } else {
@@ -484,8 +493,11 @@ fn has(rows: &[TraceRow], prefix: &str) -> bool {
 }
 
 fn zstd_step(action: &str) -> Option<(bool, bool, bool)> {
-  let arguments =
-    action.strip_prefix("zPush(").or_else(|| action.strip_prefix("zDecompressStep("))?.strip_suffix(')')?;
+  let (name, arguments) = action.split_once('(')?;
+  if !matches!(name, "zPush" | "zDecompressStep" | "zUpstreamFinishWithDemand") {
+    return None;
+  }
+  let arguments = arguments.strip_suffix(')')?;
   let flags: Vec<bool> = arguments.split(',').map(|flag| flag.trim() == "true").collect();
   Some((flags[0], flags[1], flags[2]))
 }
@@ -543,7 +555,22 @@ fn replay(run: &str, rows: &[TraceRow]) -> Result<(), ReplayMismatch> {
     };
     (Box::new(ByteStringParserStage::new(step)), !buffered)
   };
-  let mut pipeline = Pipeline::new(stage, auto_demand);
+  let mut operator = stage.create_logic(0, 1, &Attributes::none());
+  let hold_pull = has(rows, "zUpstreamFinishWithDemand(");
+  if hold_pull {
+    // deliver_pull sets OutReady and calls on_pull in one event. Hold the callback in this
+    // replay so the production upstream-finish handler sees demand before draining the buffer.
+    operator.set_out_handler(0, Box::new(ManualUpstream));
+  }
+  let mut pipeline = Pipeline::new(operator, auto_demand);
+  if hold_pull {
+    pipeline
+      .interpreter
+      .with_stage_context(1, |cx| cx.pull(InletId::new(0)))
+      .expect("the decoder is active")
+      .expect("request the first compressed element");
+    pipeline.interpreter.execute(LIMIT);
+  }
   let mut previous: Option<&TraceRow> = None;
   let mut pushed = 0;
   for (index, row) in rows.iter().enumerate() {
@@ -598,6 +625,7 @@ fn drive(pipeline: &mut Pipeline, log: &Log, row: &TraceRow, previous: Option<&T
     | action if action.starts_with("zPush(") => pipeline.send(b"zz"),
     | action if action.starts_with("configure(") => configure(action),
     | action if action.starts_with("zDecompressStep(") => pipeline.request(),
+    | action if action.starts_with("zUpstreamFinishWithDemand(") => pipeline.complete_with_output_demand(),
     | other => panic!("unexpected Quint action {other}"),
   }
 }
@@ -694,7 +722,7 @@ fn io_inflate_runs_replay_on_interpreter() {
 
 #[test]
 fn io_zstd_decompression_runs_replay_on_interpreter() {
-  assert_replays(include_str!("io_zstd_decompression_traces.json"), 4);
+  assert_replays(include_str!("io_zstd_decompression_traces.json"), 5);
 }
 
 fn assert_replays(json: &str, count: usize) {
@@ -764,6 +792,13 @@ fn io_inflate_rejects_negative_controls() {
 #[test]
 fn io_zstd_decompression_rejects_negative_controls() {
   assert_counterexamples(&[
+    (
+      include_str!("io_zstd_decompression_waits_despite_demand_traces.json"),
+      "zstdPendingOutputWithDemandDrainsDuringFinishTest step 2 (zUpstreamFinishWithDemand(true, false, true))",
+      "zstd emitted bytes",
+      "1",
+      "0",
+    ),
     (
       include_str!("io_zstd_decompression_drained_output_is_empty_traces.json"),
       "zstdPendingOutputDrainedAfterFinishTest step 3 (zDecompressStep(true, false, true))",

@@ -183,8 +183,8 @@ module io_zstd_decompression {
       .then(zPush(false, true, true))
       .then(zUpstreamFinishWithDemand(true, false, true))
       .expect(st.zInClosed and not(st.zOutputPending) and st.zProducedBytes == 1)
-      .then(zFinishOnPull)
-      .expect(invariant and st.zCompleted)
+      .then(zStop)
+      .expect(invariant and st.zStopped and st.zCtxCloses == 1)
 
   run zstdDecoderSetupFailureClosesContextTest =
     init

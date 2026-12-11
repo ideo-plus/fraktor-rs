@@ -14,6 +14,7 @@
   "fixtures": [
     "crates/fraktor-stream-kernel/tests/io_zstd_decompression_drained_output_is_empty_traces.json",
     "crates/fraktor-stream-kernel/tests/io_zstd_decompression_stop_leaves_context_open_traces.json",
+    "crates/fraktor-stream-kernel/tests/io_zstd_decompression_waits_despite_demand_traces.json",
     "crates/fraktor-stream-kernel/tests/io_zstd_decompression_zstd_truncation_completes_traces.json"
   ]
 }

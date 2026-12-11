@@ -10,10 +10,19 @@ FIXTURE = stream_fixture(
         "zstdFramesCompleteTest",
         "zstdTruncatedFrameFailsTest",
         "zstdPendingOutputDrainedAfterFinishTest",
+        "zstdPendingOutputWithDemandDrainsDuringFinishTest",
         "zstdDecoderSetupFailureClosesContextTest",
     ),
     fields=("st",),
     mutants=(
+        Mutant(
+            name="waits_despite_demand",
+            edits=((
+                "st' = zDecompressed({ ...st, zInClosed: true }, frameDone, outputFull, consumedAll),",
+                "st' = { ...st, zInClosed: true, zProducedBytes: 0 },",
+            ),),
+            runs=("zstdPendingOutputWithDemandDrainsDuringFinishTest",),
+        ),
         Mutant(
             name="drained_output_is_empty",
             edits=((
