@@ -8,6 +8,7 @@ select_fast_gates_closure_test.py checks that a change to code this test reads s
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -113,31 +114,62 @@ class FastGateInputsAuditTest(unittest.TestCase):
                         f"{' '.join(argv)} opened files missing from GATE_INPUTS[{gate!r}]: {uncovered[:10]}",
                     )
 
-    def test_ledger_registered_inputs_matches_pyyaml(self) -> None:
-        import yaml
+    def test_ledger_block_and_flow_forms_select_the_same_inputs(self) -> None:
+        block = (
+            "nodes:\n"
+            "- id: a\n"
+            "  rust:\n"
+            "    test_file: crates/a/tests/a_spec.rs\n"
+            "    cases_outside_test_file:\n"
+            "    - case: x\n"
+            "      file: crates/b/src/kernel/x_test.rs\n"
+            "      test: y\n"
+            "  cases:\n"
+            "    carried:\n"
+            "    - name: z\n"
+            "      rust_test: crates/c/tests/c_spec.rs\n"
+        )
+        flow = (
+            "nodes:\n"
+            "- id: a\n"
+            "  rust: {test_file: crates/a/tests/a_spec.rs,"
+            " cases_outside_test_file: [{case: x, file: crates/b/src/kernel/x_test.rs, test: y}]}\n"
+            "  cases: {carried: [{name: z, rust_test: 'crates/c/tests/c_spec.rs'}]}\n"
+        )
+        expected = (
+            {"crates/a/tests/a_spec.rs", "crates/b/src/kernel/x_test.rs", "crates/c/tests/c_spec.rs"},
+            ("crates/b/src/*.rs",),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("block", block), ("flow", flow)):
+                with self.subTest(form=name):
+                    ledger = Path(tmp) / f"{name}.yaml"
+                    ledger.write_text(text, encoding="utf-8")
+                    self.assertEqual(ledger_registered_inputs(ledger), expected)
 
-        doc = yaml.safe_load((REPO / LEDGER_NODES).read_text(encoding="utf-8"))
-        yaml_exact: set[str] = set()
-        yaml_src_globs: set[str] = set()
-        for node in doc["nodes"]:
-            rust = node.get("rust") or {}
-            if isinstance(rust, dict):
-                test_file = rust.get("test_file")
-                if isinstance(test_file, str) and test_file:
-                    yaml_exact.add(test_file)
-                for entry in rust.get("cases_outside_test_file") or []:
-                    if isinstance(entry, dict) and isinstance(entry.get("file"), str) and entry["file"]:
-                        yaml_exact.add(entry["file"])
-                        if "/src/" in entry["file"]:
-                            yaml_src_globs.add(f"{entry['file'].split('/src/', 1)[0]}/src/*.rs")
-            cases = node.get("cases") or {}
-            if isinstance(cases, dict):
-                for entry in cases.get("carried") or []:
-                    if isinstance(entry, dict) and isinstance(entry.get("rust_test"), str) and entry["rust_test"]:
-                        yaml_exact.add(entry["rust_test"])
-        exact, src_globs = ledger_registered_inputs(REPO / LEDGER_NODES)
-        self.assertEqual(exact, yaml_exact)
-        self.assertEqual(src_globs, tuple(sorted(yaml_src_globs)))
+    def test_unparsable_ledger_selects_ledger_for_any_crate_rust_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "nodes.yaml"
+            ledger.write_text("nodes:\n- id: [unclosed\n", encoding="utf-8")
+            matches = ledger_path_matcher(ledger)
+            self.assertTrue(matches("crates/any/src/lib.rs"))
+            self.assertFalse(matches("docs/readme.md"))
+
+    def test_without_pyyaml_reads_the_ledger_through_uv(self) -> None:
+        child = (
+            "import json, sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); "
+            "from pathlib import Path; import select_fast_gates as s; "
+            "exact, globs = s.ledger_registered_inputs(Path(sys.argv[2])); "
+            "print(json.dumps([sorted(exact), list(globs)]))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", child, str(SCRIPTS), str(REPO / LEDGER_NODES)],
+            cwd=REPO, capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exact, globs = json.loads(result.stdout)
+        self.assertEqual((set(exact), tuple(globs)), ledger_registered_inputs(REPO / LEDGER_NODES))
+        self.assertTrue(exact, "the real ledger registers Rust files")
 
     def test_negative_control_rejects_missing_dynamic_ledger_matcher(self) -> None:
         exact, _ = ledger_registered_inputs(REPO / LEDGER_NODES)

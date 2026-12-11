@@ -168,7 +168,7 @@ PYTHON_TESTS = (
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py",
     )),
     PythonTest("scripts/check_pekko_differences_test.py", yaml=True),
-    PythonTest("scripts/check_fast_gates_test.py", yaml=False, inputs=(
+    PythonTest("scripts/check_fast_gates_test.py", yaml=True, inputs=(
         "scripts/check_fast_gates*", "scripts/select_fast_gates.py", "scripts/local_rust_pause_guard.py",
     )),
     PythonTest("scripts/select_fast_gates_audit_test.py", yaml=True, inputs=(
@@ -248,65 +248,62 @@ def license_inputs_changed(paths: set[str], base: str) -> bool:
     return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:"))
 
 
-def _parse_yaml_scalar(raw: str) -> str | None:
-    """Extract a plain or quoted YAML scalar value, ignoring null/empty/inline comments."""
-    val = raw.strip()
-    if not val:
-        return None
-    if val[0] in ("'", '"'):
-        quote = val[0]
-        end = val.find(quote, 1)
-        val = val[1:end] if end != -1 else val[1:]
-    else:
-        val = val.split(" #", 1)[0].strip()
-    if not val or val in ("null", "~", "[]"):
-        return None
-    return val
+def _dicts(value: object) -> list[dict]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _ledger_inputs_from_doc(doc: object) -> tuple[set[str], tuple[str, ...]]:
+    """Collect the Rust files check-ledger reads from a loaded ledger/nodes.yaml."""
+    nodes = _dicts(doc.get("nodes") if isinstance(doc, dict) else None)
+    rusts = [node["rust"] for node in nodes if isinstance(node.get("rust"), dict)]
+    outside = [entry.get("file") for rust in rusts for entry in _dicts(rust.get("cases_outside_test_file"))]
+    carried = [entry.get("rust_test") for node in nodes if isinstance(node.get("cases"), dict)
+               for entry in _dicts(node["cases"].get("carried"))]
+    exact = {path for path in [rust.get("test_file") for rust in rusts] + outside + carried
+             if isinstance(path, str) and path}
+    globs = {f"{path.split('/src/', 1)[0]}/src/*.rs" for path in outside if isinstance(path, str) and "/src/" in path}
+    return exact, tuple(sorted(globs))
+
+
+_PYYAML_CHILD = (
+    "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+    "import select_fast_gates as s; "
+    "exact, globs = s.ledger_registered_inputs(Path(sys.argv[2])); "
+    "print(json.dumps([sorted(exact), list(globs)]))"
+)
 
 
 def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str], tuple[str, ...]]:
-    """Return (exact_paths, crate_src_globs) referenced by ledger/nodes.yaml without PyYAML."""
+    """Return (exact_paths, crate_src_globs) referenced by ledger/nodes.yaml, parsed with PyYAML.
+
+    The selector itself runs on a bare python3, so without PyYAML it asks
+    `uv run --with pyyaml` for the same answer.
+    """
     if not ledger_path.is_file():
         return set(), ()
-    exact_paths: set[str] = set()
-    src_globs: set[str] = set()
-    in_outside = False
-    outside_indent = 0
-    for line in ledger_path.read_text(encoding="utf-8").splitlines():
-        stripped = line.lstrip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(stripped)
-        if in_outside and (indent < outside_indent or (indent == outside_indent and not stripped.startswith("- "))):
-            in_outside = False
-        if stripped.startswith("cases_outside_test_file:"):
-            rest = stripped.split(":", 1)[1].strip()
-            in_outside = not rest or rest.startswith("#")
-            outside_indent = indent
-            continue
-        item = stripped[2:].lstrip() if stripped.startswith("- ") else stripped
-        if item.startswith(("test_file:", "rust_test:")):
-            val = _parse_yaml_scalar(item.split(":", 1)[1])
-            if val:
-                exact_paths.add(val)
-        elif in_outside and item.startswith("file:"):
-            val = _parse_yaml_scalar(item.split(":", 1)[1])
-            if val:
-                exact_paths.add(val)
-                if "/src/" in val:
-                    src_globs.add(f"{val.split('/src/', 1)[0]}/src/*.rs")
-    return exact_paths, tuple(sorted(src_globs))
+    try:
+        import yaml
+    except ImportError:
+        result = subprocess.run(
+            ["uv", "run", "--quiet", "--with", "pyyaml", "python3", "-c", _PYYAML_CHILD,
+             str(Path(__file__).resolve().parent), str(ledger_path)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode != 0:
+            sys.exit(f"select_fast_gates: reading {ledger_path} with PyYAML failed:\n{result.stderr}")
+        exact, globs = json.loads(result.stdout)
+        return set(exact), tuple(globs)
+    try:
+        doc = yaml.safe_load(ledger_path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, ValueError):
+        return set(), ("crates/*.rs",)  # an unreadable ledger: every crate Rust change selects ledger
+    return _ledger_inputs_from_doc(doc)
 
 
 def ledger_path_matcher(ledger_path: Path = LEDGER_NODES) -> Callable[[str], bool]:
     """Return a predicate matching paths read by pekko_baseline.py check-ledger."""
     exact_paths, src_globs = ledger_registered_inputs(ledger_path)
     return lambda path: path in exact_paths or any(fnmatchcase(path, pattern) for pattern in src_globs)
-
-
-def ledger_inputs_changed(paths: set[str], ledger_path: Path = LEDGER_NODES) -> bool:
-    matches = ledger_path_matcher(ledger_path)
-    return any(matches(path) for path in paths)
 
 
 def changed_paths(base: str) -> set[str]:
@@ -338,7 +335,7 @@ def gates_for_changes() -> set[str]:
     }
     if "python" not in gates and paths & registered_mbt_sources():
         gates.add("python")
-    if paths and "ledger" not in gates and ledger_inputs_changed(paths):
+    if paths and "ledger" not in gates and any(map(ledger_path_matcher(), paths)):
         gates.add("ledger")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
