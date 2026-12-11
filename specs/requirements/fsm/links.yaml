@@ -200,7 +200,7 @@ scenarios:
     quint_runs: [fsm_timing::namedTimerDoesNotInvalidateStateTimerTest, fsm_timing::namedTimerMarkCancelsStateTimerTest, fsm_timing::namedMarkRearmDropsOldStateMarkTest]
     quint_invariants: [fsm_timing::staleStateNeverFires, fsm_timing::currentGenStateMarkIsLive]
     quint_actions: [fsm_timing::startNamedTimer, fsm_timing::namedTimerDue, fsm_timing::receiveNamedMark, fsm_timing::stateTimerDue, fsm_timing::receiveStateMark]
-    mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint で検査し、Rust 側は下の試験で見る。
+    mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint だけで検査し、Rust の試験は結んでいない（原典の FSMTimingSpec「not get confused between named and state timers」は crates/fraktor-actor/tests/fsm_timing_spec.rs の冒頭のとおり未移植）。
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:817-835
@@ -253,7 +253,10 @@ scenarios:
     quint_invariants: [fsm_timing::armedMatchesSelection, fsm_timing::stoppedNeverArms, fsm_timing::stoppedNeverFires]
     quint_actions: [fsm_timing::receiveOrdinary, fsm_timing::stopActor, fsm_timing::stateTimerDue, fsm_timing::receiveStateMark]
     mbt_excluded_reason: 登録済みの fsm_timing の Rust 再生（fsm-timing-fix-runs.json・fsm-timing-boundaries.json）は、このシナリオの run を再生しない。run は Quint で検査し、Rust 側は下の試験で見る。
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-actor/tests/fsm_test.rs::the_first_move_into_a_missing_state_cancels_the_timers
+      - crates/fraktor-actor/tests/fsm_test.rs::a_second_move_into_a_missing_state_keeps_the_timers
+      - crates/fraktor-actor/tests/fsm_test.rs::a_timer_left_by_a_stop_with_the_reason_recorded_fires_once_into_a_dead_letter
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:880-950
   SCN-FSM-022:
