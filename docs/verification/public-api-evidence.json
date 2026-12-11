@@ -431,9 +431,10 @@
   },
   "pool-drain": {
     "lean": [
-      "tools/lean/PoolDrain/Proofs.lean#decide_refines"
+      "tools/lean/PoolDrain/Proofs.lean#decide_refines",
+      "tools/lean/PoolDrain/Proofs.lean#redrive_when_end_moves_elsewhere"
     ],
-    "scope": "未完了の実行・遅延コールバックが残ると idle へ移らない判定を証明する。"
+    "scope": "未完了の実行・遅延コールバックが残るか、ほかの文脈が終わりを進めている間は idle へ移らない判定を証明する。"
   },
   "pretty-duration": {
     "pbt": [

@@ -2939,8 +2939,19 @@ impl SharedTables {
 
   /// Decides whether pool-backed draining should drain queued tasks, wait for
   /// in-flight workers, re-drive the executor, or finish as idle.
+  ///
+  /// A system that has not closed is not idle while another context moves its
+  /// end on: it is ready to close, another context drives the end, or a run of
+  /// another context is active. The close is made where a drive returns with
+  /// no run active, and a run of another context, such as the ticket of a
+  /// pinned executor, can hold it past the caller's own return (#2486).
   pub(crate) fn pool_drain_decision(&self, observed_epoch: u64) -> PoolDrainDecision {
-    self.internal_task_executor.drain_decision(observed_epoch)
+    let context = self.effective_context_key();
+    let end_moves_elsewhere = !self.is_terminated()
+      && self
+        .inner
+        .with(|s| s.lifecycle.is_finish_ready() || s.lifecycle.is_terminating() || s.has_other_active_runs(context));
+    self.internal_task_executor.drain_decision(observed_epoch, end_moves_elsewhere)
   }
 
   /// Waits outside the system permit for in-flight pool workers to complete.

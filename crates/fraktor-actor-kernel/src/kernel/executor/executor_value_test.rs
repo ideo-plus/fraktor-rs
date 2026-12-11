@@ -11022,6 +11022,51 @@ mod active_runs_termination_c7_tests {
     assert_eq!(executor.inner.with(|s| s.active_runs), 0);
   }
 
+  /// #2486: the drain of `terminate_and_run` re-drives instead of returning
+  /// while another context moves the end of the system on: the system is
+  /// ready to close, another context drives the end, or a run of another
+  /// context is active and closes or settles the end when it returns.
+  #[test]
+  fn the_pool_drain_redrives_while_another_context_moves_the_end_on() {
+    let executor = new_executor("PoolDrainEndElsewhere");
+    let other = executor.effective_context_id().map(|own| own.wrapping_add(1));
+    let observed = executor.pool_drain_epoch();
+    assert_eq!(executor.pool_drain_decision(observed), PoolDrainDecision::Idle, "nothing moves the end");
+
+    executor.inner.with(|s| s.lifecycle.ready_to_finish());
+    assert_eq!(
+      executor.pool_drain_decision(observed),
+      PoolDrainDecision::Redrive,
+      "a system ready to close has not closed yet"
+    );
+    executor.inner.with(|s| s.lifecycle.take_finish_ready());
+
+    executor.inner.with(|s| s.lifecycle.begin_terminating(other));
+    assert_eq!(executor.pool_drain_decision(observed), PoolDrainDecision::Redrive, "another context drives the end");
+    executor.inner.with(|s| s.lifecycle.end_terminating());
+
+    executor.inner.with(|s| s.active_runs += 1);
+    assert_eq!(
+      executor.pool_drain_decision(observed),
+      PoolDrainDecision::Redrive,
+      "a run of another context is active"
+    );
+    executor.inner.with(|s| s.active_runs -= 1);
+
+    let own_run = InRunGuard::try_enter(&executor).expect("executor open");
+    assert_eq!(
+      executor.pool_drain_decision(observed),
+      PoolDrainDecision::Idle,
+      "the caller's own run is not another context's"
+    );
+    let _ = own_run.finish();
+
+    executor.inner.with(|s| s.lifecycle.ready_to_finish());
+    executor.finish_if_ready();
+    assert!(executor.is_terminated());
+    assert_eq!(executor.pool_drain_decision(observed), PoolDrainDecision::Idle, "a closed system is idle");
+  }
+
   /// C7 (#1224, #2209): `advance_termination` and `finish_requested_fatal_shutdown`
   /// are gated by `TerminationSettleDecision` and wait until `active_runs == 0`.
   #[test]

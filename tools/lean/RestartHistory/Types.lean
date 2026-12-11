@@ -189,7 +189,7 @@ inductive executor.permit_acquire_decision.PermitAcquireDecision where
 | Refuse : executor.permit_acquire_decision.PermitAcquireDecision
 
 /-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision]
-    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 25:0-39:1
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 25:0-41:1
     Visibility: public -/
 @[discriminant isize]
 inductive executor.pool_drain_decision.PoolDrainDecision where

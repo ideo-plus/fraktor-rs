@@ -2220,11 +2220,12 @@ impl_def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpEq :
 }
 
 /-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::{fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}::decide]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 54:2-69:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 60:2-76:3
     Visibility: public -/
 def executor.pool_drain_decision.PoolDrainDecision.decide
   (queue_empty : Bool) (in_flight_workers : Std.Usize)
-  (deferred_completions : Std.Usize) (worker_completed_since_drive : Bool) :
+  (deferred_completions : Std.Usize) (worker_completed_since_drive : Bool)
+  (end_moves_elsewhere : Bool) :
   Result executor.pool_drain_decision.PoolDrainDecision
   := do
   if queue_empty
@@ -2237,7 +2238,10 @@ def executor.pool_drain_decision.PoolDrainDecision.decide
       else
         if worker_completed_since_drive
         then ok executor.pool_drain_decision.PoolDrainDecision.Redrive
-        else ok executor.pool_drain_decision.PoolDrainDecision.Idle
+        else
+          if end_moves_elsewhere
+          then ok executor.pool_drain_decision.PoolDrainDecision.Redrive
+          else ok executor.pool_drain_decision.PoolDrainDecision.Idle
   else ok executor.pool_drain_decision.PoolDrainDecision.DrainQueued
 
 /-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}::clone]:

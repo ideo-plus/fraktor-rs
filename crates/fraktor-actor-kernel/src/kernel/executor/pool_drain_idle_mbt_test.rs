@@ -15,7 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 //! 1:1 model-based tests replaying `specs/pool_drain_idle.qnt` against
-//! [`PoolDrainDecision::decide`] via `quint-connect` (#2242).
+//! [`PoolDrainDecision::decide`] via `quint-connect` (#2242, #2486).
 
 use alloc::{format, string::String};
 
@@ -44,6 +44,7 @@ struct PoolDrainIdleState {
   terminate_started: bool,
   termination_completed: bool,
   caller_returned: bool,
+  other_moving: bool,
   last_action: String,
   last_decision: String,
 }
@@ -59,6 +60,7 @@ struct PoolDrainIdleDriver {
   terminate_started: bool,
   termination_completed: bool,
   caller_returned: bool,
+  other_moving: bool,
   last_action: &'static str,
   last_decision: &'static str,
 }
@@ -76,6 +78,7 @@ impl Default for PoolDrainIdleDriver {
       terminate_started: false,
       termination_completed: false,
       caller_returned: false,
+      other_moving: false,
       last_action: "init",
       last_decision: "none",
     }
@@ -96,7 +99,7 @@ impl Driver for PoolDrainIdleDriver {
 
   fn step(&mut self, step: &Step) -> Result<()> {
     match step.action_taken.as_str() {
-      | "init" | "initWith" | "initIgnoreInFlight" | "initIgnoreDeferred" | "initIgnoreEpoch" => {
+      | "init" | "initWith" | "initIgnoreInFlight" | "initIgnoreDeferred" | "initIgnoreEpoch" | "initIgnoreMoving" => {
         *self = Self::default();
       },
       | "startTerminate" => {
@@ -135,7 +138,7 @@ impl Driver for PoolDrainIdleDriver {
       | "callerRunEnd" => {
         self.observed_epoch = self.completed_epoch;
         self.has_driven = true;
-        if self.terminate_started && self.deferred == 0 {
+        if self.terminate_started && self.deferred == 0 && !self.other_moving {
           self.termination_completed = true;
         }
         self.last_action = "callerRunEnd";
@@ -146,11 +149,21 @@ impl Driver for PoolDrainIdleDriver {
           usize::try_from(self.in_flight).expect("non-negative in_flight"),
           usize::try_from(self.deferred).expect("non-negative deferred"),
           self.completed_epoch != self.observed_epoch,
+          self.other_moving,
         );
         self.has_driven = false;
         self.caller_returned = decision == PoolDrainDecision::Idle;
         self.last_decision = decision_name(decision);
         self.last_action = "callerCheckDrain";
+      },
+      | "otherBeginsMove" => {
+        self.other_moving = true;
+        self.last_action = "otherBeginsMove";
+      },
+      | "otherFinishesMove" => {
+        self.other_moving = false;
+        self.termination_completed = true;
+        self.last_action = "otherFinishesMove";
       },
       | "stutter" => {
         self.last_action = "stutter";
@@ -176,6 +189,7 @@ impl State<PoolDrainIdleDriver> for PoolDrainIdleState {
       terminate_started: driver.terminate_started,
       termination_completed: driver.termination_completed,
       caller_returned: driver.caller_returned,
+      other_moving: driver.other_moving,
       last_action: String::from(driver.last_action),
       last_decision: String::from(driver.last_decision),
     })
@@ -226,6 +240,18 @@ fn ignore_epoch_differs(model: &PoolDrainIdleState, rust: &PoolDrainIdleState) -
     && !rust.caller_returned
 }
 
+fn ignore_moving_differs(model: &PoolDrainIdleState, rust: &PoolDrainIdleState) -> bool {
+  model.last_action == "callerCheckDrain"
+    && model.queue_len == 0
+    && model.in_flight == 0
+    && model.deferred == 0
+    && model.other_moving
+    && model.last_decision == "Idle"
+    && rust.last_decision == "Redrive"
+    && model.caller_returned
+    && !rust.caller_returned
+}
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn pool_drain_idle_rejects_each_mutant() {
@@ -252,6 +278,12 @@ fn pool_drain_idle_rejects_each_mutant() {
         from: "initWith(\"fixed\")",
         to: "initWith(\"ignoreEpoch\")",
         differs: ignore_epoch_differs,
+      },
+      Mutant {
+        name: "ignore-moving",
+        from: "initWith(\"fixed\")",
+        to: "initWith(\"ignoreMoving\")",
+        differs: ignore_moving_differs,
       },
     ],
     PoolDrainIdleDriver::default,
