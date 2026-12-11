@@ -26,7 +26,7 @@ extern crate fraktor_actor;
 
 use std::{
   collections::BTreeMap,
-  mem, panic,
+  mem,
   sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
@@ -62,6 +62,40 @@ struct TraceRow {
   stage_failed: bool,
   stage_completed: bool,
   emitted_count: i64,
+}
+
+/// The state variables of the model that the stage shows; `tokens` stays inside the token bucket.
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+  mode: i64,
+  emitted_count: i64,
+  timer_active: bool,
+  has_delayed_elem: bool,
+  upstream_closed: bool,
+  stage_failed: bool,
+  stage_completed: bool,
+}
+
+impl Snapshot {
+  fn of(row: &TraceRow) -> Self {
+    Self {
+      mode: row.mode,
+      emitted_count: row.emitted_count,
+      timer_active: row.timer_active,
+      has_delayed_elem: row.has_delayed_elem,
+      upstream_closed: row.upstream_closed,
+      stage_failed: row.stage_failed,
+      stage_completed: row.stage_completed,
+    }
+  }
+}
+
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Snapshot,
+  expected: Snapshot,
 }
 
 struct ManualClock(AtomicU64);
@@ -163,7 +197,7 @@ impl Harness {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
   let mode = if rows.iter().any(|row| row.action == "selectEnforcingMode") {
     ThrottleMode::Enforcing
   } else {
@@ -199,17 +233,32 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       },
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
+    assert!((0..=i64::from(BURST_CAP)).contains(&row.tokens), "{run_name} step {idx}: tokens within the burst");
     let observed = h.observed.lock().expect("observed");
-    let at = format!("{run_name} step {idx} ({})", row.action);
-    assert_eq!(i64::from(selected == ThrottleMode::Enforcing), row.mode, "{at} mode");
-    assert_eq!(observed.emitted, row.emitted_count, "{at} emittedCount");
-    assert_eq!(h.timer_active(), row.timer_active, "{at} timerActive");
-    assert_eq!(h.timer_active(), row.has_delayed_elem, "{at} hasDelayedElem");
-    assert_eq!(upstream_finished, row.upstream_closed, "{at} upstreamClosed");
-    assert_eq!(observed.failed, row.stage_failed, "{at} stageFailed");
-    assert_eq!(observed.completed, row.stage_completed, "{at} stageCompleted");
-    assert!((0..=i64::from(BURST_CAP)).contains(&row.tokens), "{at} tokens within the burst");
+    let actual = Snapshot {
+      mode: i64::from(selected == ThrottleMode::Enforcing),
+      emitted_count: observed.emitted,
+      timer_active: h.timer_active(),
+      has_delayed_elem: h.timer_active(),
+      upstream_closed: upstream_finished,
+      stage_failed: observed.failed,
+      stage_completed: observed.completed,
+    };
+    drop(observed);
+    let expected = Snapshot::of(row);
+    if actual != expected {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected }));
+    }
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || Snapshot::of(original) != Snapshot::of(mutant))
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -218,7 +267,9 @@ fn throttle_token_bucket_runs_replay_on_interpreter() {
     .expect("decode throttle_token_bucket_traces.json");
   assert_eq!(traces.len(), 2);
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
@@ -226,14 +277,24 @@ fn throttle_token_bucket_runs_replay_on_interpreter() {
 fn throttle_token_bucket_rejects_enforcing_delay_mutant() {
   // Negative control: the mutant spec delays in enforcing mode instead of failing
   // (`bugEnforcingDelaysInsteadOfFail`); the real stage fails, so the replay must reject it.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("throttle_token_bucket_traces.json"))
+      .expect("decode throttle_token_bucket_traces.json");
   let mutant: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("throttle_token_bucket_enforcing_delays_traces.json"))
       .expect("decode throttle_token_bucket_enforcing_delays_traces.json");
   assert!(!mutant.is_empty());
   for (run_name, rows) in &mutant {
-    assert!(
-      panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: the replay must reject the enforcing_delays mutant"
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the stage follows the enforcing_delays mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, "pushOverBudget"), "{run_name}");
+    assert_eq!(divergence.actual, Snapshot::of(&model[step]), "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, Snapshot::of(&rows[step]), "{run_name}: state of the mutant");
+    assert_eq!(
+      divergence.actual,
+      Snapshot { timer_active: false, has_delayed_elem: false, stage_failed: true, ..divergence.expected },
+      "{run_name}: the enforcing stage fails instead of delaying"
     );
   }
 
