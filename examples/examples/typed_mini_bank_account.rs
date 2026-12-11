@@ -55,6 +55,10 @@ fn account_driver(account: ActorRef<AccountCommand>, log: Arc<Mutex<Vec<String>>
         record_line(&log_for_handler, format!("deposited {amount} balance={balance}"));
         Behaviors::same()
       },
+      | AccountReply::DepositExceedsLimit { requested, balance } => {
+        record_line(&log_for_handler, format!("rejected deposit {requested} balance={balance}"));
+        Behaviors::same()
+      },
       | AccountReply::Withdrawn { amount, balance } => {
         record_line(&log_for_handler, format!("withdrawn {amount} balance={balance}"));
         Behaviors::same()
@@ -92,6 +96,10 @@ fn main_behavior(log: Arc<Mutex<Vec<String>>>) -> Behavior<BankReply> {
           let driver = ctx.spawn(account_driver(account, Arc::clone(&log_for_handler)), "driver");
           ctx.watch(&driver);
           Behaviors::same()
+        },
+        | BankReply::InvalidAccountId { account_id } | BankReply::DuplicateAccountId { account_id } => {
+          record_line(&log_for_handler, format!("rejected open {account_id}"));
+          Behaviors::stopped()
         },
       },
       |_, signal| match signal {

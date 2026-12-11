@@ -18,4 +18,14 @@ pub enum BankReply {
     /// Balance the account starts with.
     balance: u64,
   },
+  /// Rejects opening an account whose identifier is not a legal actor name.
+  InvalidAccountId {
+    /// Rejected identifier.
+    account_id: String,
+  },
+  /// Rejects opening an account whose identifier is already in use.
+  DuplicateAccountId {
+    /// Rejected identifier.
+    account_id: String,
+  },
 }

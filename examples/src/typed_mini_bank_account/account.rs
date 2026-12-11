@@ -15,9 +15,13 @@ impl Account {
   pub fn behavior(account_id: String, balance: u64) -> Behavior<AccountCommand> {
     Behaviors::receive_message(move |command| match command {
       | AccountCommand::Deposit { amount, reply_to } => {
-        let next_balance = balance.saturating_add(amount);
-        reply_to.tell(AccountReply::Deposited { amount, balance: next_balance });
-        Self::behavior(account_id.clone(), next_balance)
+        if let Some(next_balance) = balance.checked_add(amount) {
+          reply_to.tell(AccountReply::Deposited { amount, balance: next_balance });
+          Self::behavior(account_id.clone(), next_balance)
+        } else {
+          reply_to.tell(AccountReply::DepositExceedsLimit { requested: amount, balance });
+          Behaviors::same()
+        }
       },
       | AccountCommand::Withdraw { amount, reply_to } => {
         if let Some(next_balance) = balance.checked_sub(amount) {

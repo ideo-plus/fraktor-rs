@@ -12,6 +12,13 @@ pub enum AccountReply {
     /// Balance after the deposit.
     balance: u64,
   },
+  /// Rejects a deposit when adding `requested` would overflow the balance.
+  DepositExceedsLimit {
+    /// Requested deposit amount.
+    requested: u64,
+    /// Balance at the time of the request, left unchanged.
+    balance: u64,
+  },
   /// Confirms a withdrawal and reports the updated balance.
   Withdrawn {
     /// Withdrawn amount.

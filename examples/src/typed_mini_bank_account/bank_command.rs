@@ -15,7 +15,7 @@ pub enum BankCommand {
     account_id: String,
     /// Balance the account starts with.
     initial_balance: u64,
-    /// Receiver of [`BankReply::AccountOpened`].
+    /// Receiver of [`BankReply::AccountOpened`] or of the rejection replies.
     reply_to: ActorRef<BankReply>,
   },
 }
