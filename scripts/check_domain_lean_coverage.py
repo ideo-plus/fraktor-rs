@@ -21,21 +21,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lean_verify_ci  # noqa: E402
+from check_mbt_gate_scan import lex_rust  # noqa: E402
+from lean_proof_source import read_lean_proofs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_SRC = Path("crates/fraktor-actor-kernel-domain/src")
 
-IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_']")
-RAW_STRING_RE = re.compile(r'r(#*)"')
 RUST_WIRING_ITEM_RE = re.compile(
     r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+(?:r#)?[A-Za-z_][A-Za-z0-9_]*|use\s+[^;]+|extern\s+crate\s+[^;]+)\s*;"
-)
-LEAN_THEOREM_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:public|private|protected|noncomputable|nonrec)\s+)*(?:theorem|lemma)\s",
-    re.MULTILINE,
-)
-LEAN_FORBIDDEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_.'])(sorry|admit|axiom)(?![A-Za-z0-9_'])|(?<![A-Za-z0-9_'])(sorryAx)(?![A-Za-z0-9_'])"
 )
 
 
@@ -47,116 +40,6 @@ class Target:
     @property
     def proofs_path(self) -> Path:
         return lean_verify_ci.LEAN_DIR / self.name / "Proofs.lean"
-
-
-def _skip_quoted(text: str, i: int) -> int:
-    """Index just past the `"`-string or `'`-char literal opening at `i`, honouring backslash escapes."""
-    quote = text[i]
-    i += 1
-    while i < len(text) and text[i] != quote:
-        i += 2 if text[i] == "\\" else 1
-    return i + 1
-
-
-def _char_literal_end(text: str, i: int) -> int | None:
-    """End of a char literal at `i` (`b'x'` included), or None for a lifetime, label or primed name."""
-    start = i - 1 if text[i - 1 : i] == "b" else i
-    if start > 0 and IDENT_CHAR_RE.match(text[start - 1]):
-        return None
-    if text.startswith("\\", i + 1):
-        return _skip_quoted(text, i)
-    if i + 2 < len(text) and text[i + 1] != "\n" and text[i + 2] == "'":
-        return i + 3
-    return None
-
-
-@dataclass(frozen=True)
-class Syntax:
-    line: str
-    block_open: str
-    block_close: str
-    interpolation: bool
-
-
-RUST_SYNTAX = Syntax("//", "/*", "*/", interpolation=False)
-LEAN_SYNTAX = Syntax("--", "/-", "-/", interpolation=True)
-
-
-def _skip_block_comment(text: str, i: int, syntax: Syntax) -> int:
-    depth = 0
-    while i < len(text):
-        if text.startswith(syntax.block_open, i):
-            depth += 1
-            i += len(syntax.block_open)
-        elif text.startswith(syntax.block_close, i):
-            depth -= 1
-            i += len(syntax.block_close)
-            if depth == 0:
-                break
-        else:
-            i += 1
-    return i
-
-
-def _scan_interpolated(text: str, i: int, syntax: Syntax, out: list[str]) -> int:
-    """Skip the string body opening at `i` but keep the code of each `{...}` hole (Lean `s!"..."`)."""
-    i += 1
-    while i < len(text) and text[i] != '"':
-        if text[i] == "\\":
-            i += 2
-        elif text[i] == "{":
-            out.append(" ")
-            i = _scan(text, i + 1, syntax, out, in_hole=True) + 1
-            out.append(" ")
-        else:
-            i += 1
-    return i + 1
-
-
-def _scan(text: str, i: int, syntax: Syntax, out: list[str], in_hole: bool) -> int:
-    braces = 0
-    while i < len(text):
-        raw = RAW_STRING_RE.match(text, i)
-        if raw and not (i > 0 and IDENT_CHAR_RE.match(text[i - 1]) and text[i - 1] not in "bc"):
-            end = text.find('"' + raw.group(1), raw.end())
-            i = len(text) if end < 0 else end + 1 + len(raw.group(1))
-            out.append('""')
-        elif text.startswith(syntax.line, i):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-        elif text.startswith(syntax.block_open, i):
-            i = _skip_block_comment(text, i, syntax)
-            out.append(" ")
-        elif text[i] == "«" and (end := text.find("»", i + 1)) >= 0:
-            out.append(" ".join(text[i : end + 1].split()))
-            i = end + 1
-        elif text[i] == '"':
-            if syntax.interpolation and i > 0 and text[i - 1] == "!":
-                i = _scan_interpolated(text, i, syntax, out)
-            else:
-                i = _skip_quoted(text, i)
-            out.append('""')
-        elif text[i] == "'" and (end := _char_literal_end(text, i)) is not None:
-            i = end
-            out.append('""')
-        elif in_hole and text[i] == "}" and braces == 0:
-            return i
-        else:
-            braces += {"{": 1, "}": -1}.get(text[i], 0)
-            out.append(text[i])
-            i += 1
-    return i
-
-
-def strip_comments_and_literals(text: str, syntax: Syntax) -> str:
-    """Drop comments (nested blocks included) and empty every string and char literal to `""`.
-
-    A comment marker inside a literal and a quote inside a comment are both inert, so later
-    passes only see code. The code in a Lean interpolation hole stays.
-    """
-    out: list[str] = []
-    _scan(text, 0, syntax, out, in_hole=False)
-    return "".join(out)
 
 
 def strip_rust_attributes(text: str) -> str:
@@ -184,7 +67,8 @@ def strip_rust_attributes(text: str) -> str:
 
 def is_module_wiring(text: str) -> bool:
     """True when the file holds only `mod x;`, `use ...;` and attributes; anything else is a domain file."""
-    code = strip_rust_attributes(strip_comments_and_literals(text, RUST_SYNTAX))
+    _, masked = lex_rust(text)
+    code = strip_rust_attributes(masked)
     code = RUST_WIRING_ITEM_RE.sub(" ", code)
     return not code.strip()
 
@@ -220,11 +104,11 @@ def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
             f"  fix: write {proofs} with theorems about {rust_path} and import it from "
             f"tools/lean/{target.name}.lean"
         ]
-    code = strip_comments_and_literals(path.read_text(encoding="utf-8"), LEAN_SYNTAX)
+    lean = read_lean_proofs(path)
     errors: list[str] = []
-    if not LEAN_THEOREM_RE.search(code):
+    if not lean.theorems:
         errors.append(f"{where}: {proofs} states no theorem\n  fix: prove at least one theorem about {rust_path}")
-    for word in sorted({m.group(1) or m.group(2) for m in LEAN_FORBIDDEN_RE.finditer(code)}):
+    for word in lean.forbidden:
         errors.append(
             f"{where}: {proofs} contains `{word}`\n"
             f"  fix: finish the proof; `sorry`, `sorryAx`, `admit` and `axiom` are not accepted without owner approval"

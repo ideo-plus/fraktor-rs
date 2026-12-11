@@ -158,6 +158,19 @@ class DomainLeanCoverageTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("contains `sorry", err)
 
+    def test_sorry_inside_a_custom_lean_interpolation_fails(self) -> None:
+        self.write(
+            PROOFS,
+            'import Lean\n'
+            'macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n'
+            'theorem drains_idle : True := by\n'
+            '  let _ := describe!"{(by sorry : Nat)}"\n'
+            '  trivial\n',
+        )
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `sorry`", err)
+
     def test_quote_inside_lean_guillemet_identifier_does_not_hide_sorry(self) -> None:
         self.write(PROOFS, 'theorem ok : True := trivial\ndef «marker"» := 1\ntheorem bad : False := by sorry\n')
         code, err = self.run_main(self.root)
