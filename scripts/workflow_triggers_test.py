@@ -50,6 +50,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -1129,6 +1130,81 @@ class HeavyPrCiAndLightMergeGroup(unittest.TestCase):
 class QuintNetReport(unittest.TestCase):
     """The push net names the failed part, the PR and the switch (#1786)."""
 
+    def report_run(self, run_id, jobs, annotations):
+        repo = "ideo-plus/fraktor-rs"
+        responses = {
+            f"repos/{repo}/actions/runs/{run_id}/attempts/1/jobs": [{"total_count": len(jobs), "jobs": jobs}],
+            f"repos/{repo}/actions/workflows/ci.yml/runs": {"workflow_runs": []},
+        }
+        for job_id, messages in annotations.items():
+            responses[f"repos/{repo}/check-runs/{job_id}/annotations"] = [[
+                {"path": ".github", "annotation_level": "failure", "message": message} for message in messages
+            ]]
+
+        def fake_gh(*args):
+            if args[:2] == ("issue", "list"):
+                return ""
+            if args[:2] == ("issue", "create"):
+                return f"https://github.com/{repo}/issues/1"
+            if args[-2:] == ("--jq", ".commit.message"):
+                return "Merge (#123)"
+            return json.dumps(responses[args[-1].split("?", 1)[0]])
+
+        env = {"GITHUB_REPOSITORY": repo, "RUN_ID": str(run_id), "RUN_ATTEMPT": "1",
+               "RUN_URL": f"https://github.com/{repo}/actions/runs/{run_id}", "HEAD_SHA": "a" * 40}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(quint_net_report, "gh", side_effect=fake_gh) as gh,
+            patch("sys.stdout"),
+        ):
+            self.assertEqual(quint_net_report.main(), 0)
+        return [call.args[call.args.index("--body") + 1] for call in gh.call_args_list
+                if call.args[:2] == ("issue", "create")]
+
+    def cancelled_job(self, name, job_id, runner_id, started, completed):
+        return {"id": job_id, "name": name, "conclusion": "cancelled",
+                "runner_id": runner_id, "started_at": started, "completed_at": completed}
+
+    def test_reports_the_two_december_11_spec_timeouts(self):
+        # Fields captured from each attempt's Jobs API and its job's Checks API.
+        runs = (
+            (48727941304, 149792383637, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z"),
+            (48733048763, 149806781668, 1000081042, "2026-12-11T07:02:35Z", "2026-12-11T07:22:51Z"),
+        )
+        for run_id, job_id, runner_id, started, completed in runs:
+            with self.subTest(run=run_id):
+                jobs = [self.cancelled_job("quint (specs)", job_id, runner_id, started, completed)]
+                messages = ["The job has exceeded the maximum execution time of 20m0s", "The operation was canceled."]
+                issues = self.report_run(run_id, jobs, {job_id: messages})
+                self.assertEqual(len(issues), 1)
+                self.assertIn("- quint (specs)（時間切れ）", issues[0])
+
+    def test_does_not_report_the_push_replaced_by_run_48727941304(self):
+        # The attempt's Jobs API returned total_count=0 before any job was assigned.
+        self.assertEqual(self.report_run(48727232529, [], {}), [])
+
+    def test_reports_a_fixture_job_using_its_historical_ten_minute_limit(self):
+        job_id = 146609039704
+        job = self.cancelled_job("quint (fixtures)", job_id, 1000051976, "2026-12-07T11:47:06Z", "2026-12-07T11:57:20Z")
+        messages = ["The job has exceeded the maximum execution time of 10m0s"]
+        issues = self.report_run(47809698176, [job], {job_id: messages})
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (fixtures)（時間切れ）", issues[0])
+
+    def test_does_not_report_a_running_job_cancelled_by_a_person(self):
+        job_id = 145572730094
+        job = self.cancelled_job("quint (specs)", job_id, 1000022812, "2026-12-05T06:21:26Z", "2026-12-05T06:27:50Z")
+        messages = ["The run was canceled by @j5ik2o.", "The operation was canceled."]
+        self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
+        job["completed_at"] = "2026-12-05T06:41:42Z"
+        self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
+
+    def test_timeout_annotation_requires_the_job_to_reach_the_limit(self):
+        job_id = 145572730094
+        job = self.cancelled_job("quint (specs)", job_id, 1000022812, "2026-12-05T06:21:26Z", "2026-12-05T06:27:50Z")
+        messages = ["The job has exceeded the maximum execution time of 20m0s"]
+        self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
+
     def test_only_failed_spec_and_fixture_parts_are_reported(self):
         jobs = [{"name": "quint (specs)", "conclusion": "failure"},
                 {"name": "quint (fixtures)", "conclusion": "success"},
@@ -1192,7 +1268,21 @@ class QuintNetReport(unittest.TestCase):
         self.assertEqual(workflow["on"]["workflow_run"], {"workflows": ["CI"], "types": ["completed"],
                                                           "branches": ["main"]})
         job = workflow["jobs"]["report"]
-        self.assertIn("github.event.workflow_run.event == 'push'", job["if"])
+        cases = (
+            ("push", "main", "failure", True),
+            ("push", "main", "cancelled", True),
+            ("push", "main", "success", False),
+            ("push", "other", "cancelled", False),
+            ("workflow_dispatch", "main", "cancelled", False),
+            ("merge_group", "main", "cancelled", False),
+        )
+        for event, branch, conclusion, runs in cases:
+            with self.subTest(event=event, branch=branch, conclusion=conclusion):
+                run = {"event": event, "head_branch": branch, "conclusion": conclusion}
+                context = {"github": {"event": {"workflow_run": run}}}
+                self.assertEqual(evaluate(job["if"], context), runs)
+        self.assertEqual(workflow["permissions"], {})
+        self.assertEqual(job["permissions"].get("checks"), "read")
         self.assertEqual(job["permissions"]["issues"], "write")
         # A re-run must not hide the reported attempt, and reports of one commit take turns.
         self.assertEqual(job["steps"][-1]["env"]["RUN_ATTEMPT"], "${{ github.event.workflow_run.run_attempt }}")
