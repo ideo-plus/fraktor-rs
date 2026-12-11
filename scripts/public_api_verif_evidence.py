@@ -275,7 +275,7 @@ class Evidence:
                 raise EvidenceError(f"`{reference}` must iterate and check property cases ({PBT_SHAPES})")
         elif axis == "lean":
             path = self.file(relative, ".lean", ("tools/lean/",))
-            proofs = read_lean_proofs(path)
+            proofs = read_lean_proofs(path, self.root / lean_verify_ci.LEAN_DIR)
             if name not in proofs.theorems:
                 raise EvidenceError(f"completed theorem or lemma `{name}` not found in `{relative}`")
             if proofs.forbidden:

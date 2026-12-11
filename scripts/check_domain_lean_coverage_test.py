@@ -184,6 +184,72 @@ class DomainLeanCoverageTest(unittest.TestCase):
         )
         self.assertEqual(self.run_main(self.root), (0, ""))
 
+    def test_sorry_inside_a_commented_interpolation_declaration_fails(self) -> None:
+        self.write(
+            PROOFS,
+            'import Lean\n'
+            'macro /- prefix -/ "describe!" /- /- nested -/ separator -/ '
+            's:/- parser -/interpolatedStr(term) : term => `(s! $s)\n'
+            'theorem drains_idle : True := by\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  trivial\n',
+        )
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `sorry`", err)
+
+    def test_sorry_inside_an_imported_interpolation_fails(self) -> None:
+        self.write(
+            "tools/lean/Proof/Notation.lean",
+            'import Lean\n'
+            'macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n',
+        )
+        self.write("tools/lean/Proof.lean", "import /- re-export -/ Proof.Notation\n")
+        self.write(
+            PROOFS,
+            'import Proof\n'
+            'theorem drains_idle : True := by\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  trivial\n',
+        )
+        code, err = self.run_main(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("contains `sorry`", err)
+
+    def test_local_interpolation_does_not_change_literals_in_importing_files(self) -> None:
+        self.write(
+            "tools/lean/Proof/Notation.lean",
+            'import Lean\n'
+            'local macro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n',
+        )
+        self.write(
+            PROOFS,
+            'import Proof.Notation\n'
+            'def describe! (message : String) : String := message\n'
+            'theorem drains_idle : True := by\n'
+            '  let _ := describe! "{(by sorry : Nat)}"\n'
+            '  trivial\n',
+        )
+        self.assertEqual(self.run_main(self.root), (0, ""))
+
+    def test_anonymous_receiver_in_qualified_admit_passes(self) -> None:
+        for proof in (
+            "(show Nat → Nat from (·.admit)) 0 = 0 := rfl",
+            "(show Nat → Nat from (Nat.succ ·.admit)) 0 = 1 := rfl",
+            "True := by\n  let f : Nat → Nat := (·.admit)\n  trivial",
+        ):
+            with self.subTest(proof=proof):
+                self.write(PROOFS, f"def Nat.admit (n : Nat) : Nat := n\ntheorem drains_idle : {proof}\n")
+                self.assertEqual(self.run_main(self.root), (0, ""))
+
+    def test_adjacent_tactic_bullets_with_admit_fail(self) -> None:
+        for proof in ("by .admit", "by ·.admit", "by (·.admit)", "(by ·.admit)", "by exact (by ·.admit)"):
+            with self.subTest(proof=proof):
+                self.write(PROOFS, f"theorem drains_idle : True := {proof}\n")
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `admit`", err)
+
     def test_quote_inside_lean_guillemet_identifier_does_not_hide_sorry(self) -> None:
         self.write(PROOFS, 'theorem ok : True := trivial\ndef «marker"» := 1\ntheorem bad : False := by sorry\n')
         code, err = self.run_main(self.root)

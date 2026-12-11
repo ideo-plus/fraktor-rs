@@ -15,19 +15,23 @@ LETTER = (
 )
 CONTINUATION = LETTER + r"0-9'!?\u2080-\u2089\u2090-\u209c\u1d62-\u1d6a\u2c7c"
 IDENTIFIER = rf"[{LETTER}][{CONTINUATION}]*"
+QUALIFIED_IDENTIFIER = rf"{IDENTIFIER}(?:\.{IDENTIFIER})*"
+QUALIFIED_IDENTIFIER_RE = re.compile(QUALIFIED_IDENTIFIER)
 NAME_PART = rf"(?:{IDENTIFIER}|«[^»]*»)"
 NAME = rf"{NAME_PART}(?:\.{NAME_PART})*"
 NAME_PART_RE = re.compile(NAME_PART)
 NAME_RE = re.compile(rf"`?{NAME}")
-INTERPOLATION_DECL = (
-    rf"(?:macro|syntax|elab)(?::\w+)?(?:\s*\((?:name|priority)\s*:=\s*[^)]+\))*"
-    rf'\s*"(?P<interpolation_prefix>\s*{IDENTIFIER}(?:\.{IDENTIFIER})*\s*)"\s*'
-    rf"(?:{NAME}\s*:\s*)?\(?\s*interpolatedStr(?=\s*\()"
-)
+SECTION_TOKEN_RE = re.compile(rf"tactic\||{NAME_RE.pattern}|:=|[^\s]")
+TERM_DECLARATIONS = {"abbrev", "def", "example", "instance", "lemma", "theorem"}
+PARENTHESIZED_TERMS = {":", ":=", "from", "apply", "exact", "refine", "refine'"}
+PRECEDENCE_RE = re.compile(r":\w+")
+DECLARATION_OPTION_RE = re.compile(r"\(\s*(?:name|priority)\s*:=\s*[^)]+\)")
+STRING_PREFIX_RE = re.compile(rf'"\s*({QUALIFIED_IDENTIFIER})\s*"')
+SYNTAX_BINDER_RE = re.compile(rf"{NAME}:")
+INTERPOLATED_STR_RE = re.compile(r"interpolatedStr(?=\()")
 TOKEN_RE = re.compile(
     rf"""(?P<line>--)|(?P<block>/-)|r(?P<hashes>\#*)"|(?P<string>")
     |(?P<char>'(?:\\(?:x[0-9a-fA-F]{{2}}|.)|[^\\'\n])')
-    |(?P<interpolation_decl>{INTERPOLATION_DECL})
     |(?P<name>{NAME_RE.pattern})|(?P<brace>[{{}}])""",
     re.VERBOSE,
 )
@@ -44,6 +48,12 @@ INTERPOLATED_PREFIXES = {"s!", "m!", "f!", "println!", "dbg_trace", "throwError"
 class LeanProofs:
     theorems: tuple[str, ...]
     forbidden: tuple[str, ...]
+
+
+@dataclass
+class _InterpolationSyntax:
+    names: set[str]
+    exported: set[str] | None = None
 
 
 def _blank(code: list[str], start: int, end: int) -> None:
@@ -65,30 +75,64 @@ def _block_end(text: str, start: int) -> int:
     return index
 
 
-def _mask_string(text: str, code: list[str], start: int, prefixes: set[str] | None) -> int:
+def _line_end(text: str, start: int) -> int:
+    end = text.find("\n", start)
+    return len(text) if end < 0 else end
+
+
+def _skip_trivia(text: str, index: int) -> int:
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+        elif text.startswith("--", index):
+            index = _line_end(text, index)
+        elif text.startswith("/-", index):
+            index = _block_end(text, index + 2)
+        else:
+            break
+    return index
+
+
+def _interpolation_prefix(text: str, index: int) -> str | None:
+    if precedence := PRECEDENCE_RE.match(text, index):
+        index = precedence.end()
+    index = _skip_trivia(text, index)
+    while option := DECLARATION_OPTION_RE.match(text, index):
+        index = _skip_trivia(text, option.end())
+    prefix = STRING_PREFIX_RE.match(text, index)
+    if prefix is None:
+        return None
+    index = _skip_trivia(text, prefix.end())
+    if binder := SYNTAX_BINDER_RE.match(text, index):
+        index = _skip_trivia(text, binder.end())
+    if text.startswith("(", index):
+        index = _skip_trivia(text, index + 1)
+    return prefix[1] if INTERPOLATED_STR_RE.match(text, index) else None
+
+
+def _mask_string(text: str, code: list[str], start: int, syntax: _InterpolationSyntax | None) -> int:
     # Each interpolation hole contains Lean code, including nested literals.
     index = segment = start
     while index < len(text) and text[index] != '"':
         if text[index] == "\\":
             index += 2
-        elif prefixes is not None and text[index] == "{":
+        elif syntax is not None and text[index] == "{":
             _blank(code, segment, index)
-            index = segment = _mask_code(text, code, prefixes, index + 1, in_hole=True)
+            index = segment = _mask_code(text, code, syntax, index + 1, in_hole=True)
         else:
             index += 1
     _blank(code, segment, min(index, len(text)))
     return min(index + 1, len(text))
 
 
-def _mask_code(text: str, code: list[str], prefixes: set[str], index: int = 0, in_hole: bool = False) -> int:
+def _mask_code(text: str, code: list[str], syntax: _InterpolationSyntax, index: int = 0, in_hole: bool = False) -> int:
     depth = 0
     previous = None
     while token := TOKEN_RE.search(text, index):
         start, index = token.span()
         match token.lastgroup:
             case "line":
-                end = text.find("\n", index)
-                index = len(text) if end < 0 else end
+                index = _line_end(text, index)
                 _blank(code, start, index)
                 continue
             case "block":
@@ -103,13 +147,15 @@ def _mask_code(text: str, code: list[str], prefixes: set[str], index: int = 0, i
             case "string":
                 interpolated = text[start - 1:start] == "!" or (
                     previous is not None
-                    and previous[0] in prefixes
+                    and previous[0] in syntax.names
                     and not "".join(code[previous.end():start]).strip()
                 )
-                index = _mask_string(text, code, index, prefixes if interpolated else None)
-            case "interpolation_decl":
-                prefixes.add(token["interpolation_prefix"].strip())
-                _blank(code, *token.span("interpolation_prefix"))
+                index = _mask_string(text, code, index, syntax if interpolated else None)
+            case "name" if token[0] in {"macro", "syntax", "elab"}:
+                if prefix := _interpolation_prefix(text, index):
+                    syntax.names.add(prefix)
+                    if syntax.exported is not None and (previous is None or previous[0] not in {"local", "scoped"}):
+                        syntax.exported.add(prefix)
             case "char":
                 _blank(code, start + 1, index - 1)
             case "name" if "«" in token[0]:
@@ -122,11 +168,35 @@ def _mask_code(text: str, code: list[str], prefixes: set[str], index: int = 0, i
     return len(text)
 
 
+def _anonymous_receiver(code: str, end: int) -> bool:
+    # Lean scopes section variables to parentheses. In a tactic sequence,
+    # the same middle dot and ASCII period can instead be two bullets.
+    tactic = False
+    parens: list[bool] = []
+    previous = ""
+    for match in SECTION_TOKEN_RE.finditer(code, 0, end):
+        token = match[0]
+        if token == "(":
+            parens.append(tactic)
+            if previous in PARENTHESIZED_TERMS:
+                tactic = False
+        elif token == ")" and parens:
+            tactic = parens.pop()
+        elif token in {"by", "decreasing_by", "tactic|"}:
+            tactic = True
+        elif not parens and token in TERM_DECLARATIONS:
+            tactic = False
+        previous = token
+    return bool(parens) and not tactic
+
+
 def _field_projection(code: str, start: int) -> bool:
     # An ASCII tactic bullet can also introduce a bare keyword, as in 'by .admit'.
     if start < 2 or code[start - 1] != ".":
         return False
     left = code[start - 2]
+    if left == "·":
+        return _anonymous_receiver(code, start - 2)
     return left in ")]}0123456789" or code[max(0, start - 3):start] == "|>."
 
 
@@ -144,9 +214,44 @@ def _forbidden_markers(code: str) -> tuple[str, ...]:
     return tuple(sorted(markers))
 
 
-def read_lean_proofs(path: Path) -> LeanProofs:
+def _local_imports(text: str, lean_root: Path) -> list[Path]:
+    paths: list[Path] = []
+    index = _skip_trivia(text, 0)
+    while keyword := QUALIFIED_IDENTIFIER_RE.match(text, index):
+        if keyword[0] not in {"module", "prelude", "public", "meta", "import"}:
+            break
+        index = _skip_trivia(text, keyword.end())
+        if keyword[0] != "import":
+            continue
+        module = QUALIFIED_IDENTIFIER_RE.match(text, index)
+        if module and module[0] == "all":
+            module = QUALIFIED_IDENTIFIER_RE.match(text, _skip_trivia(text, module.end()))
+        if module is None:
+            break
+        paths.append(lean_root.joinpath(*module[0].split(".")).with_suffix(".lean"))
+        index = _skip_trivia(text, module.end())
+    return paths
+
+
+def _imported_prefixes(path: Path, text: str, lean_root: Path) -> set[str]:
+    prefixes = set(INTERPOLATED_PREFIXES)
+    seen = {path.resolve()}
+    pending = _local_imports(text, lean_root)
+    while pending:
+        imported = pending.pop().resolve()
+        if imported in seen or not imported.is_relative_to(lean_root) or not imported.is_file():
+            continue
+        seen.add(imported)
+        source = imported.read_text(encoding="utf-8")
+        _mask_code(source, list(source), _InterpolationSyntax(set(prefixes), exported=prefixes))
+        pending.extend(_local_imports(source, lean_root))
+    return prefixes
+
+
+def read_lean_proofs(path: Path, lean_root: Path) -> LeanProofs:
     text = path.read_text(encoding="utf-8")
     masked = list(text)
-    _mask_code(text, masked, set(INTERPOLATED_PREFIXES))
+    syntax = _InterpolationSyntax(_imported_prefixes(path, text, lean_root.resolve()))
+    _mask_code(text, masked, syntax)
     code = "".join(masked)
     return LeanProofs(tuple(dict.fromkeys(THEOREM_RE.findall(code))), _forbidden_markers(code))

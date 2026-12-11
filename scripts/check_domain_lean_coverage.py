@@ -104,7 +104,7 @@ def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
             f"  fix: write {proofs} with theorems about {rust_path} and import it from "
             f"tools/lean/{target.name}.lean"
         ]
-    lean = read_lean_proofs(path)
+    lean = read_lean_proofs(path, root / lean_verify_ci.LEAN_DIR)
     errors: list[str] = []
     if not lean.theorems:
         errors.append(f"{where}: {proofs} states no theorem\n  fix: prove at least one theorem about {rust_path}")
