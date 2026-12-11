@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
 
-use fraktor_actor_kernel_domain::dispatch::{DispatcherLifecycle, LifecycleStep};
+use fraktor_actor_kernel_domain::dispatch::{CreationJoin, DispatcherLifecycle, LifecycleStep};
 use fraktor_actor_port::{
   execution_host, DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution, WakeSignal,
 };
@@ -70,7 +70,7 @@ impl PendingCreation {
 enum ExecutorAccess {
   Ready(Arc<dyn DispatcherExecutor>),
   Create(u64),
-  Wait(u64),
+  Join { generation: u64, owner: Option<usize> },
   Refused,
 }
 
@@ -185,8 +185,7 @@ impl LazyDispatcherExecutor {
           return ExecutorAccess::Ready(Arc::clone(executor));
         }
         match &state.creation {
-          | Some(pending) if context.is_none() || pending.context == context => ExecutorAccess::Refused,
-          | Some(_) => ExecutorAccess::Wait(generation),
+          | Some(pending) => ExecutorAccess::Join { generation, owner: pending.context },
           | None => {
             state.creation = Some(PendingCreation { context, waiters: Vec::new() });
             ExecutorAccess::Create(generation)
@@ -196,14 +195,20 @@ impl LazyDispatcherExecutor {
       match access {
         | ExecutorAccess::Ready(executor) => return Some(executor),
         | ExecutorAccess::Create(generation) => return self.create_executor(generation),
-        | ExecutorAccess::Wait(generation) => self.wait_for_creation(generation)?,
+        | ExecutorAccess::Join { generation, owner } => {
+          let signal = context.and_then(|_| execution_host().new_wait_signal());
+          match (CreationJoin::of(owner, context, signal.is_some()), signal) {
+            | (CreationJoin::Wait, Some(signal)) => self.wait_for_creation(generation, Arc::from(signal)),
+            | (CreationJoin::Refuse, _) => return None,
+            | _ => return self.race_executor(generation),
+          }
+        },
         | ExecutorAccess::Refused => return None,
       }
     }
   }
 
-  fn wait_for_creation(&self, generation: u64) -> Option<()> {
-    let signal: Arc<dyn WakeSignal> = Arc::from(execution_host().new_wait_signal()?);
+  fn wait_for_creation(&self, generation: u64, signal: Arc<dyn WakeSignal>) {
     let registered = self.state.with(|state| {
       if state.generation != generation {
         return false;
@@ -217,12 +222,23 @@ impl LazyDispatcherExecutor {
     if registered {
       while !signal.wait(Duration::from_secs(1)) {}
     }
-    Some(())
   }
 
   fn create_executor(&self, generation: u64) -> Option<Arc<dyn DispatcherExecutor>> {
     let _reservation = CreationReservation { state: &self.state, generation };
-    let mut made = Some(Arc::from(self.factory.create(&self.name)));
+    self.install(generation, Arc::from(self.factory.create(&self.name)))
+  }
+
+  /// Makes an executor without the reservation, on a host that cannot wait
+  /// for the one being made. The first installed is kept.
+  fn race_executor(&self, generation: u64) -> Option<Arc<dyn DispatcherExecutor>> {
+    self.install(generation, Arc::from(self.factory.create(&self.name)))
+  }
+
+  /// Installs `made` unless its generation ended or another executor is
+  /// installed, and shuts it down when it is not.
+  fn install(&self, generation: u64, made: Arc<dyn DispatcherExecutor>) -> Option<Arc<dyn DispatcherExecutor>> {
+    let mut made = Some(made);
     let executor = self.state.with(|state| {
       if state.generation != generation {
         return None;

@@ -20,6 +20,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
+use std::env;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::thread;
@@ -54,6 +55,23 @@ impl LazyDispatcherExecutor {
   pub(crate) fn lifecycle(&self) -> DispatcherLifecycle {
     self.state.with(|state| state.lifecycle)
   }
+
+  /// Returns the number of callers waiting for the executor being made, or
+  /// `None` when no creation is reserved.
+  pub(crate) fn creation_waiters(&self) -> Option<usize> {
+    self.state.with(|state| state.creation.as_ref().map(|pending| pending.waiters.len()))
+  }
+}
+
+/// Scales `duration` by `FRAKTOR_TEST_TIME_FACTOR`, as CI slows the runner's
+/// clock down.
+fn dilated(duration: Duration) -> Duration {
+  let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
+    .ok()
+    .and_then(|text| text.trim().parse::<f64>().ok())
+    .filter(|factor| factor.is_finite() && *factor > 0.0)
+    .unwrap_or(1.0);
+  duration.mul_f64(factor)
 }
 
 const TICK: Duration = Duration::from_millis(10);
@@ -115,6 +133,8 @@ struct HeldFactory {
   made: Mutex<Vec<Arc<Held>>>,
   shutdowns: Arc<AtomicUsize>,
   on_create: Mutex<Option<Task>>,
+  /// Runs in every call, after `on_create`.
+  gate: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl HeldFactory {
@@ -155,6 +175,10 @@ impl DispatcherExecutorFactory for HeldFactory {
     let on_create = self.on_create.lock().take();
     if let Some(on_create) = on_create {
       on_create();
+    }
+    let gate = self.gate.lock().clone();
+    if let Some(gate) = gate {
+      gate();
     }
     Box::new(HeldHandle(held))
   }
@@ -254,7 +278,7 @@ fn work_after_a_shutdown_makes_a_new_executor() {
 
 #[test]
 fn concurrent_tasks_share_one_executor_per_generation() {
-  finishes_within(Duration::from_secs(10), "concurrent dispatcher submissions", || {
+  finishes_within(dilated(Duration::from_secs(10)), "concurrent dispatcher submissions", || {
     let rig = Rig::new();
     for generation in 1..=2 {
       let (creating, started) = mpsc::channel();
@@ -275,7 +299,7 @@ fn concurrent_tasks_share_one_executor_per_generation() {
         done.send(()).unwrap();
       });
       submitted.recv().unwrap();
-      let early_completion = finished.recv_timeout(Duration::from_millis(150));
+      let early_completion = finished.recv_timeout(dilated(Duration::from_millis(150)));
       release.send(()).unwrap();
       first.join().unwrap();
       second.join().unwrap();
@@ -291,7 +315,7 @@ fn concurrent_tasks_share_one_executor_per_generation() {
 
 #[test]
 fn a_factory_panic_leaves_creation_available_for_retry() {
-  finishes_within(Duration::from_secs(10), "retry after a factory panic", || {
+  finishes_within(dilated(Duration::from_secs(10)), "retry after a factory panic", || {
     let rig = Rig::new();
     let attachment = PoolAttachment::shared(&rig.dispatcher);
     *rig.factory.on_create.lock() = Some(Box::new(|| panic!("factory failed")));
@@ -310,7 +334,7 @@ fn a_factory_panic_leaves_creation_available_for_retry() {
 
 #[test]
 fn a_factory_reentering_its_dispatcher_does_not_wait_for_itself() {
-  finishes_within(Duration::from_secs(10), "factory reentry", || {
+  finishes_within(dilated(Duration::from_secs(10)), "factory reentry", || {
     let rig = Rig::new();
     let attachment = PoolAttachment::shared(&rig.dispatcher);
     let dispatcher = Arc::downgrade(&rig.dispatcher);

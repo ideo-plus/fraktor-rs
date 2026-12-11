@@ -524,6 +524,18 @@ impl LightArrayRevolverScheduler {
 
   /// Starts a threaded system's scheduler on its own signal, from the setup
   /// or the execution host. The worker releases the scheduler before sleeping.
+  ///
+  /// Without `signals` and on a host whose [`new_wait_signal`] is `None`, no
+  /// worker starts: the worker has nothing to sleep on. The scheduler then
+  /// advances only when the platform's tick driver calls
+  /// [`SchedulerTick::next_tick`], as the std and tokio adaptors' drivers do,
+  /// or when the system is driven by hand; until then a delayed task, such as
+  /// the shutdown of an idle dispatcher's executor, does not run. Pekko's
+  /// scheduler always runs on a thread of its own
+  /// (`LightArrayRevolverScheduler.scala:267, 373`). This is an environment
+  /// difference (`docs/pekko-differences/1513-no-wait-signal-scheduler.yaml`).
+  ///
+  /// [`new_wait_signal`]: fraktor_actor_port::ExecutionHost::new_wait_signal
   pub(crate) fn start_background(
     scheduler: &Arc<Self>,
     threads: &dyn ThreadFactory,

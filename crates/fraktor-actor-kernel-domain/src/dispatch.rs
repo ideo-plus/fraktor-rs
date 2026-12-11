@@ -18,6 +18,7 @@
 //! policy (#1566), parent dispatcher inheritance (`..`), and executor lifecycle.
 
 mod actor_executor_placement;
+mod creation_join;
 mod default_dispatcher_policy;
 mod dispatcher_kind_tag;
 mod dispatcher_lifecycle;
@@ -28,11 +29,14 @@ mod lifecycle_step;
 mod shutdown_schedule;
 
 #[cfg(test)]
+mod creation_join_test;
+#[cfg(test)]
 mod dispatcher_ref_test;
 #[cfg(test)]
 mod dispatcher_selection_test;
 
 pub use actor_executor_placement::ActorExecutorPlacement;
+pub use creation_join::CreationJoin;
 pub use default_dispatcher_policy::DefaultDispatcherPolicy;
 pub use dispatcher_kind_tag::DispatcherKindTag;
 pub use dispatcher_lifecycle::DispatcherLifecycle;

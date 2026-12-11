@@ -61,6 +61,8 @@
 //   creation to wake it (`waitersFollowCreation`).
 // - `racingCreate`: on a host that can wait, a caller that finds a creation in
 //   flight reserves and runs the factory too (`oneCreationAtATime`).
+// - `refuseWithoutWaiting`: on a host that cannot wait, a caller that finds a
+//   creation in flight is refused, and its task is rejected (`noStranded`).
 module dispatcher_lifecycle {
   pure val UNSCHEDULED = 0
   pure val SCHEDULED = 1
@@ -148,7 +150,10 @@ module dispatcher_lifecycle {
   // A caller that finds a creation in flight waits for it on a host that can
   // block it, and races it on one that cannot.
   pure def joinCreation(m: str, waits: bool): str =
-    if (m == "racingCreate") CREATING else if (waits) WAITING else RACING
+    if (m == "racingCreate") CREATING
+    else if (waits) WAITING
+    else if (m == "refuseWithoutWaiting") REFUSED
+    else RACING
 
   // The end of a creation's generation: its factory calls go on unheeded,
   // and its waiter is refused.
@@ -214,6 +219,7 @@ module dispatcher_lifecycle {
   action initForgetSchedule = initWith("forgetSchedule", true)
   action initForgetWaiters = initWith("forgetWaiters", true)
   action initRacingCreate = initWith("racingCreate", true)
+  action initRefuseWithoutWaiting = initWith("refuseWithoutWaiting", false)
 
   // An actor attaches, or a task is handed to the dispatcher.
   action arrive = all { inhabitants < MAX_INHABITANTS, settle(attach(current), timers, schedulerOpen, false) }
@@ -301,7 +307,8 @@ module dispatcher_lifecycle {
     inhabitants > 0,
     other == CREATING,
     val joined = joinCreation(mode, hostWaits)
-    if (isFirst) callersMove(joined, second, current, 0, false) else callersMove(first, joined, current, 0, false),
+    val refused = joined == REFUSED
+    if (isFirst) callersMove(joined, second, current, 0, refused) else callersMove(first, joined, current, 0, refused),
   }
 
   // The factory returns. A current call installs the executor and wakes the
@@ -503,6 +510,10 @@ module dispatcher_lifecycle {
 
   run racingCreateMakesTwoTest =
     initRacingCreate.then(arrive).then(firstCreates).then(secondJoins)
+      .expect(not(invariant))
+
+  run refuseWithoutWaitingStrandsTest =
+    initRefuseWithoutWaiting.then(arrive).then(firstCreates).then(secondJoins)
       .expect(not(invariant))
 
   run noRecreateStrandsTest =
