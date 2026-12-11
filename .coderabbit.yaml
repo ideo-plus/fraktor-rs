@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: ja
+early_access: false
+enable_free_tier: true
+tone_instructions: >-
+  簡潔かつ具体的にレビューせよ。Less is more・YAGNI を徹底し過剰設計や不要抽象化を抑え、Rust の所有権・借用を活かす設計を重視すること。Pekko v2.0.0 互換性・形式検証の抜け・no_std と安全性の実害を最優先し、rustfmt・clippy・syn-check・aislop の CI 検査と重複する書式・スタイル指摘は出力しないこと。
+
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_placeholder: "@coderabbitai summary"
+  review_status: true
+  commit_status: true
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  poem: false
+  abort_on_close: true
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    base_branches:
+      - main
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+  labeling_instructions: []
+  path_filters:
+    - "!**/Generated.lean"
+    - "!**/lake-manifest.json"
+    - "!Cargo.lock"
+    - "!target/**"
+    - "!_apalache-out/**"
+    - "!references/**"
+    - "!docs/baseline/**"
+    - "!.claude/**"
+    - "!.codex*/**"
+    - "!.gemini/**"
+    - "!.cursor/**"
+    - "!.opencode/**"
+    - "!.takt/**"
+    - "!.kiro/**"
+    - "!openspec/**"
+  path_instructions:
+    - path: "crates/**/src/**/*.rs"
+      instructions: |-
+        - Pekko v2.0.0 の意味論・境界条件との互換性を最優先で確認すること。
+        - `kernel` 層では `no_std`（`thumbv7em-none-eabihf`）互換性を維持し、`std` 直接依存や `parking_lot` の導入を禁止すること。
+        - `syn-check: allow` コメントの追加、後方互換シム、親子関係のない不要な再エクスポートを禁止すること。
+        - エラー表現は、回復不能エラー（プログラムバグ・不変条件違反）は panic、回復可能エラーは `Result`、値の欠如（nullable）は `Option` とすること。
+        - `Arc` 循環参照やロック保持中の外部 `drop`・コールバック実行がないか確認すること。
+    - path: "crates/**/specs/**/*.qnt"
+      instructions: |-
+        - Pekko v2.0.0 原典（`file:line`）の意味論と状態遷移・不変条件が一致しているか確認すること。
+        - 不変条件と負の対照（ミュータントが `[violation]` で落ちること）が定義され、Rust 固有の異常遷移（in-flight / deferred callback・未実行 `Drop`・コールバック再入）が漏れていないか確認すること。
+        - Apalache の探索が 48 秒目安に収まるモデル規模・状態空間になっているか確認すること。
+    - path: "tools/lean/**/*.lean"
+      instructions: |-
+        - `Generated.lean` 等の自動生成物を除き、`sorry`・`omega`・非標準公理（`axiom` の安易な追加）の使用を禁止すること（機械整数・配列長には `scalar_tac` や `agrind` を使う）。
+        - 定理の主張（`Spec.lean` / `Proofs.lean`）と Rust 抽出コードおよび元となる `.qnt` の不変条件・action の対応漏れがないか確認すること。
+    - path: "crates/**/tests/**/*.rs"
+      instructions: |-
+        - テストが実装の細部ではなく公開振る舞い・Pekko v2.0.0 互換性を検証しているか確認すること。
+        - typed `ActorContext` や actor 機能の試験では `BehaviorTestKit` のみのスタブ試験にとどまらず、実際の `ActorTestKit` / 実システム経路を通る試験があるか確認すること。
+    - path: "**/*_mbt_test.rs"
+      instructions: |-
+        - 負の対照テストが単なる `is_err()` 確認に終わらず、最初の発散段（ステップ）と期待・実測のモデル状態を照合しているか確認すること。
+        - Quint トレース再生が `BehaviorTestKit` 等のスタブだけでなく実システム経路で実行されているか確認すること。
+    - path: ".github/workflows/**"
+      instructions: |-
+        - `pull_request` の `edited` トリガがある場合は全ジョブの `if:` で `github.event.changes.base` を検査しているか確認すること。
+        - `issue_comment`・`pull_request_review`・`pull_request_review_comment` 等のボット起動イベントには PR 番号を含む `concurrency` グループが設定されているか確認すること。
+        - ワークフロー設計規則 A〜E（トリガ・concurrency・Windows 複数行 `run` の `shell: bash`・`check_pr.sh` との整合・権限最小化）に違反がないか確認すること。
+  tools:
+    clippy:
+      enabled: false
+    gitleaks:
+      enabled: true
+    ast-grep:
+      essential_rules: true
+    ruff:
+      enabled: true
+    yamllint:
+      enabled: true
+    actionlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+
+knowledge_base:
+  opt_out: false
+  learnings:
+    scope: auto
+  issues:
+    scope: auto
+  pull_requests:
+    scope: auto
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "docs/guides/porting-and-design.md"
+      - "docs/guides/testing-and-verification.md"
+      - "docs/guides/lean-aeneas.md"
+      - "docs/guides/github-workflow.md"
+
+chat:
+  auto_reply: true
