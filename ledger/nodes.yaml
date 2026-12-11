@@ -2405,7 +2405,7 @@ nodes:
     module: actor-tests
     class: CircuitBreakerMTSpec
     test_cases_approx: 0
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -2416,14 +2416,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/circuit_breaker_mt_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/CircuitBreakerSpec.scala
   name: actor-tests:CircuitBreakerSpec
   kind: test
@@ -2431,10 +2432,10 @@ nodes:
     module: actor-tests
     class: CircuitBreakerSpec
     test_cases_approx: 0
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: '"An identified asynchronous circuit breaker" の 5 件は CircuitBreakersRegistry・pekko.circuit-breaker 設定・exception-allowlist が前提で未移植。#2279 で移植する（中将の承認 2026-12-10、#1775）'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'test-latch', 'within', 'await-assert', 'await-cond']
     premise_flags: ['thread-sleep']
@@ -2442,13 +2443,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 63
+    ported: 58
+    passing: 58
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/circuit_breaker_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/pattern/CircuitBreakerStressSpec.scala
   name: actor-tests:CircuitBreakerStressSpec
@@ -2460,7 +2461,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: 'アクターと pipeTo で 3 秒回すストレス試験。#2279 で移植する（中将の承認 2026-12-10、#1775）'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
     premise_flags: ['thread-sleep']
@@ -2483,7 +2484,7 @@ nodes:
     module: actor-tests
     class: CircuitBreakerTest
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -2495,14 +2496,15 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/circuit_breaker_test.rs
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/java/org/apache/pekko/dispatch/CompletionStagesTests.java
   name: actor-tests:CompletionStagesTests
   kind: test
