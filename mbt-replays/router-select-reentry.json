@@ -1,5 +1,10 @@
 {
   "source": "crates/fraktor-actor-kernel/src/kernel/routing/routed_endpoint_mbt_test.rs",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor-kernel",
+  "mode": "quint-connect",
+  "role": "positive",
+  "negative_controls": ["router-select-reentry-mutants"],
   "manifest": "tools/kernel-source-tests/Cargo.toml",
   "target": "kernel_source_tests",
   "job": "quint",

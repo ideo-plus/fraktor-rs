@@ -19,8 +19,7 @@
 use alloc::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::{
-  actor_ref::ActorRef as ClassicActorRef, supervision::SupervisorStrategy as ClassicSupervisorStrategy,
-  ActorContext as ClassicActorContext, ActorCreationError,
+  actor_ref::ActorRef as ClassicActorRef, ActorContext as ClassicActorContext, ActorCreationError,
 };
 
 use crate::{
@@ -31,23 +30,20 @@ use crate::{
 ///
 /// Mirrors `ClassicActorContextOps` of Pekko's adapter package
 /// (`package.scala:101-136`). A typed child started this way stops on any
-/// failure, and takes a message of type `T` that a classic actor sends it as
-/// it is, which is why `T` must be `Clone + Sync` (see
-/// [`PropsAdapter::props`]). The classic context has its own `watch`,
-/// `unwatch` and `stop`, which Rust would pick by name, so the typed
-/// variants are named `watch_typed`, `unwatch_typed` and `stop_typed`.
+/// failure of its behavior, and on a failure to adapt a message, which its
+/// behavior is signalled with as
+/// [`MessageAdaptionFailure`](crate::behavior::MessageAdaptionFailure)
+/// (`ActorAdapter.scala:202-215`), without failing to its parent. It takes
+/// a message of type `T` that a classic actor sends it as it is, which is
+/// why `T` must be `Clone + Sync` (see [`PropsAdapter::props`]). The classic
+/// context has its own `watch`, `unwatch` and `stop`, which Rust would pick
+/// by name, so the typed variants are named `watch_typed`, `unwatch_typed`
+/// and `stop_typed`.
 pub trait ClassicActorContextOps {
   /// Spawns `behavior` as a child of this actor, under a name the kernel
   /// generates.
   ///
-  /// Mirrors `ClassicActorContextOps.spawnAnonymous(behavior, props)`. The
-  /// child stops itself when its behavior fails, and the kernel, which asks
-  /// an anonymous child's strategy at its start, is given the stopping
-  /// strategy for a failure that escapes the behavior, such as a panic of a
-  /// message adapter's function: Pekko hands that failure to the behavior's
-  /// supervision as `MessageAdaptionFailure` (`ActorAdapter.scala:202-215`),
-  /// which `Behaviors.supervise(..).onFailure(SupervisorStrategy.stop)`
-  /// answers by stopping the child.
+  /// Mirrors `ClassicActorContextOps.spawnAnonymous(behavior, props)`.
   ///
   /// # Panics
   ///
@@ -112,8 +108,7 @@ fn to_classic<U>(other: &ActorRef<U>) -> ClassicActorRef {
 
 impl ClassicActorContextOps for ClassicActorContext<'_> {
   fn spawn_anonymous<T: Clone + Send + Sync + 'static>(&mut self, behavior: Behavior<T>, props: &Props) -> ActorRef<T> {
-    let child =
-      self.actor_of_with_strategy(PropsAdapter::props(behavior, props), ClassicSupervisorStrategy::stopping_strategy());
+    let child = self.actor_of_anonymous(PropsAdapter::props(behavior, props));
     ActorRef::new(Arc::new(ClassicRef::new(child, self.dead_letters())))
   }
 
