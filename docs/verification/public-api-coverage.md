@@ -47,7 +47,7 @@ heavy-queue run -- uv run python3 scripts/check_public_api_verif_coverage_test.p
 | `quint` | `quint-verify/` に登録された `.qnt#宣言名`。対象のアクション、不変条件、またはその定義を指定する。 |
 | `mbt` | `mbt-replays/` の正の再生 ID。既存の MBT 検査を使って同一仕様の負の対照、テスト関数、step ごとの照合を確認する。fixture の場合は対象テストまたはその同一ファイル内のヘルパーから読み込む。Quint Connect の場合は仕様のパスを再生関数へ渡す。 |
 | `pbt` | `*.rs#テスト関数名`。テストの入力列を反復して性質を照合する。再現できる seed または有限の入力列を使う。 |
-| `lean` | `tools/lean/targets.json` に登録された `.lean#定理名`。宣言があり、証明に `sorry` や `admit` がないことを確認する。 |
+| `lean` | `tools/lean/targets/<Name>.json` の `lean_paths` に登録された `.lean#定理名`。宣言があり、証明に `sorry` や `admit` がないことを確認する。 |
 
 AST は crate のルートから公開パスをたどり、非公開の葉から再公開した項目も含める。対象はモジュール、公開型・関数、固有メソッド、公開トレイトの項目、公開フィールド、enum の変種、定数、公開マクロ宣言。機能構成ごとの AST の和を取り、同一署名は 1 件とする。マクロ展開、依存 crate の内部、トレイトの実装ごとの振る舞いは Rust コンパイラや各検証ジョブで確かめる。照合の exit 0 は参照と登録の整合を表す。変更する振る舞いと証拠の対応はレビューで確かめる。
 

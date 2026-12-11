@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check consistency between tools/lean/targets.json, tools/lean/lakefile.lean, and lean-verify.yml (#2142)."""
+"""Check consistency between tools/lean/targets/, tools/lean/lakefile.lean, and lean-verify.yml (#2142, #2426)."""
 
 from __future__ import annotations
 
 import argparse
 from fnmatch import fnmatchcase
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -17,11 +18,14 @@ import lean_verify_ci  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LAKEFILE_PATH = Path("tools/lean/lakefile.lean")
+RETIRED_MANIFEST = Path("tools/lean/targets.json")
 WORKFLOW_PATH = Path(".github/workflows/lean-verify.yml")
 SHARED_LAKE_LIBS = frozenset({"HeavyQueueGuard", "CoreTime"})
 FORBIDDEN_WORKFLOW_ENV = ("CHILD_SELECTION_START", "BITS_START", "LEDGER_START")
-LEAN_LIB_RE = re.compile(r"\blean_lib\s+(?:«([^»]+)»|([A-Za-z_][A-Za-z0-9_]*))")
-LEAN_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+LEAN_LIB_RE = re.compile(
+    r"^(?:@\[default_target\]\s+)?lean_lib\s+(?:«([^»]+)»|([A-Za-z_][A-Za-z0-9_]*))", re.MULTILINE
+)
+LEAN_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)", re.MULTILINE)
 REQUIRED_EXTRACT_KEYS = (
     "crate_dir",
     "start_from",
@@ -37,57 +41,64 @@ def parse_lake_libs(text: str) -> set[str]:
     return {m.group(1) or m.group(2) for m in LEAN_LIB_RE.finditer(text)}
 
 
-def check_manifest_paths(root: Path, manifest: dict) -> list[str]:
+def check_target_paths(root: Path, targets: list[dict]) -> list[str]:
     errors: list[str] = []
-    for path in manifest["shared_lean_paths"]:
-        if "*" not in path and not (root / path).exists():
-            errors.append(f"targets.json: missing shared_lean_paths entry {path!r}")
-    for target in manifest["targets"]:
+    for path in lean_verify_ci.SHARED_LEAN_PATHS:
+        if not (root / path).exists():
+            errors.append(f"lean_verify_ci.SHARED_LEAN_PATHS: missing {path!r}")
+    for target in targets:
         name = target["name"]
+        for module in target.get("roots", [name]):
+            root_module = root / "tools/lean" / target.get("src_dir", ".") / f"{module.replace('.', '/')}.lean"
+            if not root_module.is_file():
+                errors.append(
+                    f"{lean_verify_ci.target_file(name)}: missing root module {root_module.relative_to(root).as_posix()!r}"
+                )
         if not target["lean_paths"]:
-            errors.append(f"targets.json: target {name!r} has empty lean_paths")
+            errors.append(f"{lean_verify_ci.target_file(name)}: has empty lean_paths")
         for key in ("rust_paths", "lean_paths"):
             for pattern in target[key]:
                 if "*" not in pattern and not (root / pattern).exists():
-                    errors.append(f"targets.json: target {name!r} missing {key} path {pattern!r}")
+                    errors.append(f"{lean_verify_ci.target_file(name)}: missing {key} path {pattern!r}")
         axioms_file = target.get("axioms_file")
         if axioms_file is not None:
             if not isinstance(axioms_file, str) or not (root / "tools/lean" / axioms_file).is_file():
-                errors.append(f"targets.json: target {name!r} missing axioms_file {axioms_file!r}")
+                errors.append(f"{lean_verify_ci.target_file(name)}: missing axioms_file {axioms_file!r}")
         ext = target.get("extract")
         if ext is None:
             continue
         if not isinstance(ext, dict):
-            errors.append(f"targets.json: target {name!r} extract must be an object or null")
+            errors.append(f"{lean_verify_ci.target_file(name)}: extract must be an object or null")
             continue
         for key in REQUIRED_EXTRACT_KEYS:
             if key not in ext:
-                errors.append(f"targets.json: target {name!r} extract missing key {key!r}")
+                errors.append(f"{lean_verify_ci.target_file(name)}: extract missing key {key!r}")
         crate_dir = ext.get("crate_dir")
         if isinstance(crate_dir, str) and not (root / crate_dir).is_dir():
-            errors.append(f"targets.json: target {name!r} missing crate_dir {crate_dir!r}")
+            errors.append(f"{lean_verify_ci.target_file(name)}: missing crate_dir {crate_dir!r}")
         gen_files = ext.get("generated_files")
         if not isinstance(gen_files, list) or not gen_files:
-            errors.append(f"targets.json: target {name!r} extract.generated_files must be a non-empty list")
+            errors.append(f"{lean_verify_ci.target_file(name)}: extract.generated_files must be a non-empty list")
         else:
             for entry in gen_files:
                 committed = entry.get("committed") if isinstance(entry, dict) else None
                 if not isinstance(committed, str) or not (root / committed).is_file():
-                    errors.append(f"targets.json: target {name!r} missing committed file {committed!r}")
+                    errors.append(f"{lean_verify_ci.target_file(name)}: missing committed file {committed!r}")
     return errors
 
 
-def check_lakefile_sync(root: Path, manifest: dict) -> list[str]:
+def check_lakefile_sync(root: Path) -> list[str]:
+    """lakefile.lean declares each target's lean_lib from tools/lean/targets/, so it names no target itself (#2426)."""
+    errors: list[str] = []
+    if (root / RETIRED_MANIFEST).exists():
+        errors.append(f"{RETIRED_MANIFEST} is retired: move each target to tools/lean/targets/<Name>.json (#2426)")
     lakefile = root / LAKEFILE_PATH
     if not lakefile.is_file():
-        return [f"missing {LAKEFILE_PATH}"]
-    lake_libs = parse_lake_libs(lakefile.read_text(encoding="utf-8")) - SHARED_LAKE_LIBS
-    target_libs = {target["lake_target"] for target in manifest["targets"]}
-    errors: list[str] = []
-    for missing in sorted(lake_libs - target_libs):
-        errors.append(f"lakefile.lean defines lean_lib {missing!r} not registered in tools/lean/targets.json")
-    for extra in sorted(target_libs - lake_libs):
-        errors.append(f"tools/lean/targets.json registers lake_target {extra!r} not found in lakefile.lean")
+        return [*errors, f"missing {LAKEFILE_PATH}"]
+    for lib in sorted(parse_lake_libs(lakefile.read_text(encoding="utf-8")) - SHARED_LAKE_LIBS):
+        errors.append(
+            f"lakefile.lean declares lean_lib {lib!r}; declare a target in tools/lean/targets/{lib}.json instead (#2426)"
+        )
     return errors
 
 
@@ -108,7 +119,7 @@ def check_workflow_ssot(root: Path) -> list[str]:
     wf_env = wf.get("env") or {}
     for key in FORBIDDEN_WORKFLOW_ENV:
         if key in wf_env:
-            errors.append(f"lean-verify.yml: hardcoded env {key!r} must live in tools/lean/targets.json only")
+            errors.append(f"lean-verify.yml: hardcoded env {key!r} must live in tools/lean/targets/ only")
 
     jobs = wf.get("jobs") or {}
     for job_id in ("changes", "verify", "gate"):
@@ -137,8 +148,18 @@ def check_workflow_ssot(root: Path) -> list[str]:
     return errors
 
 
-def check_lean_import_dependencies(root: Path, manifest: dict) -> list[str]:
-    lib_to_name = {target["lake_target"]: target["name"] for target in manifest["targets"]}
+def import_owner(module: str, root_owners: dict[str, str]) -> str | None:
+    """The target whose lean_lib root is `module` or the longest root `module` sits under."""
+    parts = module.split(".")
+    for end in range(len(parts), 0, -1):
+        owner = root_owners.get(".".join(parts[:end]))
+        if owner is not None:
+            return owner
+    return None
+
+
+def check_lean_import_dependencies(root: Path, targets: list[dict]) -> list[str]:
+    root_owners = {module: target["name"] for target in targets for module in target.get("roots", [target["name"]])}
     lean_root = root / "tools/lean"
     all_lean_files = [
         (path.relative_to(root).as_posix(), path)
@@ -146,37 +167,41 @@ def check_lean_import_dependencies(root: Path, manifest: dict) -> list[str]:
         if path.is_file() and ".lake" not in path.parts and ".aeneas" not in path.parts
     ] if lean_root.is_dir() else []
     errors: list[str] = []
-    for target in manifest["targets"]:
+    for target in targets:
         name = target["name"]
         declared = set(target.get("depends_on", []))
-        own_patterns = [
-            pattern for pattern in target["lean_paths"]
-            if pattern.startswith(f"tools/lean/{target['lake_target']}")
-            or pattern.startswith("tools/lean/syn-check")
-            or pattern.startswith("tools/lean/ledger-domain")
-        ]
+        src_dir = posixpath.normpath(target.get("src_dir", "."))
+        own_prefixes = (
+            f"tools/lean/{name}" if src_dir == "." else f"tools/lean/{src_dir}",
+            *(
+                posixpath.normpath(f"tools/lean/{src_dir}/{module.replace('.', '/')}")
+                for module in target.get("roots", [name])
+            ),
+        )
+        own_patterns = [pattern for pattern in target["lean_paths"] if pattern.startswith(own_prefixes)]
         imported_targets: set[str] = set()
         for rel, path in all_lean_files:
             if not any(fnmatchcase(rel, pattern) for pattern in own_patterns):
                 continue
             for match in LEAN_IMPORT_RE.finditer(path.read_text(encoding="utf-8")):
-                dep_name = lib_to_name.get(match.group(1))
-                if dep_name and dep_name != name:
+                dep_name = import_owner(match.group(1), root_owners)
+                if dep_name is not None and dep_name != name:
                     imported_targets.add(dep_name)
         for missing in sorted(imported_targets - declared):
-            errors.append(f"targets.json: target {name!r} imports {missing!r} without declaring depends_on")
+            errors.append(f"{lean_verify_ci.target_file(name)}: imports {missing!r} without declaring depends_on")
     return errors
 
 
 def check_all(root: Path) -> list[str]:
+    lakefile_errors = check_lakefile_sync(root)
     try:
-        manifest = lean_verify_ci.load_manifest(root)
+        targets = lean_verify_ci.load_targets(root)
     except ValueError as exc:
-        return [str(exc)]
+        return [*lakefile_errors, str(exc)]
     return [
-        *check_manifest_paths(root, manifest),
-        *check_lakefile_sync(root, manifest),
-        *check_lean_import_dependencies(root, manifest),
+        *check_target_paths(root, targets),
+        *lakefile_errors,
+        *check_lean_import_dependencies(root, targets),
         *check_workflow_ssot(root),
     ]
 

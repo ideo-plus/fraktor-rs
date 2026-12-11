@@ -44,6 +44,7 @@ def run(name, old, new):
     os.makedirs(root)
     for name_ in ("lakefile.lean", "lean-toolchain", "lake-manifest.json", "HeavyQueueGuard.lean"):
         shutil.copy(os.path.join(ROOT, name_), root)
+    shutil.copytree(os.path.join(ROOT, "targets"), os.path.join(root, "targets"))
     shutil.copytree(LEAN, os.path.join(root, "syn-check"), ignore=shutil.ignore_patterns(".extract"))
     # extract.sh checks its ticket through scripts/build.sh beside it (#1697).
     os.makedirs(os.path.join(root, "scripts"))

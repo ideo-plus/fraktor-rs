@@ -23,76 +23,29 @@ lean_lib «HeavyQueueGuard» {}
 
 lean_lib «CoreTime» {}
 
-@[default_target] lean_lib «ChildSelection» {}
-
-@[default_target] lean_lib «FraktorBits» {}
-
-@[default_target] lean_lib «RoundUp» {}
-
-@[default_target] lean_lib «TokenBucket» {}
-
-@[default_target] lean_lib «RestartHistory» {}
-
-@[default_target] lean_lib «FsmTransition» {}
-
-@[default_target] lean_lib «PermitAcquire» {}
-
-@[default_target] lean_lib «StartWait» {}
-
-@[default_target] lean_lib «TimerIntercept» {}
-
-@[default_target] lean_lib «TimerFloor» {}
-
-@[default_target] lean_lib «ReceiveTimeout» {}
-
-@[default_target] lean_lib «ResizerBounds» {}
-
-@[default_target] lean_lib «RouterDelivery» {}
-
-@[default_target] lean_lib «OptimalSizeExploringResizer» {}
-@[default_target] lean_lib «LoggerInit» {}
-
-@[default_target] lean_lib «UtcTimeOfDay» {}
-
-@[default_target] lean_lib «DispatcherResolution» {}
-@[default_target] lean_lib «TerminationSettle» {}
-
-@[default_target] lean_lib «FatalDelivery» {}
-
-@[default_target] lean_lib «CallingThreadLock» {}
-
-@[default_target] lean_lib «PoolDrain» {}
-
-@[default_target] lean_lib «HookOutcomeResolution» {}
-
-@[default_target] lean_lib «StreamDomain» {}
-
-@[default_target] lean_lib «StreamStage6» {}
-
-@[default_target] lean_lib «TypedSupervise» {}
-
-@[default_target] lean_lib «TypedLogLevel» {}
-
-@[default_target] lean_lib «BoundedPushWait» where
-  roots := #[`BoundedPushWait, `BoundedPushWait.Axioms]
-
-@[default_target] lean_lib «TypedInterceptor» {}
-
-@[default_target] lean_lib «TypedBehaviorStep» {}
-
-@[default_target] lean_lib «StreamStage5» {}
-
-@[default_target] lean_lib «TypedProps» {}
-
-lean_lib «RoundUpModel» {}
+/-! Each `targets/<Name>.json` declares the `lean_lib «Name»` (#2426), so adding a target edits no
+shared line here. `src_dir` sets its `srcDir`, `roots` (module names) its `roots`, and
+`"default_target": false` leaves it out of a bare `lake build`. Lake reuses this file's elaboration
+until the file itself changes, so `scripts/build.sh` passes `-R` when the target files change. -/
+open Lean Elab Command in
+run_cmd do
+  let dir : System.FilePath := __dir__ / "targets"
+  let mut files := #[]
+  for entry in ← dir.readDir do
+    if entry.path.extension == some "json" then files := files.push entry.path
+  for file in files.qsort (·.toString < ·.toString) do
+    let some name := file.fileStem | throwError s!"{file}: no target name"
+    let json ← IO.ofExcept <| Json.parse (← IO.FS.readFile file)
+    let attr := if (json.getObjValAs? Bool "default_target").toOption.getD true then "@[default_target] " else ""
+    let mut fields := #[]
+    if let .ok srcDir := json.getObjValAs? String "src_dir" then
+      fields := fields.push s!"srcDir := {repr srcDir}"
+    if let .ok roots := json.getObjValAs? (Array String) "roots" then
+      fields := fields.push s!"roots := #[{", ".intercalate (roots.map (s!"`{·}")).toList}]"
+    let body := if fields.isEmpty then " {}" else " where\n" ++ "\n".intercalate (fields.map ("  " ++ ·)).toList
+    match Parser.runParserCategory (← getEnv) `command s!"{attr}lean_lib «{name}»{body}" file.toString with
+    | .ok stx => elabCommand stx
+    | .error err => throwError err
 
 lean_exe «round_up_cases» where
   root := `RoundUpModel
-
--- The judge of syn-check's lock-callback (a) (`tools/syn-check/judge`, #1591).
-@[default_target] lean_lib «SynCheck» where
-  srcDir := "syn-check"
-
--- The completion accounting of the ledger (`tools/ledger-domain`, item 2292, #1609).
-@[default_target] lean_lib «LedgerDomain» where
-  srcDir := "ledger-domain"
