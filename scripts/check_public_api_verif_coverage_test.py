@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from public_api_verif_evidence import RUST_FN, closing_index, lex_rust, rust_functions
+
 SCRIPT = Path(__file__).with_name("check_public_api_verif_coverage.py")
 LIB = "crates/demo/src/lib.rs"
 LEDGER = "docs/verification/public-api-coverage.tsv"
@@ -229,6 +231,39 @@ class CoverageGateTest(unittest.TestCase):
             source.read_text(encoding="utf-8") + "mod other {\n  fn replay_counter() {}\n}\n", encoding="utf-8",
         )
         self.assert_rejected("[BROKEN_EVIDENCE]", "`replay_counter` is defined more than once")
+
+
+class RustLexTest(unittest.TestCase):
+    """The evidence checker reads a function body whatever literals sit in it."""
+
+    def function_body(self, source):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "property_test.rs"
+            path.write_text(source, encoding="utf-8")
+            return rust_functions(path)["property"][1]
+
+    def test_char_literals_next_to_braces_keep_the_whole_body(self):
+        for literal in (r"'\n'", r"'\''", r"'\\'", r"'\x41'", r"'\u{1F600}'", "'{'", "'}'"):
+            for shape in (
+                "let _ = match {lit}{{'a' => 0, _ => 1}};",
+                "let _ = ({lit}, {lit});",
+                "if {lit} == 'a' {{ return; }}",
+            ):
+                code = shape.format(lit=literal)
+                with self.subTest(code=code):
+                    source = f"#[test]\nfn property() {{\n  {code}\n  for _ in 0..2 {{ assert!(true); }}\n}}\n"
+                    self.assertIn("for _ in 0..2", self.function_body(source))
+
+    def test_every_function_in_the_repository_closes_on_balanced_delimiters(self):
+        root = Path(__file__).resolve().parent.parent
+        for path in sorted([*root.glob("crates/**/*.rs"), *root.glob("tools/**/*.rs")]):
+            if "target" in path.relative_to(root).parts:
+                continue
+            masked = lex_rust(path.read_text(encoding="utf-8", errors="replace"))[1]
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertEqual((masked.count("{"), masked.count("(")), (masked.count("}"), masked.count(")")))
+                for match in RUST_FN.finditer(masked):
+                    self.assertLess(closing_index(masked, match.end(), "{", "}"), len(masked), match["name"])
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from check_mbt_gate import (
     check_replay_files_exist,
     check_required_schema,
 )
-from check_mbt_gate_scan import STEP_CHECK_RE, extract_brace_body
+from check_mbt_gate_scan import STEP_CHECK_RE
 from quint_lean_inventory import SORRY_RE, extract_lean_theorems, extract_qnt_symbols
 
 AXES = ("quint", "mbt", "pbt", "lean")
@@ -90,18 +90,24 @@ def lex_rust(text: str) -> tuple[str, str]:
     return "".join(code), "".join(masked)
 
 
+def closing_index(masked: str, start: int, opening: str, closing: str) -> int:
+    """Index of the delimiter that closes the one just before `start`, counted on text from `lex_rust`."""
+    depth, index = 1, start
+    while index < len(masked):
+        if masked[index] == opening:
+            depth += 1
+        elif masked[index] == closing:
+            depth -= 1
+            if not depth:
+                return index
+        index += 1
+    return index
+
+
 def call_arguments(text: str, call: re.Pattern[str]) -> list[str]:
     """The argument text of each call that `call` matches up to its opening parenthesis."""
     code, masked = lex_rust(text)
-    arguments = []
-    for match in call.finditer(masked):
-        depth, index = 1, match.end()
-        while index < len(masked) and depth:
-            if masked[index] in "()":
-                depth += 1 if masked[index] == "(" else -1
-            index += 1
-        arguments.append(code[match.end():index - 1])
-    return arguments
+    return [code[match.end():closing_index(masked, match.end(), "(", ")")] for match in call.finditer(masked)]
 
 
 class EvidenceError(ValueError):
@@ -121,7 +127,7 @@ def rust_functions(path: Path) -> dict[str, tuple[str, str] | None]:
     functions: dict[str, tuple[str, str] | None] = {}
     for match in RUST_FN.finditer(masked):
         name = match["name"]
-        end = match.end() + len(extract_brace_body(masked, match.end()))
+        end = closing_index(masked, match.end(), "{", "}")
         functions[name] = None if name in functions else (match["attrs"], code[match.end():end])
     return functions
 
