@@ -176,6 +176,42 @@ class CoverageGateTest(unittest.TestCase):
         source.write_text(body, encoding="utf-8")
         self.assert_rejected("[BROKEN_EVIDENCE]", "replay_counter", "does not read", FIXTURE)
 
+    def use_quint_connect_replay(self, spec_argument):
+        self.write(
+            REPLAY,
+            "use demo::count;\n"
+            "fn run_mbt(spec: &str, other: &str) {\n"
+            "  quint_connect::runner::run_test(spec, other);\n"
+            "  for row in [0_u8] { assert_eq!(row, count()); }\n"
+            "}\n"
+            f'#[test]\nfn replay_counter() {{ run_mbt({spec_argument}, "crates/demo/specs/other.qnt"); }}\n'
+            f'#[test]\nfn rejects_broken_counter() {{ run_mbt({spec_argument}, ""); }}\n',
+        )
+        for replay in self.replays.values():
+            replay.update(mode="quint-connect", fixture=None)
+            del replay["fixture"]
+        self.write_replays()
+
+    def test_a_relative_spec_path_from_the_crate_reads_the_trace(self):
+        self.use_quint_connect_replay('"specs/counter.qnt"')
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_a_spec_string_outside_the_replay_call_does_not_count(self):
+        self.use_quint_connect_replay('"crates/demo/specs/other.qnt"')
+        source = self.root / REPLAY
+        source.write_text(
+            source.read_text(encoding="utf-8") + f'const UNUSED: &str = "{SPEC}";\n', encoding="utf-8",
+        )
+        self.assert_rejected("[BROKEN_EVIDENCE]", "replay_counter", "does not read Quint trace", SPEC)
+
+    def test_a_test_name_defined_twice_is_ambiguous(self):
+        source = self.root / REPLAY
+        source.write_text(
+            source.read_text(encoding="utf-8") + "mod other {\n  fn replay_counter() {}\n}\n", encoding="utf-8",
+        )
+        self.assert_rejected("[BROKEN_EVIDENCE]", "`replay_counter` is defined more than once")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,8 +26,8 @@ pub(crate) struct ModuleGraph {
   pub(crate) modules: Vec<ModuleData>,
   pub(crate) by_path: BTreeMap<Vec<String>, Vec<usize>>,
   pub(crate) macro_exports: ApiLocations,
-  /// How many structs, enums, unions, and type aliases of each name the
-  /// crate defines, at any visibility. An inherent `impl` outside the
+  /// How many structs, enums, unions, type aliases, and traits (keyed as
+  /// `dyn Name`) of each name the crate defines, at any visibility. An inherent `impl` outside the
   /// defining module is attributed to a type only when its name is unique.
   pub(crate) type_name_counts: BTreeMap<String, usize>,
 }
@@ -100,7 +100,9 @@ pub fn collect_crate_locations(crate_dir: &Path) -> Result<ApiLocations, String>
     type_name_counts: BTreeMap::new(),
   };
   let root_path = vec![crate_name];
-  let root_id = load_file_module(&mut graph, &lib_rs, root_path, true)?;
+  let Some(root_id) = load_file_module(&mut graph, &lib_rs, root_path, true)? else {
+    return Ok(ApiLocations::new());
+  };
   Ok(resolve::emit_public_items(&graph, root_id))
 }
 
@@ -137,14 +139,17 @@ fn load_file_module(
   file_path: &Path,
   mod_path: Vec<String>,
   is_mod_root: bool,
-) -> Result<usize, String> {
+) -> Result<Option<usize>, String> {
   let source = fs::read_to_string(file_path).map_err(|err| format!("failed to read {}: {err}", file_path.display()))?;
   let parsed = syn::parse_file(&source).map_err(|err| format!("failed to parse {}: {err}", file_path.display()))?;
+  if has_cfg_test(&parsed.attrs) {
+    return Ok(None);
+  }
   let mod_id = allocate_module(graph, mod_path.clone(), file_path);
   let path_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
   let base_dir = module_child_dir(file_path, is_mod_root);
   collect_items(graph, mod_id, &parsed.items, &base_dir, path_dir)?;
-  Ok(mod_id)
+  Ok(Some(mod_id))
 }
 
 fn allocate_module(graph: &mut ModuleGraph, mod_path: Vec<String>, file: &Path) -> usize {
@@ -234,9 +239,17 @@ fn handle_mod(
     collect_items(graph, child_id, inline_items, &inline_dir, &inline_dir)?;
     child_id
   } else {
-    let (child_file, child_is_root) = resolve_mod_file(base_dir, path_dir, &name, &item_mod.attrs)
-      .ok_or_else(|| format!("{}:{line}: could not load module `{name}`", graph.modules[mod_id].file.display()))?;
-    load_file_module(graph, &child_file, child_path, child_is_root)?
+    let Some((child_file, child_is_root)) = resolve_mod_file(base_dir, path_dir, &name, &item_mod.attrs) else {
+      // A cfg-gated module whose file is absent is not compiled in this tree.
+      if has_cfg(&item_mod.attrs) {
+        return Ok(());
+      }
+      return Err(format!("{}:{line}: could not load module `{name}`", graph.modules[mod_id].file.display()));
+    };
+    let Some(child_id) = load_file_module(graph, &child_file, child_path, child_is_root)? else {
+      return Ok(());
+    };
+    child_id
   };
   graph.modules[mod_id].submodules.push(SubmoduleEdge { name, is_pub, target, line });
   Ok(())
@@ -340,6 +353,10 @@ pub(crate) fn is_public(vis: &Visibility) -> bool {
   matches!(vis, Visibility::Public(_))
 }
 
+fn has_cfg(attrs: &[Attribute]) -> bool {
+  attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+}
+
 pub(crate) fn has_cfg_test(attrs: &[Attribute]) -> bool {
   attrs.iter().any(|attr| {
     if !attr.path().is_ident("cfg") {
@@ -369,7 +386,7 @@ fn type_name(item: &Item) -> Option<String> {
     | Item::Enum(x) => Some(x.ident.to_string()),
     | Item::Union(x) => Some(x.ident.to_string()),
     | Item::Type(x) => Some(x.ident.to_string()),
-    | Item::Trait(x) => Some(x.ident.to_string()),
+    | Item::Trait(x) => Some(format::dyn_impl_key(&x.ident.to_string())),
     | _ => None,
   }
 }

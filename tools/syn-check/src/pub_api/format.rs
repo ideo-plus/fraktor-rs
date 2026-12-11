@@ -119,13 +119,29 @@ pub(crate) fn extract_pub_impl_item(item: &ImplItem) -> Option<MemberSignature> 
   }
 }
 
+const AUTO_TRAITS: [&str; 5] = ["Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"];
+
+/// The key under which `impl dyn Trait` members are stored, kept apart from a
+/// concrete type of the same name.
+pub(crate) fn dyn_impl_key(trait_name: &str) -> String {
+  format!("dyn {trait_name}")
+}
+
 pub(crate) fn impl_target_ident(ty: &Type) -> Option<String> {
   match ty {
     | Type::Path(type_path) => type_path.path.segments.last().map(|seg| seg.ident.to_string()),
-    | Type::TraitObject(object) => object.bounds.iter().find_map(|bound| match bound {
-      | TypeParamBound::Trait(trait_bound) => trait_bound.path.segments.last().map(|seg| seg.ident.to_string()),
-      | _ => None,
-    }),
+    | Type::TraitObject(object) => {
+      let traits: Vec<String> = object
+        .bounds
+        .iter()
+        .filter_map(|bound| match bound {
+          | TypeParamBound::Trait(trait_bound) => trait_bound.path.segments.last().map(|seg| seg.ident.to_string()),
+          | _ => None,
+        })
+        .collect();
+      let principal = traits.iter().find(|name| !AUTO_TRAITS.contains(&name.as_str())).or(traits.first())?;
+      Some(dyn_impl_key(principal))
+    },
     | Type::Group(group) => impl_target_ident(&group.elem),
     | Type::Paren(paren) => impl_target_ident(&paren.elem),
     | _ => None,

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{ApiLocations, ModuleData, ModuleGraph, PubItem, PubUse, UseKind};
+use super::{ApiLocations, ModuleData, ModuleGraph, PubItem, PubUse, UseKind, format};
 
 pub(crate) fn emit_public_items(graph: &ModuleGraph, root_id: usize) -> ApiLocations {
   let mut out = graph.macro_exports.clone();
@@ -78,16 +78,21 @@ fn emit_item(
 
   // An inherent impl may sit in any module of the crate. One outside the
   // defining module is taken only when no other type has the same name.
-  let name_is_unique = graph.type_name_counts.get(&item.name) == Some(&1);
+  let impl_key = inherent_impl_key(item);
+  let name_is_unique = graph.type_name_counts.get(&impl_key) == Some(&1);
   for (mod_id, module) in graph.modules.iter().enumerate() {
     if mod_id != defining_mod_id && !name_is_unique {
       continue;
     }
-    for member in module.inherent_impls.get(&item.name).into_iter().flatten() {
+    for member in module.inherent_impls.get(&impl_key).into_iter().flatten() {
       let api = format!("{} {full_name}::{}{}", member.kind_prefix, member.member_name, member.suffix);
       record(out, api, module, member.line);
     }
   }
+}
+
+fn inherent_impl_key(item: &PubItem) -> String {
+  if item.kind_prefix.ends_with(" trait") { format::dyn_impl_key(&item.name) } else { item.name.clone() }
 }
 
 fn emit_pub_use(

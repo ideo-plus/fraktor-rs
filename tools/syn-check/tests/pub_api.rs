@@ -138,6 +138,55 @@ fn unresolved_module_is_an_error_instead_of_an_empty_api() {
 }
 
 #[test]
+fn a_cfg_gated_module_without_a_file_is_skipped() {
+  let tmp = TempCrate::new("cfg-missing");
+  tmp.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+  tmp.write("src/lib.rs", "#[cfg(feature = \"absent\")]\npub mod gone;\npub struct Kept;\n");
+
+  let items = pub_api::collect_crate(tmp.path()).expect("collect");
+
+  assert_eq!(items, vec!["pub struct demo::Kept".to_string()]);
+}
+
+#[test]
+fn a_file_gated_by_inner_cfg_test_is_not_public_api() {
+  let tmp = TempCrate::new("test-files");
+  tmp.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+  tmp.write("src/lib.rs", "pub mod gated;\npub struct Kept;\n");
+  tmp.write("src/gated.rs", "#![cfg(test)]\npub struct FromGated;\n");
+
+  let items = pub_api::collect_crate(tmp.path()).expect("collect");
+
+  assert_eq!(items, vec!["pub struct demo::Kept".to_string()]);
+}
+
+#[test]
+fn a_trait_with_the_same_name_keeps_the_methods_of_the_type() {
+  let tmp = TempCrate::new("trait-shadow");
+  tmp.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+  tmp.write("src/lib.rs", "mod value;\nmod ops;\nmod other;\npub use value::Widget;\n");
+  tmp.write("src/value.rs", "pub struct Widget;\n");
+  tmp.write("src/ops.rs", "impl crate::value::Widget { pub fn extra(&self) {} }\n");
+  tmp.write("src/other.rs", "pub trait Widget {}\n");
+
+  let items = pub_api::collect_crate(tmp.path()).expect("collect");
+
+  assert!(items.contains(&"pub fn demo::Widget::extra(&self)".to_string()), "{items:#?}");
+}
+
+#[test]
+fn a_dyn_impl_belongs_to_the_principal_trait_whatever_the_bound_order() {
+  let tmp = TempCrate::new("dyn-principal");
+  tmp.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+  tmp.write("src/lib.rs", "mod ops;\npub trait Runner {}\n");
+  tmp.write("src/ops.rs", "impl dyn Send + crate::Runner { pub fn extra(&self) {} }\n");
+
+  let items = pub_api::collect_crate(tmp.path()).expect("collect");
+
+  assert!(items.contains(&"pub fn demo::Runner::extra(&self)".to_string()), "{items:#?}");
+}
+
+#[test]
 fn locations_distinguish_declarations_and_attach_impls_to_the_reexport() {
   let tmp = TempCrate::new("locations");
   tmp.write("Cargo.toml", "[package]\nname = \"coverage\"\n");

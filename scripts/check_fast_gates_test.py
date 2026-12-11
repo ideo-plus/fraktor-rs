@@ -258,6 +258,7 @@ class FastGatesTest(unittest.TestCase):
             },
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
+            "scripts/public_api_verif_evidence.py": {"scripts/check_public_api_verif_coverage_test.py"},
             "tools/syn-check/Cargo.toml": {
                 "ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py",
                 "scripts/check_public_api_verif_coverage_test.py",

@@ -36,6 +36,27 @@ QUOTED_PATH = re.compile(r'"([^"\n]+\.qnt)"')
 CASE_ITERATION = re.compile(r"\b(?:for\s+[^;{}]+\s+in\s+|while\s+)|\.(?:for_each|all)\s*\(")
 
 
+def call_arguments(code: str, call: re.Pattern[str]) -> list[str]:
+    """The argument text of each call that `call` matches up to its opening parenthesis."""
+    arguments = []
+    for match in call.finditer(code):
+        depth, index, in_string = 1, match.end(), False
+        while index < len(code) and depth:
+            char = code[index]
+            if in_string:
+                if char == "\\":
+                    index += 1
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char in "()":
+                depth += 1 if char == "(" else -1
+            index += 1
+        arguments.append(code[match.end():index - 1])
+    return arguments
+
+
 class EvidenceError(ValueError):
     """The profile refers to missing, stale, or incomplete verification evidence."""
 
@@ -47,28 +68,33 @@ def json_file(path: Path) -> dict:
     return data
 
 
-def rust_functions(path: Path) -> dict[str, tuple[str, str]]:
+def rust_functions(path: Path) -> dict[str, tuple[str, str] | None]:
+    """Map each function name to its attributes and body, or to None when the name is defined twice."""
     source = strip_comments(path.read_text(encoding="utf-8"))
-    return {
-        match["name"]: (match["attrs"], extract_brace_body(source, match.end()))
-        for match in RUST_FN.finditer(source)
-    }
+    functions: dict[str, tuple[str, str] | None] = {}
+    for match in RUST_FN.finditer(source):
+        name = match["name"]
+        functions[name] = None if name in functions else (match["attrs"], extract_brace_body(source, match.end()))
+    return functions
 
 
-def test_body(functions: dict[str, tuple[str, str]], name: str, path: str) -> str:
-    attrs, body = functions.get(name, ("", ""))
+def test_body(functions: dict[str, tuple[str, str] | None], name: str, path: str) -> str:
+    if name in functions and functions[name] is None:
+        raise EvidenceError(f"{path}: Rust function `{name}` is defined more than once")
+    attrs, body = functions.get(name) or ("", "")
     if not RUST_TEST.search(attrs):
         raise EvidenceError(f"{path}: Rust test `{name}` not found")
     return body
 
 
-def reached_bodies(functions: dict[str, tuple[str, str]], test: str) -> str:
+def reached_bodies(functions: dict[str, tuple[str, str] | None], test: str) -> str:
+    """Bodies of the test and the helpers it calls; a helper name defined twice is not followed."""
     stack = [test]
     seen = set()
     bodies = []
     while stack:
         name = stack.pop()
-        if name in seen or name not in functions:
+        if name in seen or functions.get(name) is None:
             continue
         seen.add(name)
         body = functions[name][1]
@@ -159,10 +185,18 @@ class Evidence:
                 fixture = self.file(trace, ".json", ("crates/", "tools/")).resolve()
                 if fixture not in loaded:
                     raise EvidenceError(f"{entry.path}: `{name}` does not read fixture `{trace}`")
-        elif not CONNECT_TRACE.search(bodies) or not any(
-            path.endswith("/" + data["spec"]) or path == data["spec"] for path in QUOTED_PATH.findall(bodies)
+        elif not any(
+            self.names_file(source, quoted, spec)
+            for arguments in call_arguments(bodies, CONNECT_TRACE)
+            for quoted in QUOTED_PATH.findall(arguments)
         ):
             raise EvidenceError(f"{entry.path}: `{name}` does not read Quint trace from `{spec.relative_to(self.root)}`")
+
+    def names_file(self, source: Path, quoted: str, target: Path) -> bool:
+        """Whether `quoted`, taken from the source directory or one of its ancestors in the repository, is `target`."""
+        start = source.resolve().parent
+        bases = [start, *start.parents]
+        return any((base / quoted).resolve() == target.resolve() for base in bases if base.is_relative_to(self.root))
 
     def check(self, axis: str, reference: str) -> None:
         if axis == "mbt":

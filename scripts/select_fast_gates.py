@@ -42,6 +42,7 @@ GATE_INPUTS = {
         "scripts/check_direct_spin_mutex*.py", "scripts/direct_spin_mutex_scan.py",
         "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
+        "scripts/check_public_api_verif_coverage*.py", "scripts/public_api_verif_evidence.py",
         "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "scripts/bug_pr_shift_left*.py", "mbt-replays.json",
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "scripts/check_mbt_gate*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
