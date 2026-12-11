@@ -4,7 +4,7 @@ module remote_system_message {
   // One sending stage and one receiving stage with two sender UIDs. The wire is a lossy,
   // unordered set of copies; copies may arrive more than once. The send buffer and the
   // waiting-reply queue each hold two entries. Sequence numbers 1..3 exercise holes and overflow.
-  type Phase = Open | Draining | Quarantined | Stopped
+  type Phase = Open | Draining | Stopped
   type ReplyKind = Ack | Nack
   type Reply = { kind: ReplyKind, uid: int, seq: int }
   type AdmittedReply = { reply: Reply, peerAtReceipt: int }
@@ -14,7 +14,8 @@ module remote_system_message {
   type Reception =
     | NoReception | Received({ from: int, seq: int, before: int, kind: ReplyKind, reply: int, delivered: bool })
   type Delivery = {
-    peer: int, incarnation: int, phase: Phase, highest: int, acked: int, pending: Set[int], retryHead: int,
+    peer: int, peerQuarantined: bool, incarnation: int, phase: Phase,
+    highest: int, acked: int, pending: Set[int], retryHead: int,
     idle: bool, ackAge: int, deadLetters: int, quarantineOnStop: bool, decision: Decision,
     waitingReplies: List[AdmittedReply], callback: Callback, clearNotices: Set[int],
     firstSender: int, otherSender: int, reception: Reception,
@@ -29,7 +30,8 @@ module remote_system_message {
   pure val giveUpAge = 2
 
   pure def fresh(peer: int): Delivery = {
-    peer: peer, incarnation: peer, phase: Open, highest: 0, acked: 0, pending: Set(), retryHead: 0, idle: false,
+    peer: peer, peerQuarantined: false, incarnation: peer, phase: Open,
+    highest: 0, acked: 0, pending: Set(), retryHead: 0, idle: false,
     ackAge: 0, deadLetters: 0, quarantineOnStop: false, decision: NoDecision,
     waitingReplies: List(), callback: NoCallback, clearNotices: Set(),
     firstSender: 0, otherSender: 0, reception: NoReception,
@@ -62,6 +64,10 @@ module remote_system_message {
     ...d, clearNotices: d.clearNotices.union(Set(incarnation)),
   }
 
+  pure def quarantinePeer(d: Delivery): Delivery =
+    if (d.peerQuarantined) d else { ...queueClear(d, d.peer), peerQuarantined: true }
+
+  // onPush consumes an envelope already admitted to the association's control queue.
   action offerWith(enforceCapacity: bool, retainOnSend: bool, checkDeadline: bool): bool = {
     val full = enforceCapacity and delivery.highest - delivery.acked >= capacity
     val d = if (not(full) and delivery.incarnation != delivery.peer) clearQueues(delivery) else delivery
@@ -71,7 +77,7 @@ module remote_system_message {
     val sendNow = not(d.idle) and d.retryHead == 0
     all {
       d.phase == Open and not(inCallback(d)) and (full or ends or sequenceNumbers.contains(seq)),
-      delivery' = if (full) { ...queueClear(d, d.peer), phase: Quarantined, deadLetters: d.deadLetters + 1 }
+      delivery' = if (full) { ...quarantinePeer(d), deadLetters: d.deadLetters + 1 }
       else if (ends) endExpired(d)
       else {
         ...d, highest: seq,
@@ -246,9 +252,9 @@ module remote_system_message {
   // Association.scala:584-606 sends a clear for quarantine or a prior incarnation.
   action requestClear(incarnation: int): bool = all {
     delivery.phase != Stopped,
-    incarnation == delivery.peer or incarnation == delivery.peer - 1,
+    if (incarnation == delivery.peer) not(delivery.peerQuarantined) else incarnation == delivery.peer - 1,
     not(delivery.clearNotices.contains(incarnation)),
-    delivery' = queueClear(delivery, incarnation),
+    delivery' = if (incarnation == delivery.peer) quarantinePeer(delivery) else queueClear(delivery, incarnation),
     wire' = wire,
   }
 
@@ -267,8 +273,7 @@ module remote_system_message {
   action newIncarnation = all {
     delivery.phase != Stopped and delivery.peer == 1,
     delivery' = {
-      ...delivery, peer: 2, idle: false,
-      phase: if (delivery.phase == Draining) Draining else Open,
+      ...delivery, peer: 2, peerQuarantined: false, idle: false,
       reception: NoReception, firstSender: 0, otherSender: 0, decision: NoDecision,
     },
     wire' = Set(),
@@ -432,17 +437,19 @@ module remote_system_message {
       .then(resend).then(resend).then(receive(1, 1)).expect(delivery.firstSender == 1 and receiptIsInOrder)
 
   run overflowQuarantinesAndClearsTest =
-    offerTwo.then(offer)
-      .expect(delivery.phase == Quarantined and delivery.pending == Set(1, 2) and delivery.deadLetters == 1)
-      .expect(delivery.clearNotices == Set(1))
-      .then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.deadLetters == 3)
+    offerTwo.then(waitWithoutAck).then(waitWithoutAck).then(offer)
+      .expect(delivery.phase == Open and delivery.peerQuarantined and delivery.deadLetters == 1)
+      .then(offer)
+      .expect(delivery.pending == Set(1, 2) and delivery.deadLetters == 2 and delivery.clearNotices == Set(1))
+      .then(clearDelivery(1))
+      .expect(delivery.pending == Set() and delivery.deadLetters == 4 and delivery.clearNotices == Set())
 
   run stageChecksAnnouncedIncarnationTest =
     init.then(offer).then(requestClear(1))
       .expect(delivery.phase == Open and delivery.pending == Set(1) and delivery.clearNotices == Set(1))
       .then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.deadLetters == 1)
       .then(offerTwo).then(newIncarnation).then(offer)
-      .expect(delivery.phase == Quarantined and delivery.incarnation == 1 and delivery.peer == 2)
+      .expect(delivery.phase == Open and delivery.peerQuarantined and delivery.incarnation == 1 and delivery.peer == 2)
       .then(clearDelivery(2)).expect(delivery.pending == Set(1, 2) and delivery.incarnation == 1)
       .then(requestClear(1)).then(clearDelivery(1)).expect(delivery.pending == Set() and delivery.incarnation == 2)
       .then(requestClear(1)).then(clearDelivery(1)).expect(delivery.deadLetters == 3)
