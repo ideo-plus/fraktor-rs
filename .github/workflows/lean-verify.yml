@@ -3,7 +3,7 @@ name: Lean Verify
 # Proves properties of Rust functions with Lean 4, from Lean generated out of
 # Rust by Charon and Aeneas (#1148, #1198, #2142). The target list, source
 # paths, Charon/Aeneas options, generated files, and axiom checks are driven
-# from tools/lean/targets.json as the single source of truth via
+# from tools/lean/targets/<Name>.json, one file per target (#2426), via
 # scripts/lean_verify_ci.py.
 # Design: docs/design/formal-verification-mandatory-gate.md (item 2491, Phase 2a).
 on:
@@ -52,7 +52,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check Lean-related changes from tools/lean/targets.json
+      - name: Check Lean-related changes from tools/lean/targets
         id: filter
         shell: bash
         env:
@@ -157,7 +157,7 @@ jobs:
           rustup toolchain install "$channel" --profile minimal -c rustc-dev,rust-src,llvm-tools
           { "$LEAN_DIR/.aeneas/charon" version; "$LEAN_DIR/.aeneas/aeneas" -version; } | tee out/versions.txt
 
-      - name: Charon and Aeneas (from tools/lean/targets.json)
+      - name: Charon and Aeneas (from tools/lean/targets)
         env:
           SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
         run: >-

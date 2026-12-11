@@ -114,7 +114,6 @@ class CheckPrFormalGateTest(unittest.TestCase):
         lean = [
             {
                 "name": "RestartHistory",
-                "lake_target": "RestartHistory",
                 "axioms_file": "RestartHistory/Axioms.lean",
                 "rust_changed": False,
             }
@@ -136,7 +135,7 @@ class CheckPrFormalGateTest(unittest.TestCase):
     def test_rust_changed_lean_target_runs_regeneration_and_fails_on_drift(self) -> None:
         self.write(self.bin / "lake", "#!/bin/sh\n")
         self.write(self.repo / "tools" / "lean" / "scripts" / "build.sh", "#!/bin/sh\nexit 0\n")
-        lean = [{"name": "FraktorBits", "lake_target": "FraktorBits", "axioms_file": None, "rust_changed": True}]
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": True}]
         result_ok = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean), STUB_REGEN_RC="0")
         self.assertEqual(result_ok.returncode, 0, result_ok.stdout + result_ok.stderr)
         self.assertIn(f"lean_regenerate_check --root {self.repo.resolve()} FraktorBits", self.log.read_text(encoding="utf-8"))
@@ -146,7 +145,7 @@ class CheckPrFormalGateTest(unittest.TestCase):
 
     def test_negative_control_sorry_and_empty_axioms_fail(self) -> None:
         self.write(self.bin / "lake", "#!/bin/sh\n")
-        lean = [{"name": "FraktorBits", "lake_target": "FraktorBits", "axioms_file": None, "rust_changed": False}]
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": False}]
         self.write(
             self.repo / "tools" / "lean" / "scripts" / "build.sh",
             "#!/bin/sh\necho \"warning: declaration uses 'sorry'\"\nexit 0\n",
@@ -158,7 +157,6 @@ class CheckPrFormalGateTest(unittest.TestCase):
         lean_ax = [
             {
                 "name": "RestartHistory",
-                "lake_target": "RestartHistory",
                 "axioms_file": "RestartHistory/Axioms.lean",
                 "rust_changed": False,
             }
@@ -182,7 +180,7 @@ class CheckPrFormalGateTest(unittest.TestCase):
         self.assertEqual(result_q.returncode, 2, result_q.stdout + result_q.stderr)
         self.assertIn("heavy-queue-quint-verify", result_q.stderr)
 
-        lean = [{"name": "FraktorBits", "lake_target": "FraktorBits", "axioms_file": None, "rust_changed": False}]
+        lean = [{"name": "FraktorBits", "axioms_file": None, "rust_changed": False}]
         result_l = self.run_check_pr(STUB_LEAN_TARGETS=json.dumps(lean))
         self.assertEqual(result_l.returncode, 2, result_l.stdout + result_l.stderr)
         self.assertIn("lake", result_l.stderr)
@@ -204,6 +202,7 @@ class DiffPathNegativeControlTest(unittest.TestCase):
         for name in (
             "check_pr.sh",
             "select_formal_targets.py",
+            "lean_verify_ci.py",
             "mbt_registry.py",
             "mbt_registry_fixture.py",
             "quint_full_frame.py",
@@ -229,23 +228,9 @@ class DiffPathNegativeControlTest(unittest.TestCase):
             encoding="utf-8",
         )
         (self.repo / "tools" / "lean" / "Demo.lean").write_text("theorem ok : True := trivial\n", encoding="utf-8")
-        (self.repo / "tools" / "lean" / "targets.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "shared_lean_paths": [],
-                    "targets": [
-                        {
-                            "name": "Demo",
-                            "lake_target": "Demo",
-                            "rust_paths": [],
-                            "lean_paths": ["tools/lean/Demo.lean"],
-                            "axioms_file": None,
-                            "extract": None,
-                        }
-                    ],
-                }
-            ),
+        (self.repo / "tools" / "lean" / "targets").mkdir()
+        (self.repo / "tools" / "lean" / "targets" / "Demo.json").write_text(
+            json.dumps({"rust_paths": [], "lean_paths": ["tools/lean/Demo.lean"], "axioms_file": None, "extract": None}),
             encoding="utf-8",
         )
         self.bin = self.root / "bin"
@@ -344,11 +329,11 @@ class SelectFormalTargetsTest(unittest.TestCase):
         self.assertEqual(
             [(item["name"], item["rust_changed"]) for item in l_core_time],
             [
+                ("BoundedPushWait", False),
+                ("ReceiveTimeout", False),
+                ("RestartHistory", False),
                 ("RoundUp", False),
                 ("TokenBucket", False),
-                ("RestartHistory", False),
-                ("ReceiveTimeout", False),
-                ("BoundedPushWait", False),
             ],
         )
 

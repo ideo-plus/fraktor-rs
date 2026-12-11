@@ -19,6 +19,7 @@ from check_mbt_gate import (
     check_required_schema,
 )
 from check_mbt_gate_scan import lex_rust
+import lean_verify_ci
 from quint_lean_inventory import SORRY_RE, extract_lean_theorems, extract_qnt_symbols
 
 AXES = ("quint", "mbt", "pbt", "lean")
@@ -183,16 +184,11 @@ class Evidence:
 
     @cached_property
     def lean_patterns(self) -> list[str]:
-        targets = json_file(self.root / "tools/lean/targets.json").get("targets")
-        if not isinstance(targets, list):
-            raise EvidenceError("tools/lean/targets.json: expected a targets list")
-        patterns = []
-        for target in targets:
-            paths = target.get("lean_paths") if isinstance(target, dict) else None
-            if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
-                raise EvidenceError("tools/lean/targets.json: target must have a lean_paths list")
-            patterns.extend(paths)
-        return patterns
+        try:
+            targets = lean_verify_ci.load_targets(self.root)
+        except ValueError as exc:
+            raise EvidenceError(str(exc)) from exc
+        return [pattern for target in targets for pattern in target["lean_paths"]]
 
     def replay(self, replay_id: str) -> ReplayEntry:
         if not REPLAY_ID.fullmatch(replay_id):
@@ -282,4 +278,4 @@ class Evidence:
             if body is None or SORRY_RE.search(body):
                 raise EvidenceError(f"completed theorem or lemma `{name}` not found in `{relative}`")
             if not any(fnmatchcase(relative, pattern) for pattern in self.lean_patterns):
-                raise EvidenceError(f"`{relative}` is missing from tools/lean/targets.json")
+                raise EvidenceError(f"`{relative}` is in no lean_paths of {lean_verify_ci.TARGETS_DIR}/<Name>.json")

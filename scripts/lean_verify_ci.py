@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Drive .github/workflows/lean-verify.yml from tools/lean/targets.json (#2142).
+"""Drive .github/workflows/lean-verify.yml from tools/lean/targets/<Name>.json (#2142, #2426).
 
 Subcommands:
   changes        Detect changed Lean targets for pull_request/merge_group/push/schedule/workflow_dispatch.
-  extract        Run Charon and Aeneas for selected targets from targets.json.
+  extract        Run Charon and Aeneas for selected targets.
   diff           Compare committed Lean files with regenerated Lean files.
   sync-generated Copy regenerated non-template Lean files into tools/lean/ if changed.
   verify-proofs  Run `lake build` and axiom checks for selected targets.
@@ -24,58 +24,68 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS_PATH = Path("tools/lean/targets.json")
+TARGETS_DIR = Path("tools/lean/targets")
 LEAN_DIR = Path("tools/lean")
+SHARED_LEAN_PATHS = (
+    "tools/lean/lakefile.lean",
+    "tools/lean/lean-toolchain",
+    "tools/lean/lake-manifest.json",
+    "tools/lean/HeavyQueueGuard.lean",
+)
 WORKFLOW_SHARED_PATHS = (
     ".github/workflows/lean-verify.yml",
     "scripts/lean_verify_ci.py",
-    "tools/lean/targets.json",
+)
+TARGET_KEYS = frozenset(
+    {"rust_paths", "lean_paths", "axioms_file", "depends_on", "extract", "src_dir", "roots", "default_target"}
 )
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 CORRESPONDENCE_TARGETS = frozenset({"RoundUp", "RoundUpModel"})
 AXIOM_LINE_RE = re.compile(r"'([^']+)' depends on axioms: \[([^\]]*)\]")
 
 
-def load_manifest(root: Path) -> dict:
-    """Load and validate tools/lean/targets.json."""
-    path = root / TARGETS_PATH
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"failed to read {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ValueError(f"{path}: root must be a JSON object")
-    if data.get("schema_version") != 1:
-        raise ValueError(f"{path}: unsupported schema_version {data.get('schema_version')!r}")
-    shared = data.get("shared_lean_paths")
-    targets = data.get("targets")
-    if not isinstance(shared, list) or not all(isinstance(p, str) for p in shared):
-        raise ValueError(f"{path}: shared_lean_paths must be a list of strings")
-    if not isinstance(targets, list) or not targets:
-        raise ValueError(f"{path}: targets must be a non-empty list")
-    seen: set[str] = set()
-    for target in targets:
+def target_file(name: str) -> str:
+    """The file under tools/lean/targets/ that declares target `name` (#2426)."""
+    return f"{TARGETS_DIR.as_posix()}/{name}.json"
+
+
+def load_targets(root: Path) -> list[dict]:
+    """Load every tools/lean/targets/<Name>.json, sorted by name, each with its `name` set from the file name."""
+    directory = root / TARGETS_DIR
+    if not directory.is_dir():
+        raise ValueError(f"missing {directory}")
+    targets: list[dict] = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            target = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"failed to read {path}: {exc}") from exc
         if not isinstance(target, dict):
-            raise ValueError(f"{path}: each target must be an object")
-        name = target.get("name")
-        if not isinstance(name, str) or not name or name in seen:
-            raise ValueError(f"{path}: invalid or duplicate target name {name!r}")
-        seen.add(name)
-        if not isinstance(target.get("lake_target"), str) or not target["lake_target"]:
-            raise ValueError(f"{path}: target {name!r} missing lake_target")
-        for key in ("rust_paths", "lean_paths"):
-            val = target.get(key)
-            if not isinstance(val, list) or not all(isinstance(p, str) for p in val):
-                raise ValueError(f"{path}: target {name!r} {key} must be a list of strings")
-        deps = target.get("depends_on", [])
-        if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
-            raise ValueError(f"{path}: target {name!r} depends_on must be a list of strings")
+            raise ValueError(f"{path}: root must be a JSON object")
+        unknown = sorted(set(target) - TARGET_KEYS)
+        if unknown:
+            raise ValueError(f"{path}: unknown keys {unknown}; the target name is the file name")
+        name = path.stem
+        for key, default in (("rust_paths", None), ("lean_paths", None), ("depends_on", []), ("roots", [name])):
+            val = target.get(key, default)
+            if not isinstance(val, list) or not all(isinstance(p, str) and p for p in val) or (key == "roots" and not val):
+                raise ValueError(f"{path}: {key} must be a list of non-empty strings")
+        if not isinstance(target.get("src_dir", ""), str) or not isinstance(target.get("default_target", True), bool):
+            raise ValueError(f"{path}: src_dir must be a string and default_target a boolean")
+        targets.append({"name": name, **target})
+    if not targets:
+        raise ValueError(f"{directory}: no target files")
+    names = {target["name"] for target in targets}
     for target in targets:
-        name = target["name"]
         for dep in target.get("depends_on", []):
-            if dep == name or dep not in seen:
-                raise ValueError(f"{path}: target {name!r} has invalid depends_on {dep!r}")
-    return data
+            if dep == target["name"] or dep not in names:
+                raise ValueError(f"{target_file(target['name'])}: invalid depends_on {dep!r}")
+    return targets
+
+
+def target_patterns(target: dict) -> tuple[str, ...]:
+    """Paths whose change selects `target`: its Rust and Lean paths and its own target file."""
+    return (*target["rust_paths"], *target["lean_paths"], target_file(target["name"]))
 
 
 def git(root: Path, *args: str) -> str:
@@ -116,20 +126,18 @@ def changed_files(root: Path, base: str) -> set[str]:
     return {path for path in listed.split("\0") if path}
 
 
-def select_targets(manifest: dict, changed: set[str], *, run_all: bool) -> list[dict]:
+def select_targets(targets: list[dict], changed: set[str], *, run_all: bool) -> list[dict]:
     """Select targets affected by `changed` paths (or all targets when `run_all` is True)."""
-    targets = manifest["targets"]
     if run_all:
         return list(targets)
     if not changed:
         return []
-    shared_patterns = (*WORKFLOW_SHARED_PATHS, *manifest["shared_lean_paths"])
+    shared_patterns = (*WORKFLOW_SHARED_PATHS, *SHARED_LEAN_PATHS)
     if any(fnmatchcase(path, pattern) for path in changed for pattern in shared_patterns):
         return list(targets)
     selected_names: set[str] = set()
     for target in targets:
-        patterns = (*target["rust_paths"], *target["lean_paths"])
-        if any(fnmatchcase(path, pattern) for path in changed for pattern in patterns):
+        if any(fnmatchcase(path, pattern) for path in changed for pattern in target_patterns(target)):
             selected_names.add(target["name"])
     changed_flag = True
     while changed_flag:
@@ -142,29 +150,29 @@ def select_targets(manifest: dict, changed: set[str], *, run_all: bool) -> list[
     return [target for target in targets if target["name"] in selected_names]
 
 
-def resolve_targets(manifest: dict, names: list[str]) -> list[dict]:
-    by_name = {target["name"]: target for target in manifest["targets"]}
+def resolve_targets(targets: list[dict], names: list[str]) -> list[dict]:
+    by_name = {target["name"]: target for target in targets}
     resolved: list[dict] = []
     for name in names:
         target = by_name.get(name)
         if target is None:
-            raise ValueError(f"unknown Lean target {name!r} in {TARGETS_PATH}")
+            raise ValueError(f"unknown Lean target {name!r}: no {target_file(name)}")
         resolved.append(target)
     return resolved
 
 
-def resolve_extract_targets(manifest: dict, names: list[str]) -> list[dict]:
-    """Resolve `names` plus all transitive `depends_on` targets in manifest order."""
-    by_name = {target["name"]: target for target in manifest["targets"]}
+def resolve_extract_targets(targets: list[dict], names: list[str]) -> list[dict]:
+    """Resolve `names` plus all transitive `depends_on` targets in name order."""
+    by_name = {target["name"]: target for target in targets}
     needed: set[str] = set()
-    stack = [target["name"] for target in resolve_targets(manifest, names)]
+    stack = [target["name"] for target in resolve_targets(targets, names)]
     while stack:
         current = stack.pop()
         if current in needed:
             continue
         needed.add(current)
         stack.extend(by_name[current].get("depends_on", []))
-    return [target for target in manifest["targets"] if target["name"] in needed]
+    return [target for target in targets if target["name"] in needed]
 
 
 def parse_target_names(targets_json: str) -> list[str]:
@@ -215,11 +223,11 @@ def gen_dir_for(out_dir: Path, target: dict) -> Path:
 
 
 def cmd_changes(args: argparse.Namespace) -> int:
-    manifest = load_manifest(args.root)
+    all_targets = load_targets(args.root)
     base = base_commit(args.root, args.event, args.merge_group_base, args.push_before)
     run_all = base is None
     changed = set() if run_all else changed_files(args.root, base)
-    selected = select_targets(manifest, changed, run_all=run_all)
+    selected = select_targets(all_targets, changed, run_all=run_all)
     names = [target["name"] for target in selected]
     run_correspondence = run_all or any(name in CORRESPONDENCE_TARGETS for name in names)
     lines = [
@@ -236,8 +244,8 @@ def cmd_changes(args: argparse.Namespace) -> int:
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
-    manifest = load_manifest(args.root)
-    targets = resolve_extract_targets(manifest, parse_target_names(args.targets_json))
+    all_targets = load_targets(args.root)
+    targets = resolve_extract_targets(all_targets, parse_target_names(args.targets_json))
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     aeneas_dir = args.aeneas_dir.resolve()
@@ -292,8 +300,8 @@ def diff_targets(root: Path, targets: list[dict], out_dir: Path, diff_file: Path
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
-    manifest = load_manifest(args.root)
-    targets = resolve_extract_targets(manifest, parse_target_names(args.targets_json))
+    all_targets = load_targets(args.root)
+    targets = resolve_extract_targets(all_targets, parse_target_names(args.targets_json))
     has_drift = diff_targets(args.root, targets, args.out_dir.resolve(), args.diff_file.resolve())
     return 1 if has_drift else 0
 
@@ -317,15 +325,15 @@ def sync_generated(root: Path, targets: list[dict], out_dir: Path) -> list[str]:
 
 
 def cmd_sync_generated(args: argparse.Namespace) -> int:
-    manifest = load_manifest(args.root)
-    targets = resolve_extract_targets(manifest, parse_target_names(args.targets_json))
+    all_targets = load_targets(args.root)
+    targets = resolve_extract_targets(all_targets, parse_target_names(args.targets_json))
     sync_generated(args.root, targets, args.out_dir.resolve())
     return 0
 
 
 def cmd_verify_proofs(args: argparse.Namespace) -> int:
-    manifest = load_manifest(args.root)
-    targets = resolve_targets(manifest, parse_target_names(args.targets_json))
+    all_targets = load_targets(args.root)
+    targets = resolve_targets(all_targets, parse_target_names(args.targets_json))
     if not targets:
         return 0
     out_dir = args.out_dir.resolve()
@@ -333,7 +341,7 @@ def cmd_verify_proofs(args: argparse.Namespace) -> int:
     lean_dir = args.root / LEAN_DIR
     env = {k: v for k, v in os.environ.items() if k != "CI"}
 
-    lake_targets = [target["lake_target"] for target in targets]
+    lake_targets = [target["name"] for target in targets]
     build_res = subprocess.run(
         ["lake", "build", *lake_targets],
         cwd=lean_dir,
