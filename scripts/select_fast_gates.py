@@ -144,12 +144,12 @@ PYTHON_TESTS = (
     )),
     PythonTest("scripts/select_fast_gates_audit_test.py", yaml=True, inputs=(
         "scripts/select_fast_gates.py", "scripts/check_fast_gates.sh", "scripts/local_rust_pause_guard.py",
-        "ledger/tools/*", "tools/license-headers/*",
-        "scripts/check_pekko_differences.py", "scripts/check_src_hygiene.py",
+        "ledger/tools/*", "scripts/check_pekko_differences.py", "scripts/check_src_hygiene.py",
         "scripts/check_ignored_tests.py", "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/mbt_registry.py",
-        "scripts/quint_lean_inventory.py",
+        "scripts/quint_lean_inventory.py", "scripts/bug_pr_mbt*.py",
     )),
+    PythonTest("scripts/select_fast_gates_closure_test.py", yaml=False),
     PythonTest("scripts/check_pr_entry_test.py", yaml=False),
     PythonTest("scripts/check_pr_formal_gate_test.py", yaml=False),
     PythonTest("scripts/select_rust_scope_test.py", yaml=False),
@@ -256,12 +256,15 @@ def select_python_tests(run_all: bool) -> tuple[list[PythonTest], list[PythonTes
         paths = changed_paths(merge_base())
     except (OSError, UnicodeError, subprocess.CalledProcessError):
         return list(PYTHON_TESTS), []
-    if "scripts/check_fast_gates.sh" in paths:
-        return list(PYTHON_TESTS), []
-    if unclaimed_python_code(paths):
-        return list(PYTHON_TESTS), []
-    chosen = [test for test in PYTHON_TESTS if test.selected_by(paths)]
+    chosen = python_tests_for(paths)
     return chosen, [test for test in PYTHON_TESTS if test not in chosen]
+
+
+def python_tests_for(paths: set[str]) -> list[PythonTest]:
+    """The python tests a change to paths runs, given the python gate runs."""
+    if "scripts/check_fast_gates.sh" in paths or unclaimed_python_code(paths):
+        return list(PYTHON_TESTS)
+    return [test for test in PYTHON_TESTS if test.selected_by(paths)]
 
 
 def unclaimed_python_code(paths: set[str]) -> list[str]:

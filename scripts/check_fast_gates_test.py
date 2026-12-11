@@ -248,7 +248,7 @@ class FastGatesTest(unittest.TestCase):
 
     def test_a_slow_test_runs_when_a_path_it_reads_changes(self) -> None:
         cases = {
-            "scripts/bug_pr_mbt.py": {"scripts/bug_pr_mbt_test.py"},
+            "scripts/bug_pr_mbt.py": {"scripts/bug_pr_mbt_test.py", "scripts/select_fast_gates_audit_test.py"},
             "ledger/tools/pekko_baseline.py": {
                 "ledger/tools/goal_complete_gate_test.py", "ledger/tools/verify_red_test.py",
                 "ledger/tools/verify_green_test.py", "ledger/tools/pekko_baseline_test.py",
