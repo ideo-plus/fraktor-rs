@@ -183,10 +183,14 @@ fn semi_shortcuted_atop_with_identity_still_works() {
   let verify = |flow| run(flow, vec![1, 2]);
   let keep_left = identity().atop_mat(pipe(), |empty, _| empty).join(GraphFlow::identity());
   assert_eq!(run(keep_left, vec![1, 2]), (vec![3, 4], ()));
+  let keep_none = identity().atop_mat(pipe(), |_, _| ()).join(GraphFlow::identity());
+  assert_eq!(run(keep_none, vec![1, 2]), (vec![3, 4], ()));
   let keep_right = identity().atop_mat(pipe(), |_, mat| mat).join(GraphFlow::identity());
   assert_eq!(verify(keep_right), (vec![3, 4], "bidi-matval"));
   let keep_left = pipe().atop_mat(identity(), |mat, _| mat).join(GraphFlow::identity());
   assert_eq!(verify(keep_left), (vec![3, 4], "bidi-matval"));
+  let keep_none = pipe().atop_mat(identity(), |_, _| ()).join(GraphFlow::identity());
+  assert_eq!(run(keep_none, vec![1, 2]), (vec![3, 4], ()));
   let keep_right = pipe().atop_mat(identity(), |_, empty| empty).join(GraphFlow::identity());
   assert_eq!(run(keep_right, vec![1, 2]), (vec![3, 4], ()));
 }

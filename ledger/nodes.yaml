@@ -29353,7 +29353,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: "段 5B-2（#1891）で 10 件中 9 件を移植。atop の identity インスタンス再利用のケースを追跡する。"
+    reason: "段 5B-2（#1891）で 10 件中 9 件を移植。未移植は short circuit identity in atop（BidiFlowSpec.scala:135-146。atop の結果と元の BidiFlow の等しさを見る）で、#1891 で追跡する。"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
