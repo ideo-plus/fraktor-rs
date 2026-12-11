@@ -36,9 +36,15 @@ use fraktor_stream_kernel::kernel::{
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct TraceRow {
   action: String,
+  #[serde(flatten)]
+  state: Snapshot,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
   started: bool,
   pre_start_count: usize,
   post_stop_count: usize,
@@ -47,6 +53,14 @@ struct TraceRow {
   out_port_failed: bool,
   keep_going: bool,
   finalized: bool,
+}
+
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Snapshot,
+  expected: Snapshot,
 }
 
 fn make_middle_stage_interpreter() -> (GraphInterpreter, Arc<AtomicUsize>, Arc<AtomicUsize>) {
@@ -73,7 +87,7 @@ fn make_middle_stage_interpreter() -> (GraphInterpreter, Arc<AtomicUsize>, Arc<A
   (interpreter, pre_hits, post_hits)
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
   let (mut interp, pre, post) = make_middle_stage_interpreter();
   for (idx, row) in rows.iter().enumerate() {
     match row.action.as_str() {
@@ -101,25 +115,40 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
     }
 
     let stage = interp.stage(1);
+    assert_eq!(pre.load(Ordering::SeqCst), stage.pre_start_count(), "{run_name} step {idx}: preStart hook runs");
+    assert_eq!(post.load(Ordering::SeqCst), stage.post_stop_count(), "{run_name} step {idx}: postStop hook runs");
     let counter = stage.shutdown_counter();
     let in_port = interp.port_state(0);
     let out_port = interp.port_state(1);
-
-    assert_eq!(stage.is_started(), row.started, "{run_name} step {idx} ({}) started", row.action);
-    assert_eq!(stage.pre_start_count(), row.pre_start_count, "{run_name} step {idx} ({}) preStartCount", row.action);
-    assert_eq!(pre.load(Ordering::SeqCst), row.pre_start_count, "{run_name} step {idx} ({}) pre_hits", row.action);
-    assert_eq!(in_port.in_closed, row.in_port_closed, "{run_name} step {idx} ({}) inPortClosed", row.action);
-    assert_eq!(out_port.out_closed, row.out_port_closed, "{run_name} step {idx} ({}) outPortClosed", row.action);
-    assert_eq!(out_port.in_failed, row.out_port_failed, "{run_name} step {idx} ({}) outPortFailed", row.action);
-    assert_eq!(counter.keep_going, row.keep_going, "{run_name} step {idx} ({}) keepGoing", row.action);
-
-    let next_is_finalize = rows.get(idx + 1).is_some_and(|next| next.action == "finalizeStageAction");
-    if !next_is_finalize {
-      assert_eq!(stage.is_finalized(), row.finalized, "{run_name} step {idx} ({}) finalized", row.action);
-      assert_eq!(stage.post_stop_count(), row.post_stop_count, "{run_name} step {idx} ({}) postStopCount", row.action);
-      assert_eq!(post.load(Ordering::SeqCst), row.post_stop_count, "{run_name} step {idx} ({}) post_hits", row.action);
+    let mut actual = Snapshot {
+      started: stage.is_started(),
+      pre_start_count: stage.pre_start_count(),
+      post_stop_count: stage.post_stop_count(),
+      in_port_closed: in_port.in_closed,
+      out_port_closed: out_port.out_closed,
+      out_port_failed: out_port.in_failed,
+      keep_going: counter.keep_going,
+      finalized: stage.is_finalized(),
+    };
+    // The interpreter finalizes in the same call that closes the last port;
+    // the model takes a separate finalizeStageAction step for it.
+    if rows.get(idx + 1).is_some_and(|next| next.action == "finalizeStageAction") {
+      actual.finalized = row.state.finalized;
+      actual.post_stop_count = row.state.post_stop_count;
+    }
+    if actual != row.state {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected: row.state.clone() }));
     }
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.state != mutant.state)
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -128,23 +157,31 @@ fn stage_lifecycle_runs_replay_on_interpreter() {
     serde_json::from_str(include_str!("stage_lifecycle_traces.json")).expect("decode stage_lifecycle_traces.json");
   assert!(!traces.is_empty());
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
 #[test]
 fn stage_lifecycle_rejects_broken_modes() {
-  // Mutant fixture negative control: replay harness must reject a mutant trace that omits
-  // incrementing postStopCount on finalization.
+  // Mutant fixture negative control: the mutant omits incrementing postStopCount on
+  // finalization. The interpreter must part from it at the first step where the mutant departs
+  // from the original model, in the state the original model holds there.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("stage_lifecycle_traces.json")).expect("decode stage_lifecycle_traces.json");
   let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("stage_lifecycle_skip_post_stop_traces.json"))
       .expect("decode stage_lifecycle_skip_post_stop_traces.json");
   assert!(!mutant_traces.is_empty());
   for (run_name, rows) in &mutant_traces {
-    assert!(
-      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: replay harness must reject skip_post_stop mutant trace"
-    );
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the interpreter follows the skip_post_stop mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, model[step].action.as_str()), "{run_name}");
+    assert_eq!(divergence.actual, model[step].state, "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, rows[step].state, "{run_name}: state of the mutant");
+    assert_eq!(divergence.actual, Snapshot { post_stop_count: 1, ..divergence.expected.clone() }, "{run_name}");
   }
 
   // Negative control 1 (bugDoublePreStartTest): calling init() twice never runs preStart twice.
