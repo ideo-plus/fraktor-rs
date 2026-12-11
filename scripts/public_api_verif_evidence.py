@@ -18,6 +18,7 @@ from check_mbt_gate import (
     check_replay_files_exist,
     check_required_schema,
 )
+from check_mbt_gate_scan import lex_rust
 from quint_lean_inventory import SORRY_RE, extract_lean_theorems, extract_qnt_symbols
 
 AXES = ("quint", "mbt", "pbt", "lean")
@@ -39,60 +40,6 @@ QUOTED_PATH = re.compile(r'"([^"\n]+\.qnt)"')
 CASE_LOOP = re.compile(r"\b(?:for\s+[^;{}]+\s+in\s+[^{;]*|while\s+[^{;]*|loop\s*)\{")
 CASE_CALL = re.compile(r"\.(?:for_each|try_for_each|all|any)\s*\(")
 OPEN_ASSERTION = re.compile(r"\b(?:prop_)?assert\w*!\s*\([^;]*$")
-RAW_STRING_START = re.compile(r'(?:b|c|br|cr)?r(#*)"')
-CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
-
-
-def lex_rust(text: str) -> tuple[str, str]:
-    """Return the source without comments, and the same text with literal contents blanked.
-
-    Both keep every offset of `text`, so a range found by scanning the masked text
-    can be sliced from the code text to read the literals inside it.
-    """
-    code, masked = list(text), list(text)
-
-    def blank(chars: list[str], start: int, end: int) -> None:
-        for index in range(start, end):
-            if chars[index] != "\n":
-                chars[index] = " "
-
-    index, length = 0, len(text)
-    while index < length:
-        after_ident = index > 0 and (text[index - 1].isalnum() or text[index - 1] == "_")
-        if text.startswith("//", index):
-            end = text.find("\n", index)
-            end = length if end == -1 else end
-            blank(code, index, end)
-            blank(masked, index, end)
-        elif text.startswith("/*", index):
-            depth, end = 1, index + 2
-            while end < length and depth:
-                if text.startswith("/*", end):
-                    depth, end = depth + 1, end + 2
-                elif text.startswith("*/", end):
-                    depth, end = depth - 1, end + 2
-                else:
-                    end += 1
-            blank(code, index, end)
-            blank(masked, index, end)
-        elif not after_ident and (raw := RAW_STRING_START.match(text, index)):
-            close = text.find('"' + raw.group(1), raw.end())
-            close = length if close == -1 else close
-            blank(masked, raw.end(), close)
-            end = min(length, close + 1 + len(raw.group(1)))
-        elif text[index] == '"':
-            end = index + 1
-            while end < length and text[end] != '"':
-                end += 2 if text[end] == "\\" else 1
-            blank(masked, index + 1, min(end, length))
-            end += 1
-        elif text[index] == "'" and (char := CHAR_LITERAL.match(text, index)):
-            blank(masked, index + 1, char.end() - 1)
-            end = char.end()
-        else:
-            end = index + 1
-        index = end
-    return "".join(code), "".join(masked)
 
 
 def closing_index(masked: str, start: int, opening: str, closing: str) -> int:
