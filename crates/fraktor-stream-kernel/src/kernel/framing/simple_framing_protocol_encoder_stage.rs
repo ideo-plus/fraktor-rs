@@ -24,7 +24,7 @@ use super::FramingError;
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
-  operators::{FlowStage, PullUpstreamOutHandler},
+  operators::{FlowStage, PullUpstreamOutHandler, TypedFlowStage},
   shape::{InletId, OutletId},
   stage::{InHandler, StageContext, StageLogic},
 };
@@ -62,6 +62,11 @@ impl InHandler for EncoderInHandler {
     let framed = ByteString::from_array(&header, 0, header.len()).concat(&message);
     cx.push(OutletId::new(0), framed).map_err(StreamError::from_protocol)
   }
+}
+
+impl TypedFlowStage for SimpleFramingProtocolEncoderStage {
+  type In = ByteString;
+  type Out = ByteString;
 }
 
 impl FlowStage for SimpleFramingProtocolEncoderStage {

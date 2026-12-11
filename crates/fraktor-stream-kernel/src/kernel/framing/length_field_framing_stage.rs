@@ -25,7 +25,7 @@ use super::FramingError;
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
-  operators::{FlowStage, SharedCore},
+  operators::{FlowStage, SharedCore, TypedFlowStage},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
 };
@@ -207,6 +207,11 @@ impl OutHandler for LengthFieldOutHandler {
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     self.state.run(|state| state.try_push_frame(cx))
   }
+}
+
+impl TypedFlowStage for LengthFieldFramingStage {
+  type In = ByteString;
+  type Out = ByteString;
 }
 
 impl FlowStage for LengthFieldFramingStage {

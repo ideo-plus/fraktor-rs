@@ -14,8 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! 1:1 replay of `specs/concat_interleave_orelse.qnt` on the real `Concat` and `Interleave`
-//! stages wired by `GraphDsl` (#1891).
+//! 1:1 replay of `specs/concat_interleave_orelse.qnt` on the three junctions wired by `GraphDsl`.
 //!
 //! The sink pulls again after every element, so the junction always holds demand on exactly one
 //! input: `activeIdx` is that input. `segCount` is measured on a fresh replay of the same prefix by
@@ -28,7 +27,7 @@ use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
-  graph_ops::{Concat, GraphDsl, GraphStage, Inlet, Interleave, Outlet, UniformFanInShape},
+  graph_ops::{Concat, GraphDsl, GraphStage, Inlet, Interleave, OrElse, Outlet, UniformFanInShape},
   interpreter::GraphInterpreter,
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -162,7 +161,8 @@ fn build(init: &Init) -> GraphInterpreter {
   match init.kind {
     | 0 => wire(Concat::<i32>::new(2).unwrap()),
     | 1 => wire(Interleave::<i32>::new(2, init.segment_size, init.eager_close).unwrap()),
-    | kind => panic!("opKind {kind} is not implemented in stage 5B-1"),
+    | 2 => wire(OrElse::<i32>::new()),
+    | kind => panic!("unexpected opKind {kind}"),
   }
 }
 
@@ -204,9 +204,17 @@ fn fail_other(interpreter: &mut GraphInterpreter) {
 
 fn apply(interpreter: &mut GraphInterpreter, action: &str) {
   match action {
-    | "concatPush" | "interleavePush" => push_active(interpreter),
-    | "concatActiveFinish" | "interleaveActiveFinish" => finish_active(interpreter),
+    | "concatPush" | "interleavePush" | "orElsePrimaryPush" | "orElseSecondaryPush" | "bugOrElseKeepsSecondaryOpen" => {
+      push_active(interpreter)
+    },
+    | "concatActiveFinish" | "interleaveActiveFinish" | "orElsePrimaryFinish" => finish_active(interpreter),
     | "concatUpstreamFail" | "interleaveUpstreamFail" => fail_other(interpreter),
+    | "orElsePrimaryFail" | "bugOrElseFallsBackOnError" => {
+      interpreter
+        .with_stage_context(0, |cx| cx.fail(OutletId::new(0), StreamError::from_message("primary failure")))
+        .expect("primary running");
+      interpreter.execute(LIMIT);
+    },
     | "bugConcatPullsSecondEarly" | "bugInterleaveForgetsCounterReset" | "idle" => {},
     | other => panic!("unexpected Quint action: {other}"),
   }
@@ -246,18 +254,20 @@ fn measured_seg_count(init: &Init, rows: &[TraceRow]) -> Option<usize> {
   Some(init.segment_size)
 }
 
-/// The first step and spec field whose observed value differs from the trace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The first step and spec field whose observed value differs from the trace, with both values.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Mismatch {
   step: usize,
   field: &'static str,
+  expected: String,
+  actual: String,
 }
 
 fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
   if actual == expected {
     Ok(())
   } else {
-    Err(Mismatch { step, field })
+    Err(Mismatch { step, field, expected: format!("{expected:?}"), actual: format!("{actual:?}") })
   }
 }
 
@@ -299,10 +309,13 @@ fn concat_interleave_orelse_runs_replay() {
   }
 }
 
-const EXPECTED_REJECTIONS: [(&str, Mismatch); 3] = [
-  ("bugConcatPullsSecondEarlyTest", Mismatch { step: 1, field: "activeIdx" }),
-  ("bugInterleaveForgetsCounterResetTest", Mismatch { step: 1, field: "segCount" }),
-  ("interleaveSegmentSwitchAndFinishTest", Mismatch { step: 2, field: "activeIdx" }),
+/// Each broken trace with the first diverging step, field, trace value and observed value.
+const EXPECTED_REJECTIONS: [(&str, usize, &str, &str, &str); 5] = [
+  ("bugConcatPullsSecondEarlyTest", 1, "activeIdx", "[1]", "[0]"),
+  ("bugInterleaveForgetsCounterResetTest", 1, "segCount", "2", "0"),
+  ("interleaveSegmentSwitchAndFinishTest", 2, "activeIdx", "[0]", "[1]"),
+  ("bugOrElseKeepsSecondaryOpenTest", 1, "in1Closed", "false", "true"),
+  ("bugOrElseFallsBackOnErrorTest", 1, "stageState", "0", "2"),
 ];
 
 #[test]
@@ -314,13 +327,18 @@ fn concat_interleave_orelse_rejects_broken_modes() {
     for (run_name, rows) in &traces(fixture) {
       let expected = EXPECTED_REJECTIONS
         .iter()
-        .find(|(name, _)| name == run_name)
-        .map(|(_, mismatch)| *mismatch)
+        .find(|(name, ..)| name == run_name)
+        .map(|&(_, step, field, expected, actual)| Mismatch {
+          step,
+          field,
+          expected: expected.to_owned(),
+          actual: actual.to_owned(),
+        })
         .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
       assert_eq!(
         replay_run(rows).err(),
         Some(expected),
-        "{run_name}: the broken trace must fail on its own step and field"
+        "{run_name}: the broken trace must fail on its own step, field and values"
       );
     }
   }

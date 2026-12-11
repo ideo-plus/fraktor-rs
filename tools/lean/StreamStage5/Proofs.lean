@@ -36,6 +36,14 @@ stage 5A Quint specifications:
 | `concat_advance_moves_by_one` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `concatActiveFinish` |
 | `concat_exhausted_cursor_stays` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `concatActiveFinish` (`stageState' = 1`) |
 | `interleave_counter_stays_below_segment_size` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `interleavePush`, `interleaveCounterBoundedAndWraps` |
+| `independent_bidi_leaves_other_channel_open` | `crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt` | `uncoupledChannelsStayIndependent` |
+| `coupled_bidi_completes_other_channel` | `crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt` | `ch1Complete`, `ch2Complete`, `coupledAnyCompleteCompletesBoth`; normal `ch1Cancel`, `ch2Cancel` |
+| `coupled_bidi_fails_other_channel` | `crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt` | `ch1Fail`, `ch2Fail`, `coupledAnyFailOrCancelPropagates` |
+| `or_else_primary_closes_open_fallback` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `orElsePrimaryPush`, `orElseCancelsSecondaryOnFirstPrimaryPush` |
+| `or_else_closed_primary_switches_iff_fallback_open` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `orElsePrimaryFinish` |
+| `or_else_open_primary_remains_selected` | `crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt` | `orElsePrimaryPush` |
+| `wire_tap_observer_does_not_control_upstream` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `wireTapTapCancel`, `wireTapNeverCancelsMainOnTapClose` |
+| `wire_tap_main_controls_upstream` | `crates/fraktor-stream-kernel/specs/fanout_routing.qnt` | `wireTapMainPull` |
 -/
 import StreamStage5.Types
 import StreamStage5.Funs
@@ -294,5 +302,38 @@ theorem interleave_counter_stays_below_segment_size (c : InterleaveCursor)
   · simp only [WP.spec_ok]
     simp
     scalar_tac
+
+theorem independent_bidi_leaves_other_channel_open (outcome : lifecycle.stage_outcome.StageOutcome) :
+    graph_ops.bidi_termination.BidiTermination.opposite .Independent outcome = ok none := by
+  rfl
+
+theorem coupled_bidi_completes_other_channel :
+    graph_ops.bidi_termination.BidiTermination.opposite .Coupled .Complete = ok (some .Complete) := by
+  rfl
+
+theorem coupled_bidi_fails_other_channel :
+    graph_ops.bidi_termination.BidiTermination.opposite .Coupled .Fail = ok (some .Fail) := by
+  rfl
+
+theorem or_else_primary_closes_open_fallback (fallback_open : Bool) :
+    graph_ops.or_else_input.OrElseInput.closes_fallback .Primary fallback_open = ok fallback_open := by
+  rfl
+
+theorem or_else_closed_primary_switches_iff_fallback_open (fallback_open : Bool) :
+    graph_ops.or_else_input.OrElseInput.select false fallback_open = ok (some .Fallback) ↔
+      fallback_open = true := by
+  cases fallback_open <;> simp [graph_ops.or_else_input.OrElseInput.select]
+
+theorem or_else_open_primary_remains_selected (fallback_open : Bool) :
+    graph_ops.or_else_input.OrElseInput.select true fallback_open = ok (some .Primary) := by
+  rfl
+
+theorem wire_tap_observer_does_not_control_upstream :
+    graph_ops.wire_tap_branch.WireTapBranch.controls_upstream .Tap = ok false := by
+  rfl
+
+theorem wire_tap_main_controls_upstream :
+    graph_ops.wire_tap_branch.WireTapBranch.controls_upstream .Main = ok true := by
+  rfl
 
 end StreamStage5.Proofs

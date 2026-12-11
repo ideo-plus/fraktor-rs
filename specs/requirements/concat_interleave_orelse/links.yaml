@@ -64,7 +64,12 @@ scenarios:
     - orElsePrimaryFail
     mbt_replays:
     - mbt-replays/stream-concat-interleave-orelse.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/concat_interleave_orelse_mbt_test.rs::concat_interleave_orelse_runs_replay
+    - crates/fraktor-stream-testkit/tests/flow_or_else_spec.rs::pass_primary_through_and_cancel_secondary
+    - crates/fraktor-stream-testkit/tests/flow_or_else_spec.rs::completes_after_primary_emits_even_while_fallback_cancellation_is_pending
+    - crates/fraktor-stream-testkit/tests/flow_or_else_spec.rs::switch_pending_demand_to_secondary_after_empty_primary
+    - crates/fraktor-stream-testkit/tests/flow_or_else_spec.rs::fail_when_primary_fails
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1489-1545
 negative_control_runs:
@@ -87,15 +92,15 @@ negative_control_runs:
     - EARS-CIO-003
     breaks:
     - orElseCancelsSecondaryOnFirstPrimaryPush
-    mbt_excluded_reason: 壊れたモード。Stage 5A では quint test と Apalache ミュータントで不変条件破綻を検証し、Stage
-      5B-5F（#1891）で Rust 負の対照へ接続する
+    mbt_replays:
+    - mbt-replays/stream-concat-interleave-orelse-mutants.json
   bugOrElseFallsBackOnErrorTest:
     ears_ids:
     - EARS-CIO-004
     breaks:
     - orElsePrimaryFailNeverSwitches
-    mbt_excluded_reason: 壊れたモード。Stage 5A では quint test と Apalache ミュータントで不変条件破綻を検証し、Stage
-      5B-5F（#1891）で Rust 負の対照へ接続する
+    mbt_replays:
+    - mbt-replays/stream-concat-interleave-orelse-mutants.json
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowConcatSpec.scala
   case: be able to concat Flow with a Source

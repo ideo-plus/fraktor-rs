@@ -59,6 +59,7 @@ scenarios:
     - crates/fraktor-stream-kernel/tests/io_framing_mbt_test.rs::io_framing_rejects_negative_controls
     - crates/fraktor-stream/tests/framing_spec.rs::work_with_various_byte_orders_frame_lengths_and_offsets
     - crates/fraktor-stream/tests/framing_spec.rs::report_oversized_frames
+    - crates/fraktor-stream/tests/framing_spec.rs::support_simple_framing_adapter
     - crates/fraktor-stream/tests/framing_spec.rs::fail_the_stage_on_negative_length_field_values
     - crates/fraktor-stream/tests/framing_spec.rs::fail_the_stage_on_compute_frame_size_values_less_than_minimum_chunk_size
     pekko_sources:
@@ -238,8 +239,6 @@ source_cases:
   case: support simple framing adapter
   scenarios:
   - SCN-SFR-002
-  gaps:
-  - GAP-SFR-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FramingSpec.scala
   case: fail the stage on negative length field values (#22367)
   scenarios:
@@ -423,10 +422,6 @@ source_cases:
   scenarios:
   - SCN-SFR-004
 gaps:
-- id: GAP-SFR-002
-  kind: cross-issue-dependency
-  issue: '#1891'
-  note: support simple framing adapter は BidiFlow の atop・reversed・join を使う。kernel に BidiFlow が入る段 5（#1891）の後で移植する
 - id: GAP-SFR-003
   kind: cross-issue-dependency
   issue: '#1893'
