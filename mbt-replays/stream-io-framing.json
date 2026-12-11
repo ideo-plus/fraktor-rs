@@ -4,7 +4,7 @@
   "layer": "runtime",
   "target_crate": "fraktor-stream-kernel",
   "role": "positive",
-  "mode": "quint-connect",
+  "mode": "fixture",
   "package": "fraktor-stream-kernel",
   "target": "io_framing_mbt_test",
   "test": "io_framing_runs_replay_on_interpreter",
@@ -12,5 +12,7 @@
   "step": "cargo test",
   "negative_controls": [
     "stream-io-framing-negative"
-  ]
+  ],
+  "fixture": "crates/fraktor-stream-kernel/tests/io_framing_traces.json",
+  "generator": "scripts/quint_run_fixtures.py"
 }
