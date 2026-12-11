@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Opens an issue when the push to main fails quint (specs) or (fixtures) (#1786).
+"""Opens an issue when the push to main fails quint (specs), (fixtures) or (mutants) (#1786).
 
 A merge group whose change has no Quint input leaves those parts out
 (scripts/ci_quint_parts.py), and the push to main runs them all again. A
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SWITCH_FILE = "scripts/ci_quint_parts.py"
 SWITCH = re.compile(r"^MERGE_GROUP_SELECTIVE = (True|False)$")
-NET_PARTS = ("quint (specs)", "quint (fixtures)")
+NET_PARTS = ("quint (specs)", "quint (fixtures)", "quint (mutants)")
 LABELS = ("bug", "severity:major", "ci")
 MILESTONE = "基盤：crate 構造・CI・検証の仕組み"
 
@@ -60,7 +60,7 @@ def commit_range(last_green: str | None, commits: list[tuple[str, str]] | None) 
 
 
 def title(sha: str) -> str:
-    return f"ci：main への push で Quint の specs・fixtures が落ちた（{sha[:9]}、#1786 の網）"
+    return f"ci：main への push で Quint の specs・fixtures・mutants が落ちた（{sha[:9]}、#1786 の網）"
 
 
 def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | None, commits: str) -> str:
@@ -68,22 +68,22 @@ def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | N
     origin = f"#{pr}" if pr else "（コミットの題から PR を読めなかった）"
     jobs = "\n".join(f"- {name}" for name in parts)
     return f"""# 起票のきっかけ
-main への push の CI（{run_url}）で、次のジョブが落ちた。#1786 の網（merge group で Quint の入力が変わらないときに specs・fixtures を流さない代わりに、main への push で全部流す）が拾った。
+main への push の CI（{run_url}）で、次のジョブが落ちた。#1786 の網（merge group で Quint の入力が変わらないときに specs・fixtures・mutants を流さない代わりに、main への push で全部流す）が拾った。
 {jobs}
 
 # 再現手順
 1. コミット {sha} を取り出す。
-2. `bash scripts/quint-check-specs.sh`（specs）か、ci.yml の quint (fixtures) の各 `--check` を流す。
+2. `bash scripts/quint-check-specs.sh`（specs）か、ci.yml の quint (fixtures) の各 `--check`、quint (mutants) の各台本を流す。
 
 # 期待される動作
-main の quint (specs)・(fixtures) が通る。
+main の quint (specs)・(fixtures)・(mutants) が通る。
 
 # 実際の動作
 上のジョブが落ちた。落ちたコミット {sha[:9]} の PR は {origin}。main への push の CI は最新のコミットだけを流す（#1839）ので、原因は次の範囲のどれかにある。
 {commits}
 
 # 影響範囲
-merge group は今、Quint の入力が変わらないときに specs・fixtures を流さない。入力の範囲に漏れがあると、同じ形の壊れが merge group を素通りする。
+merge group は今、Quint の入力が変わらないときに specs・fixtures・mutants を流さない。入力の範囲に漏れがあると、同じ形の壊れが merge group を素通りする。
 
 # 受け入れ条件
 - まず B を止める：{where} を `MERGE_GROUP_SELECTIVE = False` にする PR を出す。この1行だけで、merge group は #1786 の前と同じく毎回全部を流す。
@@ -94,7 +94,7 @@ merge group は今、Quint の入力が変わらないときに specs・fixtures
 （なし）
 
 # 検証方法・完了の証拠
-main の push の CI で、quint (specs)・(fixtures) が通る。
+main の push の CI で、quint (specs)・(fixtures)・(mutants) が通る。
 
 # 制約
 必須の検査の名前は変えない。
