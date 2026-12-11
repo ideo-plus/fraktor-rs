@@ -194,6 +194,60 @@ class SelectPrCiJobsFailClosedTests(unittest.TestCase):
         )
 
 
+class DocsOnlyTests(unittest.TestCase):
+    """A pull_request to main that changes only Markdown outside DOCS_ONLY_EXCLUDED is docs-only."""
+
+    def test_markdown_outside_the_excluded_places_is_docs_only_and_skips_all_six(self) -> None:
+        for paths in (
+            ["README.md"],
+            ["docs/design/ci-md-only-skip-design.md", "README.ja.md"],
+            ["tools/syn-check/README.md"],
+            ["scripts/issue-263/README.md", "benchmarks/actor-compare/README.md", ".takt/facets/x.md"],
+        ):
+            self.assertTrue(mod.docs_only("pull_request", paths), paths)
+            self.assertEqual(mod.select_pr_ci_jobs("pull_request", paths), ALL_FALSE, paths)
+
+    def test_markdown_a_build_or_rust_test_may_read_is_not_docs_only(self) -> None:
+        for path in (
+            "tools/syn-check/tests/ui/legacy/SUMMARY.md",
+            "tools/no-std-reentry-verify/src/notes.md",
+            ".github/ISSUE_TEMPLATE/bug_report.md",
+            "crates/fraktor-actor/README.md",
+        ):
+            self.assertFalse(mod.docs_only("pull_request", [path]), path)
+
+    def test_any_path_that_is_not_markdown_is_not_docs_only(self) -> None:
+        for paths in (
+            ["README.md", "crates/fraktor-actor/src/lib.rs"],
+            ["docs/design/x.md", "docs/design/x.tsv"],
+            ["README.md", "scripts/select_pr_ci_jobs.py"],
+            ["../outside.md"],
+            ["/abs/README.md"],
+        ):
+            self.assertFalse(mod.docs_only("pull_request", paths), paths)
+
+    def test_other_events_targets_and_unknown_changes_fail_closed(self) -> None:
+        for event in ("merge_group", "push", "workflow_dispatch", ""):
+            self.assertFalse(mod.docs_only(event, ["README.md"]), event)
+        self.assertFalse(mod.docs_only("pull_request", ["README.md"], base_ref="release"))
+        self.assertFalse(mod.docs_only("pull_request", None))
+        self.assertFalse(mod.docs_only("pull_request", []))
+
+    def test_cli_reports_docs_only_false_when_git_diff_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output_file = Path(tmp) / "github_output.txt"
+            with redirect_stdout(io.StringIO()):
+                mod.main(["--event", "pull_request", "--base", "", "--github-output", str(output_file)])
+            self.assertIn(f"{mod.DOCS_ONLY}=false", output_file.read_text(encoding="utf-8").splitlines())
+
+    def test_no_rust_source_embeds_markdown(self) -> None:
+        listed = subprocess.run(
+            ["git", "-C", str(mod.ROOT), "grep", "-nE", r"include_(str|bytes)!\([^)]*\.md", "--", "*.rs"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(listed.returncode, 1, f"a Rust source embeds Markdown; add it to DOCS_ONLY_EXCLUDED:\n{listed.stdout}")
+
+
 class SelectPrCiJobsCliTests(unittest.TestCase):
     def test_cli_outputs_json_and_github_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -207,11 +261,11 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
                     "--github-output", str(output_file),
                 ])
             self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(buf.getvalue()), ALL_FALSE)
+            self.assertEqual(json.loads(buf.getvalue()), {**ALL_FALSE, mod.DOCS_ONLY: True})
             lines = output_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(
                 lines,
-                [f"{job}=false" for job in mod.HEAVY_JOBS],
+                [f"{job}=false" for job in mod.HEAVY_JOBS] + [f"{mod.DOCS_ONLY}=true"],
             )
 
     def test_cli_git_diff_and_empty_or_invalid_base_fail_closed(self) -> None:
@@ -234,7 +288,7 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
                     "--repo-root", str(repo),
                 ])
             self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(buf.getvalue()), ALL_FALSE)
+            self.assertEqual(json.loads(buf.getvalue()), {**ALL_FALSE, mod.DOCS_ONLY: True})
 
             for bad_base in ("", mod.ZERO_SHA, "deadbeef" * 5):
                 with self.subTest(bad_base=bad_base):
@@ -248,7 +302,7 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
                             "--repo-root", str(repo),
                         ])
                     self.assertEqual(rc, 0)
-                    self.assertEqual(json.loads(buf.getvalue()), ALL_TRUE)
+                    self.assertEqual(json.loads(buf.getvalue()), {**ALL_TRUE, mod.DOCS_ONLY: False})
 
     def test_cli_git_diff_reads_mbt_replay_from_head_not_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -277,7 +331,7 @@ class SelectPrCiJobsCliTests(unittest.TestCase):
                     "--repo-root", str(repo),
                 ])
             self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(buf.getvalue()), _only("kernel-no-std"))
+            self.assertEqual(json.loads(buf.getvalue()), {**_only("kernel-no-std"), mod.DOCS_ONLY: False})
 
 
 STATUS_FUNCTIONS = ("success()", "failure()", "always()", "cancelled()")
@@ -316,7 +370,13 @@ def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
-def _context(event: str, outputs: dict[str, str] | None, jobs: str | None = None) -> dict[str, str | None]:
+DOCS_SKIPPED_JOBS = ("check", "quint-parts", "windows", "id-allocator")
+NEEDS_SELECTOR = mod.ALL_JOBS | {*DOCS_SKIPPED_JOBS, "docs-check"}
+
+
+def _context(
+    event: str, outputs: dict[str, str] | None, jobs: str | None = None, docs_only: str | None = None,
+) -> dict[str, str | None]:
     selector_succeeded = event == "pull_request" and outputs is not None
     context: dict[str, str | None] = {
         "github.event_name": event, "inputs.jobs": jobs,
@@ -324,6 +384,7 @@ def _context(event: str, outputs: dict[str, str] | None, jobs: str | None = None
     }
     for job in mod.HEAVY_JOBS:
         context[f"needs.{SELECTOR}.outputs.{job}"] = None if outputs is None else outputs[job]
+    context[f"needs.{SELECTOR}.outputs.{mod.DOCS_ONLY}"] = docs_only
     return context
 
 
@@ -343,7 +404,7 @@ class CiWorkflowWiringTests(unittest.TestCase):
             self.assertEqual(evaluate_if(selector["if"], context), event == "pull_request")
         self.assertEqual(
             selector["outputs"],
-            {job: f"${{{{ steps.select.outputs.{job} }}}}" for job in mod.HEAVY_JOBS},
+            {job: f"${{{{ steps.select.outputs.{job} }}}}" for job in (*mod.HEAVY_JOBS, mod.DOCS_ONLY)},
         )
         step = next(step for step in selector["steps"] if step.get("id") == "select")
         self.assertIs(step["continue-on-error"], True)
@@ -356,7 +417,7 @@ class CiWorkflowWiringTests(unittest.TestCase):
         for name, job in self.jobs.items():
             needs = job.get("needs", [])
             needs = [needs] if isinstance(needs, str) else needs
-            self.assertEqual(SELECTOR in needs, name in mod.ALL_JOBS, name)
+            self.assertEqual(SELECTOR in needs, name in NEEDS_SELECTOR, name)
             self.assertNotIn("name", job if name in mod.ALL_JOBS else {}, name)
 
     def test_pull_request_skips_exactly_the_jobs_the_selector_says_false(self) -> None:
@@ -381,6 +442,42 @@ class CiWorkflowWiringTests(unittest.TestCase):
             self.assertFalse(self._runs(job, _context("pull_request", all_false)), job)
 
 
+    def test_docs_only_pull_request_runs_docs_check_in_place_of_check(self) -> None:
+        all_false = {job: "false" for job in mod.HEAVY_JOBS}
+        context = _context("pull_request", all_false, docs_only="true")
+        self.assertTrue(self._runs("docs-check", context))
+        for job in (*DOCS_SKIPPED_JOBS, *mod.HEAVY_JOBS):
+            self.assertFalse(self._runs(job, context), job)
+
+    def test_docs_check_runs_only_for_docs_only_pull_request_or_its_dispatch(self) -> None:
+        for docs_only in ("false", "", None):
+            context = _context("pull_request", ALL_TRUE_OUTPUTS, docs_only=docs_only)
+            self.assertFalse(self._runs("docs-check", context), docs_only)
+            for job in DOCS_SKIPPED_JOBS:
+                self.assertTrue(self._runs(job, context), (job, docs_only))
+        for event in ("merge_group", "push"):
+            self.assertFalse(self._runs("docs-check", _context(event, None)), event)
+            self.assertTrue(self._runs("check", _context(event, None)), event)
+            self.assertTrue(self._runs("quint-parts", _context(event, None)), event)
+        self.assertTrue(self._runs("docs-check", _context("workflow_dispatch", None, "docs-check")))
+        self.assertFalse(self._runs("docs-check", _context("workflow_dispatch", None, "all")))
+        self.assertFalse(self._runs("check", _context("workflow_dispatch", None, "docs-check")))
+
+    def test_workflow_call_exports_docs_only_and_the_docs_check_result(self) -> None:
+        outputs = _load("ci.yml")[True]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["docs-only"]["value"], f"${{{{ jobs.{SELECTOR}.outputs.{mod.DOCS_ONLY} }}}}")
+        self.assertEqual(outputs["docs-check-result"]["value"], "${{ jobs.docs-check.outputs.last-step-result }}")
+        docs_check = self.jobs["docs-check"]
+        self.assertEqual(docs_check["runs-on"], "ubuntu-latest")
+        self.assertEqual(docs_check["outputs"]["last-step-result"], "${{ steps.fast_gates.outcome }}")
+        last = docs_check["steps"][-1]
+        self.assertEqual(last.get("id"), "fast_gates")
+        self.assertIn("scripts/check_fast_gates.sh", last["run"])
+
+
+ALL_TRUE_OUTPUTS = {job: "true" for job in mod.HEAVY_JOBS}
+
+
 class FraktorCiGateTests(unittest.TestCase):
     """Fraktor CI Gate reads only the reusable workflow's result and the check job's outputs."""
 
@@ -389,10 +486,13 @@ class FraktorCiGateTests(unittest.TestCase):
         self.gate = gate
         self.script = next(step["run"] for step in gate["steps"] if step.get("name") == "Require CI success")
 
-    def _exit_code(self, ci_result: str, event: str = "pull_request", quint_specs: str = "false") -> int:
+    def _exit_code(
+        self, ci_result: str, event: str = "pull_request", quint_specs: str = "false", **extra: str,
+    ) -> int:
         env = {
             **os.environ, "CI_RESULT": ci_result, "CHECK_RESULT": "success", "EVENT": event,
             "FULL_CHECK": "true", "QUINT_SPECS": quint_specs, "GITHUB_STEP_SUMMARY": "",
+            "DOCS_ONLY": "", "DOCS_CHECK_RESULT": "", **extra,
         }
         return subprocess.run(["bash", "-e", "-c", self.script], env=env, capture_output=True).returncode
 
@@ -406,6 +506,19 @@ class FraktorCiGateTests(unittest.TestCase):
         self.assertEqual(self._exit_code("success", "merge_group", "true"), 0)
         for result in ("failure", "cancelled", "skipped", ""):
             self.assertEqual(self._exit_code(result), 1, result)
+
+    def test_docs_only_pull_request_passes_on_the_docs_check_alone(self) -> None:
+        skipped_check = {"CHECK_RESULT": "", "FULL_CHECK": "", "QUINT_SPECS": "", "DOCS_ONLY": "true"}
+        self.assertEqual(self._exit_code("success", **skipped_check, DOCS_CHECK_RESULT="success"), 0)
+        for result in ("failure", "cancelled", "skipped", ""):
+            self.assertEqual(self._exit_code("success", **skipped_check, DOCS_CHECK_RESULT=result), 1, result)
+        self.assertEqual(self._exit_code("failure", **skipped_check, DOCS_CHECK_RESULT="success"), 1)
+
+    def test_docs_only_is_ignored_outside_pull_request_and_when_not_true(self) -> None:
+        skipped_check = {"CHECK_RESULT": "", "FULL_CHECK": "", "QUINT_SPECS": "", "DOCS_CHECK_RESULT": "success"}
+        self.assertEqual(self._exit_code("success", "merge_group", **skipped_check, DOCS_ONLY="true"), 1)
+        for docs_only in ("", "false", "TRUE"):
+            self.assertEqual(self._exit_code("success", **skipped_check, DOCS_ONLY=docs_only), 1, docs_only)
 
 
 if __name__ == "__main__":

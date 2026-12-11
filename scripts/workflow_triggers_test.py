@@ -726,7 +726,10 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
         quint = workflow["jobs"]["quint"]
         self.assertEqual(quint["needs"], "quint-parts")
         self.assertEqual(quint["strategy"]["matrix"]["include"], "${{ fromJSON(needs.quint-parts.outputs.matrix) }}")
-        self.assertEqual(quint["if"], workflow["jobs"]["quint-parts"]["if"])
+        # quint-parts also skips a Markdown-only pull_request; quint then skips with it.
+        dispatch = quint["if"].removeprefix("${{ ").removesuffix(" }}")
+        self.assertIn(f"({dispatch})", workflow["jobs"]["quint-parts"]["if"])
+        self.assertIn("needs.pr-ci-jobs.outputs.docs-only != 'true'", workflow["jobs"]["quint-parts"]["if"])
         outputs = workflow["on"]["workflow_call"]["outputs"]
         self.assertEqual(outputs["quint-specs"]["value"], "${{ jobs.quint-parts.outputs.specs }}")
         env = load("main-pr-ci.yml")["jobs"]["gate"]["steps"][0]["env"]
