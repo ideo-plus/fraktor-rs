@@ -365,7 +365,7 @@ done
 ### W5 Tokio のホスト実装
 
 - [ ] W3 の後。W4 との共用が必要な箇所は Port の試験契約とする。対象は Tokio のネットワーク実装と `net`、ホストの組み立て、Tokio のループバック Spec・MBT。
-- [ ] 実 runtime に std と同じソケット契約を適用する。確立、accept、read/write を待っている状態と初回 poll 前の両方でタスクを止め、runtime 終了後のタスクと登録を 0 件にする。各接続の read/write の待機は方向ごとに 1 件まで。準備完了の記録を実際の `WouldBlock` で消した直後に対向がデータと FIN を送り、迂回の read を短く終わらせる（pull の 1 回の read と、push の短い read の両方）。残りのバイトと EOF が次の待機の通知で届き、待機が期限まで止まらないことを Linux・macOS・Windows で確かめる。負の対照として、正の read の後に記録を消す変異ではこの試験が期限で落ちることを確かめる。
+- [ ] 実 runtime に std と同じソケット契約を適用する。確立、accept、read/write を待っている状態と初回 poll 前の両方でタスクを止め、runtime 終了後のタスクと登録を 0 件にする。各接続の read/write の待機は方向ごとに 1 件まで。準備完了の記録を実際の `WouldBlock` で消した直後に対向がデータと FIN を送り、迂回の read を短く終わらせる（pull の 1 回の read と、push の短い read の両方）。残りのバイトと EOF が次の待機の通知で届き、待機が期限まで止まらないことを Linux・macOS・Windows で確かめる。負の対照は FIN を送らない場合で確かめる。Tokio は記録を消しても `READ_CLOSED` を残す（tokio 1.54.1 `src/runtime/io/scheduled_io.rs:372–377`）ので、FIN の後では記録を消す変異でも次の待機が通ってしまうためである。対向がデータだけを送り、残りのバイトがある状態で、正の read の後に記録を消す変異では、最初に食い違う段（短い read の後の次の待機）が期限で落ち、残りのバイトが届かないことを照合する。
 - [ ] `cargo test -p fraktor-actor-adaptor-tokio --test tokio_tcp_bridge_mbt_test`、`cargo test -p fraktor-actor --features tokio --test tokio_tcp_integration_spec --test tokio_inet_socket_option_spec`、`cargo tree -p fraktor-actor-adaptor-tokio -e normal,features`。複数スレッド runtime でも終了順と再入を検査する。
 
 ### W6 WritePath と互換確認
