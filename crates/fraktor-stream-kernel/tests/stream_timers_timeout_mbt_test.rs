@@ -25,7 +25,6 @@ extern crate fraktor_actor;
 
 use std::{
   collections::{BTreeMap, VecDeque},
-  panic,
   sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc,
@@ -50,15 +49,30 @@ const TIMED_STAGE: usize = 1;
 const KEEP_ALIVE: Duration = Duration::from_millis(100);
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct TraceRow {
   action: String,
+  #[serde(flatten)]
+  state: Snapshot,
+}
+
+/// The state variables of the model that the replay compares at every step.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
   timer_gen: u64,
   active_gen: u64,
   timer_active: bool,
   pending_msg_gen: u64,
   on_timer_calls: usize,
   injected_keep_alive_count: usize,
+}
+
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Snapshot,
+  expected: Snapshot,
 }
 
 struct ManualClock(AtomicU64);
@@ -155,7 +169,7 @@ impl Harness {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
   let mut h = Harness::new();
   for (idx, row) in rows.iter().enumerate() {
     match row.action.as_str() {
@@ -176,15 +190,28 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       },
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
-    let at = format!("{run_name} step {idx} ({})", row.action);
     let slot = h.timer_registry.slot(TIMED_STAGE, KEY).unwrap_or_default();
-    assert_eq!(slot.generation(), row.timer_gen, "{at} timerGen");
-    assert_eq!(slot.active_generation(), row.active_gen, "{at} activeGen");
-    assert_eq!(h.timers.is_active(KEY), row.timer_active, "{at} timerActive");
-    assert_eq!(h.in_flight.front().map_or(0, |firing| firing.generation()), row.pending_msg_gen, "{at} pendingMsgGen");
-    assert_eq!(h.on_timer_calls.load(Ordering::SeqCst), row.on_timer_calls, "{at} onTimerCalls");
-    assert_eq!(h.injected.load(Ordering::SeqCst), row.injected_keep_alive_count, "{at} injectedKeepAliveCount");
+    let actual = Snapshot {
+      timer_gen: slot.generation(),
+      active_gen: slot.active_generation(),
+      timer_active: h.timers.is_active(KEY),
+      pending_msg_gen: h.in_flight.front().map_or(0, |firing| firing.generation()),
+      on_timer_calls: h.on_timer_calls.load(Ordering::SeqCst),
+      injected_keep_alive_count: h.injected.load(Ordering::SeqCst),
+    };
+    if actual != row.state {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected: row.state.clone() }));
+    }
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || original.state != mutant.state)
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -193,7 +220,9 @@ fn stream_timers_timeout_runs_replay_on_registry() {
     .expect("decode stream_timers_timeout_traces.json");
   assert_eq!(traces.len(), 1);
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
@@ -201,14 +230,24 @@ fn stream_timers_timeout_runs_replay_on_registry() {
 fn stream_timers_timeout_rejects_stale_generation_mutant() {
   // Negative control (bugAcceptStaleTimerGen): the mutant spec runs onTimer for a cancelled
   // timer's in-flight message; the registry drops it, so the replay must reject the trace.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("stream_timers_timeout_traces.json"))
+      .expect("decode stream_timers_timeout_traces.json");
   let mutant: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("stream_timers_timeout_accept_stale_traces.json"))
       .expect("decode stream_timers_timeout_accept_stale_traces.json");
   assert!(!mutant.is_empty());
   for (run_name, rows) in &mutant {
-    assert!(
-      panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: the replay must reject the accept_stale mutant"
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the registry follows the accept_stale mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, "deliverTimerMsg"), "{run_name}");
+    assert_eq!(divergence.actual, model[step].state, "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, rows[step].state, "{run_name}: state of the mutant");
+    assert_eq!(
+      divergence.actual,
+      Snapshot { on_timer_calls: divergence.expected.on_timer_calls - 1, ..divergence.expected.clone() },
+      "{run_name}: the registry drops the stale firing"
     );
   }
 

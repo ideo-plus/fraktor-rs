@@ -47,6 +47,28 @@ struct Step {
   req: ModelRequest,
 }
 
+/// The variables of a request the replay reads back from the group after a step.
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
+  asked_count: usize,
+  deliveries: usize,
+  outcome: String,
+}
+
+impl Observed {
+  fn of(req: &ModelRequest) -> Self {
+    Self { asked_count: req.asked_count, deliveries: req.deliveries, outcome: req.outcome.clone() }
+  }
+}
+
+/// Where a replay leaves the model: a step whose state the group shows differently, or a step
+/// the replay cannot drive.
+#[derive(Debug, PartialEq, Eq)]
+enum Departure {
+  Diverged { step: usize, action: String, actual: Observed, model: Observed },
+  CannotReplay(String),
+}
+
 #[derive(Default)]
 struct ManualClock(Mutex<Duration>);
 
@@ -76,7 +98,7 @@ impl Actor for CapturedReplyActor {
   }
 }
 
-fn replay_trace(steps: &[Step]) -> Result<(), String> {
+fn replay_trace(steps: &[Step]) -> Result<(), Box<Departure>> {
   let routee_count = steps[0].req.routee_count;
 
   let mut system = ActorSystem::new("TailChoppingMbt", Arc::new(ChannelBoundary::new()));
@@ -108,7 +130,7 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
   );
   system.run_until_idle();
 
-  for step in &steps[1..] {
+  for (index, step) in steps.iter().enumerate().skip(1) {
     match step.action.as_str() {
       | "startRequest" => {
         group.tell("work", probe.clone());
@@ -134,7 +156,7 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
         clock.advance(within);
         system.run_until_idle();
       },
-      | other => return Err(format!("unknown action {other}")),
+      | other => return Err(Box::new(Departure::CannotReplay(format!("unknown action {other}")))),
     }
 
     let got_asked = asked.load(Ordering::SeqCst);
@@ -149,17 +171,10 @@ fn replay_trace(steps: &[Step]) -> Result<(), String> {
       | Some(_) => "reply",
     };
 
-    if got_asked != step.req.asked_count {
-      return Err(format!("asked_count mismatch on {}: rust={got_asked} model={}", step.action, step.req.asked_count));
-    }
-    if got_deliveries != step.req.deliveries {
-      return Err(format!(
-        "deliveries mismatch on {}: rust={got_deliveries} model={}",
-        step.action, step.req.deliveries
-      ));
-    }
-    if got_outcome != step.req.outcome {
-      return Err(format!("outcome mismatch on {}: rust={got_outcome} model={}", step.action, step.req.outcome));
+    let actual = Observed { asked_count: got_asked, deliveries: got_deliveries, outcome: got_outcome.to_owned() };
+    let model = Observed::of(&step.req);
+    if actual != model {
+      return Err(Box::new(Departure::Diverged { step: index, action: step.action.clone(), actual, model }));
     }
   }
   Ok(())
@@ -186,16 +201,38 @@ fn tail_chopping_router_matches_quint_spec() {
     ("lateReplyIgnoredTest", &traces.late_reply_ignored_test),
   ] {
     assert!(!steps.is_empty(), "{name} must not be empty");
-    replay_trace(steps).unwrap_or_else(|err| panic!("positive trace {name} failed: {err}"));
+    replay_trace(steps).unwrap_or_else(|err| panic!("positive trace {name} failed: {err:?}"));
   }
 }
 
 #[test]
 fn tail_chopping_router_rejects_broken_mutants() {
+  // The mutant delivers a second reply after the request completed; the group delivers only the
+  // first, so the replay parts at the late reply with one delivery.
   let m1: Traces =
     itf::from_str(include_str!("tail_chopping_router_duplicate_delivery_traces.json")).expect("parse m1");
-  assert!(replay_trace(&m1.bug_duplicate_delivery_test).is_err(), "duplicate_delivery must fail");
+  let steps = &m1.bug_duplicate_delivery_test;
+  assert_eq!(
+    replay_trace(steps),
+    Err(Box::new(Departure::Diverged {
+      step: 3,
+      action: String::from("routeeReplies"),
+      actual: Observed { deliveries: 1, ..Observed::of(&steps[3].req) },
+      model: Observed { asked_count: 1, deliveries: 2, outcome: String::from("reply") },
+    }))
+  );
+  // The mutant keeps asking routees after the first reply; the group stops, so the replay parts
+  // at the next interval tick with one routee asked.
   let m2: Traces =
     itf::from_str(include_str!("tail_chopping_router_sends_after_complete_traces.json")).expect("parse m2");
-  assert!(replay_trace(&m2.bug_sends_after_complete_test).is_err(), "sends_after_complete must fail");
+  let steps = &m2.bug_sends_after_complete_test;
+  assert_eq!(
+    replay_trace(steps),
+    Err(Box::new(Departure::Diverged {
+      step: 3,
+      action: String::from("intervalTick"),
+      actual: Observed { asked_count: 1, ..Observed::of(&steps[3].req) },
+      model: Observed { asked_count: 2, deliveries: 1, outcome: String::from("reply") },
+    }))
+  );
 }

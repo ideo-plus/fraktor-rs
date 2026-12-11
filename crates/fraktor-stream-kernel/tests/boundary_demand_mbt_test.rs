@@ -53,6 +53,62 @@ struct TraceRow {
   out_failed: bool,
 }
 
+/// What the replay reads from the boundaries after a step, in the units of the implementation.
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
+  in_subscribed: bool,
+  in_buf_count: u32,
+  in_total_requested: u64,
+  upstream_requested: u64,
+  in_total_received: u64,
+  in_upstream_completed: bool,
+  in_downstream_cancelled: bool,
+  out_demand: i64,
+  out_delivered: u64,
+  out_downstream_cancelled: bool,
+  out_upstream_completed: bool,
+  subscriber_completed: bool,
+  out_failed: bool,
+  subscriber_failed: bool,
+}
+
+impl Observed {
+  /// What the boundaries show in the state a model row describes.
+  fn of(row: &TraceRow) -> Self {
+    let out_demand = if row.out_saturated {
+      i64::MAX - (MODEL_MAX_DEMAND - row.out_demand)
+    } else if row.out_demand == 6 {
+      SATURATING_HALF_PLUS_ONE
+    } else {
+      row.out_demand
+    };
+    Self {
+      in_subscribed: row.in_subscribed,
+      in_buf_count: row.in_buf_count,
+      in_total_requested: row.in_total_requested,
+      upstream_requested: row.in_total_requested,
+      in_total_received: row.in_total_received,
+      in_upstream_completed: row.in_upstream_completed,
+      in_downstream_cancelled: row.in_downstream_cancelled,
+      out_demand,
+      out_delivered: row.out_delivered,
+      out_downstream_cancelled: row.out_downstream_cancelled,
+      out_upstream_completed: row.out_upstream_completed,
+      subscriber_completed: row.out_upstream_completed && !row.out_failed,
+      out_failed: row.out_failed,
+      subscriber_failed: row.out_failed,
+    }
+  }
+}
+
+#[derive(Debug)]
+struct Divergence {
+  step: usize,
+  action: String,
+  actual: Observed,
+  expected: Observed,
+}
+
 #[derive(Default)]
 struct RecordingSubscription {
   requested: AtomicI64,
@@ -101,7 +157,7 @@ impl CollectingSubscriber {
   }
 }
 
-fn replay_run(run_name: &str, rows: &[TraceRow]) {
+fn replay_run(run_name: &str, rows: &[TraceRow]) -> Result<(), Box<Divergence>> {
   let mut input = BatchingActorInputBoundary::<i32>::try_new(4).expect("power-of-two capacity");
   let upstream_sub = Arc::new(RecordingSubscription::default());
   let out = ActorOutputBoundary::<i32>::new();
@@ -156,69 +212,36 @@ fn replay_run(run_name: &str, rows: &[TraceRow]) {
       | other => panic!("{run_name} step {idx}: unexpected Quint action: {other}"),
     }
 
-    assert_eq!(input.is_subscribed(), row.in_subscribed, "{run_name} step {idx} ({}) inSubscribed", row.action);
-    assert_eq!(input.budget().buffered, row.in_buf_count, "{run_name} step {idx} ({}) inBufCount", row.action);
-    assert_eq!(
-      input.total_requested(),
-      row.in_total_requested,
-      "{run_name} step {idx} ({}) inTotalRequested",
-      row.action
-    );
-    assert_eq!(
-      u64::try_from(upstream_sub.requested.load(Ordering::SeqCst)).expect("non-negative"),
-      row.in_total_requested,
-      "{run_name} step {idx} ({}) upstream requested",
-      row.action
-    );
-    assert_eq!(input.total_received(), row.in_total_received, "{run_name} step {idx} ({}) inTotalReceived", row.action);
-    assert_eq!(
-      input.budget().upstream_completed,
-      row.in_upstream_completed,
-      "{run_name} step {idx} ({}) inUpstreamCompleted",
-      row.action
-    );
-    assert_eq!(
-      input.is_downstream_cancelled(),
-      row.in_downstream_cancelled,
-      "{run_name} step {idx} ({}) inDownstreamCancelled",
-      row.action
-    );
-
-    let expected_demand = if row.out_saturated {
-      i64::MAX - (MODEL_MAX_DEMAND - row.out_demand)
-    } else if row.out_demand == 6 {
-      SATURATING_HALF_PLUS_ONE
-    } else {
-      row.out_demand
+    let actual = Observed {
+      in_subscribed: input.is_subscribed(),
+      in_buf_count: input.budget().buffered,
+      in_total_requested: input.total_requested(),
+      upstream_requested: u64::try_from(upstream_sub.requested.load(Ordering::SeqCst)).expect("non-negative"),
+      in_total_received: input.total_received(),
+      in_upstream_completed: input.budget().upstream_completed,
+      in_downstream_cancelled: input.is_downstream_cancelled(),
+      out_demand: out.remaining_demand(),
+      out_delivered: out.delivered_count(),
+      out_downstream_cancelled: out.is_downstream_cancelled(),
+      out_upstream_completed: out.is_upstream_completed(),
+      subscriber_completed: sub.completed.load(Ordering::SeqCst),
+      out_failed: out.is_failed(),
+      subscriber_failed: !sub.errors.lock().unwrap().is_empty(),
     };
-    assert_eq!(out.remaining_demand(), expected_demand, "{run_name} step {idx} ({}) outDemand", row.action);
-    assert_eq!(out.delivered_count(), row.out_delivered, "{run_name} step {idx} ({}) outDelivered", row.action);
-    assert_eq!(
-      out.is_downstream_cancelled(),
-      row.out_downstream_cancelled,
-      "{run_name} step {idx} ({}) outDownstreamCancelled",
-      row.action
-    );
-    assert_eq!(
-      out.is_upstream_completed(),
-      row.out_upstream_completed,
-      "{run_name} step {idx} ({}) outUpstreamCompleted",
-      row.action
-    );
-    assert_eq!(
-      sub.completed.load(Ordering::SeqCst),
-      row.out_upstream_completed && !row.out_failed,
-      "{run_name} step {idx} ({}) subscriber on_complete delivered",
-      row.action
-    );
-    assert_eq!(out.is_failed(), row.out_failed, "{run_name} step {idx} ({}) outFailed", row.action);
-    assert_eq!(
-      !sub.errors.lock().unwrap().is_empty(),
-      row.out_failed,
-      "{run_name} step {idx} ({}) subscriber on_error delivered",
-      row.action
-    );
+    let expected = Observed::of(row);
+    if actual != expected {
+      return Err(Box::new(Divergence { step: idx, action: row.action.clone(), actual, expected }));
+    }
   }
+  Ok(())
+}
+
+fn first_divergence(original: &[TraceRow], mutant: &[TraceRow]) -> usize {
+  original
+    .iter()
+    .zip(mutant)
+    .position(|(original, mutant)| original.action != mutant.action || Observed::of(original) != Observed::of(mutant))
+    .expect("the mutant run departs from the original model")
 }
 
 #[test]
@@ -227,22 +250,34 @@ fn boundary_demand_runs_replay() {
     serde_json::from_str(include_str!("boundary_demand_traces.json")).expect("decode boundary_demand_traces.json");
   assert!(!traces.is_empty());
   for (run_name, rows) in &traces {
-    replay_run(run_name, rows);
+    if let Err(divergence) = replay_run(run_name, rows) {
+      panic!("{run_name}: {divergence:?}");
+    }
   }
 }
 
 #[test]
 fn boundary_demand_rejects_broken_modes() {
-  // Mutant fixture negative control: replay harness must reject a mutant trace that fails to
-  // decrement demand on delivery.
+  // Mutant fixture negative control: the mutant fails to decrement demand on delivery. The
+  // boundary must part from it at the first step where the mutant departs from the original
+  // model, in the state the original model holds there.
+  let original: BTreeMap<String, Vec<TraceRow>> =
+    serde_json::from_str(include_str!("boundary_demand_traces.json")).expect("decode boundary_demand_traces.json");
   let mutant_traces: BTreeMap<String, Vec<TraceRow>> =
     serde_json::from_str(include_str!("boundary_demand_keep_demand_traces.json"))
       .expect("decode boundary_demand_keep_demand_traces.json");
   assert!(!mutant_traces.is_empty());
   for (run_name, rows) in &mutant_traces {
-    assert!(
-      std::panic::catch_unwind(|| replay_run(run_name, rows)).is_err(),
-      "{run_name}: replay harness must reject keep_demand mutant trace"
+    let model = &original[run_name];
+    let step = first_divergence(model, rows);
+    let divergence = replay_run(run_name, rows).expect_err("the boundary follows the keep_demand mutant");
+    assert_eq!((divergence.step, divergence.action.as_str()), (step, "outDeliverNext"), "{run_name}");
+    assert_eq!(divergence.actual, Observed::of(&model[step]), "{run_name}: state of the original model");
+    assert_eq!(divergence.expected, Observed::of(&rows[step]), "{run_name}: state of the mutant");
+    assert_eq!(
+      divergence.actual,
+      Observed { out_demand: divergence.expected.out_demand - 1, ..divergence.expected },
+      "{run_name}"
     );
   }
 
