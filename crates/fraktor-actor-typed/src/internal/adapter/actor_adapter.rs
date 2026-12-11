@@ -191,7 +191,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
     if let Some(adapt) = adapter {
       self.with_safely_adapted(classic, move || adapt(payload), Self::handle_any_message)?;
     } else {
-      classic.unhandled(CarriedMessage::new(payload));
+      classic.unhandled(CarriedMessage::new(payload).into_message());
     }
     Ok(())
   }
@@ -263,7 +263,7 @@ impl<T: Send + 'static> ActorAdapter<T> {
       | NextBehaviorStep::Unhandled => {
         self.clear_behavior_on_failure();
         if report_unhandled {
-          classic.unhandled(CarriedMessage::<T>::empty());
+          classic.unhandled(CarriedMessage::<T>::empty().into_message());
         }
         return Ok(());
       },

@@ -45,11 +45,11 @@ impl<T> ClassicRef<T> {
 
 impl<T: Send + 'static> ActorRefImpl<T> for ClassicRef<T> {
   fn tell(&self, message: T) {
-    self.target.tell(CarriedMessage::new(message), self.no_sender.clone());
+    self.target.tell(CarriedMessage::new(message).into_message(), self.no_sender.clone());
   }
 
   fn tell_any(&self, message: Box<dyn Any + Send>) {
-    self.target.tell(CarriedMessage::new(message), self.no_sender.clone());
+    self.target.tell(CarriedMessage::new(message).into_message(), self.no_sender.clone());
   }
 
   fn path(&self) -> &ActorPath {
