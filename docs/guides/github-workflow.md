@@ -118,7 +118,7 @@
   - 出どころ：元帥・副元帥（2026-12-06 `msg_f44a958edae8`、2026-12-07）、事故再発防止（2026-12-03）
 - **`target/` と `CARGO_TARGET_DIR`**：
   - 共有の `CARGO_TARGET_DIR` は使わず（`unset CARGO_TARGET_DIR`）、作業ツリー内の `target/` を使う（共有すると `verify_green_test.py` 等の一時 crate に引き継がれて失敗するため）。
-  - Mac では `check_pr.sh` が実行後に、その作業ツリーのビルド出力を削除する。同じ作業ツリーに実行中の検査がある場合や、`FRAKTOR_CHECK_PR_KEEP_TARGET=1` を指定した場合は保持する。
+  - Mac では `check_pr.sh` が実行後に、その作業ツリーのビルド出力を削除する。同じ作業ツリーで別の `check_pr.sh` が実行中の場合は出力を保持する。`cargo test` などを別途並行して実行する場合は、`check_pr.sh` に `FRAKTOR_CHECK_PR_KEEP_TARGET=1` を指定する。
   - 出どころ：オーナー（2026-12-05「終わったら消せばいいのでは」）、元帥（2026-12-06）
 - **削除コマンドの安全策**：
   - 試し・再現・計測で一時ファイルを削除するスクリプトは、`set -euo pipefail` の下で `T=$(mktemp -d) || exit 1` を作り、`rm -rf "${T:?}/..."` のように一時ディレクトリ配下の絶対パスのみを対象にする。

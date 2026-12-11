@@ -73,7 +73,8 @@
 
 ## 6. ローカル実行時の計算資源保護
 
-- リポジトリのルートから `tools/lean/scripts/build.sh lake build <対象>` を実行する。ファイル 1 つの確認も `tools/lean/scripts/build.sh lake env lean <ファイル>` を使う。Charon と Aeneas は同じスクリプトの `charon`・`aeneas`、ほかの Lean のコマンドは `run` で実行する。
+- リポジトリのルートから `tools/lean/scripts/build.sh lake build <対象>` を実行する。ファイル 1 つの確認には `tools/lean/scripts/build.sh lake env lean RoundUp.lean` のように、`tools/lean/` からの相対パスを渡す。スクリプトは `tools/lean/` に移動してから Lake を呼ぶ。
+- Charon と Aeneas は同じスクリプトの `charon`・`aeneas`、ほかの Lean のコマンドは `run` で実行する。
 - `tools/lean/syn-check/` の `extract.sh`・`mutants.py` と、`tools/lean/ledger-domain/` の `check.sh`・`extract.sh`・`negative_control.sh` は、スクリプト自身が `build.sh` を経由する。そのスクリプトを直接実行する。
 - `build.sh` が `heavy-queue run --kind lean --` を呼ぶ。`scripts/check_pr.sh` の Lean の段は、`lake build` と公理の監査を `heavy-queue-lean-verify` に委ねる。遠隔で実行できない場合はローカルの Lean 用の列に戻る。Charon と Aeneas の再抽出は `build.sh` を使う。
 - 手書きの Lean ファイルは `import HeavyQueueGuard` を付ける。`module` 形式では `public meta import HeavyQueueGuard` を使う。ガードの import は [build.sh の試験](../../tools/lean/scripts/build_test.py) が確認する。生成ファイルだけを Lean で確認するときも、生成元の Charon・Aeneas を呼ぶときも `build.sh` を通す。[実行時の強制手段](../../AGENTS.md#ルールと強制手段の対応表)
