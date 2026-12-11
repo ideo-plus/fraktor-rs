@@ -29,6 +29,8 @@ use fraktor_actor_port::sync::{LockFactory, RawLock};
 
 use super::StdLockFactory;
 
+mod std_raw_lock_mbt_test;
+
 use std::vec::Vec;
 #[test]
 fn each_call_runs_the_section_once() {

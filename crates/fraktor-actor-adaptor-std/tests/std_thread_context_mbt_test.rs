@@ -23,9 +23,7 @@
 //! commands in order. Context ids are compared by first appearance, because
 //! the counter behind them is shared by the whole process. `holdLock` makes
 //! thread 1 enter a section and wait in it until `releaseLock`;
-//! `tryFromOther` tries the lock on thread 2, and `waitFromOther` takes it
-//! there with `lock`, which sleeps while thread 1 holds it (#2325). `drawIds`
-//! draws identifiers on
+//! `tryFromOther` tries the lock on thread 2. `drawIds` draws identifiers on
 //! a fresh thread, whose thread-local state is seeded on the first draw.
 //!
 //! The negative controls replay the runs of the broken modes; each must
@@ -47,8 +45,6 @@ use serde::Deserialize;
 
 const DRAWS: usize = 8;
 const WAIT: Duration = Duration::from_secs(5);
-/// How long a waiter is given to run out of its spin and fall asleep.
-const SETTLE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -58,7 +54,6 @@ struct Observed {
   sections: usize,
   last_try: String,
   held: bool,
-  waiting: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,13 +103,6 @@ impl Worker {
     self.send(Box::new(move || result_tx.send(command()).expect("the replay waits for the result")));
     result_rx.recv_timeout(WAIT).expect("the worker answers")
   }
-
-  /// Lets the worker's thread run on without joining it, for a thread that a
-  /// broken lock never wakes.
-  fn detach(&mut self) {
-    drop(self.commands.take());
-    drop(self.handle.take());
-  }
 }
 
 impl Drop for Worker {
@@ -130,7 +118,6 @@ struct Replay {
   lock: Arc<dyn RawLock>,
   sections: Arc<AtomicUsize>,
   held: Arc<AtomicBool>,
-  waiting: Arc<AtomicBool>,
   release: Option<Sender<()>>,
   workers: [Worker; 2],
   classes: BTreeMap<usize, usize>,
@@ -146,7 +133,6 @@ impl Replay {
       lock,
       sections: Arc::new(AtomicUsize::new(0)),
       held: Arc::new(AtomicBool::new(false)),
-      waiting: Arc::new(AtomicBool::new(false)),
       release: None,
       workers: [Worker::start(), Worker::start()],
       classes: BTreeMap::new(),
@@ -233,31 +219,6 @@ impl Replay {
     drop(self.release.take());
     // Thread 1 has left the section once it answers its next command.
     self.workers[0].call(|| ());
-    if self.waiting.load(Ordering::SeqCst) {
-      // Thread 2 answers once the release has woken it and its section ran.
-      // A waiter that is never woken stays `waiting`.
-      let (done_tx, done) = channel();
-      self.workers[1].send(Box::new(move || done_tx.send(()).unwrap_or(())));
-      done.recv_timeout(WAIT).unwrap_or(());
-    }
-  }
-
-  fn wait_from_other(&mut self) {
-    let lock = Arc::clone(&self.lock);
-    let sections = Arc::clone(&self.sections);
-    let waiting = Arc::clone(&self.waiting);
-    self.waiting.store(true, Ordering::SeqCst);
-    self.workers[1].send(Box::new(move || {
-      lock.lock(&mut || {
-        sections.fetch_add(1, Ordering::SeqCst);
-      });
-      waiting.store(false, Ordering::SeqCst);
-    }));
-    if self.held.load(Ordering::SeqCst) {
-      thread::sleep(SETTLE);
-    } else {
-      self.workers[1].call(|| ());
-    }
   }
 
   fn try_from_other(&mut self) {
@@ -281,7 +242,6 @@ impl Replay {
       | "holdLock" => self.hold_lock(),
       | "tryFromOther" => self.try_from_other(),
       | "releaseLock" => self.release_lock(),
-      | "waitFromOther" => self.wait_from_other(),
       | other if other.starts_with("initWith(") => {},
       | other => panic!("unknown action in std_thread_context trace: {other}"),
     }
@@ -294,7 +254,6 @@ impl Replay {
       sections: self.sections.load(Ordering::SeqCst),
       last_try: String::from(self.last_try),
       held: self.held.load(Ordering::SeqCst),
-      waiting: self.waiting.load(Ordering::SeqCst),
     };
     let fields: Vec<FieldDiff> = [
       ("contexts", format!("{:?}", expected.contexts), format!("{:?}", actual.contexts)),
@@ -302,7 +261,6 @@ impl Replay {
       ("sections", expected.sections.to_string(), actual.sections.to_string()),
       ("lastTry", expected.last_try.clone(), actual.last_try.clone()),
       ("held", expected.held.to_string(), actual.held.to_string()),
-      ("waiting", expected.waiting.to_string(), actual.waiting.to_string()),
     ]
     .into_iter()
     .filter(|(_, model, real)| model != real)
@@ -318,9 +276,6 @@ impl Drop for Replay {
   fn drop(&mut self) {
     // Let thread 1 leave a section it still holds before the workers end.
     drop(self.release.take());
-    if self.waiting.load(Ordering::SeqCst) {
-      self.workers[1].detach();
-    }
   }
 }
 
@@ -347,7 +302,6 @@ fn std_thread_context_replays_positive_runs() {
     "reentrantTryIsRefusedTest",
     "heldLockRefusesOtherThreadTest",
     "panicLeavesLockUsableTest",
-    "waiterTakesTheLockOnReleaseTest",
   ] {
     replay(run)
       .unwrap_or_else(|error| panic!("{run} diverged at step {} ({}): {:?}", error.step, error.action, error.fields));
@@ -364,7 +318,6 @@ fn std_thread_context_rejects_negative_control_runs() {
     ("tryIgnoresHolderViolatesInvariantTest", "tryFromOther", "lastTry", "Acquired", "Refused"),
     ("reentrantTryAcquiresViolatesInvariantTest", "lockWithReentrantTry", "lastTry", "Acquired", "Refused"),
     ("poisonRefusesViolatesInvariantTest", "lockWithReentrantTry", "sections", "0", "1"),
-    ("releaseLosesWaiterViolatesInvariantTest", "releaseLock", "waiting", "true", "false"),
   ] {
     let error = replay(run).expect_err(&format!("broken run {run} must diverge from the real adaptors"));
     assert_eq!(error.action, expected_action, "unexpected divergence for {run}: {:?}", error.fields);
