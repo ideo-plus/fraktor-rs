@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -161,19 +162,31 @@ def _helper_binary() -> Path:
         SYN_CHECK_DIR / "src/bin/time_factor_helpers.rs",
     )
     latest_src = max(path.stat().st_mtime for path in sources if path.exists())
-    for profile in ("release", "debug"):
-        binary = SYN_CHECK_DIR / "target" / profile / "time_factor_helpers"
-        if binary.is_file() and binary.stat().st_mtime >= latest_src:
-            return binary
+    if "CARGO_TARGET_DIR" not in os.environ:
+        for profile in ("release", "debug"):
+            binary = SYN_CHECK_DIR / "target" / profile / "time_factor_helpers"
+            if binary.is_file() and binary.stat().st_mtime >= latest_src:
+                return binary
     command = [
-        "cargo", "build", "--quiet", "--locked",
+        "cargo", "build", "--quiet", "--locked", "--message-format=json",
         "--manifest-path", str(SYN_CHECK_DIR / "Cargo.toml"),
         "--bin", "time_factor_helpers",
     ]
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise ValueError(f"time_factor_helpers build failed: {result.stderr.strip()}")
-    return SYN_CHECK_DIR / "target/debug/time_factor_helpers"
+    for line in reversed(result.stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            event.get("reason") == "compiler-artifact"
+            and event.get("target", {}).get("name") == "time_factor_helpers"
+            and event.get("executable")
+        ):
+            return Path(event["executable"])
+    raise ValueError("time_factor_helpers build did not report an executable artifact")
 
 
 def _safe_local_sites(source: str) -> set[tuple[int, int]]:
@@ -185,11 +198,12 @@ def _safe_local_sites(source: str) -> set[tuple[int, int]]:
     return {(line, col) for line, col in json.loads(result.stdout)}
 
 
-def _safe_local_sites_batch(paths: list[Path]) -> dict[str, set[tuple[int, int]]]:
-    if not paths:
+def _safe_local_sites_batch(sources_by_path: dict[str, str]) -> dict[str, set[tuple[int, int]]]:
+    if not sources_by_path:
         return {}
     result = subprocess.run(
-        [str(_helper_binary()), *(str(path) for path in paths)], capture_output=True, text=True, check=False,
+        [str(_helper_binary()), "--batch-stdin"],
+        input=json.dumps(sources_by_path), capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
         raise ValueError(f"time_factor_helpers failed: {result.stderr.strip()}")
@@ -198,7 +212,11 @@ def _safe_local_sites_batch(paths: list[Path]) -> dict[str, set[tuple[int, int]]
 
 
 def _call_line_col(code: str, offset: int) -> tuple[int, int]:
-    return code.count("\n", 0, offset) + 1, offset - (code.rfind("\n", 0, offset) + 1)
+    line = code.count("\n", 0, offset) + 1
+    col = offset - (code.rfind("\n", 0, offset) + 1)
+    if line == 1 and code.startswith("\ufeff") and col > 0:
+        col -= 1
+    return line, col
 
 
 def scan(source: str, safe_sites: set[tuple[int, int]] | None = None) -> list[Violation]:
@@ -245,7 +263,7 @@ def scan_repository(root: Path) -> dict[str, list[Violation]]:
         for path in sorted((root / "crates").rglob("*.rs"))
         if is_test_file(path.relative_to(root / "crates"))
     ]
-    needs_ast = [path for path, text in files if DURATION.search(text) and LOCAL_WAIT_DEF.search(text)]
+    needs_ast = {str(path): text for path, text in files if DURATION.search(text) and LOCAL_WAIT_DEF.search(text)}
     safe_by_path = _safe_local_sites_batch(needs_ast)
     return {
         path.relative_to(root).as_posix(): violations

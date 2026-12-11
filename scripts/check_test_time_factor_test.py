@@ -416,6 +416,7 @@ fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>, rx: std::sync::
   let c = make();
   c.recv_timeout(Duration::from_millis(41));
   let f = FakeClock;
+  f.recv_timeout(Duration::from_millis(10));
   f.clone().recv_timeout(Duration::from_millis(42));
   let y = FakeClock;
   match pair { Some((y, _)) => y.recv_timeout(Duration::from_millis(43)), None => {} }
@@ -429,6 +430,7 @@ fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>, rx: std::sync::
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stderr.count("unscaled"), 6, result.stderr)
+        self.assertNotIn("Duration::from_millis(10)", result.stderr)
         for ms in (41, 42, 43, 44, 45, 46):
             self.assertIn(f"Duration::from_millis({ms})", result.stderr)
 

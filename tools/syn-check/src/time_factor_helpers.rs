@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use syn::{
-  Block, Expr, Fields, GenericArgument, ImplItem, Item, Pat, Path, PathArguments, ReturnType, Signature, Stmt, Type,
-  UseTree,
+  Block, Expr, Fields, GenericArgument, ImplItem, Item, Macro, Pat, Path, PathArguments, QSelf, ReturnType, Signature,
+  Stmt, Token, Type, UseTree, punctuated::Punctuated,
 };
 
 const WAIT_NAMES: &[&str] = &[
@@ -60,6 +60,7 @@ struct FnInfo<'a> {
   return_type: Option<String>,
   sig: &'a Signature,
   block: &'a Block,
+  item_env: ScopeEnv,
 }
 
 #[derive(Default)]
@@ -67,6 +68,8 @@ struct FileIndex<'a> {
   fns: Vec<FnInfo<'a>>,
   methods: HashMap<(ModId, String, String), Vec<FnId>>,
   module_free_fns: HashMap<(ModId, String), Vec<FnId>>,
+  child_mods: HashMap<(ModId, String), ModId>,
+  parent_mod: HashMap<ModId, ModId>,
   struct_fields: HashMap<(ModId, String, String), String>,
   known_types: HashSet<(ModId, String)>,
   effective_waits: HashSet<String>,
@@ -100,7 +103,7 @@ pub fn non_wall_clock_call_sites(source: &str) -> Vec<(usize, usize)> {
     next_mod_id: 1,
     ..FileIndex::default()
   };
-  index.collect_items(&file.items, 0, true);
+  index.collect_items(&file.items, 0, true, &ScopeEnv::default());
   let has_wait_def = index.fns.iter().any(|info| WAIT_NAMES.contains(&info.name.as_str()));
   if !has_wait_def {
     return Vec::new();
@@ -111,7 +114,7 @@ pub fn non_wall_clock_call_sites(source: &str) -> Vec<(usize, usize)> {
   let mut candidates = Vec::new();
 
   for info in &index.fns {
-    let mut env = ScopeEnv::default();
+    let mut env = info.item_env.clone();
     bind_sig_inputs(info.sig, info.owner.as_deref(), &mut env);
     let mut walker =
       BodyWalker { index: &index, current: info, is_wall_clock: false, edges: Vec::new(), candidates: &mut candidates };
@@ -148,7 +151,7 @@ fn propagate_wall_clock(wall_clock: &mut HashSet<FnId>, edges: &HashMap<FnId, Ve
 }
 
 impl<'a> FileIndex<'a> {
-  fn collect_items(&mut self, items: &'a [Item], mod_id: ModId, is_mod_top: bool) {
+  fn collect_items(&mut self, items: &'a [Item], mod_id: ModId, is_mod_top: bool, item_env: &ScopeEnv) {
     for item in items {
       match item {
         | Item::Struct(item_struct) => {
@@ -176,25 +179,35 @@ impl<'a> FileIndex<'a> {
                 &method.sig,
                 &method.block,
                 false,
+                item_env.clone(),
               );
               if let Some(ref owner_name) = owner {
                 self.methods.entry((mod_id, owner_name.clone(), method.sig.ident.to_string())).or_default().push(id);
               }
-              self.collect_block(&method.block, mod_id);
+              self.collect_block(&method.block, mod_id, item_env);
             }
           }
         },
         | Item::Fn(item_fn) => {
-          let id =
-            self.register_fn(item_fn.sig.ident.to_string(), None, mod_id, &item_fn.sig, &item_fn.block, is_mod_top);
+          let id = self.register_fn(
+            item_fn.sig.ident.to_string(),
+            None,
+            mod_id,
+            &item_fn.sig,
+            &item_fn.block,
+            is_mod_top,
+            item_env.clone(),
+          );
           self.fn_ids_by_ptr.insert(std::ptr::from_ref(item_fn) as usize, id);
-          self.collect_block(&item_fn.block, mod_id);
+          self.collect_block(&item_fn.block, mod_id, item_env);
         },
         | Item::Mod(item_mod) => {
           if let Some((_, content)) = &item_mod.content {
             let child_mod = self.next_mod_id;
             self.next_mod_id += 1;
-            self.collect_items(content, child_mod, true);
+            self.child_mods.insert((mod_id, item_mod.ident.to_string()), child_mod);
+            self.parent_mod.insert(child_mod, mod_id);
+            self.collect_items(content, child_mod, true, &ScopeEnv::default());
           }
         },
         | Item::Use(item_use) => {
@@ -205,92 +218,123 @@ impl<'a> FileIndex<'a> {
     }
   }
 
-  fn collect_block(&mut self, block: &'a Block, mod_id: ModId) {
+  fn collect_block(&mut self, block: &'a Block, mod_id: ModId, parent_item_env: &ScopeEnv) {
+    let mut block_env = parent_item_env.clone();
+    let mut nested_fn_ids: Vec<(FnId, &'a Block)> = Vec::new();
+    let mut block_fns: HashMap<String, Vec<FnId>> = HashMap::new();
+    for stmt in &block.stmts {
+      if let Stmt::Item(Item::Use(item_use)) = stmt {
+        self.collect_use_aliases(&item_use.tree);
+        bind_use_tree(&item_use.tree, &mut block_env);
+      } else if let Stmt::Item(Item::Fn(item_fn)) = stmt {
+        let id = self.register_fn(
+          item_fn.sig.ident.to_string(),
+          None,
+          mod_id,
+          &item_fn.sig,
+          &item_fn.block,
+          false,
+          ScopeEnv::default(),
+        );
+        self.fn_ids_by_ptr.insert(std::ptr::from_ref(item_fn) as usize, id);
+        block_fns.entry(item_fn.sig.ident.to_string()).or_default().push(id);
+        nested_fn_ids.push((id, &item_fn.block));
+      }
+    }
+    for (name, ids) in block_fns {
+      block_env.local_free_fns.insert(name, ids);
+    }
+    for (id, fn_block) in nested_fn_ids {
+      self.fns[id].item_env = block_env.clone();
+      self.collect_block(fn_block, mod_id, &block_env);
+    }
     for stmt in &block.stmts {
       match stmt {
-        | Stmt::Item(item) => self.collect_items(std::slice::from_ref(item), mod_id, false),
+        | Stmt::Item(Item::Fn(_) | Item::Use(_)) => {},
+        | Stmt::Item(item) => self.collect_items(std::slice::from_ref(item), mod_id, false, &block_env),
         | Stmt::Local(local) => {
           if let Some(init) = &local.init {
-            self.collect_expr(&init.expr, mod_id);
+            self.collect_expr(&init.expr, mod_id, &block_env);
             if let Some((_, diverge)) = &init.diverge {
-              self.collect_expr(diverge, mod_id);
+              self.collect_expr(diverge, mod_id, &block_env);
             }
           }
         },
-        | Stmt::Expr(expr, _) => self.collect_expr(expr, mod_id),
+        | Stmt::Expr(expr, _) => self.collect_expr(expr, mod_id, &block_env),
         | Stmt::Macro(_) => {},
       }
     }
   }
 
-  fn collect_expr(&mut self, expr: &'a Expr, mod_id: ModId) {
+  fn collect_expr(&mut self, expr: &'a Expr, mod_id: ModId, item_env: &ScopeEnv) {
     match expr {
-      | Expr::Block(b) => self.collect_block(&b.block, mod_id),
-      | Expr::Async(a) => self.collect_block(&a.block, mod_id),
-      | Expr::Unsafe(u) => self.collect_block(&u.block, mod_id),
-      | Expr::Loop(l) => self.collect_block(&l.body, mod_id),
+      | Expr::Block(b) => self.collect_block(&b.block, mod_id, item_env),
+      | Expr::Async(a) => self.collect_block(&a.block, mod_id, item_env),
+      | Expr::Unsafe(u) => self.collect_block(&u.block, mod_id, item_env),
+      | Expr::Loop(l) => self.collect_block(&l.body, mod_id, item_env),
       | Expr::ForLoop(fl) => {
-        self.collect_expr(&fl.expr, mod_id);
-        self.collect_block(&fl.body, mod_id);
+        self.collect_expr(&fl.expr, mod_id, item_env);
+        self.collect_block(&fl.body, mod_id, item_env);
       },
       | Expr::While(w) => {
-        self.collect_expr(&w.cond, mod_id);
-        self.collect_block(&w.body, mod_id);
+        self.collect_expr(&w.cond, mod_id, item_env);
+        self.collect_block(&w.body, mod_id, item_env);
       },
       | Expr::If(i) => {
-        self.collect_expr(&i.cond, mod_id);
-        self.collect_block(&i.then_branch, mod_id);
+        self.collect_expr(&i.cond, mod_id, item_env);
+        self.collect_block(&i.then_branch, mod_id, item_env);
         if let Some((_, else_expr)) = &i.else_branch {
-          self.collect_expr(else_expr, mod_id);
+          self.collect_expr(else_expr, mod_id, item_env);
         }
       },
       | Expr::Match(m) => {
-        self.collect_expr(&m.expr, mod_id);
+        self.collect_expr(&m.expr, mod_id, item_env);
         for arm in &m.arms {
           if let Some((_, guard)) = &arm.guard {
-            self.collect_expr(guard, mod_id);
+            self.collect_expr(guard, mod_id, item_env);
           }
-          self.collect_expr(&arm.body, mod_id);
+          self.collect_expr(&arm.body, mod_id, item_env);
         }
       },
-      | Expr::Closure(c) => self.collect_expr(&c.body, mod_id),
+      | Expr::Closure(c) => self.collect_expr(&c.body, mod_id, item_env),
       | Expr::Call(c) => {
-        self.collect_expr(&c.func, mod_id);
+        self.collect_expr(&c.func, mod_id, item_env);
         for arg in &c.args {
-          self.collect_expr(arg, mod_id);
+          self.collect_expr(arg, mod_id, item_env);
         }
       },
       | Expr::MethodCall(m) => {
-        self.collect_expr(&m.receiver, mod_id);
+        self.collect_expr(&m.receiver, mod_id, item_env);
         for arg in &m.args {
-          self.collect_expr(arg, mod_id);
+          self.collect_expr(arg, mod_id, item_env);
         }
       },
-      | Expr::Paren(p) => self.collect_expr(&p.expr, mod_id),
-      | Expr::Group(g) => self.collect_expr(&g.expr, mod_id),
-      | Expr::Reference(r) => self.collect_expr(&r.expr, mod_id),
-      | Expr::Try(t) => self.collect_expr(&t.expr, mod_id),
-      | Expr::Await(a) => self.collect_expr(&a.base, mod_id),
-      | Expr::Let(l) => self.collect_expr(&l.expr, mod_id),
+      | Expr::Paren(p) => self.collect_expr(&p.expr, mod_id, item_env),
+      | Expr::Group(g) => self.collect_expr(&g.expr, mod_id, item_env),
+      | Expr::Reference(r) => self.collect_expr(&r.expr, mod_id, item_env),
+      | Expr::Try(t) => self.collect_expr(&t.expr, mod_id, item_env),
+      | Expr::Await(a) => self.collect_expr(&a.base, mod_id, item_env),
+      | Expr::Let(l) => self.collect_expr(&l.expr, mod_id, item_env),
       | Expr::Binary(b) => {
-        self.collect_expr(&b.left, mod_id);
-        self.collect_expr(&b.right, mod_id);
+        self.collect_expr(&b.left, mod_id, item_env);
+        self.collect_expr(&b.right, mod_id, item_env);
       },
       | Expr::Assign(a) => {
-        self.collect_expr(&a.left, mod_id);
-        self.collect_expr(&a.right, mod_id);
+        self.collect_expr(&a.left, mod_id, item_env);
+        self.collect_expr(&a.right, mod_id, item_env);
       },
-      | Expr::Tuple(t) => t.elems.iter().for_each(|e| self.collect_expr(e, mod_id)),
-      | Expr::Array(a) => a.elems.iter().for_each(|e| self.collect_expr(e, mod_id)),
+      | Expr::Tuple(t) => t.elems.iter().for_each(|e| self.collect_expr(e, mod_id, item_env)),
+      | Expr::Array(a) => a.elems.iter().for_each(|e| self.collect_expr(e, mod_id, item_env)),
       | Expr::Return(r) => {
         if let Some(inner) = &r.expr {
-          self.collect_expr(inner, mod_id);
+          self.collect_expr(inner, mod_id, item_env);
         }
       },
       | _ => {},
     }
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn register_fn(
     &mut self,
     name: String,
@@ -299,13 +343,14 @@ impl<'a> FileIndex<'a> {
     sig: &'a Signature,
     block: &'a Block,
     is_mod_free: bool,
+    item_env: ScopeEnv,
   ) -> FnId {
     let id = self.fns.len();
     let return_type = unwrap_return(&sig.output, owner.as_deref());
     if is_mod_free {
       self.module_free_fns.entry((mod_id, name.clone())).or_default().push(id);
     }
-    self.fns.push(FnInfo { id, name, owner, mod_id, return_type, sig, block });
+    self.fns.push(FnInfo { id, name, owner, mod_id, return_type, sig, block, item_env });
     id
   }
 
@@ -357,7 +402,9 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
     let mut env = parent_env.clone();
     let mut block_fns: HashMap<String, Vec<FnId>> = HashMap::new();
     for stmt in &block.stmts {
-      if let Stmt::Item(Item::Fn(item_fn)) = stmt
+      if let Stmt::Item(Item::Use(item_use)) = stmt {
+        bind_use_tree(&item_use.tree, &mut env);
+      } else if let Stmt::Item(Item::Fn(item_fn)) = stmt
         && let Some(&id) = self.index.fn_ids_by_ptr.get(&(std::ptr::from_ref(item_fn) as usize))
       {
         block_fns.entry(item_fn.sig.ident.to_string()).or_default().push(id);
@@ -379,13 +426,20 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
           });
           bind_local_pat(&local.pat, resolved_init, self.current.owner.as_deref(), &mut env);
         },
-        | Stmt::Item(Item::Use(item_use)) => {
-          bind_use_tree(&item_use.tree, &mut env);
-        },
         | Stmt::Item(_) => {},
         | Stmt::Expr(expr, _) => self.walk_expr(expr, &env),
-        | Stmt::Macro(_) => {},
+        | Stmt::Macro(stmt_mac) => self.walk_macro(&stmt_mac.mac, &env),
       }
+    }
+  }
+
+  fn walk_macro(&mut self, mac: &Macro, env: &ScopeEnv) {
+    if let Ok(exprs) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+      for expr in &exprs {
+        self.walk_expr(expr, env);
+      }
+    } else {
+      self.is_wall_clock = true;
     }
   }
 
@@ -454,14 +508,15 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
           self.walk_expr(arg, env);
         }
         if let Expr::Path(ep) = call.func.as_ref() {
-          self.handle_path_call(&ep.path, env);
+          self.handle_path_call(ep.qself.as_ref(), &ep.path, env);
         } else {
           self.walk_expr(&call.func, env);
         }
       },
       | Expr::Path(ep) => {
-        self.handle_path_value(&ep.path);
+        self.handle_path_value(ep.qself.as_ref(), &ep.path);
       },
+      | Expr::Macro(expr_mac) => self.walk_macro(&expr_mac.mac, env),
       | Expr::Paren(p) => self.walk_expr(&p.expr, env),
       | Expr::Group(g) => self.walk_expr(&g.expr, env),
       | Expr::Reference(r) => self.walk_expr(&r.expr, env),
@@ -520,16 +575,24 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
         self.walk_cond(&b.right, outer, then_env);
       },
       | Expr::Paren(p) => self.walk_cond(&p.expr, outer, then_env),
-      | _ => self.walk_expr(cond, outer),
+      | _ => self.walk_expr(cond, then_env),
     }
   }
 
-  fn handle_path_call(&mut self, path: &Path, env: &ScopeEnv) {
+  fn handle_path_call(&mut self, qself: Option<&QSelf>, path: &Path, env: &ScopeEnv) {
     let Some(last) = path.segments.last() else {
       return;
     };
     let name = last.ident.to_string();
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    if let Some(qs) = qself {
+      let targets = unwrap_type(&qs.ty, self.current.owner.as_deref())
+        .and_then(|ty| self.index.methods.get(&(self.current.mod_id, ty, name.clone())))
+        .cloned()
+        .unwrap_or_default();
+      self.record_call(&name, last.ident.span().start(), targets);
+      return;
+    }
     if segs.len() >= 2 && name == "now" && self.index.instant_names.contains(&segs[segs.len() - 2]) {
       self.is_wall_clock = true;
       return;
@@ -543,17 +606,34 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
         self.index.module_free_fns.get(&(self.current.mod_id, name.clone())).cloned().unwrap_or_default()
       }
     } else {
-      self.resolve_local_method_path(&segs)
+      self.resolve_local_path(&segs)
     };
     self.record_call(&name, last.ident.span().start(), targets);
   }
 
-  fn handle_path_value(&mut self, path: &Path) {
+  fn handle_path_value(&mut self, qself: Option<&QSelf>, path: &Path) {
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    let Some(name) = segs.last() else {
+      return;
+    };
+    if let Some(qs) = qself {
+      if !self.index.effective_waits.contains(name) {
+        return;
+      }
+      let targets = unwrap_type(&qs.ty, self.current.owner.as_deref())
+        .and_then(|ty| self.index.methods.get(&(self.current.mod_id, ty, name.clone())))
+        .cloned()
+        .unwrap_or_default();
+      if targets.is_empty() {
+        self.is_wall_clock = true;
+      } else {
+        self.edges.extend(targets);
+      }
+      return;
+    }
     if segs.len() < 2 {
       return;
     }
-    let name = &segs[segs.len() - 1];
     if name == "now" && self.index.instant_names.contains(&segs[segs.len() - 2]) {
       self.is_wall_clock = true;
       return;
@@ -561,7 +641,7 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
     if !self.index.effective_waits.contains(name) {
       return;
     }
-    let targets = self.resolve_local_method_path(&segs);
+    let targets = self.resolve_local_path(&segs);
     if targets.is_empty() {
       self.is_wall_clock = true;
     } else {
@@ -569,17 +649,40 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
     }
   }
 
-  fn resolve_local_method_path(&self, segs: &[String]) -> Vec<FnId> {
-    let (owner_seg, func) = match segs {
-      | [owner, func] => (owner.as_str(), func.as_str()),
-      | [first, owner, func] if first == "self" => (owner.as_str(), func.as_str()),
-      | _ => return Vec::new(),
-    };
-    let owner = if owner_seg == "Self" { self.current.owner.clone() } else { Some(owner_seg.to_string()) };
-    owner
-      .and_then(|ty| self.index.methods.get(&(self.current.mod_id, ty, func.to_string())))
-      .cloned()
-      .unwrap_or_default()
+  fn resolve_local_path(&self, segs: &[String]) -> Vec<FnId> {
+    if segs.len() < 2 {
+      return Vec::new();
+    }
+    let mut cur_mod = self.current.mod_id;
+    let mut idx = 0;
+    while idx + 1 < segs.len() {
+      let seg = segs[idx].as_str();
+      if seg == "self" {
+        idx += 1;
+      } else if seg == "super" {
+        let Some(&parent) = self.index.parent_mod.get(&cur_mod) else {
+          return Vec::new();
+        };
+        cur_mod = parent;
+        idx += 1;
+      } else if seg == "crate" {
+        cur_mod = 0;
+        idx += 1;
+      } else if let Some(&child) = self.index.child_mods.get(&(cur_mod, seg.to_string())) {
+        cur_mod = child;
+        idx += 1;
+      } else {
+        break;
+      }
+    }
+    match &segs[idx..] {
+      | [func] => self.index.module_free_fns.get(&(cur_mod, func.clone())).cloned().unwrap_or_default(),
+      | [owner_seg, func] => {
+        let owner = if owner_seg == "Self" { self.current.owner.clone() } else { Some(owner_seg.clone()) };
+        owner.and_then(|ty| self.index.methods.get(&(cur_mod, ty, func.clone()))).cloned().unwrap_or_default()
+      },
+      | _ => Vec::new(),
+    }
   }
 
   fn record_call(&mut self, name: &str, loc: proc_macro2::LineColumn, targets: Vec<FnId>) {
@@ -634,6 +737,12 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
           return None;
         };
         let segs: Vec<String> = ep.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if let Some(qs) = &ep.qself {
+          let func = segs.last()?;
+          let owner = unwrap_type(&qs.ty, self.current.owner.as_deref())?;
+          let ids = self.index.methods.get(&(self.current.mod_id, owner, func.clone()))?;
+          return self.index.unique_return(ids);
+        }
         if segs.len() >= 2 && segs[segs.len() - 1] == "clone" && matches!(segs[segs.len() - 2].as_str(), "Arc" | "Rc") {
           return call.args.first().and_then(|arg| self.resolve_expr_type(arg, env));
         }
@@ -650,7 +759,7 @@ impl<'a, 'b> BodyWalker<'a, 'b> {
           }
           return self.index.known_types.contains(&(self.current.mod_id, name.clone())).then(|| name.clone());
         }
-        let ids = self.resolve_local_method_path(&segs);
+        let ids = self.resolve_local_path(&segs);
         self.index.unique_return(&ids)
       },
       | _ => None,
