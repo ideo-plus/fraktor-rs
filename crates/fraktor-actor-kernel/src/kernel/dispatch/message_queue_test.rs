@@ -22,13 +22,10 @@ mod control_aware_mailbox_mbt_test;
 use alloc::boxed::Box;
 use alloc::format;
 use core::any::Any;
-use core::time::Duration;
 use fraktor_actor_port::sync::{LockFactory, RawLock};
 use spin::Mutex;
 use std::collections::VecDeque;
 use std::string::String;
-use std::sync::mpsc;
-use std::thread;
 use std::vec;
 use std::vec::Vec;
 
@@ -50,7 +47,6 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
-use crate::kernel::tests::dilated;
 
 // A message: its number, and a class in 0..3 that is its priority or, for the
 // control-aware queue, a control message when it is 0.
@@ -326,25 +322,15 @@ fn unbounded_queue_never_looks_empty_while_it_holds_an_envelope() {
   assert!(queue.enqueue(envelope(Item { id: 1, class: 0 })).is_ok());
   assert!(queue.enqueue(envelope(Item { id: 2, class: 0 })).is_ok());
 
-  let timeout = dilated(Duration::from_secs(5));
-  let (released_tx, released_rx) = mpsc::channel();
-  let (dequeued_tx, dequeued_rx) = mpsc::channel();
-  let consumer_queue = Arc::clone(&queue);
-  let consumer = thread::spawn(move || {
-    released_rx.recv_timeout(timeout).expect("the observer releases its lock");
-    let id = consumer_queue.dequeue().map(|envelope| item_of(&envelope).id);
-    dequeued_tx.send(id).expect("the observer waits for the dequeued envelope");
-  });
-
-  // Run the consumer when the observer releases its first lock. The consumer
-  // moves both envelopes to outgoing and takes the first. Separate reads
-  // would see empty outgoing before the move and empty incoming after it.
+  // Dequeue after the observer releases the first lock it acquired. This moves
+  // both envelopes to outgoing and takes the first. Separate reads would see
+  // empty outgoing before the move and empty incoming after it.
+  let observed_queue = Arc::downgrade(&queue);
   *after_unlock.lock() = Some(Box::new(move || {
-    released_tx.send(()).expect("the consumer waits for the observer");
-    assert_eq!(dequeued_rx.recv_timeout(timeout).expect("the consumer dequeues"), Some(1));
+    let queue = observed_queue.upgrade().expect("the observer owns the queue");
+    assert_eq!(queue.dequeue().map(|envelope| item_of(&envelope).id), Some(1));
   }));
   let has_messages = queue.has_messages();
-  consumer.join().expect("the consumer");
   assert_eq!(queue.dequeue().map(|envelope| item_of(&envelope).id), Some(2));
   assert!(has_messages, "has_messages said empty while an envelope was queued");
 }
