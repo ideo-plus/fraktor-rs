@@ -29,6 +29,7 @@ use linkme::distributed_slice;
 
 use crate::kernel::actor::actor_system::ActorSystem;
 use crate::kernel::actor::extension::ExtensionError;
+use crate::kernel::serialization::SerializationExtension;
 
 #[cfg(test)]
 #[path = "library_extension_test.rs"]
@@ -52,8 +53,13 @@ const _: fn() -> &'static linkme::DistributedSlice<[LibraryExtension]> = || &LIB
 #[distributed_slice(LIBRARY_EXTENSIONS)]
 static SENTINEL: LibraryExtension = LibraryExtension::registered_by_fraktor(|_system| Ok(()));
 
-/// The number of registrations fraktor itself makes: the sentinel.
-const EXPECTED_FROM_FRAKTOR: usize = 1;
+/// The entry corresponding to SerializationExtension in Pekko's reference.conf.
+#[distributed_slice(LIBRARY_EXTENSIONS)]
+static SERIALIZATION: LibraryExtension =
+  LibraryExtension::registered_by_fraktor(|system| system.register_extension(&SerializationExtension).map(|_| ()));
+
+/// The number of registrations fraktor itself makes, including the sentinel.
+const EXPECTED_FROM_FRAKTOR: usize = 2;
 
 /// The step that registers one extension in a starting system.
 type RegisterFn = fn(&mut ActorSystem) -> Result<(), ExtensionError>;

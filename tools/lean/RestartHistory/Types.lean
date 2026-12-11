@@ -351,6 +351,15 @@ inductive routing.tail_chopping_step.TailChoppingStep where
 | Exhausted : routing.tail_chopping_step.TailChoppingStep
 | AlreadyCompleted : routing.tail_chopping_step.TailChoppingStep
 
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive serialization.serializer_id_verdict.SerializerIdVerdict where
+| Insert : serialization.serializer_id_verdict.SerializerIdVerdict
+| AlreadySame : serialization.serializer_id_verdict.SerializerIdVerdict
+| Conflict : serialization.serializer_id_verdict.SerializerIdVerdict
+
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution]
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 33:0-42:1
     Visibility: public -/

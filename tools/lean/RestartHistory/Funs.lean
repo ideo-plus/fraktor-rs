@@ -4815,6 +4815,125 @@ def
     routing.underutilization_snapshot.UnderutilizationSnapshot.Insts.CoreFmtDebug.fmt
 }
 
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:9-20:14
+    Visibility: public -/
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone.clone
+  (self : serialization.serializer_id_verdict.SerializerIdVerdict) :
+  Result serialization.serializer_id_verdict.SerializerIdVerdict
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::clone::Clone for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:9-20:14 -/
+@[reducible]
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone
+  : core.clone.Clone serialization.serializer_id_verdict.SerializerIdVerdict
+  := {
+  clone :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::marker::Copy for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:16-20:20 -/
+@[reducible]
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreMarkerCopy
+  : core.marker.Copy serialization.serializer_id_verdict.SerializerIdVerdict
+  := {
+  cloneInst :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::fmt::Debug for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:22-20:27
+    Visibility: public -/
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreFmtDebug.fmt
+  (self : serialization.serializer_id_verdict.SerializerIdVerdict)
+  (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | serialization.serializer_id_verdict.SerializerIdVerdict.Insert =>
+    core.fmt.Formatter.write_str f (toStr "Insert")
+  | serialization.serializer_id_verdict.SerializerIdVerdict.AlreadySame =>
+    core.fmt.Formatter.write_str f (toStr "AlreadySame")
+  | serialization.serializer_id_verdict.SerializerIdVerdict.Conflict =>
+    core.fmt.Formatter.write_str f (toStr "Conflict")
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::fmt::Debug for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:22-20:27 -/
+@[reducible]
+def serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreFmtDebug
+  : core.fmt.Debug serialization.serializer_id_verdict.SerializerIdVerdict := {
+  fmt :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict> for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:33-20:42
+    Visibility: public -/
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict.eq
+  (self : serialization.serializer_id_verdict.SerializerIdVerdict)
+  (other : serialization.serializer_id_verdict.SerializerIdVerdict) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict> for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:33-20:42 -/
+@[reducible]
+impl_def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict
+  : core.cmp.PartialEq serialization.serializer_id_verdict.SerializerIdVerdict
+  serialization.serializer_id_verdict.SerializerIdVerdict := {
+  eq :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::cmp::Eq for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:29-20:31 -/
+@[reducible]
+impl_def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpEq :
+  core.cmp.Eq serialization.serializer_id_verdict.SerializerIdVerdict := {
+  partialEqInst :=
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpPartialEqSerializerIdVerdict
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreCmpEq
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 20:33-20:42 -/
+@[reducible]
+def
+  serialization.serializer_id_verdict.SerializerIdVerdict.Insts.CoreMarkerStructuralPartialEq
+  : core.marker.StructuralPartialEq
+  serialization.serializer_id_verdict.SerializerIdVerdict := {
+}
+
+/-- [fraktor_actor_kernel_domain::serialization::serializer_id_verdict::{fraktor_actor_kernel_domain::serialization::serializer_id_verdict::SerializerIdVerdict}::decide]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/serialization/serializer_id_verdict.rs', lines 34:2-40:3
+    Visibility: public -/
+def serialization.serializer_id_verdict.SerializerIdVerdict.decide
+  (same_instance : Option Bool) :
+  Result serialization.serializer_id_verdict.SerializerIdVerdict
+  := do
+  match same_instance with
+  | none => ok serialization.serializer_id_verdict.SerializerIdVerdict.Insert
+  | some b =>
+    if b
+    then ok serialization.serializer_id_verdict.SerializerIdVerdict.AlreadySame
+    else ok serialization.serializer_id_verdict.SerializerIdVerdict.Conflict
+
 /-- [fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::{impl core::clone::Clone for fraktor_actor_kernel_domain::supervision::hook_outcome_resolution::HookOutcomeResolution}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/supervision/hook_outcome_resolution.rs', lines 32:9-32:14
     Visibility: public -/

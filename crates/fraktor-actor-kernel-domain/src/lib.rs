@@ -32,4 +32,5 @@ pub mod fsm;
 pub mod pattern;
 pub mod receive_timeout;
 pub mod routing;
+pub mod serialization;
 pub mod supervision;

@@ -18,6 +18,7 @@ pub mod io;
 pub mod message;
 pub mod pattern;
 pub mod routing;
+pub mod serialization;
 pub mod sync;
 pub mod text;
 pub mod timing;

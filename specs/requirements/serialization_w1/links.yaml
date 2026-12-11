@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: serialization_w1
+domain_code: SER
+quint:
+  spec: crates/fraktor-actor/specs/serialization_extension_creation.qnt
+  invariant_root: invariant
+  step_action: step
+  model_internal: [init, idle]
+pekko:
+  ref: v2.0.0
+  commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
+ledger:
+  nodes:
+    - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+scenarios:
+  SCN-SER-001:
+    quint_runs: [duplicateIdTest]
+    quint_invariants: [firstOwnerKept, creationFailureKept, failedCreationNeverPublished]
+    quint_actions: [startCreation, registerSerializer]
+    mbt_replays: [mbt-replays/serialization-extension-creation.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/serialize_spec.rs::rejects_distinct_serializers_with_the_same_id_at_startup
+  SCN-SER-002:
+    quint_runs: [twoAliasesSameInstanceTest]
+    quint_invariants: [firstOwnerKept, lookupAgreesWithCreation]
+    quint_actions: [startCreation, registerSerializer, finishCreation, lookup]
+    mbt_replays: [mbt-replays/serialization-extension-creation.json]
+  SCN-SER-003:
+    quint_runs: [reentrantFactoryTest]
+    quint_invariants: [creationFailureKept, failedCreationNeverPublished, lookupAgreesWithCreation]
+    quint_actions: [startCreation, factoryAccessesExtension, lookup]
+    mbt_replays: [mbt-replays/serialization-extension-creation.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/serialize_spec.rs::rejects_reentry_from_a_serializer_factory_at_startup
+  SCN-SER-004:
+    quint_runs: [missingFactoryTest]
+    quint_invariants: [creationFailureKept, failedCreationNeverPublished]
+    quint_actions: [startCreation, failCreation]
+    mbt_replays: [mbt-replays/serialization-extension-creation.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/serialization_setup_spec.rs::startup_fails_when_the_configured_factory_name_cannot_be_found
+  SCN-SER-005:
+    quint_excluded_reason: 固定された設定で、具象型に割り当てられた直列化器の戻り値を照合する。
+    rust_tests:
+      - crates/fraktor-actor/tests/serialization_setup_spec.rs::looks_up_the_programmatic_binding
+      - crates/fraktor-actor/tests/serialization_setup_spec.rs::resolves_a_configured_binding_to_the_programmatic_alias
+  SCN-SER-006:
+    quint_excluded_reason: バイト配列の内容と ByteBuffer のカーソルを原典の具体例と照合する。
+    rust_tests:
+      - crates/fraktor-actor/tests/serialize_spec.rs::byte_array_serializer_round_trips_bytes_and_rejects_other_values
+      - crates/fraktor-actor/tests/serialize_spec.rs::byte_array_serializer_writes_at_the_buffer_position_and_reads_the_remainder
+      - crates/fraktor-actor/tests/serialize_spec.rs::reference_configuration_binds_byte_arrays
+      - crates/fraktor-actor/tests/serialize_spec.rs::byte_array_binding_is_independent_of_java_serialization
+  SCN-SER-007:
+    quint_excluded_reason: 一度の読み取りで型の割り当ての失敗を照合する。
+    rust_tests:
+      - crates/fraktor-actor/tests/serialize_spec.rs::does_not_serialize_actor_cell
+      - crates/fraktor-actor/tests/serialize_spec.rs::rejects_a_type_without_a_binding
+      - crates/fraktor-actor/tests/serialize_spec.rs::reference_configuration_rejects_other_classes
+      - crates/fraktor-actor/tests/serialize_spec.rs::unsupported_classes_have_no_serializer_with_the_allow_java_fixture
+      - crates/fraktor-actor/tests/serialize_spec.rs::actor_cells_have_no_serializer_with_the_allow_java_fixture
+  SCN-SER-008:
+    quint_runs: [panickedFactoryTest]
+    quint_invariants: [failedCreationNeverPublished]
+    quint_actions: [startCreation, factoryPanics]
+    mbt_replays: [mbt-replays/serialization-extension-creation.json]
+negative_control_runs:
+  duplicateIdTest:
+    ears_ids: [EARS-SER-001]
+    breaks: [firstOwnerKept, creationFailureKept, failedCreationNeverPublished]
+    mbt_replays: [mbt-replays/serialization-extension-creation-mutants.json]
+  reentrantFactoryTest:
+    ears_ids: [EARS-SER-002]
+    breaks: [failedCreationNeverPublished]
+    mbt_replays: [mbt-replays/serialization-extension-creation-mutants.json]
+gaps:
+  - id: GAP-SER-LATER-WAVES
+    issue: '#1759'
+    reason: 段の表で W2・W3・W5 または承認済みの JVM 固有差の記録に割り当てられたケース。
+  - id: GAP-SER-STATELESS
+    issue: '#1759'
+    ears_ids: [EARS-SER-004, EARS-SER-005, EARS-SER-006]
+    reason: 型の割り当てとペイロード・バッファの値は、原典由来の試験と Rust の性質の試験で照合する。
+  - id: GAP-SER-FACTORY-FAILURES
+    issue: '#1759'
+    ears_ids: [EARS-SER-003, EARS-SER-007]
+    reason: 未登録のファクトリ名とパニックは正のトレースで公開経路を照合する。変異は識別子の上書きと再入時の公開を検査する。
+source_cases:
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+    case: "allow for programmatic configuration of serializers"
+    scenarios: [SCN-SER-005]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+    case: "allow a configured binding to hook up to a programmatic serializer"
+    scenarios: [SCN-SER-005]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+    case: "fail during ActorSystem creation when misconfigured"
+    scenarios: [SCN-SER-004]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+    case: "throw if passed system to JavaSerializer has allow-java-serialization = off"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+    case: "have replaced java serializer"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala
+    case: "disable java serialization also for incoming messages if serializer id usually would have found the serializer"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "have correct bindings"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not serialize ActorCell"
+    scenarios: [SCN-SER-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer by direct interface"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer by interface implemented by super class"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer by indirect interface"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer by indirect interface implemented by super class"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer for message with binding"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer for message extending class with binding"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "give JavaSerializer lower priority for message with several bindings"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "give warning for message with several bindings"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer in the order of the bindings"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "resolve serializer in the order of most specific binding first"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "throw java.io.NotSerializableException when no binding"
+    scenarios: [SCN-SER-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "use ByteArraySerializer for byte arrays"
+    scenarios: [SCN-SER-006]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "support ByteBuffer serialization for byte arrays"
+    scenarios: [SCN-SER-006]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "log warning if non-Pekko serializer is configured for Pekko message"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "detect duplicate serializer ids"
+    scenarios: [SCN-SER-001]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "look for various constructors"
+    excluded:
+      reason: 反射による構築子の選択を型つきのファクトリで置き換える（元帥項目 3047 e57571）。
+      approval: docs/pekko-differences/1759.yaml
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "verify config"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "verify creators"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not verify pekko creators"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "verify messages"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not verify akka messages"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "declare Serializable classes to be use DisabledJavaSerializer"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "declare Array[Byte] to use ByteArraySerializer"
+    scenarios: [SCN-SER-006]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "declare Long, Int, String, ByteString to use primitive serializers"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not support serialization for other classes"
+    scenarios: [SCN-SER-007]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not allow serialize function"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "declare Serializable classes to be use JavaSerializer"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "serialize function with JavaSerializer"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "log a warning when serializing classes outside of java.lang package"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not log warning when serializing classes from java.lang package"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "serialize Address"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "serialize Person"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "serialize record with Java serializer"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "serialize DeadLetterActorRef"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "log a warning on classes without extending NoSerializationVerificationNeeded"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "still log warning on classes extending NoSerializationVerificationNeeded"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not log warning on classes extending NoSerializationVerificationNeeded"
+    gaps: [GAP-SER-LATER-WAVES]
+  - node: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
+    case: "not be accessed from constructor of serializer"
+    scenarios: [SCN-SER-003]
