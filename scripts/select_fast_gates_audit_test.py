@@ -192,6 +192,43 @@ class FastGateInputsAuditTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), [[], ["crates/*.rs"]])
         self.assertIn("offline", result.stderr)
 
+    def select_crate_only_change_with_uv(self, uv_body: str, pre_fix_parse: bool = False) -> subprocess.CompletedProcess[str]:
+        """Select gates for a crates-only change on a python3 without PyYAML, with `uv` stubbed by uv_body (#2495)."""
+        child = (
+            "import json, sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); "
+            "import select_fast_gates as s; "
+            "s.merge_base = lambda: 'base'; "
+            "s.changed_paths = lambda base: {'crates/any/src/lib.rs', 'crates/any/specs/any.qnt'}; "
+            "s.license_inputs_changed = lambda paths, base: False; "
+            + ("s.parse_registered_inputs = lambda out: (lambda e, g: (set(e), tuple(g)))(*json.loads(out)); "
+               if pre_fix_parse else "")
+            + "print(json.dumps(s.select_gates(False)))"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            uv = Path(tmp) / "uv"
+            uv.write_text(f"#!/bin/sh\n{uv_body}\n", encoding="utf-8")
+            uv.chmod(0o755)
+            return subprocess.run(
+                [sys.executable, "-c", child, str(SCRIPTS)],
+                cwd=REPO, capture_output=True, text=True, timeout=60, check=False,
+                env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"},
+            )
+
+    def test_without_pyyaml_and_unreadable_uv_output_a_crate_change_selects_ledger(self) -> None:
+        # The fake uv of local_rust_pause_guard_test.py exits 0 and prints nothing (#2495).
+        for name, body in (("silent", "exit 0"), ("not json", "echo oops"), ("wrong shape", "echo '[1, 2]'"),
+                           ("not a pair", "echo '[[]]'")):
+            with self.subTest(uv=name):
+                result = self.select_crate_only_change_with_uv(body)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("ledger", json.loads(result.stdout))
+                self.assertIn("any crate Rust change selects ledger", result.stderr)
+
+    def test_negative_control_pre_fix_parse_crashes_on_silent_uv(self) -> None:
+        result = self.select_crate_only_change_with_uv("exit 0", pre_fix_parse=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("JSONDecodeError", result.stderr)
+
     def test_negative_control_rejects_missing_dynamic_ledger_matcher(self) -> None:
         exact, _ = ledger_registered_inputs(REPO / LEDGER_NODES)
         sample = min(exact)
