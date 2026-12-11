@@ -16,7 +16,7 @@
 
 //! The completing side of an [`AsyncFeedback`](super::AsyncFeedback) (`Promise[Done]`).
 
-use core::task::Waker;
+use core::{mem, task::Waker};
 
 use super::AsyncFeedback;
 use crate::kernel::{
@@ -50,24 +50,32 @@ impl FeedbackPromise {
     AsyncFeedback::new(self.slot.clone())
   }
 
-  pub(crate) fn same(&self, other: &Self) -> bool {
-    Arc::ptr_eq(&self.slot, &other.slot)
-  }
-
-  /// Completes the feedback with `result` unless it is already complete (`tryComplete`).
-  pub(crate) fn complete(&self, result: Result<(), StreamError>) {
+  /// Stores `result` unless the feedback is already complete (`tryComplete`) and returns the
+  /// waker to notify, so that the caller can store every outcome before notifying anyone.
+  pub(crate) fn settle(&self, result: Result<(), StreamError>) -> Option<Waker> {
     let mut fresh = Some(result);
     let waker = self.slot.with(|slot| {
       if slot.result.is_none() {
         slot.result = fresh.take();
-        slot.waker.take()
+        mem::take(&mut slot.waker)
       } else {
         None
       }
     });
     drop(fresh);
+    waker
+  }
+
+  /// Completes the feedback with `result` and notifies its waiter.
+  pub(crate) fn complete(&self, result: Result<(), StreamError>) {
+    Self::notify(self.settle(result));
+  }
+
+  /// Wakes the waiter of a settled feedback. On a host that catches panics, a panic of the waker
+  /// does not reach the caller: the outcome is already stored.
+  pub(crate) fn notify(waker: Option<Waker>) {
     if let Some(waker) = waker {
-      waker.wake();
+      drop(StreamError::catching(|| waker.wake()));
     }
   }
 }

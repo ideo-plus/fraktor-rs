@@ -16,38 +16,43 @@
 
 //! A read-only view of an ordered `mapAsync` stage (`MapAsync.Logic.toString`).
 
-use alloc::vec::Vec;
-use core::mem;
+use alloc::{boxed::Box, vec::Vec};
 
 use fraktor_stream_kernel_domain::async_slots::HeadSlot;
 
 use crate::kernel::sync::{Arc, LockCell};
 
+type SlotsView = Arc<dyn Fn() -> Vec<HeadSlot> + Send + Sync>;
+
 /// What a `mapAsync` stage holds: one entry per buffered element, oldest first.
+///
+/// It reads the running stage when asked; a stage that stopped holds nothing.
 #[derive(Clone)]
 pub struct MapAsyncStatus {
-  slots: Arc<LockCell<Vec<HeadSlot>>>,
+  view: Arc<LockCell<Option<SlotsView>>>,
 }
 
 impl MapAsyncStatus {
   pub(crate) fn new() -> Self {
-    Self { slots: Arc::new(LockCell::new(Vec::new())) }
+    Self { view: Arc::new(LockCell::new(None)) }
   }
 
-  pub(crate) fn record(&self, slots: Vec<HeadSlot>) {
-    let previous = self.slots.with(|current| mem::replace(current, slots));
+  pub(crate) fn attach(&self, view: impl Fn() -> Vec<HeadSlot> + Send + Sync + 'static) {
+    let view: SlotsView = Arc::from(Box::new(view) as Box<dyn Fn() -> Vec<HeadSlot> + Send + Sync>);
+    let previous = self.view.with(|current| current.replace(view));
     drop(previous);
   }
 
   /// Returns the state of each buffered element, oldest first.
   #[must_use]
   pub fn slots(&self) -> Vec<HeadSlot> {
-    self.slots.with(|slots| slots.clone())
+    let view = self.view.with(|current| current.clone());
+    view.map_or_else(Vec::new, |view| view())
   }
 
   /// Returns the number of buffered elements (`buffer.used`).
   #[must_use]
   pub fn held(&self) -> usize {
-    self.slots.with(|slots| slots.len())
+    self.slots().len()
   }
 }

@@ -17,6 +17,7 @@
 //! The interpreter's queue of async inputs (`ActorGraphInterpreter`'s `AsyncInput` mailbox traffic).
 
 use alloc::{collections::VecDeque, vec::Vec};
+use core::mem;
 
 use super::{AsyncInput, InputAction};
 use crate::kernel::sync::LockCell;
@@ -49,6 +50,11 @@ impl AsyncInputQueue {
       inputs.extend(kept);
       discarded
     })
+  }
+
+  /// Removes every queued input, for an interpreter whose stages all stopped.
+  pub(crate) fn take_all(&self) -> VecDeque<AsyncInput> {
+    self.inputs.with(mem::take)
   }
 
   /// Returns the number of queued inputs.

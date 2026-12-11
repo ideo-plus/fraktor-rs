@@ -17,13 +17,14 @@
 //! The start and the stop of one async callback, whatever its event type
 //! (`ConcurrentAsyncCallback.onStart`, `GraphStageLogic.afterPostStop`).
 
-use super::AsyncBinding;
+use super::{AsyncBinding, StopLeftovers};
 
 /// What the stage does with each of its async callbacks when it starts and when it stops.
 pub(crate) trait AsyncCallbackLifecycle: Send {
   /// Binds the callback to the started stage and hands its early events to the interpreter.
   fn start(&self, binding: &AsyncBinding);
 
-  /// Stops the callback: later events are rejected and waiting feedbacks fail.
-  fn stop(&self);
+  /// Closes the intake of the callback (later events are rejected) and returns what it held,
+  /// without dropping or notifying anything.
+  fn close(&self) -> StopLeftovers;
 }

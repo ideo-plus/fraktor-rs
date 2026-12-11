@@ -20,7 +20,7 @@ use core::task::Waker;
 
 use fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase;
 
-use super::{AsyncFeedback, CallbackShared, CallbackWaker, FeedbackPromise};
+use super::{AsyncFeedback, CallbackShared, CallbackWaker, FeedbackPromise, WakeGate};
 use crate::kernel::sync::{Arc, Weak};
 
 /// Runs a handler in its stage, safely from any thread (`getAsyncCallback(handler)`).
@@ -84,8 +84,10 @@ impl<T: Send + 'static> AsyncCallback<T> {
 }
 
 impl<T: Clone + Send + Sync + 'static> AsyncCallback<T> {
-  /// Returns a waker that invokes this callback with `event` (`future.onComplete(cb.invoke)`).
-  pub(crate) fn waker(&self, event: T) -> Waker {
-    Waker::from(Arc::new(CallbackWaker::new(self.clone(), event)))
+  /// Returns a waker that invokes this callback with `event` (`future.onComplete(cb.invoke)`), and
+  /// the gate that keeps it to one queued input until the stage polls the future again.
+  pub(crate) fn waker(&self, event: T) -> (Waker, WakeGate) {
+    let gate = WakeGate::new();
+    (Waker::from(Arc::new(CallbackWaker::new(self.clone(), event, gate.clone()))), gate)
   }
 }

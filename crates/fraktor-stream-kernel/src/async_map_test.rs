@@ -186,10 +186,7 @@ fn map_async(
   level: Option<LogLevel>,
 ) -> impl FnOnce(LogPublisher) -> StageLogic {
   move |log| {
-    let stage = MapAsyncStage::new(4, f)
-      .expect("parallelism")
-      .with_supervision_decider(SupervisionDecider::resuming())
-      .with_logger(log);
+    let stage = MapAsyncStage::new(4, f).with_supervision_decider(SupervisionDecider::resuming()).with_logger(log);
     let stage = match level {
       | Some(level) => stage.with_failure_log_level(level),
       | None => stage,
@@ -203,10 +200,8 @@ fn map_async_unordered(
   level: Option<LogLevel>,
 ) -> impl FnOnce(LogPublisher) -> StageLogic {
   move |log| {
-    let stage = MapAsyncUnorderedStage::new(4, f)
-      .expect("parallelism")
-      .with_supervision_decider(SupervisionDecider::resuming())
-      .with_logger(log);
+    let stage =
+      MapAsyncUnorderedStage::new(4, f).with_supervision_decider(SupervisionDecider::resuming()).with_logger(log);
     let stage = match level {
       | Some(level) => stage.with_failure_log_level(level),
       | None => stage,

@@ -2915,8 +2915,8 @@ pub fn fraktor_stream_adaptor_zstd::ZstdCompressContext::new() -> Self	stream-co
 pub fn fraktor_stream_adaptor_zstd::ZstdDecompressContext::new() -> Self	stream-compression-codec-adaptor
 pub fn fraktor_stream_adaptor_zstd::ZstdDictCompress::new(dictionary: &[u8], level: i32) -> Self	stream-compression-codec-adaptor
 pub fn fraktor_stream_kernel::async_map::MapAsyncStage::build_stage_logic(self, in_conn: usize, out_conn: usize) -> StageLogic	stream-map-async
-pub fn fraktor_stream_kernel::async_map::MapAsyncStage::new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Result<Self, MapAsyncParallelismError> where Fut: Future<Output = Result<Out, StreamError>> + Send + 'static	stream-map-async
-pub fn fraktor_stream_kernel::async_map::MapAsyncStage::new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Result<Self, MapAsyncParallelismError> where Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Out, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncStage::new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncStage::status(&self) -> MapAsyncStatus	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncStage::with_failure_log_level(mut self, level: LogLevel) -> Self	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncStage::with_logger(mut self, log: LogPublisher) -> Self	stream-map-async
@@ -2924,8 +2924,8 @@ pub fn fraktor_stream_kernel::async_map::MapAsyncStage::with_supervision_decider
 pub fn fraktor_stream_kernel::async_map::MapAsyncStatus::held(&self) -> usize	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncStatus::slots(&self) -> Vec<HeadSlot>	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::build_stage_logic(self, in_conn: usize, out_conn: usize) -> StageLogic	stream-map-async
-pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Result<Self, MapAsyncParallelismError> where Fut: Future<Output = Result<Out, StreamError>> + Send + 'static	stream-map-async
-pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Result<Self, MapAsyncParallelismError> where Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Out, StreamError>> + Send + 'static	stream-map-async
+pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self where Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::status(&self) -> MapAsyncUnorderedStatus	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::with_failure_log_level(mut self, level: LogLevel) -> Self	stream-map-async
 pub fn fraktor_stream_kernel::async_map::MapAsyncUnorderedStage::with_logger(mut self, log: LogPublisher) -> Self	stream-map-async

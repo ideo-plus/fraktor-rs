@@ -18,21 +18,22 @@
 
 use alloc::task::Wake;
 
-use super::AsyncCallback;
+use super::{AsyncCallback, WakeGate};
 use crate::kernel::sync::Arc;
 
-/// Wakes a stage by invoking its callback with `event`.
+/// Wakes a stage by invoking its callback with `event`, once until the stage polls again.
 ///
 /// It holds the callback weakly: a future that keeps its waker after the stage is gone does
 /// not keep the stage alive.
 pub(crate) struct CallbackWaker<T> {
   callback: AsyncCallback<T>,
   event: T,
+  gate: WakeGate,
 }
 
 impl<T> CallbackWaker<T> {
-  pub(crate) const fn new(callback: AsyncCallback<T>, event: T) -> Self {
-    Self { callback, event }
+  pub(crate) const fn new(callback: AsyncCallback<T>, event: T, gate: WakeGate) -> Self {
+    Self { callback, event, gate }
   }
 }
 
@@ -42,6 +43,8 @@ impl<T: Clone + Send + Sync + 'static> Wake for CallbackWaker<T> {
   }
 
   fn wake_by_ref(self: &Arc<Self>) {
-    self.callback.invoke(self.event.clone());
+    if self.gate.schedule() {
+      self.callback.invoke(self.event.clone());
+    }
   }
 }

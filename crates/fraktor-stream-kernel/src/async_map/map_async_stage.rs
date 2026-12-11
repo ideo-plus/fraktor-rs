@@ -16,16 +16,14 @@
 
 //! Ordered `mapAsync` (`MapAsync`, `Ops.scala:1349-1490`).
 
-use alloc::{boxed::Box, collections::VecDeque, vec};
+use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
 use core::{
   future::Future,
   task::{Context, Poll},
 };
 
 use fraktor_stream_kernel_domain::{
-  async_slots::{
-    DirectiveCache, HeadSlot, InFlightBudget, MapAsyncParallelism, MapAsyncParallelismError, OrderedEmitDecision,
-  },
+  async_slots::{DirectiveCache, HeadSlot, InFlightBudget, MapAsyncParallelism, OrderedEmitDecision},
   supervision::SupervisionDirective,
 };
 
@@ -56,7 +54,9 @@ struct OrderedBuffer<Out> {
 
 impl<Out> OrderedBuffer<Out> {
   fn holder_mut(&mut self, id: u64) -> Option<&mut MapAsyncHolder<Out>> {
-    self.holders.iter_mut().find(|holder| holder.id == id)
+    // Holders are queued in the order of their ids.
+    let index = self.holders.binary_search_by_key(&id, |holder| holder.id).ok()?;
+    self.holders.get_mut(index)
   }
 
   fn head(&self) -> HeadSlot {
@@ -77,15 +77,9 @@ struct OrderedCore<Out> {
   buffer: Arc<LockCell<OrderedBuffer<Out>>>,
   decider: SupervisionDecider,
   failure_log: FailureLog,
-  status: MapAsyncStatus,
 }
 
 impl<Out: Send + 'static> OrderedCore<Out> {
-  fn record_status(&self) {
-    let slots = self.buffer.with(|buffer| buffer.holders.iter().map(MapAsyncHolder::slot).collect());
-    self.status.record(slots);
-  }
-
   /// Asks the decider about `error` unless `cache` already holds its answer
   /// (`supervisionDirectiveFor`), and returns the cache with the directive to act on.
   fn decide_cached(&self, cache: DirectiveCache, error: &StreamError) -> (DirectiveCache, SupervisionDirective) {
@@ -157,11 +151,14 @@ impl<Out: Send + 'static> OrderedCore<Out> {
   /// (`futureCB`, `Ops.scala:1393-1401`).
   fn on_future_wake(&self, cx: &mut StageContext<'_>, id: u64) -> Result<(), StreamError> {
     let taken = self.buffer.with(|buffer| {
-      buffer.holder_mut(id).and_then(|holder| holder.future.take().map(|future| (future, holder.waker.clone())))
+      buffer
+        .holder_mut(id)
+        .and_then(|holder| holder.future.take().map(|future| (future, holder.waker.clone(), holder.gate.clone())))
     });
-    let Some((mut future, waker)) = taken else {
+    let Some((mut future, waker, gate)) = taken else {
       return Ok(());
     };
+    gate.reopen();
     let outcome = future.as_mut().poll(&mut Context::from_waker(&waker));
     let result = match outcome {
       | Poll::Pending => {
@@ -209,7 +206,7 @@ impl<In: Send + 'static, Out: Send + 'static> MapAsyncIn<In, Out> {
       buffer.next_id += 1;
       buffer.next_id
     });
-    let waker = self.callback.waker(id);
+    let (waker, gate) = self.callback.waker(id);
     let outcome = future.as_mut().poll(&mut Context::from_waker(&waker));
     let (future, result) = match outcome {
       | Poll::Pending => (Some(future), None),
@@ -226,7 +223,7 @@ impl<In: Send + 'static, Out: Send + 'static> MapAsyncIn<In, Out> {
     };
     let failure = result.as_ref().and_then(|result| result.as_ref().err().cloned());
     let completed = result.is_some();
-    let mut holder = Some(MapAsyncHolder { id, future, waker, result, directive: DirectiveCache::new() });
+    let mut holder = Some(MapAsyncHolder { id, future, waker, gate, result, directive: DirectiveCache::new() });
     self.core.buffer.with(|buffer| {
       if let (Some(budget), Some(holder)) = (buffer.budget.take(), holder.take()) {
         buffer.budget = budget;
@@ -257,15 +254,12 @@ impl<In: Send + 'static, Out: Send + 'static> InHandler for MapAsyncIn<In, Out> 
         // Only a failure of `f` itself; a failed future is supervised through its holder.
         if self.core.decider.decide(&error) == SupervisionDirective::Stop {
           cx.fail_stage(error);
-          self.core.record_status();
           return Ok(());
         }
         self.core.failure_log.resumed(&error);
       },
     }
-    let result = self.core.pull_if_needed(cx);
-    self.core.record_status();
-    result
+    self.core.pull_if_needed(cx)
   }
 
   fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -282,9 +276,7 @@ struct MapAsyncOut<Out> {
 
 impl<Out: Send + 'static> OutHandler for MapAsyncOut<Out> {
   fn on_pull(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    let result = self.core.push_next_if_possible(cx);
-    self.core.record_status();
-    result
+    self.core.push_next_if_possible(cx)
   }
 }
 
@@ -306,13 +298,11 @@ pub struct MapAsyncStage<In, Out> {
 impl<In: Send + 'static, Out: Send + 'static> MapAsyncStage<In, Out> {
   /// Creates the stage of `f` with `parallelism`.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`MapAsyncParallelismError`] when `parallelism < 1`.
-  pub fn new<Fut>(
-    parallelism: i32,
-    mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static,
-  ) -> Result<Self, MapAsyncParallelismError>
+  /// Panics when `parallelism < 1` (`require(parallelism >= 1, "parallelism must be at least 1")`).
+  #[must_use]
+  pub fn new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self
   where
     Fut: Future<Output = Result<Out, StreamError>> + Send + 'static,
   {
@@ -324,26 +314,26 @@ impl<In: Send + 'static, Out: Send + 'static> MapAsyncStage<In, Out> {
   /// `None` stands for Pekko's `null` element: the stage drops it and goes on, as the original
   /// does for a future completed with `null`.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`MapAsyncParallelismError`] when `parallelism < 1`.
-  pub fn new_optional<Fut>(
-    parallelism: i32,
-    mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static,
-  ) -> Result<Self, MapAsyncParallelismError>
+  /// Panics when `parallelism < 1` (`require(parallelism >= 1, "parallelism must be at least 1")`).
+  #[must_use]
+  pub fn new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self
   where
     Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static,
   {
-    let parallelism = MapAsyncParallelism::validate(parallelism)?;
+    let Ok(parallelism) = MapAsyncParallelism::validate(parallelism) else {
+      panic!("parallelism must be at least 1");
+    };
     let f: MapAsyncFn<In, Out> =
       Box::new(move |element| f(element).map(|future| Box::pin(future) as StageFuture<Option<Out>>));
-    Ok(Self {
+    Self {
       parallelism,
       f,
       decider: SupervisionDecider::stopping(),
       failure_log: FailureLog::new("MapAsync"),
       status: MapAsyncStatus::new(),
-    })
+    }
   }
 
   /// Sets the supervision decider (`SupervisionStrategy` attribute).
@@ -384,16 +374,17 @@ impl<In: Send + 'static, Out: Send + 'static> MapAsyncStage<In, Out> {
       budget: InFlightBudget::new(self.parallelism),
       next_id: 0,
     }));
-    let core =
-      Arc::new(OrderedCore { buffer, decider: self.decider, failure_log: self.failure_log, status: self.status });
+    let view = Arc::downgrade(&buffer);
+    self.status.attach(move || {
+      view
+        .upgrade()
+        .map_or_else(Vec::new, |buffer| buffer.with(|buffer| buffer.holders.iter().map(MapAsyncHolder::slot).collect()))
+    });
+    let core = Arc::new(OrderedCore { buffer, decider: self.decider, failure_log: self.failure_log });
     let mut logic = StageLogic::new(vec![in_conn], vec![out_conn]);
     logic.set_label("MapAsync");
     let callback_core = core.clone();
-    let callback = logic.async_callback(move |cx, id: u64| {
-      let result = callback_core.on_future_wake(cx, id);
-      callback_core.record_status();
-      result
-    });
+    let callback = logic.async_callback(move |cx, id: u64| callback_core.on_future_wake(cx, id));
     logic.set_in_handler(IN.index(), Box::new(MapAsyncIn { f: self.f, core: core.clone(), callback }));
     logic.set_out_handler(OUT.index(), Box::new(MapAsyncOut { core }));
     logic

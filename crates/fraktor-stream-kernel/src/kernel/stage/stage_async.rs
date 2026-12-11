@@ -17,10 +17,10 @@
 //! The async callbacks of one stage (`GraphStageLogic.getAsyncCallback`, `beforePreStart`,
 //! `afterPostStop`).
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::mem;
 
-use super::{AsyncBinding, AsyncCallback, AsyncCallbackLifecycle, CallbackHandler, CallbackShared};
+use super::{AsyncBinding, AsyncCallback, AsyncCallbackLifecycle, CallbackHandler, CallbackShared, StopLeftovers};
 use crate::kernel::sync::Arc;
 
 /// Owns the async callbacks of one stage: starts them when the stage starts and stops them when
@@ -43,7 +43,7 @@ impl StageAsync {
     let shared = Arc::new(CallbackShared::new(handler));
     let callback = AsyncCallback::new(&shared);
     if self.closed {
-      shared.stop();
+      StopLeftovers::release(vec![shared.close_intake()]);
     } else if let Some(binding) = &self.binding {
       shared.start(binding);
     }
@@ -52,23 +52,26 @@ impl StageAsync {
   }
 
   /// Starts every callback of the started stage (`beforePreStart`, `GraphStage.scala:1647-1650`).
+  /// Pekko prepends each new callback to `callbacksWaitingForInterpreter` (`:1436`), so the
+  /// latest one starts, and hands its early events to the interpreter, first.
   pub(crate) fn bind(&mut self, binding: AsyncBinding) {
-    for callback in &self.callbacks {
+    for callback in self.callbacks.iter().rev() {
       callback.start(&binding);
     }
     self.binding = Some(binding);
   }
 
-  /// Stops every callback and releases them (`afterPostStop`, `GraphStage.scala:1654-1667`).
+  /// Stops every callback and releases them (`afterPostStop`, `GraphStage.scala:1654-1667`): the
+  /// intake of every callback closes before any feedback fails, any held value drops or any
+  /// waiter is notified.
   pub(crate) fn close(&mut self) {
     if self.closed {
       return;
     }
     self.closed = true;
-    for callback in &self.callbacks {
-      callback.stop();
-    }
+    let leftovers: Vec<StopLeftovers> = self.callbacks.iter().map(|callback| callback.close()).collect();
     let released = mem::take(&mut self.callbacks);
+    StopLeftovers::release(leftovers);
     drop(released);
   }
 }

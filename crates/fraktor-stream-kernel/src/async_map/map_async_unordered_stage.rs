@@ -16,14 +16,18 @@
 
 //! `mapAsyncUnordered` (`MapAsyncUnordered`, `Ops.scala:1495-1602`).
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{
+  boxed::Box,
+  collections::{BTreeMap, VecDeque},
+  vec,
+};
 use core::{
   future::Future,
   task::{Context, Poll, Waker},
 };
 
 use fraktor_stream_kernel_domain::{
-  async_slots::{InFlightBudget, MapAsyncParallelism, MapAsyncParallelismError},
+  async_slots::{InFlightBudget, MapAsyncParallelism},
   supervision::SupervisionDirective,
 };
 
@@ -35,7 +39,7 @@ use crate::{
   kernel::{
     error::StreamError,
     shape::{InletId, OutletId},
-    stage::{AsyncCallback, InHandler, OutHandler, StageContext, StageLogic},
+    stage::{AsyncCallback, InHandler, OutHandler, StageContext, StageLogic, WakeGate},
     supervision::SupervisionDecider,
     sync::{Arc, LockCell},
   },
@@ -47,14 +51,14 @@ const IN: InletId = InletId::new(0);
 const OUT: OutletId = OutletId::new(0);
 
 struct Running<Out> {
-  id: u64,
   future: Option<StageFuture<Option<Out>>>,
   waker: Waker,
+  gate: WakeGate,
 }
 
 /// The running futures, the results waiting for demand, and `todo` against the parallelism.
 struct UnorderedState<Out> {
-  running: Vec<Running<Out>>,
+  running: BTreeMap<u64, Running<Out>>,
   buffer: VecDeque<Out>,
   budget: InFlightBudget,
   next_id: u64,
@@ -64,15 +68,9 @@ struct UnorderedCore<Out> {
   state: Arc<LockCell<UnorderedState<Out>>>,
   decider: SupervisionDecider,
   failure_log: FailureLog,
-  status: MapAsyncUnorderedStatus,
 }
 
 impl<Out: Send + 'static> UnorderedCore<Out> {
-  fn record_status(&self) {
-    let (in_flight, buffered) = self.state.with(|state| (state.running.len(), state.buffer.len()));
-    self.status.record(in_flight, buffered);
-  }
-
   fn todo_is_zero(&self) -> bool {
     self.state.with(|state| state.budget.held() == 0)
   }
@@ -147,18 +145,18 @@ impl<Out: Send + 'static> UnorderedCore<Out> {
     let taken = self.state.with(|state| {
       state
         .running
-        .iter_mut()
-        .find(|running| running.id == id)
-        .and_then(|running| running.future.take().map(|future| (future, running.waker.clone())))
+        .get_mut(&id)
+        .and_then(|running| running.future.take().map(|future| (future, running.waker.clone(), running.gate.clone())))
     });
-    let Some((mut future, waker)) = taken else {
+    let Some((mut future, waker, gate)) = taken else {
       return Ok(());
     };
+    gate.reopen();
     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
       | Poll::Pending => {
         let mut pending = Some(future);
         self.state.with(|state| {
-          if let Some(running) = state.running.iter_mut().find(|running| running.id == id) {
+          if let Some(running) = state.running.get_mut(&id) {
             running.future = pending.take();
           }
         });
@@ -167,10 +165,7 @@ impl<Out: Send + 'static> UnorderedCore<Out> {
       },
       | Poll::Ready(result) => {
         drop(future);
-        let finished = self.state.with(|state| {
-          let index = state.running.iter().position(|running| running.id == id);
-          index.map(|index| state.running.swap_remove(index))
-        });
+        let finished = self.state.with(|state| state.running.remove(&id));
         drop(finished);
         self.future_completed(cx, result)
       },
@@ -193,11 +188,13 @@ impl<In: Send + 'static, Out: Send + 'static> UnorderedIn<In, Out> {
       }
       state.next_id
     });
-    let waker = self.callback.waker(id);
+    let (waker, gate) = self.callback.waker(id);
     match future.as_mut().poll(&mut Context::from_waker(&waker)) {
       | Poll::Pending => {
-        let mut running = Some(Running { id, future: Some(future), waker });
-        self.core.state.with(|state| state.running.extend(running.take()));
+        let mut running = Some(Running { future: Some(future), waker, gate });
+        let replaced =
+          self.core.state.with(|state| running.take().and_then(|running| state.running.insert(id, running)));
+        drop(replaced);
         drop(running);
         Ok(())
       },
@@ -217,15 +214,12 @@ impl<In: Send + 'static, Out: Send + 'static> InHandler for UnorderedIn<In, Out>
       | Err(error) => {
         if self.core.decider.decide(&error) == SupervisionDirective::Stop {
           cx.fail_stage(error);
-          self.core.record_status();
           return Ok(());
         }
         self.core.failure_log.resumed(&error);
       },
     }
-    let result = self.core.try_pull_with_room(cx);
-    self.core.record_status();
-    result
+    self.core.try_pull_with_room(cx)
   }
 
   fn on_upstream_finish(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
@@ -252,19 +246,21 @@ impl<Out: Send + 'static> OutHandler for UnorderedOut<Out> {
     if let Some(element) = waiting {
       cx.push(OUT, element).map_err(protocol_failure)?;
     }
-    let result = if cx.is_closed_in(IN) && self.core.todo_is_zero() {
+    if cx.is_closed_in(IN) && self.core.todo_is_zero() {
       cx.complete_stage();
       Ok(())
     } else {
       self.core.try_pull_with_room(cx)
-    };
-    self.core.record_status();
-    result
+    }
   }
 }
 
 /// Maps each element to a future and emits the results as they complete
 /// (`Flow.mapAsyncUnordered(parallelism)(f)`).
+///
+/// "As they complete" is the order in which the stage observes each future ready
+/// (`Poll::Ready`) when its wake is delivered, as the original emits in the order its
+/// `onComplete` callbacks run; it is not the time a future completed elsewhere.
 ///
 /// At most `parallelism` elements are held, running or waiting for demand. A failed future is
 /// supervised: `Stop` fails the stage, `Resume` and `Restart` drop the element.
@@ -279,13 +275,11 @@ pub struct MapAsyncUnorderedStage<In, Out> {
 impl<In: Send + 'static, Out: Send + 'static> MapAsyncUnorderedStage<In, Out> {
   /// Creates the stage of `f` with `parallelism`.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`MapAsyncParallelismError`] when `parallelism < 1`.
-  pub fn new<Fut>(
-    parallelism: i32,
-    mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static,
-  ) -> Result<Self, MapAsyncParallelismError>
+  /// Panics when `parallelism < 1` (`require(parallelism >= 1, "parallelism must be at least 1")`).
+  #[must_use]
+  pub fn new<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self
   where
     Fut: Future<Output = Result<Out, StreamError>> + Send + 'static,
   {
@@ -297,26 +291,26 @@ impl<In: Send + 'static, Out: Send + 'static> MapAsyncUnorderedStage<In, Out> {
   /// `None` stands for Pekko's `null` element: the stage drops it and goes on, as the original
   /// does for a future completed with `null`.
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// Returns [`MapAsyncParallelismError`] when `parallelism < 1`.
-  pub fn new_optional<Fut>(
-    parallelism: i32,
-    mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static,
-  ) -> Result<Self, MapAsyncParallelismError>
+  /// Panics when `parallelism < 1` (`require(parallelism >= 1, "parallelism must be at least 1")`).
+  #[must_use]
+  pub fn new_optional<Fut>(parallelism: i32, mut f: impl FnMut(In) -> Result<Fut, StreamError> + Send + 'static) -> Self
   where
     Fut: Future<Output = Result<Option<Out>, StreamError>> + Send + 'static,
   {
-    let parallelism = MapAsyncParallelism::validate(parallelism)?;
+    let Ok(parallelism) = MapAsyncParallelism::validate(parallelism) else {
+      panic!("parallelism must be at least 1");
+    };
     let f: MapAsyncFn<In, Out> =
       Box::new(move |element| f(element).map(|future| Box::pin(future) as StageFuture<Option<Out>>));
-    Ok(Self {
+    Self {
       parallelism,
       f,
       decider: SupervisionDecider::stopping(),
       failure_log: FailureLog::new("MapAsyncUnordered"),
       status: MapAsyncUnorderedStatus::new(),
-    })
+    }
   }
 
   /// Sets the supervision decider (`SupervisionStrategy` attribute).
@@ -353,21 +347,20 @@ impl<In: Send + 'static, Out: Send + 'static> MapAsyncUnorderedStage<In, Out> {
   #[must_use]
   pub fn build_stage_logic(self, in_conn: usize, out_conn: usize) -> StageLogic {
     let state = Arc::new(LockCell::new(UnorderedState {
-      running: Vec::new(),
+      running: BTreeMap::new(),
       buffer: VecDeque::new(),
       budget: InFlightBudget::new(self.parallelism),
       next_id: 0,
     }));
-    let core =
-      Arc::new(UnorderedCore { state, decider: self.decider, failure_log: self.failure_log, status: self.status });
+    let view = Arc::downgrade(&state);
+    self.status.attach(move || {
+      view.upgrade().map_or((0, 0), |state| state.with(|state| (state.running.len(), state.buffer.len())))
+    });
+    let core = Arc::new(UnorderedCore { state, decider: self.decider, failure_log: self.failure_log });
     let mut logic = StageLogic::new(vec![in_conn], vec![out_conn]);
     logic.set_label("MapAsyncUnordered");
     let callback_core = core.clone();
-    let callback = logic.async_callback(move |cx, id: u64| {
-      let result = callback_core.on_future_wake(cx, id);
-      callback_core.record_status();
-      result
-    });
+    let callback = logic.async_callback(move |cx, id: u64| callback_core.on_future_wake(cx, id));
     logic.set_in_handler(IN.index(), Box::new(UnorderedIn { f: self.f, core: core.clone(), callback }));
     logic.set_out_handler(OUT.index(), Box::new(UnorderedOut { core }));
     logic

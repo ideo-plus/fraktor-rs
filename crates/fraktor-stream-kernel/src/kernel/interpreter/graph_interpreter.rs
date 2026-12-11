@@ -190,8 +190,10 @@ impl GraphInterpreter {
     self.finished = true;
     for stage_id in 0..self.stages.len() {
       self.stages[stage_id].force_finalize();
-      self.discard_async_inputs(stage_id);
     }
+    // Every stage stopped: the queued inputs are dropped at once, outside the queue's lock.
+    let discarded = self.async_inputs.take_all();
+    drop(discarded);
     self.active_stage = None;
     self.pending_finalizations = 0;
     self.chased_push = None;

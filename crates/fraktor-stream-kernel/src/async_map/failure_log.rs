@@ -51,6 +51,10 @@ impl FailureLog {
     let Some(log) = &self.log else {
       return;
     };
+    // As `LoggingAdapter`, the error is formatted only for a level that is logged.
+    if self.level == LogLevel::Off || !log.is_enabled(self.level) {
+      return;
+    }
     let message = error.to_string();
     match self.level {
       | LogLevel::Off => {},

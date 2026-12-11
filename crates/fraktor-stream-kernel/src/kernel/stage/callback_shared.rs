@@ -22,7 +22,10 @@ use core::mem;
 
 use fraktor_stream_kernel_domain::async_slots::{AsyncCallbackPhase, AsyncInvokeDecision};
 
-use super::{AsyncBinding, AsyncCallbackLifecycle, CallbackState, FeedbackPromise, InputAction, StageContext};
+use super::{
+  AsyncBinding, AsyncCallbackLifecycle, CallbackState, FeedbackPromise, InputAction, StageContext, StopLeftovers,
+  TrackedFeedback,
+};
 use crate::kernel::{
   error::{StreamDetachedError, StreamError},
   sync::{Arc, LockCell, Weak},
@@ -30,7 +33,7 @@ use crate::kernel::{
 
 pub(crate) type CallbackHandler<T> = Box<dyn FnMut(&mut StageContext<'_>, T) -> Result<(), StreamError> + Send>;
 
-type Pending<T> = (T, Option<FeedbackPromise>);
+type Pending<T> = (T, TrackedFeedback);
 
 /// The phase, the early events, the waiting feedbacks and the handler of one async callback.
 pub(crate) struct CallbackShared<T> {
@@ -63,8 +66,8 @@ impl<T: Send + 'static> CallbackShared<T> {
     let rejected: Option<Pending<T>> = self.state.with(|state| match state.phase.on_invoke() {
       | AsyncInvokeDecision::Queue => {
         if let Some((event, promise)) = item.take() {
-          state.track(promise.as_ref());
-          state.before_start.push_back((event, promise));
+          let tracked = state.track(promise);
+          state.before_start.push_back((event, tracked));
         }
         None
       },
@@ -72,18 +75,18 @@ impl<T: Send + 'static> CallbackShared<T> {
         let target = state.binding.as_ref().and_then(|binding| binding.queue().upgrade().map(|q| (q, binding.stage())));
         match (target, item.take()) {
           | (Some((queue, stage)), Some((event, promise))) => {
-            state.track(promise.as_ref());
-            queue.push(stage, self.action(event, promise));
+            let tracked = state.track(promise);
+            queue.push(stage, self.action(event, tracked));
             None
           },
-          | (_, rest) => rest,
+          | (_, rest) => rest.map(|(event, promise)| (event, promise.map(|promise| (0, promise)))),
         }
       },
-      | AsyncInvokeDecision::Reject => item.take(),
+      | AsyncInvokeDecision::Reject => item.take().map(|(event, promise)| (event, promise.map(|promise| (0, promise)))),
     });
     if let Some((event, promise)) = rejected {
       drop(event);
-      if let Some(promise) = promise {
+      if let Some((_, promise)) = promise {
         promise.complete(Err(Self::detached()));
       }
     }
@@ -94,7 +97,7 @@ impl<T: Send + 'static> CallbackShared<T> {
     self.phase() == AsyncCallbackPhase::Stopped
   }
 
-  fn action(self: &Arc<Self>, event: T, promise: Option<FeedbackPromise>) -> InputAction {
+  fn action(self: &Arc<Self>, event: T, promise: TrackedFeedback) -> InputAction {
     let shared = Arc::downgrade(self);
     Box::new(move |cx| Self::run_weak(&shared, cx, event, promise))
   }
@@ -103,13 +106,13 @@ impl<T: Send + 'static> CallbackShared<T> {
     shared: &Weak<Self>,
     cx: &mut StageContext<'_>,
     event: T,
-    promise: Option<FeedbackPromise>,
+    promise: TrackedFeedback,
   ) -> Result<(), StreamError> {
     match shared.upgrade() {
       | Some(shared) => shared.run(cx, event, promise),
       | None => {
         drop(event);
-        if let Some(promise) = promise {
+        if let Some((_, promise)) = promise {
           promise.complete(Err(Self::detached()));
         }
         Ok(())
@@ -138,34 +141,30 @@ impl<T: Send + 'static> CallbackShared<T> {
     });
     for (event, promise) in orphaned {
       drop(event);
-      if let Some(promise) = promise {
+      if let Some((_, promise)) = promise {
         promise.complete(Err(Self::detached()));
       }
     }
   }
 
-  /// Stops the callback: later events are rejected, and every feedback not yet completed fails
-  /// with `StreamDetachedException` (`onStop`, `afterPostStop`). Everything the callback held is
-  /// dropped outside its locks, so a value whose `Drop` invokes the callback again cannot deadlock.
-  pub(crate) fn stop(&self) {
+  /// Closes the intake of the callback: later events are rejected (`onStop`). Returns the
+  /// feedbacks still waiting and everything the callback held, so that the stage drops and
+  /// notifies them outside every lock, after it closed all its callbacks.
+  pub(crate) fn close_intake(&self) -> StopLeftovers {
     let (early, waiting, binding) = self.state.with(|state| {
       state.phase = state.phase.on_stop();
       (mem::take(&mut state.before_start), mem::take(&mut state.in_progress), state.binding.take())
     });
     let handler = self.handler.with(Option::take);
-    drop(binding);
-    drop(handler);
-    drop(early);
-    for promise in waiting {
-      promise.complete(Err(Self::detached()));
-    }
+    StopLeftovers::new(waiting.into_values().collect(), Box::new((early, handler, binding)))
   }
 
   /// Runs the handler on `event` in the stage (`runAsyncInput`): the feedback succeeds when the
   /// handler returns, and fails with its error, which also fails the stage. A panic of the handler
-  /// is such an error (`case NonFatal(ex)`, `GraphInterpreter.scala:597-603`): the handler is put
-  /// back and the feedback fails with the panic.
-  fn run(&self, cx: &mut StageContext<'_>, event: T, promise: Option<FeedbackPromise>) -> Result<(), StreamError> {
+  /// is such an error on a host that catches panics (`case NonFatal(ex)`,
+  /// `GraphInterpreter.scala:597-603`): the handler is put back and the feedback fails with the
+  /// panic. A host that cannot unwind (`no_std`) aborts on the panic instead.
+  fn run(&self, cx: &mut StageContext<'_>, event: T, promise: TrackedFeedback) -> Result<(), StreamError> {
     let handler = if self.phase().runs_handler() { self.handler.with(Option::take) } else { None };
     let Some(mut handler) = handler else {
       drop(event);
@@ -175,8 +174,9 @@ impl<T: Send + 'static> CallbackShared<T> {
     let stale =
       if self.phase().runs_handler() { self.handler.with(|slot| slot.replace(handler)) } else { Some(handler) };
     drop(stale);
-    if let Some(promise) = promise {
-      self.state.with(|state| state.forget(&promise));
+    if let Some((key, promise)) = promise {
+      let tracked = self.state.with(|state| state.forget(key));
+      drop(tracked);
       promise.complete(result.clone());
     }
     result
@@ -188,7 +188,7 @@ impl<T: Send + 'static> AsyncCallbackLifecycle for Arc<CallbackShared<T>> {
     self.start_on(binding);
   }
 
-  fn stop(&self) {
-    CallbackShared::stop(self);
+  fn close(&self) -> StopLeftovers {
+    self.close_intake()
   }
 }

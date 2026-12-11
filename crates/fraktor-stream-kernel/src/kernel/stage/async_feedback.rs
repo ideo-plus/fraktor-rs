@@ -18,6 +18,7 @@
 
 use core::{
   future::Future,
+  mem,
   pin::Pin,
   task::{Context, Poll},
 };
@@ -29,7 +30,9 @@ use crate::kernel::{
 };
 
 /// Completes when the stage has handled the event, or fails with the handler's error or with a
-/// [`StreamDetachedError`](super::StreamDetachedError) when the stage stopped first.
+/// [`StreamDetachedError`](crate::kernel::error::StreamDetachedError) when the stage stopped first.
+///
+/// It is the completion type of the stream (`Future[Done]`).
 pub struct AsyncFeedback {
   slot: Arc<LockCell<FeedbackSlot>>,
 }
@@ -50,12 +53,14 @@ impl Future for AsyncFeedback {
   type Output = Result<(), StreamError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let waker = cx.waker().clone();
+    // Both wakers, the new one when unused and the replaced one, are dropped outside the lock.
+    let mut fresh = Some(cx.waker().clone());
     let (ready, previous) = self.slot.with(|slot| match &slot.result {
       | Some(result) => (Some(result.clone()), None),
-      | None => (None, slot.waker.replace(waker)),
+      | None => (None, mem::replace(&mut slot.waker, fresh.take())),
     });
     drop(previous);
+    drop(fresh);
     ready.map_or(Poll::Pending, Poll::Ready)
   }
 }

@@ -16,38 +16,52 @@
 
 //! A read-only view of a `mapAsyncUnordered` stage (`MapAsyncUnordered.Logic.toString`).
 
+use alloc::boxed::Box;
+
 use crate::kernel::sync::{Arc, LockCell};
 
+type CountsView = Arc<dyn Fn() -> (usize, usize) + Send + Sync>;
+
 /// What a `mapAsyncUnordered` stage holds: its running futures and its buffered results.
+///
+/// It reads the running stage when asked; a stage that stopped holds nothing.
 #[derive(Clone)]
 pub struct MapAsyncUnorderedStatus {
-  counts: Arc<LockCell<(usize, usize)>>,
+  view: Arc<LockCell<Option<CountsView>>>,
 }
 
 impl MapAsyncUnorderedStatus {
   pub(crate) fn new() -> Self {
-    Self { counts: Arc::new(LockCell::new((0, 0))) }
+    Self { view: Arc::new(LockCell::new(None)) }
   }
 
-  pub(crate) fn record(&self, in_flight: usize, buffered: usize) {
-    self.counts.with(|counts| *counts = (in_flight, buffered));
+  pub(crate) fn attach(&self, view: impl Fn() -> (usize, usize) + Send + Sync + 'static) {
+    let view: CountsView = Arc::from(Box::new(view) as Box<dyn Fn() -> (usize, usize) + Send + Sync>);
+    let previous = self.view.with(|current| current.replace(view));
+    drop(previous);
+  }
+
+  fn counts(&self) -> (usize, usize) {
+    let view = self.view.with(|current| current.clone());
+    view.map_or((0, 0), |view| view())
   }
 
   /// Returns the number of futures that have not completed (`inFlight`).
   #[must_use]
   pub fn in_flight(&self) -> usize {
-    self.counts.with(|counts| counts.0)
+    self.counts().0
   }
 
   /// Returns the number of completed results waiting for demand (`buffer.used`).
   #[must_use]
   pub fn buffered(&self) -> usize {
-    self.counts.with(|counts| counts.1)
+    self.counts().1
   }
 
   /// Returns the number of elements the stage holds (`todo`).
   #[must_use]
   pub fn held(&self) -> usize {
-    self.counts.with(|counts| counts.0 + counts.1)
+    let (in_flight, buffered) = self.counts();
+    in_flight + buffered
   }
 }

@@ -42,16 +42,19 @@ impl<T> Future for TestPromiseFuture<T> {
   type Output = Result<T, StreamError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let mut slot = lock_slot(&self.slot);
-    match slot.result.take() {
-      | Some(result) => {
-        slot.taken = true;
-        Poll::Ready(result)
-      },
-      | None => {
-        slot.waker = Some(cx.waker().clone());
-        Poll::Pending
-      },
-    }
+    // The new waker is cloned and the replaced one dropped outside the lock.
+    let fresh = cx.waker().clone();
+    let (outcome, replaced) = {
+      let mut slot = lock_slot(&self.slot);
+      match slot.result.take() {
+        | Some(result) => {
+          slot.taken = true;
+          (Poll::Ready(result), Some(fresh))
+        },
+        | None => (Poll::Pending, slot.waker.replace(fresh)),
+      }
+    };
+    drop(replaced);
+    outcome
   }
 }

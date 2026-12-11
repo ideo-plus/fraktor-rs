@@ -21,7 +21,7 @@ use core::task::Waker;
 use fraktor_stream_kernel_domain::async_slots::{DirectiveCache, HeadSlot};
 
 use super::StageFuture;
-use crate::kernel::error::StreamError;
+use crate::kernel::{error::StreamError, stage::WakeGate};
 
 /// The future of one element, its outcome once ready, and the directive cached for its failure.
 ///
@@ -30,6 +30,7 @@ pub(crate) struct MapAsyncHolder<Out> {
   pub(crate) id: u64,
   pub(crate) future: Option<StageFuture<Option<Out>>>,
   pub(crate) waker: Waker,
+  pub(crate) gate: WakeGate,
   pub(crate) result: Option<Result<Option<Out>, StreamError>>,
   pub(crate) directive: DirectiveCache,
 }

@@ -550,12 +550,14 @@
   },
   "stream-async-callback": {
     "mbt": [
+      "stream-async-callback-lifecycle",
       "stream-async-callback-map"
     ],
     "quint": [
+      "crates/fraktor-stream-kernel/specs/async_callback_lifecycle.qnt#invariant",
       "crates/fraktor-stream-kernel/specs/async_callback_map.qnt#invariant"
     ],
-    "scope": "開始前の事象を順に保持して開始時に流し、実行中は届け、停止後は handler を呼ばずに invokeWithFeedback を StreamDetachedError で失敗させる。インタプリタの 1 本の入力の列から流す。"
+    "scope": "開始前の事象を順に保持して開始時に流し、実行中は届け、handler の失敗でその feedback を失敗させてステージを止め、止まるときは積まれた入力を走らせずに feedback を失敗させ、停止後は handler を呼ばずに invokeWithFeedback を StreamDetachedError で失敗させる。インタプリタの 1 本の入力の列から流す。"
   },
   "stream-async-slots": {
     "lean": [
@@ -927,7 +929,7 @@
     "quint": [
       "crates/fraktor-stream-kernel/specs/async_callback_map.qnt#invariant"
     ],
-    "scope": "mapAsync は入力順に、mapAsyncUnordered は完了順に放出し、保持数を parallelism 以下に保ち、失敗した要素ごとに decider を 1 回だけ問う。"
+    "scope": "mapAsync は入力順に放出し（MBT は放出した値を照合）、mapAsyncUnordered はステージが完了を観測した順に放出し（MBT は各放出が 1 件でその値が最初に完了した要素であることを照合）、保持数を parallelism 以下に保ち、失敗した要素ごとに decider を 1 回だけ問う。"
   },
   "stream-or-else-input-decision": {
     "lean": [

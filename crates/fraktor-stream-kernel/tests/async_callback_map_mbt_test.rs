@@ -30,7 +30,7 @@
 extern crate fraktor_actor;
 
 use std::{
-  collections::BTreeMap,
+  collections::{BTreeMap, VecDeque},
   future::{ready, Future},
   mem, panic,
   pin::Pin,
@@ -182,6 +182,8 @@ struct MapHarness {
   status: Status,
   next_seq: i32,
   upstream_done: bool,
+  // Values whose futures completed and are not emitted yet, in completion order.
+  completed: VecDeque<i32>,
 }
 
 impl MapHarness {
@@ -206,11 +208,11 @@ impl MapHarness {
       Ok(Box::pin(slot))
     };
     let (map_logic, status) = if op_mode == 1 {
-      let stage = MapAsyncUnorderedStage::new(2, f).expect("parallelism").with_supervision_decider(decider);
+      let stage = MapAsyncUnorderedStage::new(2, f).with_supervision_decider(decider);
       let status = stage.status();
       (stage.build_stage_logic(0, 1), Status::Unordered(status))
     } else {
-      let stage = MapAsyncStage::new(2, f).expect("parallelism").with_supervision_decider(decider);
+      let stage = MapAsyncStage::new(2, f).with_supervision_decider(decider);
       let status = stage.status();
       (stage.build_stage_logic(0, 1), Status::Ordered(status))
     };
@@ -236,6 +238,7 @@ impl MapHarness {
       status,
       next_seq: 1,
       upstream_done: false,
+      completed: VecDeque::new(),
     };
     // Warm-up: one completed element goes straight through and takes the downstream demand.
     harness.pull_downstream();
@@ -277,6 +280,9 @@ impl MapHarness {
       self.slots.lock().expect("slots").remove(&seq);
       slot
     };
+    if let Ok(value) = &outcome {
+      self.completed.push_back(*value);
+    }
     slot.complete(outcome);
     self.settle();
   }
@@ -439,8 +445,20 @@ fn replay_map_run(run_name: &str, rows: &[TraceRow]) {
         h.complete(true, Ok(seq));
       },
       | "emitHeadOrdered" | "emitUnordered" | "emitHeadUnordered" => {
+        let before = h.downstream.lock().expect("downstream").received.len();
         h.pull_downstream();
         decider_base = h.decider_calls.load(Ordering::SeqCst);
+        if h.op_mode == 1 {
+          // Unordered: one element, the value of the future the stage saw complete first.
+          let received = h.downstream.lock().expect("downstream").received.clone();
+          assert_eq!(received.len(), before + 1, "{run_name} step {idx} ({}): one element emitted", row.action);
+          assert_eq!(
+            received.last().copied(),
+            h.completed.pop_front(),
+            "{run_name} step {idx} ({}): emitted value",
+            row.action
+          );
+        }
       },
       | "failSlotStop" => h.complete(true, Err(StreamError::from_message("boom"))),
       | "completeUpstreamAndFold" => h.complete_upstream(),
@@ -512,6 +530,8 @@ fn async_callback_map_rejects_a_flush_that_loses_the_early_events() {
   // Negative control (skip_flush): the mutant's `onStart` flush delivers nothing.
   let message = rejection(include_str!("async_callback_map_skip_flush_traces.json"), "skip_flush");
   assert!(message.contains("asyncCallbackOrderAndStopTest step 2 (cbOnStartFlush) preStartDelivered"), "{message}");
+  // The real system delivered the early event (1); the mutant's state says it did not (0).
+  assert!(message.contains("left: 1") && message.contains("right: 0"), "{message}");
 }
 
 #[test]
@@ -522,6 +542,8 @@ fn async_callback_map_rejects_a_decider_asked_twice_for_one_failure() {
     message.contains("mapAsyncUnorderedAndFailFastTest step 9 (failSlotStop) deciderEvaluationsForHead"),
     "{message}"
   );
+  // The real system asked the decider once (1); the mutant's state says twice (2).
+  assert!(message.contains("left: 1") && message.contains("right: 2"), "{message}");
 }
 
 #[test]

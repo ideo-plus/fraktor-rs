@@ -16,33 +16,46 @@
 
 //! The state of one async callback behind its lock (`ConcurrentAsyncCallback`'s atomic state).
 
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::collections::{BTreeMap, VecDeque};
 
 use fraktor_stream_kernel_domain::async_slots::AsyncCallbackPhase;
 
 use super::{AsyncBinding, FeedbackPromise};
+
+/// A feedback of one invocation, with the key it is tracked under.
+pub(crate) type TrackedFeedback = Option<(u64, FeedbackPromise)>;
 
 /// The phase, where the started stage takes its events, the events waiting for `onStart`, and
 /// the feedbacks not yet completed (`asyncCallbacksInProgress`).
 pub(crate) struct CallbackState<T> {
   pub(crate) phase: AsyncCallbackPhase,
   pub(crate) binding: Option<AsyncBinding>,
-  pub(crate) before_start: VecDeque<(T, Option<FeedbackPromise>)>,
-  pub(crate) in_progress: Vec<FeedbackPromise>,
+  pub(crate) before_start: VecDeque<(T, TrackedFeedback)>,
+  pub(crate) in_progress: BTreeMap<u64, FeedbackPromise>,
+  next_feedback: u64,
 }
 
 impl<T> CallbackState<T> {
   pub(crate) const fn new() -> Self {
-    Self { phase: AsyncCallbackPhase::PreStart, binding: None, before_start: VecDeque::new(), in_progress: Vec::new() }
-  }
-
-  pub(crate) fn track(&mut self, promise: Option<&FeedbackPromise>) {
-    if let Some(promise) = promise {
-      self.in_progress.push(promise.clone());
+    Self {
+      phase: AsyncCallbackPhase::PreStart,
+      binding: None,
+      before_start: VecDeque::new(),
+      in_progress: BTreeMap::new(),
+      next_feedback: 0,
     }
   }
 
-  pub(crate) fn forget(&mut self, promise: &FeedbackPromise) {
-    self.in_progress.retain(|tracked| !tracked.same(promise));
+  /// Tracks `promise` until it completes, and returns it with its key.
+  pub(crate) fn track(&mut self, promise: Option<FeedbackPromise>) -> TrackedFeedback {
+    promise.map(|promise| {
+      self.next_feedback = self.next_feedback.wrapping_add(1);
+      self.in_progress.insert(self.next_feedback, promise.clone());
+      (self.next_feedback, promise)
+    })
+  }
+
+  pub(crate) fn forget(&mut self, key: u64) -> Option<FeedbackPromise> {
+    self.in_progress.remove(&key)
   }
 }

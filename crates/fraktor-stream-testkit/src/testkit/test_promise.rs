@@ -29,6 +29,7 @@ use super::TestPromiseFuture;
 pub(crate) struct PromiseSlot<T> {
   pub(crate) result: Option<Result<T, StreamError>>,
   pub(crate) taken: bool,
+  pub(crate) future_made: bool,
   pub(crate) waker: Option<Waker>,
 }
 
@@ -51,12 +52,18 @@ impl<T> TestPromise<T> {
   /// Creates a promise that has not completed.
   #[must_use]
   pub fn new() -> Self {
-    Self { slot: Arc::new(Mutex::new(PromiseSlot { result: None, taken: false, waker: None })) }
+    Self { slot: Arc::new(Mutex::new(PromiseSlot { result: None, taken: false, future_made: false, waker: None })) }
   }
 
-  /// Returns the future of the promise.
+  /// Returns the future of the promise, which is its only receiver.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the future of this promise was already taken.
   #[must_use]
   pub fn future(&self) -> TestPromiseFuture<T> {
+    let first = !mem::replace(&mut lock_slot(&self.slot).future_made, true);
+    assert!(first, "the future of a TestPromise is taken once");
     TestPromiseFuture::new(self.slot.clone())
   }
 
