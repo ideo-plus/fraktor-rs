@@ -1,15 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Named Pekko extension registry runs and their negative controls (#1549)."""
+"""Named extension registry runs and their negative controls (#1549, #2532)."""
 
-from quint_fixtures import Mutant, actor_fixture
+from quint_fixtures import Fixture, Mutant
 
-FIXTURE = actor_fixture(
-    "extension_registry",
+FIXTURE = Fixture(
+    spec="crates/fraktor-actor/specs/extension_registry.qnt",
+    out="crates/fraktor-actor-kernel/tests/extension_registry_traces.json",
     runs=(
         "concurrentRegistrationTest",
         "failedRegistrationTest",
         "concurrentLookupTest",
         "concurrentMembershipTest",
+        "anonymousRegistrationTest",
+        "unwoundRegistrationTest",
+        "timedOutRegistrationTest",
+        "reenteredRegistrationTest",
+        "classicAgainstWeakTest",
+        "weakAgainstClassicTest",
+        "noWaitSignalTest",
         "autoloadLibraryTest",
         "autoloadListedTest",
         "duplicateStartupTest",
@@ -21,10 +29,8 @@ FIXTURE = actor_fixture(
         Mutant(
             "duplicate_factory",
             ((
-                "contender: reply(state.registry.entry, state.registry.queued),",
-                'factories: if (state.registry.queued == "register") state.registry.factories + 1 '
-                'else state.registry.factories,\n      '
-                "contender: reply(state.registry.entry, state.registry.queued),",
+                'contender: reply(state.registry.entry, "register"),',
+                'factories: state.registry.factories + 1,\n      contender: reply(state.registry.entry, "register"),',
             ),),
             ("concurrentRegistrationTest",),
         ),
@@ -52,6 +58,29 @@ FIXTURE = actor_fixture(
             "skip_startup_termination",
             (("terminated: failed", "terminated: false"),),
             ("listedStartupFailureTest", "libraryStartupFailureTest"),
+        ),
+        Mutant(
+            "reject_anonymous_waiter",
+            (('val waits = mayWait(state.registry.entry, caller)',
+              'val waits = mayWait(state.registry.entry, caller) and caller != "anonymous"'),),
+            ("anonymousRegistrationTest",),
+            (("anonymousRegistrationTest", ("resolve",)),),
+            ("distinctCallersWait", "queue"),
+        ),
+        Mutant(
+            "keep_unwound_reservation",
+            (("finish(Failed(0), Unwound)", "finish(state.registry.entry, Unwound)"),),
+            ("unwoundRegistrationTest",),
+            (("unwoundRegistrationTest", ('call("register")',)),),
+            ("unpublishedWhileCreating", "unwind"),
+        ),
+        Mutant(
+            "skip_unwind_notification",
+            (('queued: if (state.registry.queued == "waiting") "notified" else state.registry.queued,',
+              'queued: if (state.registry.queued == "waiting" and owner != Unwound) "notified" else state.registry.queued,'),),
+            ("unwoundRegistrationTest",),
+            (("unwoundRegistrationTest", ("resolve",)),),
+            ("completionNotifiesWaiter", "unwind"),
         ),
     ),
 )

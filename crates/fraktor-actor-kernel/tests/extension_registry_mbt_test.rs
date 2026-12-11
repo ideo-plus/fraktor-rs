@@ -15,10 +15,15 @@
 // This file has been modified from the Apache Pekko original.
 
 mod support {
+  mod extension_property;
+  mod extension_registration;
+  mod extension_registry_host;
   mod extension_registry_live;
   mod extension_startup_probe;
+  mod split_mix64;
 
-  pub(super) use extension_registry_live::{LiveReplay, Registry, Reply};
+  pub(super) use extension_registry_host::Boundary;
+  pub(super) use extension_registry_live::{Creator, Entry, LiveReplay, Registry, Reply, Wait};
   pub(super) use extension_startup_probe::StartupProbe;
 }
 
@@ -26,13 +31,12 @@ use std::iter::repeat_n;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 use fraktor_actor_kernel::library_extension;
 use itf::from_str;
 use serde::Deserialize;
-use support::{LiveReplay, Registry, Reply, StartupProbe};
+use support::{Boundary, Creator, Entry, LiveReplay, Registry, Reply, StartupProbe, Wait};
 
 const LINKED_SYSTEM: &str = "extension-linked-mbt";
 static LINKED_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
@@ -91,6 +95,13 @@ struct Traces {
   failed_registration_test: Vec<Step>,
   concurrent_lookup_test: Vec<Step>,
   concurrent_membership_test: Vec<Step>,
+  anonymous_registration_test: Vec<Step>,
+  unwound_registration_test: Vec<Step>,
+  timed_out_registration_test: Vec<Step>,
+  reentered_registration_test: Vec<Step>,
+  classic_against_weak_test: Vec<Step>,
+  weak_against_classic_test: Vec<Step>,
+  no_wait_signal_test: Vec<Step>,
   autoload_library_test: Vec<Step>,
   autoload_listed_test: Vec<Step>,
   duplicate_startup_test: Vec<Step>,
@@ -99,12 +110,19 @@ struct Traces {
 }
 
 impl Traces {
-  fn runs(self) -> [(&'static str, Vec<Step>); 9] {
+  fn runs(self) -> [(&'static str, Vec<Step>); 16] {
     [
       ("concurrentRegistrationTest", self.concurrent_registration_test),
       ("failedRegistrationTest", self.failed_registration_test),
       ("concurrentLookupTest", self.concurrent_lookup_test),
       ("concurrentMembershipTest", self.concurrent_membership_test),
+      ("anonymousRegistrationTest", self.anonymous_registration_test),
+      ("unwoundRegistrationTest", self.unwound_registration_test),
+      ("timedOutRegistrationTest", self.timed_out_registration_test),
+      ("reenteredRegistrationTest", self.reentered_registration_test),
+      ("classicAgainstWeakTest", self.classic_against_weak_test),
+      ("weakAgainstClassicTest", self.weak_against_classic_test),
+      ("noWaitSignalTest", self.no_wait_signal_test),
       ("autoloadLibraryTest", self.autoload_library_test),
       ("autoloadListedTest", self.autoload_listed_test),
       ("duplicateStartupTest", self.duplicate_startup_test),
@@ -131,7 +149,7 @@ impl StartupReplay {
   fn boot(library: &[u8], listed: &[u8]) -> Self {
     let probe = StartupProbe::default();
     let startup = probe.plan(library, listed);
-    let result = ActorSystem::with_extensions("extension-startup-mbt", Arc::new(ChannelBoundary::new()), startup);
+    let result = ActorSystem::with_extensions("extension-startup-mbt", Arc::new(Boundary::default()), startup);
     let system = result.inspect_err(|error| assert_eq!(error, &StartupProbe::failure())).map(Box::new).ok();
     Self { system, probe }
   }
@@ -159,7 +177,7 @@ enum Replay {
 }
 
 impl Replay {
-  fn apply(&mut self, action: &str) {
+  fn apply(&mut self, action: &str, exercise_timeout: bool) {
     let (name, args) = action.split_once('(').map_or((action, ""), |(name, args)| {
       (name, args.strip_suffix(')').expect("closing parenthesis in trace action"))
     });
@@ -167,12 +185,14 @@ impl Replay {
       | ("init", "") => self.require_fresh(),
       | ("open", "") => {
         self.require_fresh();
-        *self = Self::Live(Box::new(LiveReplay::new()));
+        *self = Self::Live(Box::new(LiveReplay::new(exercise_timeout)));
       },
-      | ("begin", "") => self.live().begin(),
-      | ("queue", request) => self.live().queue(from_str(request).expect("queue request")),
+      | ("begin", creator) => self.live().begin(from_str(creator).expect("creator's execution context")),
+      | ("queue", caller) => self.live().queue(from_str(caller).expect("contender's execution context")),
       | ("complete", succeeds) => self.live().complete(from_str(succeeds).expect("factory outcome")),
+      | ("unwind", "") => self.live().unwind(),
       | ("resolve", "") => self.live().resolve(),
+      | ("expire", "") => self.live().expire(),
       | ("call", request) => self.live().call(from_str(request).expect("direct request")),
       | ("boot", columns) => {
         self.require_fresh();
@@ -182,7 +202,7 @@ impl Replay {
       | ("bootLinked", "") => {
         self.require_fresh();
         let attempts_before = LINKED_ATTEMPTS.load(Ordering::SeqCst);
-        let system = Box::new(ActorSystem::new(LINKED_SYSTEM, Arc::new(ChannelBoundary::new())));
+        let system = Box::new(ActorSystem::new(LINKED_SYSTEM, Arc::new(Boundary::default())));
         *self = Self::Linked { system, attempts_before };
       },
       | ("observeStartup", "") => {
@@ -222,9 +242,10 @@ impl Replay {
 
 fn replay(steps: Vec<Step>) -> Result<(), Box<Mismatch>> {
   assert!(!steps.is_empty(), "empty trace");
+  let exercise_timeout = steps.iter().any(|step| step.action == "expire");
   let mut replay = Replay::default();
   for (frame, step) in steps.into_iter().enumerate() {
-    replay.apply(&step.action);
+    replay.apply(&step.action, exercise_timeout);
     let runtime = replay.observe();
     if runtime != step.state {
       return Err(Box::new(Mismatch { frame, action: step.action, model: step.state, runtime }));
@@ -293,6 +314,7 @@ fn extension_registry_rejects_negative_runs() {
     };
     reject_skipped_termination(steps, action);
   }
+  reject_broken_waiters();
 }
 
 fn reject_skipped_termination(steps: Vec<Step>, action: &str) {
@@ -300,4 +322,29 @@ fn reject_skipped_termination(steps: Vec<Step>, action: &str) {
   assert!(diff.runtime.startup.terminated);
   diff.runtime.startup.terminated = false;
   assert_eq!(diff.model, diff.runtime, "startup termination must differ solely in termination status");
+}
+
+fn reject_broken_waiters() {
+  let steps =
+    single_run(include_str!("extension_registry_reject_anonymous_waiter_traces.json"), "anonymousRegistrationTest");
+  let mut diff = reject(steps, "queue(\"anonymous\")");
+  assert_eq!(diff.runtime.registry.queued, Wait::Waiting);
+  assert_eq!(diff.runtime.registry.contender, Reply::None);
+  diff.runtime.registry.queued = Wait::None;
+  diff.runtime.registry.contender = Reply::InProgress;
+  assert_eq!(diff.model, diff.runtime, "the anonymous waiter was refused");
+
+  let steps =
+    single_run(include_str!("extension_registry_keep_unwound_reservation_traces.json"), "unwoundRegistrationTest");
+  let mut diff = reject(steps, "unwind");
+  assert_eq!(diff.runtime.registry.entry, Entry::Failed(0));
+  diff.runtime.registry.entry = Entry::Creating(Creator::Anonymous);
+  assert_eq!(diff.model, diff.runtime, "the unwound reservation survived its owner");
+
+  let steps =
+    single_run(include_str!("extension_registry_skip_unwind_notification_traces.json"), "unwoundRegistrationTest");
+  let mut diff = reject(steps, "unwind");
+  assert_eq!(diff.runtime.registry.queued, Wait::Notified);
+  diff.runtime.registry.queued = Wait::Waiting;
+  assert_eq!(diff.model, diff.runtime, "the waiter missed the unwind notification");
 }

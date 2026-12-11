@@ -30,6 +30,7 @@ mod actor_system_value;
 mod async_drive;
 mod configuration;
 pub mod coordinated_shutdown;
+mod extension_reservation;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
 mod platform;
@@ -51,6 +52,7 @@ mod wait_drivers;
 mod weak_actor_system;
 
 pub use actor_name_arg::ActorNameArg;
+pub(crate) use actor_system_extensions::ExtensionRegistry;
 pub use actor_system_value::ActorSystem;
 pub use async_drive::DriveControl;
 pub use fatal_error_settings::FatalErrorSettings;

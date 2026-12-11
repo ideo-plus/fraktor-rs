@@ -41,7 +41,7 @@ use crate::kernel::{
       FatalErrorSettings, InvalidActorSystemNameException, RejectedExecutionException, SystemPlatform,
     },
     address::Address,
-    extension::LibraryExtension,
+    extension::{ExtensionCreationTimeout, LibraryExtension},
     logging::LoggersSetup,
     scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
     setup::ActorSystemSetup,
@@ -250,6 +250,8 @@ impl ActorSystem {
       let (verified, _, _) = scheduler_settings.verified();
       dispatchers.validate_shutdown_timeouts(verified.tick_duration())?;
     }
+    let creation_timeout = setup.get::<ExtensionCreationTimeout>().copied().unwrap_or_default();
+    let extensions = ExtensionAccess::owned(creation_timeout);
     let executor = Arc::new_cyclic(|self_handle| {
       Executor::new_for_system(
         Self::root_path(name),
@@ -260,6 +262,7 @@ impl ActorSystem {
         &setup,
         guardian,
         self_handle.clone(),
+        Some(extensions.downgrade()),
       )
     });
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
@@ -304,7 +307,7 @@ impl ActorSystem {
       execution_context,
       event_stream,
       setup,
-      extensions: ExtensionAccess::owned(),
+      extensions,
     };
     // Pekko ActorSystemImpl._start (ActorSystem.scala:1093-1110) calls
     // provider.init(this), which invokes eventStream.startDefaultLoggers(this)

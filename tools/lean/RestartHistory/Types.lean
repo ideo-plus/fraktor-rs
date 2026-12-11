@@ -222,6 +222,14 @@ structure executor.termination_settle_input.TerminationSettleInput where
   reserved : Bool
   manual_empty : Bool
 
+/-- [fraktor_actor_kernel_domain::extension::extension_caller::ExtensionCaller]
+    Source: 'crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs', lines 21:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive extension.extension_caller.ExtensionCaller where
+| Classic : extension.extension_caller.ExtensionCaller
+| Weak : Option Std.Usize → extension.extension_caller.ExtensionCaller
+
 /-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind]
     Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 24:0-31:1
     Visibility: public -/

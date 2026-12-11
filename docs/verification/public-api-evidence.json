@@ -220,6 +220,28 @@
     ],
     "scope": "FSM の遷移と停止の判定、状態の更新が、仕様の遷移関係を満たし、不変条件を保つ。"
   },
+  "extension-reentry": {
+    "lean": [
+      "tools/lean/ExtensionRegistration/Proofs.lean#reentry_refines"
+    ],
+    "mbt": [
+      "extension-registry"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/extension_registry.qnt#mayWait"
+    ],
+    "scope": "classic 同士の再入と、同じ実行文脈 ID を持つ弱参照からの再入を識別する。実行文脈が匿名の場合と、別の登録 API から作成中の ID に届いた場合も検証する。"
+  },
+  "extension-registration": {
+    "mbt": [
+      "extension-registry"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/extension_registry.qnt#invariant",
+      "crates/fraktor-actor/specs/extension_registry.qnt#expire"
+    ],
+    "scope": "実際の登録 API でファクトリの成功、失敗、巻き戻りを待つ。設定した作成期限が待ち手にだけ適用されることと、後の登録が保持済みの結果を受け取ることを確かめる。"
+  },
   "gap-actor-config": {
     "exclude": "baseline-gap",
     "priority": 2,

@@ -16,8 +16,8 @@
 
 //! The failure of creating or looking up an extension, kept as a value.
 
-use alloc::string::String;
-use core::fmt;
+use alloc::{format, string::String};
+use core::{error, fmt, time::Duration};
 
 /// The failure of creating or looking up an extension.
 ///
@@ -26,7 +26,6 @@ use core::fmt;
 /// port cannot carry an arbitrary exception as a value, so a failure is
 /// kept as the name of its cause and a message: two requests that fail for
 /// the same reason return equal values.
-use core::error;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionError {
   cause_name: &'static str,
@@ -47,14 +46,21 @@ impl ExtensionError {
   /// created, including a request the creation itself makes for its own
   /// id.
   ///
-  /// Pekko blocks such a request until the creation completes. The port
-  /// creates extensions only from `&mut` access to the system, where
-  /// blocking would deadlock, so the request fails instead. When the
-  /// system becomes usable from several threads (stage 5 of issue #234),
-  /// this request is to wait for the creation, as Pekko's documentation
-  /// promises.
+  /// Returned on re-entry, on overlapping classic and weak registration,
+  /// or when the host has no blocking signal for the caller.
   pub(crate) fn in_progress() -> Self {
     Self { cause_name: "ExtensionInProgress", message: String::from("extension is being created") }
+  }
+
+  pub(crate) fn creation_panicked() -> Self {
+    Self::new("ExtensionCreationPanicked", "extension factory panicked")
+  }
+
+  pub(crate) fn creation_timed_out(timeout: Duration) -> Self {
+    Self::new(
+      "ExtensionCreationTimedOut",
+      format!("extension initialization took more than {timeout:?}; possible cyclic initialization"),
+    )
   }
 
   /// The failure of looking up an extension that was never registered.

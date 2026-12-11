@@ -23,13 +23,16 @@
 //! instead (see [`ExtensionStartup`]), so naming an extension that does not
 //! exist is a compile error rather than a load failure.
 
+mod extension_creation_timeout;
 mod extension_entry;
 mod extension_error;
 mod extension_id;
 mod extension_startup;
 mod extension_trait;
 mod library_extension;
+mod pending_extension;
 
+pub use extension_creation_timeout::ExtensionCreationTimeout;
 pub use extension_error::ExtensionError;
 pub use extension_id::ExtensionId;
 pub use extension_startup::ExtensionStartup;
@@ -39,6 +42,7 @@ pub use library_extension::LibraryExtension;
 pub use library_extension::LIBRARY_EXTENSIONS;
 
 pub(crate) use extension_entry::ExtensionEntry;
+pub(crate) use pending_extension::PendingExtension;
 
 #[cfg(test)]
 #[path = "extension_test.rs"]

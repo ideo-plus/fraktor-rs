@@ -1952,6 +1952,7 @@ impl Executor {
       &setup::ActorSystemSetup::empty(),
       None,
       Weak::new(),
+      None,
     )
   }
 
@@ -10784,6 +10785,7 @@ mod active_runs_termination_c7_tests {
       &setup,
       None,
       Weak::new(),
+      None,
     );
     let target = executor.system_guardian.clone();
     boundary.post(Envelope::new(target.clone(), Message::new("hook-done"), target));
@@ -10944,6 +10946,7 @@ mod active_runs_termination_c7_tests {
       &setup,
       None,
       Weak::new(),
+      None,
     );
     *boundary.target.lock().unwrap() = Some(executor.system_guardian.clone());
     executor.inner.with(|s| s.lifecycle.request_end());

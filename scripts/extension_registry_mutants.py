@@ -15,7 +15,7 @@ from quint_fixtures.extension_registry import FIXTURE
 REGISTRY = Path("crates/fraktor-actor-kernel/src/kernel/actor/actor_system/actor_system_extensions.rs")
 PROPERTY = "mixed_requests_create_at_most_once_and_agree"
 STARTUP_PROPERTY = "startup_columns_deduplicate_and_stop_at_first_failure"
-REGISTER = "    let key = TypeId::of::<E>();\n    match self.extensions.get(&key) {"
+REGISTER = "    let (existing, displaced) = self.entries.with(|entries| match entries.entry(key) {"
 
 
 def verify(spec: Path, max_steps: int, label: str, expected: str) -> None:
@@ -47,16 +47,21 @@ def check_quint() -> None:
 
 def forget_cache_entry(variant: str) -> str:
     return (
-        "    let key = TypeId::of::<E>();\n"
-        f"    if matches!(self.extensions.get(&key), Some(ExtensionEntry::{variant}(_))) {{\n"
-        "      drop(self.extensions.remove(&key));\n"
-        "    }\n"
-        "    match self.extensions.get(&key) {"
+        "    self.entries.with(|entries| {\n"
+        f"      if matches!(entries.get(&key), Some(ExtensionEntry::{variant}(_))) {{\n"
+        "        drop(entries.remove(&key));\n"
+        "      }\n"
+        "    });\n"
+        f"{REGISTER}"
     )
 
 
 def check_property(checkout: Path, label: str, test: str, assertion: str | None = None) -> None:
-    command = ["cargo", "test", "--locked", "-p", "fraktor-actor", "--test", "extension_property_test", test, "--", "--exact"]
+    test = f"support::extension_property::{test}"
+    command = [
+        "cargo", "test", "--locked", "-p", "fraktor-actor-kernel", "--test", "extension_registry_mbt_test",
+        test, "--", "--exact",
+    ]
     run = subprocess.run(command, cwd=checkout, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     if assertion is None:
         if run.returncode != 0 or f"test {test} ... ok" not in run.stdout:

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pekko v2.0.0 sources: ActorSystem.scala:722-741,1090-1112,1199-1290
-// and ExtensionSpec.scala:71-110,123-162. IDs are resolved before registration.
-// Two callers share one lazy ID. Factory completion is a separate step from
-// admitting either caller's result. The model covers calls within CreationTimeout.
+// and ExtensionSpec.scala:71-110,123-162. Typed ExtensionsImpl.scala:88-137
+// describes the same publication and wake protocol. Rust uses the classic
+// CreationTimeout for a waiting weak caller. Only a known equal context can
+// identify re-entry. Classic and weak factories cannot overlap on one ID.
 module extension_registry {
-  type Entry = Empty | Creating | Ready(int) | Failed(int)
-  type Reply = NoReply | Instance(int) | InitError(int) | Unregistered | Present | Absent
+  type Entry = Empty | Creating(str) | Ready(int) | Failed(int)
+  type Reply = NoReply | Instance(int) | InitError(int) | Unwound | InProgress | TimedOut | Unregistered | Present | Absent
   type Registry = {
     entry: Entry,
     factories: int,
     owner: Reply,
+    joiner: str,
     queued: str,
     contender: Reply,
     observed: Reply,
@@ -21,7 +23,9 @@ module extension_registry {
 
   action init = state' = {
     mode: "fresh",
-    registry: { entry: Empty, factories: 0, owner: NoReply, queued: "none", contender: NoReply, observed: NoReply },
+    registry: {
+      entry: Empty, factories: 0, owner: NoReply, joiner: "none", queued: "none", contender: NoReply, observed: NoReply,
+    },
     startup: { attempted: [], failure: false, terminated: false },
   }
 
@@ -30,49 +34,82 @@ module extension_registry {
     state' = { ...state, mode: "live" },
   }
 
-  action begin = all {
+  action begin(creator: str): bool = all {
     state.mode == "live",
     state.registry.entry == Empty,
     state' = { ...state, registry: {
-      ...state.registry, entry: Creating, factories: state.registry.factories + 1, observed: NoReply,
+      ...state.registry, entry: Creating(creator), factories: state.registry.factories + 1, observed: NoReply,
     } },
   }
 
   pure def reply(entry: Entry, request: str): Reply = match entry {
     | Empty => if (request == "has") Absent else Unregistered
-    | Creating => NoReply
+    | Creating(_) => if (request == "has") Absent else InProgress
     | Ready(instance) => if (request == "has") Present else Instance(instance)
     | Failed(error) => InitError(error)
   }
 
-  action queue(request: str): bool = all {
-    state.registry.entry == Creating,
-    state.registry.queued == "none",
-    state' = { ...state, registry: { ...state.registry, queued: request } },
+  pure def creating(entry: Entry): bool = match entry {
+    | Creating(_) => true
+    | _ => false
+  }
+
+  pure def mayWait(entry: Entry, caller: str): bool = match entry {
+    | Creating(creator) => creator != "classic" and not(Set("classic", "same", "noSignal").contains(caller))
+    | _ => false
+  }
+
+  action queue(caller: str): bool = all {
+    creating(state.registry.entry),
+    caller == "same" implies state.registry.entry == Creating("named"),
+    state.registry.joiner == "none",
+    val waits = mayWait(state.registry.entry, caller)
+    state' = { ...state, registry: {
+      ...state.registry,
+      joiner: caller,
+      queued: if (waits) "waiting" else "none",
+      contender: if (waits) NoReply else InProgress,
+    } },
+  }
+
+  // Publication notifies a waiter even if the factory never returns a result.
+  action finish(entry: Entry, owner: Reply): bool = all {
+    creating(state.registry.entry),
+    state' = { ...state, registry: {
+      ...state.registry, entry: entry, owner: owner, observed: NoReply,
+      queued: if (state.registry.queued == "waiting") "notified" else state.registry.queued,
+    } },
   }
 
   action complete(succeeds: bool): bool = all {
-    state.registry.entry == Creating,
     val token = state.registry.factories
     val entry = if (succeeds) Ready(token) else Failed(token)
-    state' = { ...state, registry: { ...state.registry, entry: entry, owner: reply(entry, "register") } },
+    finish(entry, reply(entry, "register")),
+  }
+
+  // Zero denotes the error recorded by unwinding the reservation.
+  action unwind = all {
+    state.registry.entry != Creating("classic"),
+    finish(Failed(0), Unwound),
   }
 
   action resolve = all {
-    state.registry.queued != "none",
-    state.registry.entry != Creating,
+    state.registry.queued == "notified",
     state' = { ...state, registry: {
       ...state.registry,
-      contender: reply(state.registry.entry, state.registry.queued),
+      contender: reply(state.registry.entry, "register"),
       queued: "none",
     } },
   }
 
+  action expire = all {
+    state.registry.queued == "waiting",
+    state' = { ...state, registry: { ...state.registry, queued: "none", contender: TimedOut } },
+  }
+
   action call(request: str): bool = all {
     state.mode == "live",
-    state.registry.entry != Creating,
-    state.registry.queued == "none",
-    request == "register" implies state.registry.entry != Empty,
+    request == "register" implies not(creating(state.registry.entry) or state.registry.entry == Empty),
     state' = { ...state, registry: { ...state.registry, observed: reply(state.registry.entry, request) } },
   }
 
@@ -103,30 +140,37 @@ module extension_registry {
   }
 
   action step = {
+    nondet creator = Set("classic", "named", "anonymous").oneOf()
+    nondet caller = Set("classic", "other", "anonymous", "same", "noSignal").oneOf()
     nondet request = Set("register", "lookup", "has").oneOf()
     nondet succeeds = Set(true, false).oneOf()
     nondet plan = startupPlans.oneOf()
     any {
-      open, begin, queue(request), complete(succeeds), resolve, call(request),
+      open, begin(creator), queue(caller), complete(succeeds), unwind, resolve, expire, call(request),
       boot(plan._1, plan._2), bootLinked, observeStartup,
     }
   }
 
   val singleFactory = state.registry.factories == (if (state.registry.entry == Empty) 0 else 1)
-  val unpublishedWhileCreating = state.registry.entry == Creating implies all {
+  val unpublishedWhileCreating = creating(state.registry.entry) implies all {
     state.registry.owner == NoReply,
-    state.registry.contender == NoReply,
+    Set(NoReply, InProgress, TimedOut).contains(state.registry.contender),
   }
+  val distinctCallersWait =
+    state.registry.joiner != "none" and mayWait(state.registry.entry, state.registry.joiner)
+      implies state.registry.contender != InProgress
+  val completionNotifiesWaiter =
+    state.registry.queued == "waiting" implies creating(state.registry.entry)
   val callersAgree = match state.registry.entry {
     | Empty => state.registry.owner == NoReply
-    | Creating => state.registry.owner == NoReply
+    | Creating(_) => state.registry.owner == NoReply
     | Ready(instance) => all {
       state.registry.owner == Instance(instance),
-      Set(NoReply, Present, Instance(instance)).contains(state.registry.contender),
+      Set(NoReply, InProgress, TimedOut, Instance(instance)).contains(state.registry.contender),
     }
     | Failed(error) => all {
-      state.registry.owner == InitError(error),
-      Set(NoReply, InitError(error)).contains(state.registry.contender),
+      state.registry.owner == (if (error == 0) Unwound else InitError(error)),
+      Set(NoReply, InProgress, TimedOut, InitError(error)).contains(state.registry.contender),
     }
   }
   val readsAgree = state.registry.observed == NoReply or
@@ -139,33 +183,65 @@ module extension_registry {
   val startupResultMatchesFactory = state.startup.failure == (countId(state.startup.attempted, 2) > 0)
   val startupFailureTerminates = state.startup.failure == state.startup.terminated
   val invariant = all {
-    singleFactory, unpublishedWhileCreating, callersAgree, readsAgree,
+    singleFactory, unpublishedWhileCreating, distinctCallersWait, completionNotifiesWaiter, callersAgree, readsAgree,
     startupCreatesEachIdOnce, startupStopsAtFailure, startupResultMatchesFactory, startupFailureTerminates,
   }
 
   run concurrentRegistrationTest = init
     .then(open).then(call("has")).expect(state.registry.observed == Absent)
     .then(call("lookup")).expect(state.registry.observed == Unregistered)
-    .then(begin).then(queue("register")).expect(unpublishedWhileCreating)
+    .then(begin("named")).then(queue("other")).expect(state.registry.queued == "waiting")
     .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
     .then(call("register")).expect(state.registry.observed == Instance(1))
     .then(call("lookup")).expect(state.registry.observed == Instance(1))
     .then(call("has")).expect(state.registry.observed == Present and invariant)
 
   run failedRegistrationTest = init
-    .then(open).then(begin).then(queue("register")).then(complete(false))
+    .then(open).then(begin("named")).then(queue("other")).then(complete(false))
     .then(resolve).expect(state.registry.contender == InitError(1) and invariant)
     .then(call("register")).expect(state.registry.observed == InitError(1) and invariant)
     .then(call("lookup")).expect(state.registry.observed == InitError(1))
     .then(call("has")).expect(state.registry.observed == InitError(1) and invariant)
 
   run concurrentLookupTest = init
-    .then(open).then(begin).then(queue("lookup")).then(complete(true))
-    .then(resolve).expect(state.registry.contender == Instance(1) and invariant)
+    .then(open).then(begin("named")).then(call("lookup")).expect(state.registry.observed == InProgress)
+    .then(complete(true)).then(call("lookup")).expect(state.registry.observed == Instance(1) and invariant)
 
   run concurrentMembershipTest = init
-    .then(open).then(begin).then(queue("has")).then(complete(false))
-    .then(resolve).expect(state.registry.contender == InitError(1) and invariant)
+    .then(open).then(begin("named")).then(call("has")).expect(state.registry.observed == Absent)
+    .then(complete(false)).then(call("has")).expect(state.registry.observed == InitError(1) and invariant)
+
+  run anonymousRegistrationTest = init
+    .then(open).then(begin("anonymous")).then(queue("anonymous")).expect(state.registry.queued == "waiting")
+    .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
+
+  run unwoundRegistrationTest = init
+    .then(open).then(begin("anonymous")).then(queue("other")).then(unwind)
+    .expect(state.registry.owner == Unwound and state.registry.queued == "notified")
+    .then(resolve).expect(state.registry.contender == InitError(0))
+    .then(call("register")).expect(state.registry.observed == InitError(0) and invariant)
+    .then(call("lookup")).expect(state.registry.observed == InitError(0))
+
+  run timedOutRegistrationTest = init
+    .then(open).then(begin("named")).then(queue("other")).then(expire)
+    .expect(state.registry.contender == TimedOut and state.registry.entry == Creating("named"))
+    .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run reenteredRegistrationTest = init
+    .then(open).then(begin("named")).then(queue("same")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run classicAgainstWeakTest = init
+    .then(open).then(begin("named")).then(queue("classic")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("lookup")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run weakAgainstClassicTest = init
+    .then(open).then(begin("classic")).then(queue("other")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("lookup")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run noWaitSignalTest = init
+    .then(open).then(begin("named")).then(queue("noSignal")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
 
   run autoloadLibraryTest = init.then(bootLinked)
     .expect(state.startup == { attempted: [1], failure: false, terminated: false })

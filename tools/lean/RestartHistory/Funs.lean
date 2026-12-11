@@ -2482,6 +2482,56 @@ def executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq :
     executor.termination_settle_input.TerminationSettleInput.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [fraktor_actor_kernel_domain::extension::extension_caller::{impl core::clone::Clone for fraktor_actor_kernel_domain::extension::extension_caller::ExtensionCaller}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs', lines 20:9-20:14
+    Visibility: public -/
+def extension.extension_caller.ExtensionCaller.Insts.CoreCloneClone.clone
+  (self : extension.extension_caller.ExtensionCaller) :
+  Result extension.extension_caller.ExtensionCaller
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::extension::extension_caller::{impl core::clone::Clone for fraktor_actor_kernel_domain::extension::extension_caller::ExtensionCaller}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs', lines 20:9-20:14 -/
+@[reducible]
+def extension.extension_caller.ExtensionCaller.Insts.CoreCloneClone :
+  core.clone.Clone extension.extension_caller.ExtensionCaller := {
+  clone :=
+    extension.extension_caller.ExtensionCaller.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::extension::extension_caller::{impl core::marker::Copy for fraktor_actor_kernel_domain::extension::extension_caller::ExtensionCaller}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs', lines 20:16-20:20 -/
+@[reducible]
+def extension.extension_caller.ExtensionCaller.Insts.CoreMarkerCopy :
+  core.marker.Copy extension.extension_caller.ExtensionCaller := {
+  cloneInst := extension.extension_caller.ExtensionCaller.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::extension::extension_caller::{fraktor_actor_kernel_domain::extension::extension_caller::ExtensionCaller}::reenters]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs', lines 34:2-40:3
+    Visibility: public -/
+def extension.extension_caller.ExtensionCaller.reenters
+  (self : extension.extension_caller.ExtensionCaller)
+  (owner : extension.extension_caller.ExtensionCaller) :
+  Result Bool
+  := do
+  match self with
+  | extension.extension_caller.ExtensionCaller.Classic =>
+    match owner with
+    | extension.extension_caller.ExtensionCaller.Classic => ok true
+    | extension.extension_caller.ExtensionCaller.Weak _ => ok false
+  | extension.extension_caller.ExtensionCaller.Weak o =>
+    match owner with
+    | extension.extension_caller.ExtensionCaller.Classic => ok false
+    | extension.extension_caller.ExtensionCaller.Weak o1 =>
+      match o with
+      | none => ok false
+      | some caller =>
+        match o1 with
+        | none => ok false
+        | some owner1 => ok (caller = owner1)
+
 /-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::{impl core::clone::Clone for fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 35:9-35:14
     Visibility: public -/

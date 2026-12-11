@@ -26,6 +26,7 @@ use core::time::Duration;
 use crate::kernel::actor::actor_ref::ActorRef;
 use crate::kernel::actor::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor::actor_system::RejectedExecutionException;
+use crate::kernel::actor::extension::{ExtensionError, ExtensionId};
 use crate::kernel::actor::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::actor::supervision::{ActorError, SupervisorStrategy};
 #[cfg(feature = "test-support")]
@@ -202,6 +203,35 @@ impl WeakActorSystem {
       | Some(name) => Executor::lend(&self.upgrade(), |executor| executor.try_spawn_system_actor(props, name)),
       | None => Err(InvalidActorNameException::null_name().into()),
     }
+  }
+
+  /// Returns an extension or creates it from a non-owning system handle.
+  ///
+  /// This uses the same registry as classic extension registration. The
+  /// factory runs outside the registry lock and can start a system actor.
+  ///
+  /// # Errors
+  ///
+  /// Returns the retained creation failure or an error if the wait reaches
+  /// the system's extension creation timeout. A caller waits for another
+  /// weak registration even if the execution context is unnamed. Re-entry
+  /// on a known context or overlap with classic registration returns an
+  /// error immediately. A host without a blocking signal returns an
+  /// in-progress error while the factory is still running.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system is gone or the factory panics. In the latter
+  /// case, later requests receive the retained creation failure.
+  #[doc(hidden)]
+  pub fn register_extension_with<E: ExtensionId>(
+    &self,
+    id: &E,
+    create: impl FnOnce(&Self) -> Result<E::Ext, ExtensionError>,
+  ) -> Result<Arc<E::Ext>, ExtensionError> {
+    let executor = self.upgrade();
+    let extensions = executor.extension_registry().ok_or_else(ExtensionError::not_registered)?;
+    extensions.register_with::<E>(id, executor.effective_context_id(), || create(self))
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
