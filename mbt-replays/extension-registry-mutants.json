@@ -17,7 +17,9 @@
     "crates/fraktor-actor-kernel/tests/extension_registry_skip_startup_termination_traces.json",
     "crates/fraktor-actor-kernel/tests/extension_registry_reject_anonymous_waiter_traces.json",
     "crates/fraktor-actor-kernel/tests/extension_registry_keep_unwound_reservation_traces.json",
-    "crates/fraktor-actor-kernel/tests/extension_registry_skip_unwind_notification_traces.json"
+    "crates/fraktor-actor-kernel/tests/extension_registry_skip_unwind_notification_traces.json",
+    "crates/fraktor-actor-kernel/tests/extension_registry_skip_reentry_notification_traces.json",
+    "crates/fraktor-actor-kernel/tests/extension_registry_overwrite_reentry_failure_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py"
 }

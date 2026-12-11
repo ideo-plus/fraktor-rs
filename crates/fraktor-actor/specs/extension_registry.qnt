@@ -11,6 +11,7 @@ module extension_registry {
     entry: Entry,
     factories: int,
     owner: Reply,
+    reentry: Reply,
     joiner: str,
     queued: str,
     contender: Reply,
@@ -21,10 +22,13 @@ module extension_registry {
 
   var state: State
 
+  pure val reentryError = 2
+
   action init = state' = {
     mode: "fresh",
     registry: {
-      entry: Empty, factories: 0, owner: NoReply, joiner: "none", queued: "none", contender: NoReply, observed: NoReply,
+      entry: Empty, factories: 0, owner: NoReply, reentry: NoReply,
+      joiner: "none", queued: "none", contender: NoReply, observed: NoReply,
     },
     startup: { attempted: [], failure: false, terminated: false },
   }
@@ -55,13 +59,12 @@ module extension_registry {
   }
 
   pure def mayWait(entry: Entry, caller: str): bool = match entry {
-    | Creating(creator) => creator != "classic" and not(Set("classic", "same", "noSignal").contains(caller))
+    | Creating(creator) => creator != "classic" and caller != "classic" and caller != "noSignal"
     | _ => false
   }
 
   action queue(caller: str): bool = all {
     creating(state.registry.entry),
-    caller == "same" implies state.registry.entry == Creating("named"),
     state.registry.joiner == "none",
     val waits = mayWait(state.registry.entry, caller)
     state' = { ...state, registry: {
@@ -72,13 +75,36 @@ module extension_registry {
     } },
   }
 
-  // Publication notifies a waiter even if the factory never returns a result.
-  action finish(entry: Entry, owner: Reply): bool = all {
-    creating(state.registry.entry),
+  pure def notified(queued: str): str = if (queued == "waiting") "notified" else queued
+
+  action reenter = all {
+    state.registry.entry == Creating("named") or state.registry.entry == Creating("namedWithReentry"),
+    state.registry.reentry == NoReply,
+    val fails = state.registry.entry == Creating("namedWithReentry")
+    val queued = if (fails) notified(state.registry.queued) else state.registry.queued
     state' = { ...state, registry: {
-      ...state.registry, entry: entry, owner: owner, observed: NoReply,
-      queued: if (state.registry.queued == "waiting") "notified" else state.registry.queued,
+      ...state.registry,
+      entry: if (fails) Failed(reentryError) else state.registry.entry,
+      reentry: if (fails) InitError(reentryError) else InProgress,
+      observed: NoReply,
+      queued: queued,
     } },
+  }
+
+  // Publication notifies a waiter even if the factory never returns a result.
+  action finish(entry: Entry, owner: Reply): bool = {
+    val saved = state.registry.reentry == InitError(reentryError)
+    all {
+      state.registry.owner == NoReply,
+      creating(state.registry.entry) or saved,
+      state' = { ...state, registry: {
+        ...state.registry,
+        entry: if (saved) state.registry.entry else entry,
+        owner: if (saved and owner != Unwound) state.registry.reentry else owner,
+        observed: NoReply,
+        queued: notified(state.registry.queued),
+      } },
+    }
   }
 
   action complete(succeeds: bool): bool = all {
@@ -139,16 +165,31 @@ module extension_registry {
     state' = state,
   }
 
-  action step = {
-    nondet creator = Set("classic", "named", "anonymous").oneOf()
-    nondet caller = Set("classic", "other", "anonymous", "same", "noSignal").oneOf()
-    nondet request = Set("register", "lookup", "has").oneOf()
-    nondet succeeds = Set(true, false).oneOf()
-    nondet plan = startupPlans.oneOf()
-    any {
-      open, begin(creator), queue(caller), complete(succeeds), unwind, resolve, expire, call(request),
-      boot(plan._1, plan._2), bootLinked, observeStartup,
-    }
+  action step = any {
+    open,
+    {
+      nondet creator = Set("classic", "named", "namedWithReentry", "anonymous").oneOf()
+      begin(creator)
+    },
+    {
+      nondet caller = Set("classic", "other", "anonymous", "noSignal").oneOf()
+      queue(caller)
+    },
+    reenter,
+    {
+      nondet succeeds = Set(true, false).oneOf()
+      complete(succeeds)
+    },
+    unwind, resolve, expire,
+    {
+      nondet request = Set("register", "lookup", "has").oneOf()
+      call(request)
+    },
+    {
+      nondet plan = startupPlans.oneOf()
+      boot(plan._1, plan._2)
+    },
+    bootLinked, observeStartup,
   }
 
   val singleFactory = state.registry.factories == (if (state.registry.entry == Empty) 0 else 1)
@@ -161,6 +202,8 @@ module extension_registry {
       implies state.registry.contender != InProgress
   val completionNotifiesWaiter =
     state.registry.queued == "waiting" implies creating(state.registry.entry)
+  val reentryFailureIsRetained = state.registry.reentry == InitError(reentryError)
+    implies state.registry.entry == Failed(reentryError)
   val callersAgree = match state.registry.entry {
     | Empty => state.registry.owner == NoReply
     | Creating(_) => state.registry.owner == NoReply
@@ -169,12 +212,20 @@ module extension_registry {
       Set(NoReply, InProgress, TimedOut, Instance(instance)).contains(state.registry.contender),
     }
     | Failed(error) => all {
-      state.registry.owner == (if (error == 0) Unwound else InitError(error)),
+      if (error == reentryError) Set(NoReply, InitError(error), Unwound).contains(state.registry.owner)
+        else state.registry.owner == (if (error == 0) Unwound else InitError(error)),
       Set(NoReply, InProgress, TimedOut, InitError(error)).contains(state.registry.contender),
     }
   }
-  val readsAgree = state.registry.observed == NoReply or
-    Set("register", "lookup", "has").exists(request => state.registry.observed == reply(state.registry.entry, request))
+  val readsAgree = {
+    val observed = state.registry.observed
+    observed == NoReply or match state.registry.entry {
+      | Empty => observed == Unregistered or observed == Absent
+      | Creating(_) => observed == InProgress or observed == Absent
+      | Ready(instance) => observed == Instance(instance) or observed == Present
+      | Failed(error) => observed == InitError(error)
+    }
+  }
   val startupCreatesEachIdOnce =
     Set(1, 2, 3, 4).forall(id => countId(state.startup.attempted, id) <= 1)
   val startupStopsAtFailure = if (state.startup.failure)
@@ -183,7 +234,8 @@ module extension_registry {
   val startupResultMatchesFactory = state.startup.failure == (countId(state.startup.attempted, 2) > 0)
   val startupFailureTerminates = state.startup.failure == state.startup.terminated
   val invariant = all {
-    singleFactory, unpublishedWhileCreating, distinctCallersWait, completionNotifiesWaiter, callersAgree, readsAgree,
+    singleFactory, unpublishedWhileCreating, distinctCallersWait, completionNotifiesWaiter,
+    reentryFailureIsRetained, callersAgree, readsAgree,
     startupCreatesEachIdOnce, startupStopsAtFailure, startupResultMatchesFactory, startupFailureTerminates,
   }
 
@@ -228,8 +280,22 @@ module extension_registry {
     .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
 
   run reenteredRegistrationTest = init
-    .then(open).then(begin("named")).then(queue("same")).expect(state.registry.contender == InProgress)
+    .then(open).then(begin("named")).then(reenter).expect(state.registry.reentry == InProgress)
     .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run reentryFailureWakesWaiterTest = init
+    .then(open).then(begin("namedWithReentry")).then(queue("other")).then(reenter)
+    .expect(state.registry.reentry == InitError(reentryError) and state.registry.queued == "notified" and invariant)
+    .then(resolve).expect(state.registry.owner == NoReply and state.registry.contender == InitError(reentryError))
+    .then(call("lookup")).expect(state.registry.observed == InitError(reentryError))
+    .then(complete(true)).expect(state.registry.owner == InitError(reentryError) and invariant)
+    .then(call("register")).expect(state.registry.observed == InitError(reentryError) and invariant)
+
+  run reentryFailureSurvivesUnwindTest = init
+    .then(open).then(begin("namedWithReentry")).then(queue("other")).then(reenter).then(unwind)
+    .expect(state.registry.owner == Unwound and invariant)
+    .then(resolve).expect(state.registry.contender == InitError(reentryError))
+    .then(call("lookup")).expect(state.registry.observed == InitError(reentryError) and invariant)
 
   run classicAgainstWeakTest = init
     .then(open).then(begin("named")).then(queue("classic")).expect(state.registry.contender == InProgress)

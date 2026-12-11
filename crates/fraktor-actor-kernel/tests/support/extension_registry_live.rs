@@ -27,15 +27,17 @@ use fraktor_actor_kernel::kernel::actor::extension::{
 use fraktor_actor_kernel::kernel::actor::setup::ActorSystemSetup;
 use serde::Deserialize;
 
+use super::extension_registration::reentry_error;
 use super::extension_registry_host::{
   dilated, observe_next_wait, receive, spawn, Boundary, HostMode, WaitEvent, FACTORY_PANIC,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Creator {
   #[default]
   Named,
+  NamedWithReentry,
   Anonymous,
   Classic,
 }
@@ -74,7 +76,6 @@ pub(crate) enum Joiner {
   Classic,
   Other,
   Anonymous,
-  Same,
   NoSignal,
 }
 
@@ -100,6 +101,7 @@ pub(crate) struct Registry {
   pub(crate) entry: Entry,
   pub(crate) factories: usize,
   pub(crate) owner: Reply,
+  pub(crate) reentry: Reply,
   pub(crate) joiner: Joiner,
   pub(crate) queued: Wait,
   pub(crate) contender: Reply,
@@ -122,6 +124,7 @@ enum FactoryAction {
 }
 
 struct Factory {
+  fail_reentry: bool,
   calls: AtomicUsize,
   entered: Sender<()>,
   actions: Mutex<Receiver<FactoryAction>>,
@@ -150,6 +153,10 @@ impl Factory {
 
 impl ExtensionId for Factory {
   type Ext = Instance;
+
+  fn fail_on_creation_access(&self) -> Option<ExtensionError> {
+    self.fail_reentry.then(reentry_error)
+  }
 
   fn create_extension(&self, system: &mut ActorSystem) -> Result<Instance, ExtensionError> {
     self.create(&system.downgrade())
@@ -184,7 +191,12 @@ impl LiveReplay {
     let weak = system.downgrade();
     let (entered, observe_entry) = channel();
     let (actions, observe_action) = channel();
-    let factory = Arc::new(Factory { calls: AtomicUsize::new(0), entered, actions: Mutex::new(observe_action) });
+    let factory = Arc::new(Factory {
+      fail_reentry: false,
+      calls: AtomicUsize::new(0),
+      entered,
+      actions: Mutex::new(observe_action),
+    });
     Self {
       system: Some(system),
       weak,
@@ -200,6 +212,8 @@ impl LiveReplay {
   }
 
   pub(crate) fn begin(&mut self, creator: Creator) {
+    Arc::get_mut(&mut self.factory).expect("factory still unshared").fail_reentry =
+      creator == Creator::NamedWithReentry;
     let factory = self.factory.clone();
     self.creator = creator;
     self.owner = Some(match creator {
@@ -210,7 +224,7 @@ impl LiveReplay {
           (Some(system), result)
         })
       },
-      | Creator::Named | Creator::Anonymous => {
+      | Creator::Named | Creator::NamedWithReentry | Creator::Anonymous => {
         let weak = self.weak.clone();
         let mode =
           if creator == Creator::Anonymous { HostMode::AnonymousPassThrough } else { HostMode::NamedCatchable };
@@ -224,11 +238,6 @@ impl LiveReplay {
   pub(crate) fn queue(&mut self, joiner: Joiner) {
     self.registry.joiner = joiner;
     let result = match joiner {
-      | Joiner::Same => {
-        let (reply, result) = channel();
-        self.actions.send(FactoryAction::Reenter(reply)).expect("request re-entry");
-        receive(&result, "same-context registration")
-      },
       | Joiner::Classic => self.system.as_mut().expect("actor system").register_extension(&*self.factory),
       | Joiner::Other | Joiner::Anonymous | Joiner::NoSignal => {
         let mode = match joiner {
@@ -259,6 +268,14 @@ impl LiveReplay {
     self.registry.contender = self.reply(result);
   }
 
+  pub(crate) fn reenter(&mut self) {
+    let (reply, result) = channel();
+    self.actions.send(FactoryAction::Reenter(reply)).expect("request re-entry");
+    self.registry.reentry = self.reply(receive(&result, "same-context registration"));
+    self.registry.observed = Reply::None;
+    self.observe_notification();
+  }
+
   pub(crate) fn complete(&mut self, succeeds: bool) {
     self.finish(FactoryAction::Return(succeeds));
   }
@@ -283,7 +300,12 @@ impl LiveReplay {
       },
     };
     self.registry.observed = Reply::None;
-    if let Some(pending) = &self.pending {
+    self.observe_notification();
+  }
+
+  fn observe_notification(&mut self) {
+    if self.registry.queued == Wait::Waiting {
+      let pending = self.pending.as_ref().expect("waiting contender");
       match pending.events.try_recv() {
         | Ok(WaitEvent::Notified) => self.registry.queued = Wait::Notified,
         | Err(TryRecvError::Empty) => {},
@@ -357,6 +379,10 @@ impl LiveReplay {
       },
       | Err(error) => match error.cause_name() {
         | "FactoryFailed" => Reply::InitError(error.message().parse().expect("factory attempt number")),
+        | "RecursiveRegistration" => {
+          assert_eq!(error, reentry_error());
+          Reply::InitError(2)
+        },
         | "ExtensionCreationPanicked" => Reply::InitError(0),
         | "ExtensionCreationTimedOut" => Reply::TimedOut,
         | "ExtensionInProgress" => Reply::InProgress,

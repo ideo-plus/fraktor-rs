@@ -99,6 +99,8 @@ struct Traces {
   unwound_registration_test: Vec<Step>,
   timed_out_registration_test: Vec<Step>,
   reentered_registration_test: Vec<Step>,
+  reentry_failure_wakes_waiter_test: Vec<Step>,
+  reentry_failure_survives_unwind_test: Vec<Step>,
   classic_against_weak_test: Vec<Step>,
   weak_against_classic_test: Vec<Step>,
   no_wait_signal_test: Vec<Step>,
@@ -110,7 +112,7 @@ struct Traces {
 }
 
 impl Traces {
-  fn runs(self) -> [(&'static str, Vec<Step>); 16] {
+  fn runs(self) -> [(&'static str, Vec<Step>); 18] {
     [
       ("concurrentRegistrationTest", self.concurrent_registration_test),
       ("failedRegistrationTest", self.failed_registration_test),
@@ -120,6 +122,8 @@ impl Traces {
       ("unwoundRegistrationTest", self.unwound_registration_test),
       ("timedOutRegistrationTest", self.timed_out_registration_test),
       ("reenteredRegistrationTest", self.reentered_registration_test),
+      ("reentryFailureWakesWaiterTest", self.reentry_failure_wakes_waiter_test),
+      ("reentryFailureSurvivesUnwindTest", self.reentry_failure_survives_unwind_test),
       ("classicAgainstWeakTest", self.classic_against_weak_test),
       ("weakAgainstClassicTest", self.weak_against_classic_test),
       ("noWaitSignalTest", self.no_wait_signal_test),
@@ -189,6 +193,7 @@ impl Replay {
       },
       | ("begin", creator) => self.live().begin(from_str(creator).expect("creator's execution context")),
       | ("queue", caller) => self.live().queue(from_str(caller).expect("contender's execution context")),
+      | ("reenter", "") => self.live().reenter(),
       | ("complete", succeeds) => self.live().complete(from_str(succeeds).expect("factory outcome")),
       | ("unwind", "") => self.live().unwind(),
       | ("resolve", "") => self.live().resolve(),
@@ -315,6 +320,7 @@ fn extension_registry_rejects_negative_runs() {
     reject_skipped_termination(steps, action);
   }
   reject_broken_waiters();
+  reject_broken_reentry();
 }
 
 fn reject_skipped_termination(steps: Vec<Step>, action: &str) {
@@ -347,4 +353,26 @@ fn reject_broken_waiters() {
   assert_eq!(diff.runtime.registry.queued, Wait::Notified);
   diff.runtime.registry.queued = Wait::Waiting;
   assert_eq!(diff.model, diff.runtime, "the waiter missed the unwind notification");
+}
+
+fn reject_broken_reentry() {
+  let steps = single_run(
+    include_str!("extension_registry_skip_reentry_notification_traces.json"),
+    "reentryFailureWakesWaiterTest",
+  );
+  let mut diff = reject(steps, "reenter");
+  assert_eq!(diff.runtime.registry.queued, Wait::Notified);
+  assert_eq!(diff.runtime.registry.owner, Reply::None);
+  diff.runtime.registry.queued = Wait::Waiting;
+  assert_eq!(diff.model, diff.runtime, "re-entry must notify the waiter before the factory returns");
+
+  let steps = single_run(
+    include_str!("extension_registry_overwrite_reentry_failure_traces.json"),
+    "reentryFailureWakesWaiterTest",
+  );
+  let mut diff = reject(steps, "complete(true)");
+  assert_eq!(diff.runtime.registry.entry, Entry::Failed(2));
+  assert_eq!(diff.runtime.registry.owner, Reply::InitError(2));
+  diff.runtime.registry.entry = Entry::Ready(1);
+  assert_eq!(diff.model, diff.runtime, "the factory result must preserve the published re-entry failure");
 }

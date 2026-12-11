@@ -84,7 +84,7 @@ impl ExtensionId for Id {
   }
 }
 
-fn reentry_error() -> ExtensionError {
+pub(super) fn reentry_error() -> ExtensionError {
   ExtensionError::new("RecursiveRegistration", "factory requested its own id")
 }
 
