@@ -26,7 +26,7 @@ use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::{Clock, DispatcherExecutorFactory, ThreadFactory, Transport, WakeSignal};
 
-use super::seed_retry_jitter;
+use super::channel_boundary::seed_retry_jitter;
 
 pub(super) struct TokioBoundary {
   transport: TokioChannel<Envelope>,

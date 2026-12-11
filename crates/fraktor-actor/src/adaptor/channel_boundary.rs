@@ -1,17 +1,18 @@
 //! The standard shard boundary of the actor system.
 
 use core::time::Duration;
-use std::sync::Arc;
+use std::hash::{BuildHasher, RandomState};
+use std::process;
+use std::sync::{Arc, Once};
 
 use fraktor_actor_adaptor_std::{
   user_name, ChannelBoundary as StdChannelBoundary, StdThreadFactory, ThreadPoolExecutorFactory, UnwindCatcher,
 };
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
+use fraktor_actor_kernel::kernel::pattern::seed_calculate_delay;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::{DispatcherExecutorFactory, ThreadFactory, Transport, WakeSignal};
-
-use super::seed_retry_jitter;
 
 /// Carries the messages that have no mailbox to go to over a
 /// standard-library channel.
@@ -101,4 +102,13 @@ impl ShardBoundary for ChannelBoundary {
   fn close(&self) {
     self.transport.close();
   }
+}
+
+/// Seeds the jitter of
+/// [`calculate_delay`](fraktor_actor_kernel::kernel::pattern::calculate_delay)
+/// once per process from the standard library's per-process random keys, as
+/// Pekko's `ThreadLocalRandom` differs between processes.
+pub(super) fn seed_retry_jitter() {
+  static SEED_JITTER: Once = Once::new();
+  SEED_JITTER.call_once(|| seed_calculate_delay(RandomState::new().hash_one(process::id())));
 }
