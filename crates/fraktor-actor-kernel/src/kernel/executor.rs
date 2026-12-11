@@ -26,6 +26,7 @@ mod receive_timeout;
 mod reply_address;
 mod routing;
 mod scatter_gather_timeout_key;
+mod settle_attention;
 mod shard_boundary;
 mod supervision_sends;
 #[cfg(feature = "blocking-api")]

@@ -11,6 +11,7 @@ against the Spec translated from `crates/fraktor-actor/specs/parallel_executor_l
 | `atMostOneTerminator` (pure core) | `no_double_terminator` |
 | fatal priority over normal end | `fatal_priority_over_normal` |
 | `beginAdvanceEnd` / `finishSystem` | `rust_idle_when_active_or_callbacks` |
+| `quietIsIdle` | `quiet_is_idle`, `rust_quiet_is_idle` |
 -/
 import RestartHistory.Funs
 import TerminationSettle.Spec
@@ -122,6 +123,42 @@ theorem rust_idle_when_active_or_callbacks (input : RustInput)
     input.active_runs.val input.driving_callbacks input.is_terminating
     input.fatal_shutdown_requested input.finish_ready input.end_requested
     input.reserved input.manual_empty h
+  rw [hIdle] at habs
+  cases d <;> simp [absDecision] at habs
+  exact hd
+
+/- Informal: with the five inputs that `SettleAttention` announces all false, every branch of
+`decideTerminationSettle` that is not `.idle` needs one of them, so the decision is `.idle`. -/
+theorem quiet_is_idle
+    (activeRuns : Nat)
+    (drivingCallbacks isTerminating fatalShutdownRequested
+     finishReady endRequested reserved manualEmpty : Bool) :
+    TerminationSettle.Spec.QuietIsIdle isTerminating fatalShutdownRequested finishReady
+      endRequested reserved
+      (TerminationSettle.Spec.decideTerminationSettle
+        activeRuns drivingCallbacks isTerminating fatalShutdownRequested
+        finishReady endRequested reserved manualEmpty) := by
+  intro hTerm hFatal hReady hReq hRes
+  subst hTerm; subst hFatal; subst hReady; subst hReq; subst hRes
+  unfold TerminationSettle.Spec.decideTerminationSettle
+  by_cases hPos : activeRuns > 0
+  · simp [hPos]
+  · cases drivingCallbacks <;> simp [hPos]
+
+/- Informal: the Rust decision on a quiet input is `ok .Idle`, by `decide_refines` and
+`quiet_is_idle`. -/
+theorem rust_quiet_is_idle (input : RustInput)
+    (hTerm : input.is_terminating = false)
+    (hFatal : input.fatal_shutdown_requested = false)
+    (hReady : input.finish_ready = false)
+    (hReq : input.end_requested = false)
+    (hRes : input.reserved = false) :
+    executor.termination_settle_decision.TerminationSettleDecision.decide input = ok .Idle := by
+  obtain ⟨d, hd, habs⟩ := decide_refines input
+  have hIdle := quiet_is_idle
+    input.active_runs.val input.driving_callbacks input.is_terminating
+    input.fatal_shutdown_requested input.finish_ready input.end_requested
+    input.reserved input.manual_empty hTerm hFatal hReady hReq hRes
   rw [hIdle] at habs
   cases d <;> simp [absDecision] at habs
   exact hd

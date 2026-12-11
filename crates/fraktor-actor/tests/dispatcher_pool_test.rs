@@ -1490,3 +1490,44 @@ fn the_pool_delivers_the_answer_of_a_termination_hook() {
   assert!(ended.load(Ordering::SeqCst), "the pool delivered the hook's answer and ran the callbacks");
   assert!(end.is_completed(), "the end completed without the caller driving the system");
 }
+
+/// Answers every message to its sender, so two of them keep a pool busy.
+struct Bouncer {
+  hits: Arc<AtomicUsize>,
+}
+
+impl Actor for Bouncer {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> Result<(), ActorError> {
+    self.hits.fetch_add(1, Ordering::Relaxed);
+    context.sender().tell(message, context.self_ref());
+    Ok(())
+  }
+}
+
+/// Regression for #2323: the end of a run settles without the executor's
+/// lock until the end is asked for. `terminate` asked for from a thread
+/// outside the pool, while both of the pool's threads end run after run,
+/// still completes the end, as Pekko's dispatcher threads complete
+/// `terminate` (`ActorSystem.scala:1120-1148`).
+#[test]
+fn a_terminate_from_outside_ends_a_pool_busy_with_runs() {
+  for round in 0..10 {
+    let dispatchers =
+      Dispatchers::with_defaults().with_executor(DEFAULT_DISPATCHER_ID, two_threads(), Throughput::new(1));
+    let mut system = pooled_system(&format!("PoolBusyTerminate{round}"), dispatchers);
+    let wait = dilated_wait(&system);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let bouncer = |hits: &Arc<AtomicUsize>| {
+      let hits = Arc::clone(hits);
+      Props::new(move || Bouncer { hits: Arc::clone(&hits) })
+    };
+    let ping = system.actor_of(bouncer(&hits));
+    let pong = system.actor_of(bouncer(&hits));
+    ping.tell("ball", pong.clone());
+    await_condition(wait, "the actors bounce the ball on the pool", || hits.load(Ordering::Relaxed) > 200);
+
+    let end = system.terminate();
+
+    await_condition(wait, "the pool completes the end asked for from outside", || end.is_completed());
+  }
+}
