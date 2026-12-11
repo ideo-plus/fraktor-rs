@@ -15,7 +15,7 @@
 - 既定の振る舞いは Pekko v2.0.0 の観察できる振る舞いと同一に保つ。設計の選択肢や承認案に、既定の振る舞いを変える案を並べない（作り直し・検査の追加・試験の除外・性能最適化も同様）。
 - 互換性を保ったままの拡張（新しい API・設定・利用者が選んで使う補助）や調整は選択肢に含めてよい。
 - 各選択肢には Pekko 互換への影響を 1 行で記載し、根拠として原典の `file:line` または原典での実行観測を添える。拡張案には「既定の振る舞いが原典と同一であること」「拡張を使わない利用者から見て何も変わらないこと」の根拠を添える。
-- Rust や `no_std` の制約により既定の互換を保てない場合は、独断で選択肢にせず設計判断としてエスカレーションする。
+- Rust や `no_std` の制約により既定の互換を保てない場合は、制約と代替案を示してオーナーの判断を求める。「環境の違い」として記録できるのは、オーナーが承認した範囲に限る。差異の記録には原典の位置と承認の根拠を添える。[差異の記録方法](../pekko-differences/README.md)
   - 出どころ：オーナー（2026-12-06「どんな選択肢をとってもPekko互換の目的を壊したらダメです」「fraktor-rs extends Pekkoならよいです。互換性があってさらなる拡張や調整ならよいです」）
 
 ## 3. 失敗・`null`・例外の型の写し方
@@ -58,6 +58,7 @@
   3. 穴が残る場合の代替試験（`compile_fail` 試験など）
 - (3) が必要であるにもかかわらず代替案が無い場合は、除外にしない。
   - 出どころ：オーナー（2026-12-06「目的が達成できるなら、Java/Scala固有は外してもよい。達成できない穴ができるなら、代替案が必要」）
+- 除外を台帳に反映する前に、ケースごとにオーナーの承認を得る。[台帳の除外規則](../../.takt/facets/knowledge/fraktor-porting-rules.md#台帳とゴール)
 
 ## 5. 状態遷移のレシーバの形
 
@@ -67,23 +68,28 @@
 
 ## 6. モジュール構造・命名・境界・構造規約
 
-- **低結合・高凝集**：crate 内のファイルをフラットに並べず、責務ごとのモジュールにまとめ、モジュール間の依存を一方向で少なく保つ。
+- **低結合・高凝集**。Pekko v2.0.0 のパッケージ構成を確認し、Rust のファイルを責務ごとのモジュールにまとめる。モジュール間の依存は少なくし、向きを一方向に保つ。
   - 出どころ：オーナー（2026-12-04「なんでもかんでもフラットに置くのはやめて。低結合高凝集まもって」）
 - **ファイル・ディレクトリ名**：Pekko の名前を写す場合でも、Rust のモジュールファイル名・ディレクトリ名は `snake_case` の小文字にする（例：`Logging/` ではなく `logging/`）。
   - 出どころ：オーナー（2026-12-05、`kernel/actor/Logging/` に関する指摘）
 - **1 型 1 ファイル・再エクスポート・`syn-check`**：
-  - 構造規約の正本は [AGENTS.md](../../AGENTS.md) および [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) である。
+  - 構造規約の検査は [ルールと強制手段の対応表](../../AGENTS.md#ルールと強制手段の対応表)と [syn-check の定義](../../tools/syn-check/README.md) を参照する。
   - 再エクスポートは利用者向けの公開面であり、crate 内部のコード・試験・`tools` は定義元の crate のパスから直接参照する。許可されるのは末端モジュールの直属の親による `mod x; pub use x::X;` のみ（#1045）。
   - `syn-check` に抑制コメントの仕組みは無い（#1044）。`// syn-check: allow(...)` 等の抑制コメントはルール違反となるため、構造を直して対応する。
+  - モジュールを再配置する PR では、呼び出し元を新しい定義元へ移す。旧パスだけを残す `pub use` や委譲用の互換シムは置かない。
   - 出どころ：オーナー（2026-12-04・2026-12-05、#1044・#1045）
 - **Port & Adaptor と crate 構成**：
   - actor 層は `fraktor-actor-port`（`no_std`）、`fraktor-actor-kernel-domain`（`no_std`、外部を含む一切の依存を持たない純粋ドメインモデル）、`fraktor-actor-kernel`（`no_std`、ワークスペース内依存は port と kernel-domain のみ）、`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`（ワークスペース内依存は port のみ）、および利用者向けバンドル `fraktor-actor` の構成を守る。adaptor は kernel を知らず駆動しない。
-  - typed 層は `fraktor-actor-typed`（`no_std`、ワークスペース内依存は kernel と port のみ）と `fraktor-testkit-typed`（`std`）、classic 試験基盤は `fraktor-testkit`（`std`）として分離する。
+  - typed 層は `fraktor-actor-typed`（`no_std`、ワークスペース内依存は kernel・port・`fraktor-actor-typed-domain`）と `fraktor-testkit-typed`（`std`）に分ける。classic の試験基盤は `fraktor-testkit`（`std`）に置く。`fraktor-testkit-typed` は `fraktor-testkit` に依存できる。
   - 機械検査の `scripts/check_crate_dependencies.py` の許可リスト（`ALLOWED`）はワークスペース内部 crate（`fraktor-*` / path 依存）間の依存方向を対象とし、外部 crate は `fraktor-actor-kernel-domain` の全面禁止および `port` / `kernel` 系のロギングファサード禁止を除き対象外である。
+  - OS や実行環境に依存する機能は port のトレイトで定義し、adaptor で実装する。たとえば乱数は kernel から port 経由で取得する。実装のない環境に合わせて固定値に置き換えない。
   - 出どころ：オーナー（2026-12-04・2026-12-05、#931、`docs/design/issue-931-crate-split.md`、`docs/design/actor-typed-plan.md`）
+- **ドメインオブジェクトの配置**。actor kernel のドメインプリミティブとエンティティは `fraktor-actor-kernel-domain` に置き、データの不変条件と判定を型に持たせる。移設はドメインプリミティブから始める。ドメインサービスを新設する場合は、先にオーナーの承認を得る。ドメインオブジェクトの追加・移設と同じ PR に証明を添える。[Lean 4 の対象範囲](lean-aeneas.md#1-位置づけと対象範囲)
+- **外部クレート依存**。既存の型と標準ライブラリで要件を満たせる場合は依存を増やさない。`parking_lot` は新規依存に加えない。ロックには `fraktor-actor-port` の `LockCell` や、`std` の adaptor で使う `std::sync` を検討する。
 - **試験専用の処理・迂回コードの禁止**：
-  - `kernel`・`port`・`adaptor`・`testkit` を含む製品コード全体に、`#[cfg(test)]` 等で試験時のみ有効になる実行処理や迂回コードを置かない。詳細は [.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md) を参照。
-  - 出どころ：オーナー（2026-12-04、#958）
+  - `kernel`・`port`・`adaptor`・`testkit` を含む製品コードに、試験専用の実行処理や迂回コードを置かない。試験だけが読む公開 API、試験専用の Cargo feature、実行の途中で止めるためだけの型引数も追加しない。
+  - 試験の実装は独立した試験ファイルに置く。本体ファイルの `#[cfg(test)]` は、その試験ファイルを参照するモジュール宣言に使う。差し替えや観測は試験ファイル内か、本番の port を通じて行う。[Rust 構造規約](../../.takt/workflows/rules/fraktor-coding-rules.md)・[PR #1022](https://github.com/ideo-plus/fraktor-rs/pull/1022)
+  - 並行処理の途中に試験用の停止処理を置けない場合の MBT は、[観測可能な境界での照合](testing-and-verification.md#観測可能な境界で並行処理を照合する)に従う。
 - **`lib` 内試験の同期プリミティブ**：
   - `fraktor-actor` 等の `lib` 内の単体試験（`*_mbt_test.rs` 等）で Mutex が必要な場合、`std::sync::Mutex` を使うと `syn-check` の `cfg-std-forbid` に抵触するため `spin::Mutex` を使う。
   - 出どころ：開発記録（2026-12-04、#718・#843）

@@ -5,14 +5,24 @@
 
 ## 1. 位置づけと対象範囲
 
-- Lean 4 の証明はリポジトリの `tools/lean/` にまとめる。証明の対象ファイルまたは証明自体を変更した PR で、非必須ジョブとして検証を回す（Mathlib はキャッシュを利用する）。新しい対象は `tools/lean/targets/<Name>.json` を 1 つ足して登録する。ファイル名がターゲットの名前と `lean_lib` の名前になり、`tools/lean/lakefile.lean` と `.github/workflows/lean-verify.yml` は編集しない（並行する PR が同じ行を触らないように、#2426）。
+- Lean 4 の証明は `tools/lean/` に置く。対象の Rust ファイルや証明を変更する PR は `Lean Verify Gate` で検証する。新しい対象は `tools/lean/targets/<Name>.json` を 1 つ足して登録する。登録ファイルの名前がターゲットと `lean_lib` の名前になる。[Lean Verify のワークフロー](../../.github/workflows/lean-verify.yml)
   - 書く欄：`rust_paths`（変わったら再抽出と証明を流す Rust のパス）、`lean_paths`（証明のパス）、`axioms_file`（`tools/lean` からのパス、無ければ `null`）、`extract`（Charon・Aeneas の引数と生成物、手書きだけなら `null`）、`depends_on`（import するほかのターゲット）。`src_dir`（`lean_lib` の `srcDir`）と `"default_target": false`（引数なしの `lake build` から外す）は要るときだけ書く。
   - Lake は `lakefile.lean` が変わるまで設定を使い回すので、`tools/lean/scripts/build.sh` はターゲットのファイルが変わったときだけ `lake -R` で流して設定を作り直す。`scripts/check_lean_targets.py` は、`lakefile.lean` にターゲットの `lean_lib` を書くことと、廃止した `tools/lean/targets.json` を置くことを落とす。
   - 出どころ：オーナー決定（2026-12-07、項目2276）、#2426、`scripts/lean_verify_ci.py`、`tools/lean/lakefile.lean`
-- **対象にするもの**：判定のドメインモデル（値オブジェクト・規則を Rust の純粋な型と関数にしたもの。actor kernel の判定は `crates/fraktor-actor-kernel-domain` へ切り出す）。`tools/` や `scripts/` の判定ロジックもドメインモデルを導入して証明対象にしてよい（`tools/syn-check/judge`・`tools/ledger-domain` など）。
-- **Aeneas で扱える Rust**：Aeneas は `&mut` を後ろ向きの関数（backward function）として値の受け渡しに翻訳するため、可変状態（`&mut self`）と入れ子でないループを持つ safe Rust を扱える。
-- **対象外とするもの**：内部可変性（`Cell`・`RefCell`・ロック）、`unsafe`、シグネチャの入れ子借用、並行処理・actor の寿命。並行と actor の寿命は Quint と MBT が受け持つ。
-  - 出どころ：オーナー（2026-12-05、2026-12-06「純粋関数でなくてもLeanにできますよ」、2026-12-07「内部可変性は証明から外してよい」「tools,scriptsのプログラムにドメインモデルを導入してそれを定理証明にかけてしまえば」）
+- バグ修正・機能追加・改善では、Quint と該当する MBT・負の対照に加え、純粋な判定・値オブジェクト・状態遷移規則の Lean 4 証明を同じ PR に入れる。対象となる証明を後続 issue に回す場合は実装完了としない。`sorry` や `admit` を残さない。
+- ロックや手続きコードに埋まった判定は `fraktor-actor-kernel-domain` や `fraktor-actor-typed-domain` などのドメイン層へ切り出す。actor kernel のドメインオブジェクトを追加・移設するときは、実装ファイルのパスを `rust_paths` に明記し、同じ PR に対応する定理を添える。[ドメイン実装と証明の照合](../../scripts/check_domain_lean_coverage.py)
+- Aeneas は `&mut` を後ろ向きの関数（backward function）に翻訳する。可変状態（`&mut self`）や入れ子でないループを持つ safe Rust も証明の対象にできる。
+
+### Lean 対象外にできる変更
+
+対象外にできるのは次の 4 類に限る。PR 本文には `Lean 対象外：<理由>` とともに、該当箇所の `file:line` と、代わりに検証する Quint・MBT・試験を書く。
+
+1. 内部可変性・ロック・スレッド・並行処理・スケジューラ駆動。ロックの外で計算できる選択規則や状態遷移の判定は切り出して証明する。
+2. I/O・FFI・外部環境の adaptor。ソケット、標準入出力、`no_std` の実行環境の違いが当たる。
+3. CI ワークフロー、Python や Shell のスクリプト、文書、試験ハーネスだけの変更。判定器のロジックは、`tools/syn-check/judge` や `tools/ledger-domain` のように純粋な判定として切り出して証明する。
+4. 新しい判定を含まない委譲と型の配線。
+
+条件分岐、優先順位、照合規則、数値の境界、値オブジェクトの不変条件は証明の対象にする。Aeneas が扱えない借用が判定に混じっている場合は、借用を扱う処理と判定を分ける。
 
 ## 2. 定理の文の出どころ（マスターは Quint）
 
@@ -22,6 +32,7 @@
   - 出どころ：オーナー（2026-12-07「振る舞いのマスターはQuintになりますね。Quint Verify済みのqntファイルから命題を翻訳するイメージ」）
 - 値オブジェクトの状態遷移は `&mut self` が目標だが、原典から写した結果が `&self` で新しい値を返す不変スタイルであってもよい。証明や切り出しのために形を変えようとして振る舞いを変えない。
   - 出どころ：オーナー（2026-12-07「これは仕方ないです。着地してから、随時Rustらしく最適化すればいい」）
+- Quint Verify に登録した仕様の不変条件・action や Lean の定理・補題を追加したときは、コミットメッセージに項目名と Lean との対応を記録する。対応を追う issue がある場合は `Lean #<issue>：<項目名>`、対象外の場合は `Lean 対象外：<項目名>（理由）` と書く。`.qnt` や `.lean` の名前をそのまま使う。[Quint と Lean の対応表](../design/quint-lean-coverage.md)
 
 ## 3. 抽出
 
@@ -62,6 +73,7 @@
 
 ## 6. ローカル実行時の計算資源保護
 
-- Lean（`lake build`・`lake env lean`・Charon・Aeneas）は必ず `tools/lean/scripts/build.sh` を通して `heavy-queue run --kind lean --` の札の中で実行する（Mac 全体で Lean は同時 1 本。ほかの種類の札・通常の札とは並んで走る）。例外は `scripts/check_pr.sh` の Lean の段の `lake build` と公理の監査で、札の外から `heavy-queue-lean-verify` を 1 回呼び、遠隔の機械のコンテナで流す（送れないときは `heavy-queue-lean-verify` が `heavy-queue run --kind lean` の札で Mac に戻す）。
-- **単体ファイル検査（`lake env lean`）も含め、列の外での直接実行は例外なく禁止されている**（#1697・#1938）。`lean` の札（または独占の札 `--exclusive`）の外で直接 `lake build` や手書き `.lean` の `lake env lean` を呼ぶと、`tools/lean/lakefile.lean` と `tools/lean/HeavyQueueGuard.lean` の番人が即座にエラーで止める。なお、Aeneas が生成したファイルだけを `lake env lean` に直接渡す形（および `.aeneas/charon`・`aeneas` の直接呼び出し）は番人では止められないため（#1724）、運用上も必ず `tools/lean/scripts/build.sh` を経由する。
-  - 出どころ：元帥裁定（2026-12-07、#1697・#1938、`AGENTS.md`）
+- リポジトリのルートから `tools/lean/scripts/build.sh lake build <対象>` を実行する。ファイル 1 つの確認も `tools/lean/scripts/build.sh lake env lean <ファイル>` を使う。Charon と Aeneas は同じスクリプトの `charon`・`aeneas`、ほかの Lean のコマンドは `run` で実行する。
+- `tools/lean/syn-check/` の `extract.sh`・`mutants.py` と、`tools/lean/ledger-domain/` の `check.sh`・`extract.sh`・`negative_control.sh` は、スクリプト自身が `build.sh` を経由する。そのスクリプトを直接実行する。
+- `build.sh` が `heavy-queue run --kind lean --` を呼ぶ。`scripts/check_pr.sh` の Lean の段は、`lake build` と公理の監査を `heavy-queue-lean-verify` に委ねる。遠隔で実行できない場合はローカルの Lean 用の列に戻る。Charon と Aeneas の再抽出は `build.sh` を使う。
+- 手書きの Lean ファイルは `import HeavyQueueGuard` を付ける。`module` 形式では `public meta import HeavyQueueGuard` を使う。ガードの import は [build.sh の試験](../../tools/lean/scripts/build_test.py) が確認する。生成ファイルだけを Lean で確認するときも、生成元の Charon・Aeneas を呼ぶときも `build.sh` を通す。[実行時の強制手段](../../AGENTS.md#ルールと強制手段の対応表)
