@@ -1085,9 +1085,9 @@ mod backoff {
   //!
   //! `handle reset backoff count for more than one ... restartWithBackoff`
   //! (`SupervisionSpec.scala:1063`, `:1072`) expect the inner behavior to
-  //! receive the `ResetRestartCount` signal no supervisor owns. fraktor's
-  //! `Signal` has no such variant, so the port checks that nothing reaches the
-  //! behavior while both reset timers fire and that the actor keeps running.
+  //! receive the `ResetRestartCount` signal no supervisor owns. fraktor delivers
+  //! it as `Signal::Supervisor`, so the port checks that the behavior receives
+  //! it and that the actor keeps running.
 
   use std::{
     collections::BTreeSet,
@@ -1313,9 +1313,10 @@ mod backoff {
       expect_dropped_ping(&dropped, &actor, 1);
     });
 
+    // The restart comes after the backoff, and not later than the margin.
     started.expect_no_message_within(min_backoff - margin);
-    probe.expect_no_message_within(min_backoff + margin);
-    started.expect_message(Event::Started);
+    started.expect_message_within(margin * 2, Event::Started);
+    probe.expect_no_message_within(margin);
     actor.tell(Command::GetState);
     probe.expect_message(state(0));
 
@@ -1328,8 +1329,8 @@ mod backoff {
     });
 
     started.expect_no_message_within(min_backoff * 2 - margin);
-    probe.expect_no_message_within(min_backoff * 2 + margin);
-    started.expect_message(Event::Started);
+    started.expect_message_within(margin * 2, Event::Started);
+    probe.expect_no_message_within(margin);
     actor.tell(Command::GetState);
     probe.expect_message(state(0));
   }

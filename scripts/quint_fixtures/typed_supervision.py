@@ -21,6 +21,9 @@ FIXTURE = Fixture(
         "unownedSupervisorSignalReachesBehaviorTest",
         "restartLimitOneStopsAtFirstStartFailureTest",
         "lastChildStoppedSetupFailureRetriesTest",
+        "unownedSignalWhileRestartingTest",
+        "restartSetupFailureThenRecoveryTest",
+        "unlimitedRestartSetupFailurePropagatesTest",
     ),
     fields=(
         "strategy",
@@ -124,6 +127,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("unownedSupervisorSignalReachesBehaviorTest",),
+            violates=("unownedSupervisorSignalsReachBehavior", "unownedSupervisorSignal"),
         ),
         # Bug 8: the first start failure does not count itself, so
         # `with_limit(1)` restarts once instead of stopping (#1397).

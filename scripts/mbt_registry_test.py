@@ -93,15 +93,12 @@ class JsonDocumentTests(unittest.TestCase):
         """The base a report compares with may predate the check (#1397)."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            git(root, "init", "-q")
             (root / mbt_registry.REPLAYS_DIR).mkdir(parents=True)
             (root / mbt_registry.REPLAYS_DIR / "x.json").write_text('{"role": "a", "role": "positive"}', encoding="utf-8")
-            subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
-            subprocess.run(
-                ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"],
-                check=True,
-            )
-            commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "x")
+            commit = git(root, "rev-parse", "HEAD").stdout.strip()
             entries = list(mbt_registry.entry_files(mbt_registry.GitTree(root, commit), mbt_registry.REPLAYS_DIR))
             self.assertEqual(entries, [("x", f"{mbt_registry.REPLAYS_DIR}/x.json", {"role": "positive"})])
             with self.assertRaisesRegex(ValueError, "role"):

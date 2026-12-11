@@ -16,7 +16,8 @@
 
 //! A dropped-message event carrying a typed or classic message.
 
-use core::fmt;
+use alloc::boxed::Box;
+use core::{any::Any, fmt};
 
 use fraktor_actor_kernel::kernel::actor::{actor_ref::ActorRef as ClassicActorRef, Dropped as ClassicDropped};
 
@@ -61,16 +62,22 @@ impl Dropped {
     self.classic.recipient()
   }
 
-  /// Borrows the payload as `&T` — whether stored directly as `T` or wrapped in
-  /// a typed actor's envelope — and invokes `f` with no lock held.
+  /// Borrows the payload as `&T` — whether stored directly as `T`, wrapped in
+  /// a typed actor's envelope, or, for a message of another type than the
+  /// actor's that a supervisor discarded, boxed in that envelope — and invokes
+  /// `f` with no lock held.
   pub fn with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
     let raw = self.classic.message();
     if let Some(direct) = raw.downcast_ref::<T>() {
       return Some(f(direct));
     }
-    let carried = raw.downcast_ref::<CarriedMessage<T>>()?;
-    let lent = LentMessage::lend(carried);
-    lent.message().map(f)
+    if let Some(carried) = raw.downcast_ref::<CarriedMessage<T>>() {
+      let lent = LentMessage::lend(carried);
+      return lent.message().map(f);
+    }
+    let boxed = raw.downcast_ref::<CarriedMessage<Box<dyn Any + Send>>>()?;
+    let lent = LentMessage::lend(boxed);
+    lent.message().and_then(|message| message.downcast_ref::<T>()).map(f)
   }
 }
 

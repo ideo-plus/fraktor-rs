@@ -66,6 +66,20 @@ theorem decide_restart_on_start_below_limit_restarts
   have h : ¬ (limit.val ≤ (core.num.U32.saturating_add count 1#u32).val) := hBelow
   simp [SupervisorDecision.decide_restart_on_start, lift, h]
 
+/-! The two theorems above hold for any `count`, as properties of the extracted
+function. `failOnStart` in `typed_supervision.qnt` decides the first start,
+whose `restartCount` is 0; the two below translate it. -/
+
+theorem decide_restart_on_start_first_start_limit_reached_propagates
+    (limit : Std.U32) (hReached : core.num.U32.saturating_add 0#u32 1#u32 >= limit) :
+    SupervisorDecision.decide_restart_on_start false (some limit) 0#u32 true = ok .Propagate :=
+  decide_restart_on_start_limit_reached_propagates limit 0#u32 hReached
+
+theorem decide_restart_on_start_first_start_below_limit_restarts
+    (limit : Std.U32) (hBelow : ¬ (core.num.U32.saturating_add 0#u32 1#u32 >= limit)) :
+    SupervisorDecision.decide_restart_on_start false (some limit) 0#u32 true = ok .PrepareRestart :=
+  decide_restart_on_start_below_limit_restarts limit 0#u32 hBelow
+
 /-! ### 2. `decide_restart_on_failure` -/
 
 theorem decide_restart_on_failure_unlimited_restarts

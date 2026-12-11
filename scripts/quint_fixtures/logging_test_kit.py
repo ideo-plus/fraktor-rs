@@ -74,6 +74,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("typeFilterSkipsWrappedFailureTest",),
+            violates=("typeFilterSkipsWrapped", "publishFailure"),
         ),
     ),
 )

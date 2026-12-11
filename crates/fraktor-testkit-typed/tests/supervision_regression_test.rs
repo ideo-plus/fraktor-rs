@@ -813,6 +813,8 @@ fn live_full_restart_stash_publishes_a_message_of_another_type_as_dropped() {
   let event = dropped.receive_message();
   assert_eq!(event.reason(), "Stash is full in [RestartSupervisor]");
   assert_eq!(event.with_message(|message: &Box<dyn Any + Send>| message.downcast_ref::<u32>().copied()), Some(Some(7)));
+  // The original type reads it too, as for a message of the actor's own type.
+  assert_eq!(event.with_message(|message: &u32| *message), Some(7));
 }
 
 /// `handleExceptionOnStart` counts the first start failure itself toward the
@@ -835,4 +837,46 @@ fn live_restart_with_limit_one_stops_at_the_first_start_failure() {
   let probe = kit.create_test_probe::<()>();
   probe.expect_terminated(&actor);
   assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SetupChildEvent {
+  Started(usize),
+  ChildStopped(usize),
+}
+
+/// A setup that spawns a child and then fails leaves that child to the next
+/// restart, which stops it and starts the behavior only once it has stopped:
+/// `prepare_restart` stops every child the context has at that moment, as
+/// Pekko's `prepareRestart` does with `ctx.children` (`Supervision.scala:366-367`).
+#[test]
+fn live_restart_waits_for_the_child_a_failed_setup_spawned() {
+  let kit = ActorTestKit::new("supervision-failed-setup-child");
+  let events = kit.create_test_probe::<SetupChildEvent>();
+  let reply = events.actor_ref().clone();
+  let starts = Arc::new(AtomicUsize::new(0));
+  let starts_c = Arc::clone(&starts);
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::try_setup::<(), _>(move |ctx| {
+      let generation = starts_c.fetch_add(1, Ordering::SeqCst) + 1;
+      reply.tell(SetupChildEvent::Started(generation));
+      if generation == 2 {
+        let child_reply = reply.clone();
+        ctx.spawn_anonymous(Behaviors::receive_signal::<(), _>(move |_ctx, signal: &Signal| {
+          if matches!(signal, Signal::PostStop) {
+            child_reply.tell(SetupChildEvent::ChildStopped(generation));
+          }
+          Behaviors::same()
+        }));
+        return Err(ActorError::from(Exc1("setup-fails-after-spawning")));
+      }
+      Ok(Behaviors::try_receive(|_ctx, _: ()| Err(ActorError::from(Exc1("message-fails")))))
+    }))
+    .on_failure::<Exc1>(SupervisorStrategy::restart().with_limit(5, Duration::from_secs(10))),
+  );
+  assert_eq!(events.receive_message(), SetupChildEvent::Started(1));
+  actor.tell(());
+  assert_eq!(events.receive_message(), SetupChildEvent::Started(2));
+  assert_eq!(events.receive_message(), SetupChildEvent::ChildStopped(2), "the child stops before the next start");
+  assert_eq!(events.receive_message(), SetupChildEvent::Started(3));
 }

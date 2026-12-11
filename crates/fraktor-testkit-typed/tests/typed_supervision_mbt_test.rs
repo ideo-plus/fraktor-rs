@@ -720,8 +720,14 @@ impl ReplayHarness {
         let unowned = SupervisorSignal::ResetRestartCount { current: 0, owner_id: u64::MAX };
         let next = self.behavior.interpret_supervisor_signal(&mut self.ctx, unowned).expect("unowned signal");
         self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
-        self.unowned_signals_received += 1;
-        self.last_action = "unownedSignalDelivered".to_string();
+        // The supervisor passes the signal on while the behavior runs; while it
+        // waits to restart, the signal reaches the empty placeholder.
+        if self.phase == "Running" {
+          self.unowned_signals_received += 1;
+          self.last_action = "unownedSignalDelivered".to_string();
+        } else {
+          self.last_action = "unownedSignalWhileRestarting".to_string();
+        }
       },
       | "resetBackoffCount" => {
         let sig = self.ctx.reset_signal.take().expect("reset_signal must be pending");
@@ -743,6 +749,7 @@ impl ReplayHarness {
         match restarted {
           | Err(_) => {
             self.phase = "Stopped".to_string();
+            self.stash_len = 0;
             self.escalated = true;
             self.child_failed_sent = true;
             self.parent_error_logged = true;
@@ -752,6 +759,7 @@ impl ReplayHarness {
           },
           | Ok(next) if !next.is_alive() => {
             self.phase = "Failed".to_string();
+            self.stash_len = 0;
             self.escalated = false;
             self.child_failed_sent = true;
             self.parent_error_logged = false;
@@ -796,6 +804,30 @@ impl ReplayHarness {
             self.last_action = "startFailedPrepareRestart".to_string();
           },
         }
+      },
+      | a if a.starts_with("failOnMessageWithFailingRestart(") => {
+        let err_name = if a.contains("\"ErrA\"") { "ErrA" } else { "ErrB" };
+        *self.start_fail_err.lock().unwrap() = Some(err_name.to_string());
+        let cmd = if err_name == "ErrA" { Cmd::FailA } else { Cmd::FailB };
+        match self.behavior.interpret_message(&mut self.ctx, cmd) {
+          | Err(_) => {
+            self.restart_count += 1;
+            self.phase = "Stopped".to_string();
+            self.escalated = true;
+            self.child_failed_sent = true;
+            self.parent_error_logged = true;
+            self.parent_error_count += 1;
+            self.last_action = "failRestartSetupEscalate".to_string();
+          },
+          | Ok(next) => {
+            self.behavior = next.canonicalize(&self.behavior, &mut self.ctx).expect("canon");
+            self.restart_count += 2;
+            self.phase = "Running".to_string();
+            self.last_action = "failRestartSetupRetried".to_string();
+          },
+        }
+        assert!(self.start_fail_err.lock().unwrap().is_none(), "the restarted setup must have failed once");
+        self.timers_active.store(false, Ordering::SeqCst);
       },
       | a if a.starts_with("failOnMessage(") => {
         let cmd = if a.contains("\"ErrA\"") { Cmd::FailA } else { Cmd::FailB };
@@ -1167,6 +1199,23 @@ fn replay_run_with(run_name: &str, rows: &[Row], construction: Construction) -> 
 /// The runs that are also replayed on a real `ActorTestKit`, where the
 /// signals, the `Dropped` events and the termination travel the system's own
 /// paths rather than the stubbed context's.
+///
+/// Every run is replayed on the stubbed context. On the real system:
+///
+/// | run | real system |
+/// |---|---|
+/// | `backoffStashOverflowPublishesInputTest`, `unownedSupervisorSignalReachesBehaviorTest`, `restartLimitOneStopsAtFirstStartFailureTest` | replayed step by step ([`replay_on_real_system`]) |
+/// | `stopSupervisionSuppressesParentErrorLogTest` | replayed ([`replay_live_stop_run`]) |
+/// | `bypassedMessageFailureRestartsTest` | replayed ([`replay_live_bypassed_run`]) |
+/// | `lastChildStoppedSetupFailureRetriesTest`, `unownedSignalWhileRestartingTest` | the order cannot be made: the test kit's system runs its scheduler on the wall clock and has no manual clock, so a test cannot have the backoff timer fire before the last child stops, or have a replaced supervisor's timer fire inside the backoff, without a hook in the product; covered by `supervision_spec`'s `stop_children_when_backoff*` and `handle_reset_backoff_count_*` cases |
+/// | `noStdActorErrorRestartAndLimitTest` | the test kit's system always has a failure catcher; the limit is covered by `supervision_spec`'s `stop_when_restart_limit_is_hit` |
+/// | `typeMismatchEscalatesTest` | `supervision_spec`'s `stop_when_unhandled_exception` |
+/// | `backoffRestartAndResetTest` | `supervision_spec`'s `reset_exponential_backoff_count_after_reset_timeout` |
+/// | `unlimitedStartFailureStopsTest` | `supervision_spec`'s `fail_instead_of_restart_when_deferred_factory_throws` |
+/// | `restartWaitsForChildTest` | `supervision_spec`'s `stop_children_when_restarting` |
+/// | `backoffStartRetryHitsMaxRestartsTest` | `supervision_regression_test`'s `live_backoff_setup_retry_stops_at_max_restarts` |
+/// | `restartSetupFailureThenRecoveryTest` | `supervision_spec`'s `restart_with_limit_when_deferred_factory_throws` |
+/// | `unlimitedRestartSetupFailurePropagatesTest` | `supervision_regression_test`'s `live_unlimited_restart_stops_when_the_restarted_setup_fails` |
 const REAL_SYSTEM_RUNS: [&str; 3] = [
   "backoffStashOverflowPublishesInputTest",
   "unownedSupervisorSignalReachesBehaviorTest",
@@ -1320,7 +1369,7 @@ fn replay_on_real_system(run_name: &str, rows: &[Row]) {
 fn typed_supervision_replays_selected_runs() {
   let traces: BTreeMap<String, Vec<Row>> =
     serde_json::from_str(include_str!("typed_supervision_traces.json")).expect("parse positive traces");
-  assert_eq!(traces.len(), 12, "expected 12 positive runs");
+  assert_eq!(traces.len(), 15, "expected 15 positive runs");
   for (run_name, rows) in &traces {
     for construction in [Construction::Supervise, Construction::Chained] {
       if let Err(divergence) = replay_run_with(run_name, rows, construction) {
