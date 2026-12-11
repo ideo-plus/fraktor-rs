@@ -145,6 +145,12 @@ class DomainLeanCoverageTest(unittest.TestCase):
         self.write(PROOFS, 'def «"\ntheorem fake» : Nat := 0\ntheorem real : True := trivial\n')
         self.assertEqual(self.run_main(self.root), (0, ""))
 
+    def test_public_theorem_counts_as_theorem(self) -> None:
+        for decl in ("public theorem t : True := trivial\n", "@[simp] public protected theorem t : True := trivial\n"):
+            with self.subTest(decl=decl):
+                self.write(PROOFS, decl)
+                self.assertEqual(self.run_main(self.root), (0, ""))
+
     def test_tests_rs_and_tests_suffix_files_are_not_checked(self) -> None:
         for rel in ("executor/tests.rs", "executor/pool_tests.rs"):
             with self.subTest(rel=rel):

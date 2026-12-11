@@ -29,7 +29,7 @@ RUST_WIRING_ITEM_RE = re.compile(
     r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+(?:r#)?[A-Za-z_][A-Za-z0-9_]*|use\s+[^;]+|extern\s+crate\s+[^;]+)\s*;"
 )
 LEAN_THEOREM_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*(?:theorem|lemma)\s",
+    r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:public|private|protected|noncomputable|nonrec)\s+)*(?:theorem|lemma)\s",
     re.MULTILINE,
 )
 LEAN_FORBIDDEN_RE = re.compile(
