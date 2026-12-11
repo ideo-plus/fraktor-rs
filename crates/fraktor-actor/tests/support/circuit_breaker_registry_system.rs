@@ -64,36 +64,36 @@ impl Clock for ReplayClock {
   }
 }
 
-pub(super) struct System {
-  pub(super) system: ActorSystem,
+pub(crate) struct System {
+  pub(crate) system: ActorSystem,
   clock: Arc<ReplayClock>,
 }
 
 impl System {
-  pub(super) fn new(name: &str, config: CircuitBreakersConfig) -> Self {
+  pub(crate) fn new(name: &str, config: CircuitBreakersConfig) -> Self {
     let system = Self::without_clock(name, config);
     system.install_clock();
     system
   }
 
-  pub(super) fn without_clock(name: &str, config: CircuitBreakersConfig) -> Self {
+  pub(crate) fn without_clock(name: &str, config: CircuitBreakersConfig) -> Self {
     let setup = ActorSystemSetup::empty().with_setup(config);
     let system = ActorSystem::with_setup(name, Arc::new(ManualBoundary(ChannelBoundary::new())), setup);
     Self { system, clock: Arc::new(ReplayClock::default()) }
   }
 
-  pub(super) fn install_clock(&self) {
+  pub(crate) fn install_clock(&self) {
     self.system.set_clock(self.clock.clone());
   }
 
-  pub(super) fn advance(&mut self, millis: u64) {
+  pub(crate) fn advance(&mut self, millis: u64) {
     self.system.run_until_idle();
     self.clock.0.fetch_add(millis, Ordering::Release);
     self.system.run_until_idle();
   }
 }
 
-pub(super) fn inspect_duration(nanos: u64) -> i64 {
+pub(crate) fn inspect_duration(nanos: u64) -> i64 {
   let config = CircuitBreakersConfig::default().with_section(
     "observed",
     CircuitBreakerConfig { call_timeout: Some(Duration::from_nanos(nanos)), ..CircuitBreakerConfig::default() },

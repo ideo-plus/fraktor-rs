@@ -16,6 +16,13 @@
 
 //! Replays CircuitBreakersRegistry and allowlist transitions from the Quint fixture.
 
+mod support {
+  mod circuit_breaker_registry_assertions;
+  mod circuit_breaker_registry_system;
+
+  pub(super) use circuit_breaker_registry_system::{inspect_duration, System};
+}
+
 use core::any::type_name;
 use core::error::Error;
 use core::fmt;
@@ -34,13 +41,7 @@ use fraktor_actor_kernel::kernel::pattern::circuit_breaker::{
 use fraktor_actor_kernel::kernel::routing::TimeoutException;
 use itf::from_str;
 use serde::{Deserialize, Deserializer};
-
-#[path = "support/circuit_breaker_registry_assertions.rs"]
-mod circuit_breaker_registry_assertions;
-#[path = "support/circuit_breaker_registry_system.rs"]
-mod circuit_breaker_registry_system;
-
-use circuit_breaker_registry_system::{inspect_duration, System};
+use support::{inspect_duration, System};
 
 #[derive(Debug)]
 struct Allowed;

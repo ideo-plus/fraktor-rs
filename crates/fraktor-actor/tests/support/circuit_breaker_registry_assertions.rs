@@ -28,7 +28,8 @@ use fraktor_actor_kernel::kernel::pattern::circuit_breaker::{
   CircuitBreakersRegistryId, WeakCircuitBreaker,
 };
 
-use super::{Allowed, System};
+use super::circuit_breaker_registry_system::System;
+use crate::Allowed;
 
 #[test]
 fn extension_owns_the_breaker_and_weak_listener_can_reenter() {
