@@ -61,3 +61,87 @@
     前提 単位型の値に識別子 0 以外の直列化器を割り当てる
     もし 値が欠けたメッセージと単位型の値をそれぞれ往復させる
     ならば 識別子 0 では値の欠如が返り、単位型の値は割り当てた識別子で返る
+
+  @SCN-SER-011 @EARS-SER-010 @status:reverse-draft
+  シナリオ: 既定の割り当てでプリミティブの直列化器を引く
+    前提 既定の設定か、Java の直列化を許す試験の設定で系を起動する
+    もし reference.conf の型の名前から直列化器を引く
+    ならば 名前に割り当てた識別子 18・19・20・21・35 の直列化器が返る
+
+  @SCN-SER-012 @EARS-SER-011 @status:reverse-draft
+  シナリオ: 整数を往復する
+    前提 Long と Int の境界の値と乱数の値がある
+    もし バイト配列と、両方のバイト順のバッファで往復させる
+    ならば 配列は little-endian で、バッファはそのバイト順で書かれ、同じ値が返る
+
+  @SCN-SER-013 @EARS-SER-012 @status:reverse-draft
+  シナリオ: 短いバイト配列から整数を読む
+    前提 固定長より短いバイト配列と、長いバイト配列がある
+    もし Long・Int・Boolean の直列化器で読む
+    ならば 短い配列は失敗し、長い配列は先頭だけを読む
+
+  @SCN-SER-014 @EARS-SER-013 @status:reverse-draft
+  シナリオ: 0 でも 1 でもないフラグのバイトを読む
+    前提 1 バイトのすべての値がある
+    もし Boolean の直列化器でバイト配列とバッファから読む
+    ならば 0 と 1 だけが値になり、ほかは符号つきのバイトを示す失敗になる
+
+  @SCN-SER-015 @EARS-SER-014 @status:reverse-draft
+  シナリオ: 真偽値を往復する
+    前提 false と true がある
+    もし バイト配列とバッファで往復させる
+    ならば 1 バイトのフラグで書かれ、同じ値が返る
+
+  @SCN-SER-016 @EARS-SER-015 @status:reverse-draft
+  シナリオ: 文字列を往復する
+    前提 空・ASCII・アクセントつき・乱数の文字列がある
+    もし バイト配列とバッファで往復させる
+    ならば UTF-8 で書かれ、同じ文字列が返る
+
+  @SCN-SER-017 @EARS-SER-016 @status:reverse-draft
+  シナリオ: ByteString を往復する
+    前提 空・単一・二つの断片・連結・切り出し・大きい連結の ByteString がある
+    もし バイト配列とバッファで往復させる
+    ならば 連続したバイト列で書かれ、等しい ByteString が返る
+
+  @SCN-SER-018 @EARS-SER-017 @status:reverse-draft
+  シナリオ: 小さいバッファに ByteString を書く
+    前提 残りが ByteString より小さいバッファがある
+    もし ByteString をバッファに書く
+    ならば 入る分だけ書かれ、BufferOverflow が返る
+
+  @SCN-SER-019 @EARS-SER-018 @status:reverse-draft
+  シナリオ: java.lang.String の直列化器を引く
+    前提 Java の直列化を許す試験の設定で系を起動し、警告を数える
+    もし java.lang.String の直列化器を引く
+    ならば StringSerializer が返り、Java の直列化器の警告は出ない
+
+  @SCN-SER-020 @EARS-SER-019 @status:reverse-draft
+  シナリオ: 別の型の値を渡す
+    前提 プリミティブの直列化器と、どれも受け持たない型の値がある
+    もし バイト配列とバッファに書く
+    ならば Long・Int・String・ByteString は ClassCast、Boolean は IllegalArgument が返り、バッファの位置は動かない
+
+  @SCN-SER-021 @EARS-SER-020 @status:reverse-draft
+  シナリオ: 識別子を設定で差し替える
+    前提 serialization-identifiers で組み込みの直列化器と、ファクトリが読む名前に識別子を設定する
+    もし 系を起動する
+    ならば 設定した識別子で直列化器が登録され、重なる識別子なら起動が止まる
+
+  @SCN-SER-022 @EARS-SER-021 @status:reverse-draft
+  シナリオ: 抽象のクラスの名前で ByteString を割り当てる
+    前提 org.apache.pekko.util.ByteString に別の直列化器を割り当てる
+    もし 具象の表現の割り当てがあるときと無いときに ByteString の直列化器を引く
+    ならば 具象の割り当てがあればそれが、無ければ抽象の名前の割り当てが選ばれる
+
+  @SCN-SER-023 @EARS-SER-022 @status:reverse-draft
+  シナリオ: 不正な UTF-8 を読む
+    前提 符号化したサロゲートや途中で切れた列などの不正な UTF-8 と、JDK で観測した文字列がある
+    もし バイト配列とバッファから読む
+    ならば JDK と同じ文字列が返る
+
+  @SCN-SER-024 @EARS-SER-023 @status:reverse-draft
+  シナリオ: 値の欠如を渡す
+    前提 プリミティブの直列化器と値の欠如がある
+    もし バイト配列とバッファに書く
+    ならば Long と Int は 0 を書き、String と ByteString は NullPointer、Boolean は IllegalArgument を返す

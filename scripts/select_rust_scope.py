@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from select_fast_gates import git_output, merge_base, tracked_paths  # noqa: E402
+from select_fast_gates_git import git_output, merge_base, tracked_paths  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ALL = "all"

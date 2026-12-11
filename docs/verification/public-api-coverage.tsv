@@ -170,6 +170,7 @@ pub const fn fraktor_actor_kernel::kernel::routing::TailChoppingRoutingLogic::wi
 pub const fn fraktor_actor_kernel::kernel::routing::UnderUtilizationStreak::highest_utilization(&self) -> u32	data-value
 pub const fn fraktor_actor_kernel::kernel::routing::UnderUtilizationStreak::new(start: Duration, highest_utilization: u32) -> Self	data-value
 pub const fn fraktor_actor_kernel::kernel::routing::UnderUtilizationStreak::start(&self) -> Duration	data-value
+pub const fn fraktor_actor_kernel::kernel::serialization::ByteArraySerializer::new(id: SerializerId) -> Self	serialization-identifiers
 pub const fn fraktor_actor_kernel::kernel::serialization::SerializationError::kind(&self) -> SerializationErrorKind	serialization-errors-and-null
 pub const fn fraktor_actor_kernel::kernel::serialization::SerializerId::new(value: i32) -> Self	data-value
 pub const fn fraktor_actor_kernel::kernel::serialization::SerializerId::value(self) -> i32	data-value
@@ -2329,6 +2330,7 @@ pub fn fraktor_actor_kernel::kernel::serialization::Serialization::types(&self) 
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationError::message(&self) -> &str	serialization-errors-and-null
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationError::new(kind: SerializationErrorKind, message: impl Into<String>) -> Self	serialization-errors-and-null
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSettings::with_binding(mut self, type_name: &str, alias: &str) -> Self	serialization-config
+pub fn fraktor_actor_kernel::kernel::serialization::SerializationSettings::with_identifier(mut self, key: &str, id: SerializerId) -> Self	serialization-identifiers
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSettings::with_serializer(mut self, alias: &str, factory_name: &str) -> Self	serialization-config
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSetup::new(create: impl Fn(&mut SerializerFactoryContext<'_>) -> Vec<SerializerDetails> + Send + Sync + 'static) -> Self	serialization-extension-creation
 pub fn fraktor_actor_kernel::kernel::serialization::SerializationSetup::with_named_factory(mut self, name: &str, create: impl Fn(&mut SerializerFactoryContext<'_>) -> Arc<dyn Serializer> + Send + Sync + 'static) -> Self	serialization-config
@@ -2341,6 +2343,7 @@ pub fn fraktor_actor_kernel::kernel::serialization::Serializer::identifier(&self
 pub fn fraktor_actor_kernel::kernel::serialization::Serializer::include_manifest(&self) -> bool	serialization-message-roundtrip
 pub fn fraktor_actor_kernel::kernel::serialization::Serializer::to_binary(&self, message: &Message) -> Result<Vec<u8>, SerializationError>	serialization-message-roundtrip
 pub fn fraktor_actor_kernel::kernel::serialization::SerializerDetails::new(alias: &str, serializer: Arc<dyn Serializer>, use_for: Vec<SerializableType>) -> Self	serialization-extension-creation
+pub fn fraktor_actor_kernel::kernel::serialization::SerializerFactoryContext::identifier_from_config(&self, key: &str) -> Option<SerializerId>	serialization-identifiers
 pub fn fraktor_actor_kernel::kernel::serialization::SerializerFactoryContext::system(&mut self) -> &mut ActorSystem	serialization-extension-creation
 pub fn fraktor_actor_kernel::kernel::serialization::SerializerFactoryContext::types(&mut self) -> &mut SerializableTypes	serialization-config
 pub fn fraktor_actor_kernel::kernel::serialization::SerializerWithStringManifest::from_binary_with_manifest(&self, bytes: &[u8], manifest: &str, cx: &mut DeserializeContext<'_>) -> Result<Message, SerializationError>	serialization-message-roundtrip
@@ -4430,10 +4433,12 @@ pub fraktor_actor_kernel::kernel::routing::Routee::NoRoutee	gap-actor-routing
 pub fraktor_actor_kernel::kernel::routing::Routee::Several(Vec<Routee>)	gap-actor-routing
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::BufferOverflow	serialization-errors-and-null
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::BufferUnderflow	serialization-errors-and-null
+pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::ClassCast	serialization-errors-and-null
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::IllegalArgument	data-value
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::IllegalState	data-value
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::JavaSerializationDisabled	data-value
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::NotSerializable	serialization-errors-and-null
+pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::NullPointer	serialization-errors-and-null
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::Other	data-value
 pub fraktor_actor_kernel::kernel::text::version::VersionParseError::Empty	gap-collections
 pub fraktor_actor_kernel::kernel::text::version::VersionParseError::InvalidNumber	gap-collections

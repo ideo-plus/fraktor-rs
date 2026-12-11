@@ -1,6 +1,103 @@
 {
   "commit": "9fbd2283b1cf701c90a1223bf621942c191db61f",
   "files": {
+    "actor-tests/src/test/scala/org/apache/pekko/serialization/PrimitivesSerializationSpec.scala": {
+      "cases": [
+        {
+          "line": 75,
+          "name": "resolve serializer for value $item"
+        },
+        {
+          "line": 79,
+          "name": "serialize and de-serialize value $item"
+        },
+        {
+          "line": 83,
+          "name": "serialize and de-serialize value $item using ByteBuffers"
+        },
+        {
+          "line": 88,
+          "name": "have right serializer id"
+        },
+        {
+          "line": 98,
+          "name": "resolve serializer for value $item"
+        },
+        {
+          "line": 102,
+          "name": "serialize and de-serialize value $item"
+        },
+        {
+          "line": 106,
+          "name": "serialize and de-serialize value $item using ByteBuffers"
+        },
+        {
+          "line": 111,
+          "name": "have right serializer id"
+        },
+        {
+          "line": 120,
+          "name": "resolve serializer for value $item ($i)"
+        },
+        {
+          "line": 124,
+          "name": "serialize and de-serialize value $item  ($i)"
+        },
+        {
+          "line": 128,
+          "name": "serialize and de-serialize value $item ($i) using ByteBuffers"
+        },
+        {
+          "line": 133,
+          "name": "have right serializer id  ($i)"
+        },
+        {
+          "line": 144,
+          "name": "resolve serializer for [$scenario]"
+        },
+        {
+          "line": 148,
+          "name": "serialize and de-serialize [$scenario]"
+        },
+        {
+          "line": 152,
+          "name": "serialize and de-serialize value [$scenario] using ByteBuffers"
+        },
+        {
+          "line": 157,
+          "name": "have right serializer id"
+        },
+        {
+          "line": 177,
+          "name": "resolve serializer for [$scenario]"
+        },
+        {
+          "line": 182,
+          "name": "serialize and de-serialize [$scenario]"
+        },
+        {
+          "line": 186,
+          "name": "serialize and de-serialize value [$scenario] using ByteBuffers"
+        },
+        {
+          "line": 191,
+          "name": "serialize ByteString2 as contiguous bytes"
+        },
+        {
+          "line": 197,
+          "name": "de-serialize bytes to an equal ByteString"
+        },
+        {
+          "line": 203,
+          "name": "serialize and de-serialize ByteString2 using ByteBuffers"
+        },
+        {
+          "line": 214,
+          "name": "have right serializer id"
+        }
+      ],
+      "lines": 221
+    },
     "actor-tests/src/test/scala/org/apache/pekko/serialization/SerializationSetupSpec.scala": {
       "cases": [
         {
@@ -218,6 +315,12 @@
         }
       ],
       "lines": 707
+    },
+    "actor/src/main/resources/reference.conf": {
+      "lines": 1495
+    },
+    "actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala": {
+      "lines": 214
     },
     "actor/src/main/scala/org/apache/pekko/serialization/Serialization.scala": {
       "lines": 601

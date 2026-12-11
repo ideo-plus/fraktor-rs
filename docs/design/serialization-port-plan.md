@@ -97,7 +97,7 @@ fraktor-actor (バンドル) ──┬──> fraktor-actor-kernel ──┬─�
 | `serialization.rs`・`serialization_value.rs` | `pub struct Serialization`（`Extension` を実装）。`serialize(&self, &Message) -> Result<Vec<u8>, SerializationError>`、`deserialize(&self, &[u8], SerializerId, &str) -> Result<Message, SerializationError>`、`deserialize_buffer(&self, &mut ByteBuffer, SerializerId, &str)`、`find_serializer_for(&self, &Message) -> Result<Arc<dyn Serializer>, SerializationError>`、`serializer_for(&self, &SerializableType)`、`serializer_by_identity(&self, SerializerId) -> Option<Arc<dyn Serializer>>`、`bindings(&self) -> &[(SerializableType, Arc<dyn Serializer>)]` | `Serialization.scala:146-601` | W1・W2・W4 |
 | `serialization_extension.rs` | `pub struct SerializationExtension`（`ExtensionId` を実装、`type Ext = Serialization`） | `SerializationExtension.scala:24-29` | W1 |
 | `deserialize_context.rs` | `pub struct DeserializeContext<'a>`。`pub fn deserialize_nested(&mut self, bytes: &[u8], id: SerializerId, manifest: &str) -> Result<Message, SerializationError>`、`pub fn current_depth(&self) -> u32` | `NestedDeserialization.scala:39-65` | W1（深さは W4） |
-| `serialization_error.rs`・`serialization_error_kind.rs` | `pub struct SerializationError { kind, message }`。種類は `NotSerializable`・`IllegalArgument`・`JavaSerializationDisabled`・`BufferOverflow`・`IllegalState`・`Other` | `NotSerializableException`、`DisabledJavaSerializer.scala` 相当（`Serializer.scala:425-432`）、`BufferOverflowException` | W1 |
+| `serialization_error.rs`・`serialization_error_kind.rs` | `pub struct SerializationError { kind, message }`。種類は `NotSerializable`・`IllegalArgument`・`ClassCast`（原典の `ClassCastException`、W3 で足した）・`NullPointer`（原典の `NullPointerException`、W3 で足した）・`JavaSerializationDisabled`・`BufferOverflow`・`IllegalState`・`Other` | `NotSerializableException`、`DisabledJavaSerializer.scala` 相当（`Serializer.scala:425-432`）、`BufferOverflowException` | W1 |
 | `byte_buffer.rs`（`kernel::bytes` の下） | `pub struct ByteBuffer`。`allocate(capacity)`、`with_order(ByteOrder)`、`put_*`・`get_*`、`flip`・`clear`・`rewind`・`position`・`remaining`。既存の `ByteOrder`（`crates/fraktor-actor-kernel/src/kernel/bytes/byte_iterator/byte_order.rs:25`）を使う | `java.nio.ByteBuffer`（原典の試験は `LITTLE_ENDIAN` にして使う、`serialization/PrimitivesSerializationSpec.scala:36-40`） | W1 |
 | `null_serializer.rs` | `NullSerializer`（ID 0）。`serializer_by_identity` の初期値に入れる | `Serializer.scala:316`、`:435-442`、`Serialization.scala:535` | W1 |
 | `byte_array_serializer.rs` | `ByteArraySerializer`（ID 4、`Vec<u8>`、`ByteBufferSerializer` も実装） | `Serializer.scala:448-477` | W1 |
@@ -183,12 +183,12 @@ B2 の前例は fraktor の中にすでにある。`EventStream` は、Pekko の
 | `warn-on-no-serialization-verification = on`（`:844`） | `warn_on_no_serialization_verification: true` |
 | `serializers { alias = FQCN }`（`:847-855`） | `serializers: Vec<(alias, factory_name)>`。既定は `java`・`bytes`・`primitive-*` の 7 行。`factory_name` は直列化器の「作り方」の名前で、組み込みの 7 つと `SerializationSetup::with_named_factory` で足したものから探す。同じ別名が設定と `SerializerDetails` の両方にあれば、`SerializerDetails` が勝つ（原典 `Serialization.scala:451-456` の `fromConfig ++ serializerDetails`）。見つからなければ系の生成を失敗させる（原典の `ClassNotFoundException`、`serialization/SerializationSetupSpec.scala:123-133`） |
 | `serialization-bindings { "型名" = alias }`（`:864-879`） | `bindings: Vec<(type_name, alias)>`。既定は原典の 13 行。`alias == "none"` の行は捨てる。名前が型の表に無い行は、原典どおり系の生成を失敗させる（`Serialization.scala:466` の `getClassFor(...).get`）。原典が例外として黙って捨てる protobuf と scalapb の名前（`:497-507`）は、fraktor の既定の割り当てに無いので写さない |
-| `serialization-identifiers`（`:887-895`） | 欄を持たない。識別子は直列化器が `identifier()` で返す。組み込みの値は `SerializerId` の定数 |
+| `serialization-identifiers`（`:887-895`） | `identifiers: Vec<(key, SerializerId)>`。`with_identifier(key, id)` で差し替える。既定は原典の行（`java` の行は W2）。組み込みの直列化器は原典と同じ鍵（バイト配列はクラスの名前、プリミティブは `primitive-long` など）で読み、直列化器のファクトリは `SerializerFactoryContext::identifier_from_config` で読む（W3 で足した） |
 | `max-decompressed-size = unlimited`（`:911`） | `max_decompressed_size: MaxDecompressedSize::Unlimited`（W7） |
 
 既定の行は、その直列化器を作る段で足す。`bytes` は W1、`java` と `"java.io.Serializable"` の行は W2、`primitive-*` と型の行は W3 で足す。
 
-原典で設定から読む `BaseSerializer.identifierFromConfig`（`Serializer.scala:275-296`）は、識別子を設定で差し替えられることに意味がある。fraktor は直列化器の値が識別子を決めるので、この差し替えは写さない。差し替えを確かめる原典のケースは 8 Spec に無い。
+原典で設定から読む `BaseSerializer.identifierFromConfig`（`Serializer.scala:275-296`）は、識別子を設定で差し替えられることに意味がある。W3 で、組み込みの直列化器が同じ鍵で型つきの設定から識別子を読むようにして、この差し替えを写した。差し替えを確かめる原典のケースは 8 Spec に無いので、`serialization_identifiers_test.rs` で確かめる。
 
 ### 2.5 優先順位と競合
 
