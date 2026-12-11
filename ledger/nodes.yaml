@@ -5054,7 +5054,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を、#2544 で残る18件を patterns_test.rs へ移植した。#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。testCompletedWithTimeout（PatternsTest.java:606-616）は原典との差として passing に数えない：原典の文は Scala・Java の API とも "Timeout of $duration expired"（FutureTimeoutSupport.scala:109・:145）で、Java の java.time.Duration は PT0.2S（PatternsTest.java:613 が確かめる）、Scala の FiniteDuration は 200 milliseconds と書く。Rust の API は1つで Scala の形を出す（crates/fraktor-actor-kernel/src/kernel/pattern/timeout.rs:71）。Java 固有の差として除外してよいかは元帥に伺い中で、承認が出るまで red を保つ。'
+    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を、#2544 で残る18件を patterns_test.rs へ移植した。#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。testCompletedWithTimeout（PatternsTest.java:606-616）は原典との差として passing に数えない：原典の文は Scala・Java の API とも "Timeout of $duration expired"（FutureTimeoutSupport.scala:109・:145）で、Java の java.time.Duration は PT0.2S（PatternsTest.java:613 が確かめる）、Scala の FiniteDuration は 200 milliseconds と書く。Rust の API は1つで Scala の形を出す（crates/fraktor-actor-kernel/src/kernel/pattern/timeout.rs:71）。試験は原典の文 PT0.2S を確かめ、#2562 が決まるまで #[ignore] で外す。Java 固有の差として除外してよいかは #2562 で元帥に伺い中で、承認が出るまで red を保つ。'
   needs:
     testkit:
     - pekko-spec
@@ -5068,7 +5068,7 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 24
+    ported: 23
     passing: 23
     excluded:
     - name: testCSAsk

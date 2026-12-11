@@ -508,16 +508,17 @@ fn test_failed_completed_stage_with_timeout() {
 // passing. Both of Pekko's APIs build the text `s"Timeout of $duration
 // expired"` (`FutureTimeoutSupport.scala:109` and `:145`). The Java API's
 // `java.time.Duration` prints as `PT0.2S`, which `PatternsTest.java:613`
-// checks. The Scala API's `FiniteDuration` prints as `200 milliseconds`. The
-// Rust API is one function and prints the Scala form (`timeout.rs:71`), which
-// this test checks.
+// checks and this test checks too. The Rust API is one function and prints
+// the Scala API's `FiniteDuration` form, `200 milliseconds` (`timeout.rs:71`),
+// so the test is ignored until #2562 settles the difference.
 #[test]
+#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/2562"]
 fn test_completed_with_timeout() {
   let clock = ManualClock::default();
   let delayed_stage = timeout(TWO_HUNDRED_MILLIS, |delay| clock.after(delay), pending::<&str>);
   let error: TimeoutException =
     drive(&clock, delayed_stage, TWO_HUNDRED_MILLIS).expect_err("the stage never completes");
-  assert_eq!(error.to_string(), "Timeout of 200 milliseconds expired");
+  assert_eq!(error.to_string(), "Timeout of PT0.2S expired");
 }
 
 // L618 `testGracefulStop`
