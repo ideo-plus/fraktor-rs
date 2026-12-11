@@ -317,6 +317,21 @@ pub const fn fraktor_stream_kernel::kernel::buffer::ResizableMultiReaderRingBuff
 pub const fn fraktor_stream_kernel::kernel::buffer::ResizableMultiReaderRingBuffer::write_ix(&self) -> u64	gap-stream-runtime
 pub const fn fraktor_stream_kernel::kernel::buffer::RingCursor::id(self) -> u64	gap-stream-runtime
 pub const fn fraktor_stream_kernel::kernel::buffer::RingCursor::new(id: u64) -> Self	gap-stream-runtime
+pub const fn fraktor_stream_kernel::kernel::compression::InflateDecoderStep::phase(&self) -> InflatePhase	stream-compression-stage
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::auto_flush(&self) -> bool	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::dictionary(&self) -> Option<&ZstdDictionary>	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::level(&self) -> i32	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::new() -> Self	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::window_log(&self) -> i32	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::dictionary(&self) -> Option<&ZstdDictionary>	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::max_bytes_per_chunk(&self) -> i32	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::new() -> Self	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::window_log_max(&self) -> i32	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::dictionary(&self) -> &ByteString	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::from_parts(dictionary: ByteString, level: Option<i32>, offset: Option<i32>, length: Option<i32>) -> Self	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::length(&self) -> Option<i32>	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::level(&self) -> Option<i32>	stream-compression-settings
+pub const fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::offset(&self) -> Option<i32>	stream-compression-settings
 pub const fn fraktor_stream_kernel::kernel::dsl::Flow::attributes(&self) -> &Attributes	gap-stream-dsl
 pub const fn fraktor_stream_kernel::kernel::dsl::RunnableGraph::attributes(&self) -> &Attributes	gap-stream-dsl
 pub const fn fraktor_stream_kernel::kernel::dsl::Sink::attributes(&self) -> &Attributes	gap-stream-dsl
@@ -476,6 +491,31 @@ pub const fn fraktor_stream_kernel_domain::buffering::BufferOverflowPolicy::deci
 pub const fn fraktor_stream_kernel_domain::buffering::OverflowStrategyKind::is_backpressure(self) -> bool	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::byte_string_parser::ParseRecursionBudget::new(recursion_limit: u32) -> Self	stream-parser-recursion
 pub const fn fraktor_stream_kernel_domain::byte_string_parser::ParseRecursionBudget::try_step(self) -> Option<Self>	stream-parser-recursion
+pub const fn fraktor_stream_kernel_domain::compression::CompressedOutput::of(length: usize) -> Self	stream-compression-compressed-output
+pub const fn fraktor_stream_kernel_domain::compression::Crc32::bit_step(register: u32) -> u32	stream-compression-crc32
+pub const fn fraktor_stream_kernel_domain::compression::Crc32::byte_step(register: u32, byte: u8) -> u32	stream-compression-crc32
+pub const fn fraktor_stream_kernel_domain::compression::Crc32::new() -> Self	stream-compression-crc32
+pub const fn fraktor_stream_kernel_domain::compression::Crc32::value(self) -> u32	stream-compression-crc32
+pub const fn fraktor_stream_kernel_domain::compression::DictionaryShape::classify(has_level: bool, has_offset: bool, has_length: bool) -> Self	stream-compression-dictionary-shape
+pub const fn fraktor_stream_kernel_domain::compression::DictionarySlice::is_within(offset: i32, length: i32, size: i32) -> bool	stream-compression-dictionary-slice
+pub const fn fraktor_stream_kernel_domain::compression::GzipFlags::has_comment(self) -> bool	stream-compression-gzip-flags
+pub const fn fraktor_stream_kernel_domain::compression::GzipFlags::has_extra(self) -> bool	stream-compression-gzip-flags
+pub const fn fraktor_stream_kernel_domain::compression::GzipFlags::has_header_crc(self) -> bool	stream-compression-gzip-flags
+pub const fn fraktor_stream_kernel_domain::compression::GzipFlags::has_name(self) -> bool	stream-compression-gzip-flags
+pub const fn fraktor_stream_kernel_domain::compression::GzipFlags::is_set(self, bit: u8) -> bool	stream-compression-gzip-flags
+pub const fn fraktor_stream_kernel_domain::compression::GzipFlags::new(flags: u8) -> Self	stream-compression-gzip-flags
+pub const fn fraktor_stream_kernel_domain::compression::GzipHeaderDecision::decide(id1: u8, id2: u8, method: u8) -> Self	stream-compression-gzip-header-decision
+pub const fn fraktor_stream_kernel_domain::compression::GzipHeaderDecision::first_magic_matches(byte: u8) -> bool	stream-compression-gzip-header-decision
+pub const fn fraktor_stream_kernel_domain::compression::GzipHeaderDecision::second_magic_matches(byte: u8) -> bool	stream-compression-gzip-header-decision
+pub const fn fraktor_stream_kernel_domain::compression::GzipTrailerDecision::checksum_matches(read_crc: u32, crc: u32) -> bool	stream-compression-gzip-trailer-decision
+pub const fn fraktor_stream_kernel_domain::compression::GzipTrailerDecision::decide(read_crc: u32, crc: u32, read_size: u32, bytes_written: u64) -> Self	stream-compression-gzip-trailer-decision
+pub const fn fraktor_stream_kernel_domain::compression::ZstdFinishDecision::finish(frame_complete: bool) -> Self	stream-compression-zstd-finish-decision
+pub const fn fraktor_stream_kernel_domain::compression::ZstdFinishDecision::on_upstream_finish(has_input: bool, output_pending: bool, frame_complete: bool, out_available: bool) -> Self	stream-compression-zstd-finish-decision
+pub const fn fraktor_stream_kernel_domain::compression::ZstdFinishDecision::output_pending(frame_complete: bool, output_full: bool) -> bool	stream-compression-zstd-finish-decision
+pub const fn fraktor_stream_kernel_domain::compression::ZstdParameterBounds::compression_valid(level: i32, window_log: i32) -> bool	stream-compression-zstd-parameter-bounds
+pub const fn fraktor_stream_kernel_domain::compression::ZstdParameterBounds::decompression_valid(max_bytes_per_chunk: i32, window_log_max: i32) -> bool	stream-compression-zstd-parameter-bounds
+pub const fn fraktor_stream_kernel_domain::compression::ZstdParameterBounds::level_valid(level: i32) -> bool	stream-compression-zstd-parameter-bounds
+pub const fn fraktor_stream_kernel_domain::compression::ZstdParameterBounds::window_log_valid(window_log: i32) -> bool	stream-compression-zstd-parameter-bounds
 pub const fn fraktor_stream_kernel_domain::converters::ReadRequest::is_valid(self) -> bool	stream-converter-read-request
 pub const fn fraktor_stream_kernel_domain::converters::ReadRequest::new(array_length: i32, begin: i32, length: i32) -> Self	data-value
 pub const fn fraktor_stream_kernel_domain::converters::SinkPullGate::may_pull(self) -> bool	stream-converter-pull
@@ -662,16 +702,36 @@ pub const fraktor_actor_typed::props::PropsLookup::DISPATCHER_DEFAULT: u8	data-v
 pub const fraktor_actor_typed::props::PropsLookup::DISPATCHER_FROM_CONFIG: u8	data-value
 pub const fraktor_actor_typed::props::PropsLookup::DISPATCHER_NONE: u8	data-value
 pub const fraktor_actor_typed::props::PropsLookup::DISPATCHER_SAME_AS_PARENT: u8	data-value
+pub const fraktor_stream::dsl::Compression::MAX_BYTES_PER_CHUNK_DEFAULT: i32	data-value
+pub const fraktor_stream::dsl::Compression::ZSTD_DECOMPRESS_MAX_BLOCK_SIZE: i32	data-value
+pub const fraktor_stream::dsl::Compression::ZSTD_DEFAULT_COMPRESSION_LEVEL: i32	data-value
+pub const fraktor_stream::dsl::Compression::ZSTD_MAX_COMPRESSION_LEVEL: i32	data-value
+pub const fraktor_stream::dsl::Compression::ZSTD_MAX_WINDOW_LOG: i32	data-value
+pub const fraktor_stream::dsl::Compression::ZSTD_MIN_COMPRESSION_LEVEL: i32	data-value
+pub const fraktor_stream::dsl::Compression::ZSTD_MIN_WINDOW_LOG: i32	data-value
 pub const fraktor_stream_kernel::async_time::TimerKey::STAGE: Self	gap-stream-runtime
 pub const fraktor_stream_kernel::kernel::attributes::DispatcherAttribute::DEFAULT_DISPATCHER: &'static str	gap-stream-runtime
 pub const fraktor_stream_kernel::kernel::attributes::MaxFixedBufferSizeAttribute::DEFAULT_SIZE: u32	gap-stream-runtime
 pub const fraktor_stream_kernel::kernel::attributes::SubscriptionTimeoutAttribute::DEFAULT_TIMEOUT_MILLIS: u64	gap-stream-runtime
 pub const fraktor_stream_kernel::kernel::attributes::SyncProcessingLimitAttribute::DEFAULT_LIMIT: u32	gap-stream-runtime
+pub const fraktor_stream_kernel::kernel::compression::BEST_COMPRESSION: i32	data-value
+pub const fraktor_stream_kernel::kernel::compression::BEST_SPEED: i32	data-value
+pub const fraktor_stream_kernel::kernel::compression::GZIP_HEADER: [u8; 10]	data-value
 pub const fraktor_stream_kernel_domain::async_time::BackoffDelay::MAX_FACTOR_PPM: u64	gap-stream-domain
 pub const fraktor_stream_kernel_domain::async_time::BackoffDelay::PPM: u64	gap-stream-domain
 pub const fraktor_stream_kernel_domain::async_time::ThrottleRate::AUTOMATIC_MAXIMUM_BURST: i32	gap-stream-domain
 pub const fraktor_stream_kernel_domain::buffer::BufferSelection::FIXED_QUEUE_SIZE: u32	gap-stream-domain
 pub const fraktor_stream_kernel_domain::buffer::RingBufferBounds::MAX_ALLOWED_SIZE: u32	gap-stream-domain
+pub const fraktor_stream_kernel_domain::compression::ZstdParameterBounds::DEFAULT_LEVEL: i32	data-value
+pub const fraktor_stream_kernel_domain::compression::ZstdParameterBounds::MAX_BLOCK_SIZE: i32	data-value
+pub const fraktor_stream_kernel_domain::compression::ZstdParameterBounds::MAX_LEVEL: i32	data-value
+pub const fraktor_stream_kernel_domain::compression::ZstdParameterBounds::MAX_WINDOW_LOG: i32	data-value
+pub const fraktor_stream_kernel_domain::compression::ZstdParameterBounds::MIN_LEVEL: i32	data-value
+pub const fraktor_stream_kernel_domain::compression::ZstdParameterBounds::MIN_WINDOW_LOG: i32	data-value
+pub const fraktor_stream_testkit::testkit::CoderSpecTexts::EMPTY: &'static str	data-value
+pub const fraktor_stream_testkit::testkit::CoderSpecTexts::JSON_DOCUMENT: &'static str	data-value
+pub const fraktor_stream_testkit::testkit::CoderSpecTexts::LARGE: &'static str	data-value
+pub const fraktor_stream_testkit::testkit::CoderSpecTexts::SMALL: &'static str	data-value
 pub const fraktor_stream_testkit::testkit::GraphTwoStreamsPublisher::TEST_EXCEPTION: &'static str	gap-testkit-state
 pub const fraktor_stream_testkit::testkit::GraphTwoStreamsSetup::SUBSCRIBER: &'static str	gap-testkit-state
 pub const fraktor_testkit::coroner::DEFAULT_START_AND_STOP_DURATION: Duration	gap-testkit-state
@@ -769,10 +829,12 @@ pub enum fraktor_actor_typed_domain::behavior::NextBehaviorStep	gap-actor-domain
 pub enum fraktor_stream_kernel::async_time::StreamTimeoutKind	gap-stream-runtime
 pub enum fraktor_stream_kernel::async_time::ThrottleMode	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::attributes::SubscriptionTimeoutMode	gap-stream-runtime
+pub enum fraktor_stream_kernel::kernel::compression::InflatePhase	stream-compression-stage
 pub enum fraktor_stream_kernel::kernel::graph_ops::JunctionConfigError	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::interpreter::ConnectionSnapshotState	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::io::NextParseStep<T>	data-value
 pub enum fraktor_stream_kernel::kernel::io::ParseError	data-value
+pub enum fraktor_stream_kernel::kernel::io::Truncation	stream-compression-stage
 pub enum fraktor_stream_kernel::kernel::materializer::InterpreterSnapshot	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::operators::OverflowStrategy	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::stage::CancellationStrategy	gap-stream-runtime
@@ -788,6 +850,11 @@ pub enum fraktor_stream_kernel_domain::buffer::BufferAllocationKind	gap-stream-d
 pub enum fraktor_stream_kernel_domain::buffering::BatchStep	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::buffering::BufferOverflowAction	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::buffering::OverflowStrategyKind	gap-stream-domain
+pub enum fraktor_stream_kernel_domain::compression::CompressedOutput	stream-compression-compressed-output
+pub enum fraktor_stream_kernel_domain::compression::DictionaryShape	stream-compression-dictionary-shape
+pub enum fraktor_stream_kernel_domain::compression::GzipHeaderDecision	stream-compression-gzip-header-decision
+pub enum fraktor_stream_kernel_domain::compression::GzipTrailerDecision	stream-compression-gzip-trailer-decision
+pub enum fraktor_stream_kernel_domain::compression::ZstdFinishDecision	stream-compression-zstd-finish-decision
 pub enum fraktor_stream_kernel_domain::file_io::DispatcherSelection	data-value
 pub enum fraktor_stream_kernel_domain::framing::LengthFieldDecision	data-value
 pub enum fraktor_stream_kernel_domain::framing::OuterByteClass	data-value
@@ -808,11 +875,13 @@ pub enum fraktor_stream_kernel_domain::supervision::SupervisionOutcome	gap-strea
 pub enum fraktor_stream_kernel_domain::traversal::KeepKind	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::traversal::MatOpKind	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::traversal::WireLocality	gap-stream-domain
+pub enum fraktor_stream_port::DeflateFlush	stream-compression-port
 pub enum fraktor_stream_port::IoErrorKind	data-value
 pub enum fraktor_stream_port::TcpCloseCommand	stream-tcp-port
 pub enum fraktor_stream_port::TcpConnectionEvent	stream-tcp-port
 pub enum fraktor_stream_port::TlsEngineStatus	stream-tls-port
 pub enum fraktor_stream_port::TlsHandshakeStatus	stream-tls-port
+pub enum fraktor_stream_port::ZstdEndDirective	stream-compression-port
 pub enum fraktor_stream_testkit::testkit::AsyncTimeSignal<T>	gap-testkit-state
 pub enum fraktor_stream_testkit::testkit::GraphTwoStreamsPublisher	gap-testkit-state
 pub enum fraktor_stream_testkit::testkit::InterpreterTestEvent	gap-testkit-state
@@ -2618,6 +2687,20 @@ pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_at_fixed_rate(&se
 pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_at_fixed_rate_with_initial(&self, key: impl Into<TimerKey>, msg: T, initial_delay: Duration, interval: Duration)	gap-typed-runtime
 pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_with_fixed_delay(&self, key: impl Into<TimerKey>, msg: T, delay: Duration)	gap-typed-runtime
 pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_with_fixed_delay_with_initial(&self, key: impl Into<TimerKey>, msg: T, initial_delay: Duration, delay: Duration)	gap-typed-runtime
+pub fn fraktor_stream::dsl::Compression::deflate() -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::deflate_with(level: i32, nowrap: bool) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::deflate_with_auto_flush(level: i32, nowrap: bool, auto_flush: bool) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::gzip() -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::gzip_decompress(max_bytes_per_chunk: i32) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::gzip_with_level(level: i32) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::gzip_with_level_and_auto_flush(level: i32, auto_flush: bool) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::inflate(max_bytes_per_chunk: i32) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::inflate_with_nowrap(max_bytes_per_chunk: i32, nowrap: bool) -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd() -> Box<dyn FlowStage>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_decompress(max_bytes_per_chunk: i32) -> Result<Box<dyn FlowStage>, StreamError>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_decompress_with_settings(settings: &ZstdDecompressionSettings) -> Result<Box<dyn FlowStage>, StreamError>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_with_level(level: i32, dictionary: Option<ZstdDictionary>) -> Result<Box<dyn FlowStage>, StreamError>	stream-compression-stage
+pub fn fraktor_stream::dsl::Compression::zstd_with_settings(settings: &ZstdCompressionSettings) -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::FileIO::from_path(path: &Path) -> Result<FileSourceStage, PortIoError>	stream-file-source
 pub fn fraktor_stream::dsl::FileIO::from_path_with(path: &Path, chunk_size: usize, start_position: u64) -> Result<FileSourceStage, PortIoError>	stream-file-source
 pub fn fraktor_stream::dsl::FileIO::to_path(path: &Path) -> Result<FileSinkStage, PortIoError>	stream-file-sink
@@ -2631,8 +2714,13 @@ pub fn fraktor_stream::dsl::JsonFraming::object_scanner(maximum_object_length: i
 pub fn fraktor_stream::dsl::StreamConverters::from_input_stream<R: Read + Send + 'static>(factory: impl FnOnce() -> io::Result<R> + Send + 'static) -> InputStreamSourceStage	stream-converter-source
 pub fn fraktor_stream::dsl::StreamConverters::from_input_stream_with<R: Read + Send + 'static>(factory: impl FnOnce() -> io::Result<R> + Send + 'static, chunk_size: usize) -> InputStreamSourceStage	stream-converter-source
 pub fn fraktor_stream::dsl::StreamConverters::from_output_stream<W: Write + Send + 'static>(factory: impl FnOnce() -> io::Result<W> + Send + 'static, auto_flush: bool) -> OutputStreamSinkStage	stream-converter-sink
+pub fn fraktor_stream_adaptor_deflate::MinizDeflater::new(level: i32, nowrap: bool) -> Result<Self, PortIoError>	stream-compression-codec-adaptor
+pub fn fraktor_stream_adaptor_deflate::MinizInflater::new(nowrap: bool) -> Self	stream-compression-codec-adaptor
 pub fn fraktor_stream_adaptor_std::StdBlockingByteSink::new(writer: impl Write + Send + 'static) -> Self	stream-io-std-boundary
 pub fn fraktor_stream_adaptor_std::StdBlockingByteSource::new(reader: impl Read + Send + 'static) -> Self	stream-io-std-boundary
+pub fn fraktor_stream_adaptor_zstd::ZstdCompressContext::new() -> Self	stream-compression-codec-adaptor
+pub fn fraktor_stream_adaptor_zstd::ZstdDecompressContext::new() -> Self	stream-compression-codec-adaptor
+pub fn fraktor_stream_adaptor_zstd::ZstdDictCompress::new(dictionary: &[u8], level: i32) -> Self	stream-compression-codec-adaptor
 pub fn fraktor_stream_kernel::async_time::BackpressureTimeoutStage::build_stage_logic(self, stage_id: usize, in_conn: usize, out_conn: usize, registry: &StageTimerRegistry) -> StageLogic	gap-stream-runtime
 pub fn fraktor_stream_kernel::async_time::CompletionTimeoutStage::build_stage_logic(self, stage_id: usize, in_conn: usize, out_conn: usize, registry: &StageTimerRegistry) -> StageLogic	gap-stream-runtime
 pub fn fraktor_stream_kernel::async_time::FlowWithContext::as_flow_with_context<U>(mut flow: impl FnMut(U) -> V + Send + 'static, mut collapse_context: impl FnMut(In, CtxIn) -> U + Send + 'static, mut extract_context: impl FnMut(&V) -> CtxOut + Send + 'static) -> Self	gap-stream-runtime
@@ -2825,6 +2913,40 @@ pub fn fraktor_stream_kernel::kernel::buffer::StreamBuffer::is_modulo_fixed(&sel
 pub fn fraktor_stream_kernel::kernel::buffer::StreamBuffer::is_power_of_two_fixed(&self) -> bool	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::buffer::StreamBuffer::peek(&self) -> Option<&T>	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::buffer::StreamBuffer::used(&self) -> usize	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::compression::Compressor::close(&mut self)	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::Compressor::compress(&mut self, input: &ByteString) -> Result<ByteString, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::Compressor::compress_and_finish(&mut self, input: &ByteString) -> Result<ByteString, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::Compressor::compress_and_flush(&mut self, input: &ByteString) -> Result<ByteString, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::Compressor::finish(&mut self) -> Result<ByteString, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::Compressor::flush(&mut self) -> Result<ByteString, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::CompressorStage::new(new_compressor: impl FnOnce() -> Result<Box<dyn Compressor>, StreamError> + Send + 'static, auto_flush: bool) -> Self	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::DataFormatError::message(&self) -> &str	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::DataFormatError::new(message: impl Into<String>) -> Self	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::DeflateCompressor::new(factory: &dyn DeflateCodecFactoryPort, level: i32, nowrap: bool) -> Result<Self, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::GzipCompressor::new(factory: &dyn DeflateCodecFactoryPort, level: i32) -> Result<Self, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::InflateDecoderStep::deflate(inflater: Box<dyn InflaterPort>, max_bytes_per_chunk: usize) -> Self	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::InflateDecoderStep::gzip(inflater: Box<dyn InflaterPort>, max_bytes_per_chunk: usize) -> Self	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZipError::message(&self) -> &str	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZipError::new(message: impl Into<String>) -> Self	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_auto_flush(&self, auto_flush: bool) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_dictionary(&self, dictionary: ZstdDictionary) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_level(&self, level: i32) -> Result<Self, StreamError>	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::with_window_log(&self, window_log: i32) -> Result<Self, StreamError>	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings::without_dictionary(&self) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressor::new(factory: &dyn ZstdCodecFactoryPort, level: i32, dictionary: Option<&ZstdDictionary>, window_log: i32) -> Result<Self, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZstdCompressor::with_defaults(factory: &dyn ZstdCodecFactoryPort) -> Result<Self, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_dictionary(&self, dictionary: ZstdDictionary) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_max_bytes_per_chunk(&self, max_bytes_per_chunk: i32) -> Result<Self, StreamError>	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::with_window_log_max(&self, window_log_max: i32) -> Result<Self, StreamError>	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings::without_dictionary(&self) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDecompressorStage::new(factory: &dyn ZstdCodecFactoryPort, settings: &ZstdDecompressionSettings) -> Result<Self, StreamError>	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::from_bytes(bytes: &[u8]) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::from_text(text: &str) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::new(dictionary: ByteString) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::slice(dictionary: ByteString, level: i32, offset: i32, length: i32) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdDictionary::with_level(dictionary: ByteString, level: i32) -> Self	stream-compression-settings
+pub fn fraktor_stream_kernel::kernel::compression::ZstdError::message(&self) -> &str	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::compression::ZstdError::new(message: impl Into<String>) -> Self	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::dsl::Flow::add_attributes(mut self, attributes: Attributes) -> Self	gap-stream-dsl
 pub fn fraktor_stream_kernel::kernel::dsl::Flow::async_boundary(self) -> Self	gap-stream-dsl
 pub fn fraktor_stream_kernel::kernel::dsl::Flow::from_function(f: impl FnMut(In) -> Out + Send + 'static, mat: Mat) -> Self	gap-stream-dsl
@@ -3008,6 +3130,7 @@ pub fn fraktor_stream_kernel::kernel::io::ByteReader::skip(&mut self, n: usize) 
 pub fn fraktor_stream_kernel::kernel::io::ByteReader::skip_zero_terminated_string(&mut self) -> Result<(), NeedMoreData>	stream-byte-reader
 pub fn fraktor_stream_kernel::kernel::io::ByteReader::take(&mut self, n: usize) -> Result<ByteString, NeedMoreData>	stream-byte-reader
 pub fn fraktor_stream_kernel::kernel::io::ByteReader::take_all(&mut self) -> ByteString	stream-byte-reader
+pub fn fraktor_stream_kernel::kernel::io::ByteStringParserStage::from_factory<P: ParseStep<T> + 'static>(initial: impl FnOnce() -> P + Send + 'static) -> Self	stream-compression-parser-input
 pub fn fraktor_stream_kernel::kernel::io::ByteStringParserStage::new(initial: impl ParseStep<T> + 'static) -> Self	stream-parser-recursion
 pub fn fraktor_stream_kernel::kernel::io::FileSinkStage::io_result(&self) -> IoResultFuture	stream-io-result
 pub fn fraktor_stream_kernel::kernel::io::FileSinkStage::new(opener: Arc<dyn FileChannelOpenerPort>, path: impl Into<String>, options: FileWriteOptions, start_position: u64) -> Self	stream-file-sink
@@ -3015,6 +3138,7 @@ pub fn fraktor_stream_kernel::kernel::io::FileSinkStage::with_attributes(mut sel
 pub fn fraktor_stream_kernel::kernel::io::FileSourceStage::io_result(&self) -> IoResultFuture	stream-io-result
 pub fn fraktor_stream_kernel::kernel::io::FileSourceStage::new(opener: Arc<dyn FileChannelOpenerPort>, path: impl Into<String>, chunk_size: usize, start_position: u64) -> Self	stream-file-source
 pub fn fraktor_stream_kernel::kernel::io::FileSourceStage::with_attributes(mut self, attributes: Attributes) -> Self	stream-file-dispatcher
+pub fn fraktor_stream_kernel::kernel::io::IllegalArgumentError::new(message: impl Into<String>) -> Self	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::io::IllegalArgumentError::requirement_failed(message: &str) -> Self	data-value
 pub fn fraktor_stream_kernel::kernel::io::IllegalStateError::new(message: impl Into<String>) -> Self	data-value
 pub fn fraktor_stream_kernel::kernel::io::InputStreamSourceStage::io_result(&self) -> IoResultFuture	stream-converter-source
@@ -3028,7 +3152,9 @@ pub fn fraktor_stream_kernel::kernel::io::IoResultFuture::value(&self) -> Option
 pub fn fraktor_stream_kernel::kernel::io::OutputStreamSinkStage::io_result(&self) -> IoResultFuture	stream-converter-sink
 pub fn fraktor_stream_kernel::kernel::io::OutputStreamSinkStage::new(factory: impl FnOnce() -> Result<Box<dyn BlockingByteSinkPort>, StreamError> + Send + 'static, auto_flush: bool) -> Self	stream-converter-sink
 pub fn fraktor_stream_kernel::kernel::io::ParseStep::can_work_with_partial_data(&self) -> bool	stream-parser-recursion
-pub fn fraktor_stream_kernel::kernel::io::ParseStep::on_truncation(&self) -> StreamError	stream-parser-recursion
+pub fn fraktor_stream_kernel::kernel::io::ParseStep::can_work_without_input(&self) -> bool	stream-compression-parser-input
+pub fn fraktor_stream_kernel::kernel::io::ParseStep::on_stop(&mut self)	stream-compression-stage
+pub fn fraktor_stream_kernel::kernel::io::ParseStep::on_truncation(&self) -> Truncation	stream-compression-stage
 pub fn fraktor_stream_kernel::kernel::io::ParseStep::parse(&mut self, reader: &mut ByteReader) -> Result<ParseResult<T>, ParseError>	stream-parser-recursion
 pub fn fraktor_stream_kernel::kernel::materializer::LogicSnapshot::label(&self) -> &str	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::materializer::LogicSnapshot::new(index: usize, label: impl Into<String>, stopped: bool) -> Self	gap-stream-runtime
@@ -3197,6 +3323,7 @@ pub fn fraktor_stream_kernel_domain::boundary::BoundaryDemand::consume_one(self)
 pub fn fraktor_stream_kernel_domain::boundary::InputBufferBudget::on_dequeue(self) -> Option<(Self, u32)>	gap-stream-domain
 pub fn fraktor_stream_kernel_domain::boundary::InputBufferBudget::on_next(self) -> Option<Self>	gap-stream-domain
 pub fn fraktor_stream_kernel_domain::boundary::InputBufferConfig::validate(initial: u32, max: u32) -> Result<Self, InputBufferError>	gap-stream-domain
+pub fn fraktor_stream_kernel_domain::compression::Crc32::update(self, bytes: &[u8]) -> Self	stream-compression-crc32
 pub fn fraktor_stream_kernel_domain::port::PortChaseState::cancel_in_with_chase(self) -> PortChaseTransition	gap-stream-domain
 pub fn fraktor_stream_kernel_domain::port::PortChaseState::complete_out_with_chase(self) -> PortChaseTransition	gap-stream-domain
 pub fn fraktor_stream_kernel_domain::port::PortChaseState::fail_out_with_chase(self) -> PortChaseTransition	gap-stream-domain
@@ -3217,17 +3344,19 @@ pub fn fraktor_stream_port::BlockingByteSinkPort::flush(&mut self) -> Result<(),
 pub fn fraktor_stream_port::BlockingByteSinkPort::write_all(&mut self, bytes: &[u8]) -> Result<(), PortIoError>	stream-converter-sink
 pub fn fraktor_stream_port::BlockingByteSourcePort::close(&mut self) -> Result<(), PortIoError>	stream-converter-source
 pub fn fraktor_stream_port::BlockingByteSourcePort::read(&mut self, buffer: &mut [u8]) -> Result<usize, PortIoError>	stream-converter-source
-pub fn fraktor_stream_port::CompressionCodecPort::close(&mut self)	stream-compression-port
-pub fn fraktor_stream_port::CompressionCodecPort::compress(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<(), PortIoError>	stream-compression-port
-pub fn fraktor_stream_port::CompressionCodecPort::finish(&mut self, output: &mut Vec<u8>) -> Result<(), PortIoError>	stream-compression-port
-pub fn fraktor_stream_port::CompressionCodecPort::flush(&mut self, output: &mut Vec<u8>) -> Result<(), PortIoError>	stream-compression-port
-pub fn fraktor_stream_port::CompressionCodecPort::inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<usize, PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::DeflateCodecFactoryPort::new_deflater(&self, level: i32, nowrap: bool) -> Result<Box<dyn DeflaterPort>, PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::DeflateCodecFactoryPort::new_inflater(&self, nowrap: bool) -> Box<dyn InflaterPort>	stream-compression-port
+pub fn fraktor_stream_port::DeflaterPort::deflate(&mut self, input: &[u8], flush: DeflateFlush, output: &mut Vec<u8>) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::DeflaterPort::end(&mut self)	stream-compression-port
 pub fn fraktor_stream_port::FileChannelOpenerPort::open_read(&self, path: &str) -> Result<Box<dyn FileChannelPort>, PortIoError>	stream-file-channel
 pub fn fraktor_stream_port::FileChannelOpenerPort::open_write(&self, path: &str, options: FileWriteOptions, start_position: u64) -> Result<Box<dyn FileChannelPort>, PortIoError>	stream-file-channel
 pub fn fraktor_stream_port::FileChannelPort::close(&mut self) -> Result<(), PortIoError>	stream-file-channel
 pub fn fraktor_stream_port::FileChannelPort::force(&mut self) -> Result<(), PortIoError>	stream-file-force
 pub fn fraktor_stream_port::FileChannelPort::read_at(&mut self, buffer: &mut [u8], position: u64) -> Result<usize, PortIoError>	stream-file-channel
 pub fn fraktor_stream_port::FileChannelPort::write_all(&mut self, bytes: &[u8]) -> Result<(), PortIoError>	stream-file-channel
+pub fn fraktor_stream_port::InflaterPort::end(&mut self)	stream-compression-port
+pub fn fraktor_stream_port::InflaterPort::inflate(&mut self, input: &[u8], output: &mut [u8]) -> Result<InflateProgress, PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::InflaterPort::reset(&mut self)	stream-compression-port
 pub fn fraktor_stream_port::PortIoError::message(&self) -> &str	data-value
 pub fn fraktor_stream_port::PortIoError::new(kind: IoErrorKind, message: impl Into<String>) -> Self	data-value
 pub fn fraktor_stream_port::TcpConnectionPort::close(&mut self, command: TcpCloseCommand)	stream-tcp-port
@@ -3242,6 +3371,21 @@ pub fn fraktor_stream_port::TlsEnginePort::is_inbound_done(&self) -> bool	stream
 pub fn fraktor_stream_port::TlsEnginePort::is_outbound_done(&self) -> bool	stream-tls-port
 pub fn fraktor_stream_port::TlsEnginePort::unwrap(&mut self, source: &[u8], destination: &mut Vec<u8>) -> Result<TlsEngineResult, PortIoError>	stream-tls-port
 pub fn fraktor_stream_port::TlsEnginePort::wrap(&mut self, source: &[u8], destination: &mut Vec<u8>) -> Result<TlsEngineResult, PortIoError>	stream-tls-port
+pub fn fraktor_stream_port::ZstdCodecFactoryPort::new_compress_context(&self) -> Box<dyn ZstdCompressContextPort>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCodecFactoryPort::new_decompress_context(&self) -> Box<dyn ZstdDecompressContextPort>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCodecFactoryPort::new_dict_compress(&self, dictionary: &[u8], level: i32) -> Result<Box<dyn ZstdDictCompressPort>, PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCompressContextPort::close(&mut self)	stream-compression-port
+pub fn fraktor_stream_port::ZstdCompressContextPort::compress_stream(&mut self, input: &[u8], output: &mut [u8], directive: ZstdEndDirective) -> Result<ZstdCompressProgress, PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCompressContextPort::load_dict_compress(&mut self, dictionary: &dyn ZstdDictCompressPort) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCompressContextPort::load_dictionary(&mut self, dictionary: &[u8]) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCompressContextPort::set_level(&mut self, level: i32) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdCompressContextPort::set_window_log(&mut self, window_log: i32) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdDecompressContextPort::close(&mut self)	stream-compression-port
+pub fn fraktor_stream_port::ZstdDecompressContextPort::decompress_stream(&mut self, input: &[u8], output: &mut [u8]) -> Result<ZstdDecompressProgress, PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdDecompressContextPort::load_dictionary(&mut self, dictionary: &[u8]) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdDecompressContextPort::set_window_log_max(&mut self, window_log_max: i32) -> Result<(), PortIoError>	stream-compression-port
+pub fn fraktor_stream_port::ZstdDictCompressPort::as_any(&self) -> &dyn Any	stream-compression-port
+pub fn fraktor_stream_port::ZstdDictCompressPort::close(&mut self)	stream-compression-port
 pub fn fraktor_stream_testkit::testkit::AsyncTimeChain::current_conn(&self) -> usize	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::AsyncTimeChain::next_stage_id(&self) -> usize	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::AsyncTimeChain::via(mut self, build: impl FnOnce(usize, usize, usize, &StageTimerRegistry) -> StageLogic) -> Self	gap-testkit-state
@@ -4236,6 +4380,9 @@ pub fraktor_stream_kernel::async_time::ThrottleMode::Shaping	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::attributes::SubscriptionTimeoutMode::Cancel	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::attributes::SubscriptionTimeoutMode::Noop	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::attributes::SubscriptionTimeoutMode::Warn	gap-stream-runtime
+pub fraktor_stream_kernel::kernel::compression::InflatePhase::Inflating	data-value
+pub fraktor_stream_kernel::kernel::compression::InflatePhase::ReadHeaders	data-value
+pub fraktor_stream_kernel::kernel::compression::InflatePhase::ReadTrailer	data-value
 pub fraktor_stream_kernel::kernel::graph_ops::JunctionConfigError::NoPorts	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::graph_ops::JunctionConfigError::NonEagerOutputOutOfRange(usize)	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::graph_ops::JunctionConfigError::NonEagerOutputsRequireEagerCancel	gap-stream-runtime
@@ -4259,6 +4406,8 @@ pub fraktor_stream_kernel::kernel::io::ParseError::NeedMoreData	data-value
 pub fraktor_stream_kernel::kernel::io::ParseResult::accept_upstream_finish: bool	data-value
 pub fraktor_stream_kernel::kernel::io::ParseResult::next_step: NextParseStep<T>	data-value
 pub fraktor_stream_kernel::kernel::io::ParseResult::result: Option<T>	data-value
+pub fraktor_stream_kernel::kernel::io::Truncation::Complete	data-value
+pub fraktor_stream_kernel::kernel::io::Truncation::Fail(StreamError)	data-value
 pub fraktor_stream_kernel::kernel::materializer::InterpreterSnapshot::Running { logics: Vec<LogicSnapshot>, connections: Vec<ConnectionSnapshotState>, stopped_logics: Vec<LogicSnapshot> }	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::materializer::InterpreterSnapshot::Uninitialized { logics: Vec<LogicSnapshot> }	gap-stream-runtime
 pub fraktor_stream_kernel::kernel::operators::OverflowStrategy::Backpressure	gap-stream-runtime
@@ -4333,6 +4482,23 @@ pub fraktor_stream_kernel_domain::buffering::OverflowStrategyKind::DropHead	gap-
 pub fraktor_stream_kernel_domain::buffering::OverflowStrategyKind::DropTail	gap-stream-domain
 pub fraktor_stream_kernel_domain::buffering::OverflowStrategyKind::Fail	gap-stream-domain
 pub fraktor_stream_kernel_domain::byte_string_parser::ParseRecursionBudget::remaining: u32	data-value
+pub fraktor_stream_kernel_domain::compression::CompressedOutput::Pull	data-value
+pub fraktor_stream_kernel_domain::compression::CompressedOutput::Push	data-value
+pub fraktor_stream_kernel_domain::compression::DictionaryShape::Slice	data-value
+pub fraktor_stream_kernel_domain::compression::DictionaryShape::SliceWithLevel	data-value
+pub fraktor_stream_kernel_domain::compression::DictionaryShape::Unpaired	data-value
+pub fraktor_stream_kernel_domain::compression::DictionaryShape::Whole	data-value
+pub fraktor_stream_kernel_domain::compression::DictionaryShape::WholeWithLevel	data-value
+pub fraktor_stream_kernel_domain::compression::GzipHeaderDecision::Accept	data-value
+pub fraktor_stream_kernel_domain::compression::GzipHeaderDecision::NotGzip	data-value
+pub fraktor_stream_kernel_domain::compression::GzipHeaderDecision::UnsupportedMethod	data-value
+pub fraktor_stream_kernel_domain::compression::GzipTrailerDecision::Accept	data-value
+pub fraktor_stream_kernel_domain::compression::GzipTrailerDecision::CrcMismatch	data-value
+pub fraktor_stream_kernel_domain::compression::GzipTrailerDecision::SizeMismatch	data-value
+pub fraktor_stream_kernel_domain::compression::ZstdFinishDecision::Complete	data-value
+pub fraktor_stream_kernel_domain::compression::ZstdFinishDecision::Decompress	data-value
+pub fraktor_stream_kernel_domain::compression::ZstdFinishDecision::Truncated	data-value
+pub fraktor_stream_kernel_domain::compression::ZstdFinishDecision::Wait	data-value
 pub fraktor_stream_kernel_domain::converters::ReadRequest::array_length: i32	data-value
 pub fraktor_stream_kernel_domain::converters::ReadRequest::begin: i32	data-value
 pub fraktor_stream_kernel_domain::converters::ReadRequest::length: i32	data-value
@@ -4453,17 +4619,26 @@ pub fraktor_stream_kernel_domain::traversal::MatOpKind::PushNotUsed	gap-stream-d
 pub fraktor_stream_kernel_domain::traversal::MatOpKind::Transform	gap-stream-domain
 pub fraktor_stream_kernel_domain::traversal::WireLocality::CrossIslandBoundary	gap-stream-domain
 pub fraktor_stream_kernel_domain::traversal::WireLocality::SameIslandFused	gap-stream-domain
+pub fraktor_stream_port::DeflateFlush::Finish	data-value
+pub fraktor_stream_port::DeflateFlush::None	data-value
+pub fraktor_stream_port::DeflateFlush::Sync	data-value
 pub fraktor_stream_port::FileWriteOptions::append: bool	data-value
 pub fraktor_stream_port::FileWriteOptions::create: bool	data-value
 pub fraktor_stream_port::FileWriteOptions::create_new: bool	data-value
 pub fraktor_stream_port::FileWriteOptions::truncate: bool	data-value
+pub fraktor_stream_port::InflateProgress::consumed: usize	data-value
+pub fraktor_stream_port::InflateProgress::finished: bool	data-value
+pub fraktor_stream_port::InflateProgress::produced: usize	data-value
 pub fraktor_stream_port::IoErrorKind::AlreadyExists	data-value
 pub fraktor_stream_port::IoErrorKind::Closed	data-value
+pub fraktor_stream_port::IoErrorKind::DataFormat	data-value
+pub fraktor_stream_port::IoErrorKind::IllegalState	data-value
 pub fraktor_stream_port::IoErrorKind::InvalidArgument	data-value
 pub fraktor_stream_port::IoErrorKind::IsDirectory	data-value
 pub fraktor_stream_port::IoErrorKind::NotFound	data-value
 pub fraktor_stream_port::IoErrorKind::Other	data-value
 pub fraktor_stream_port::IoErrorKind::PermissionDenied	data-value
+pub fraktor_stream_port::IoErrorKind::Zstd	data-value
 pub fraktor_stream_port::TcpCloseCommand::Abort	stream-tcp-port
 pub fraktor_stream_port::TcpCloseCommand::Close	stream-tcp-port
 pub fraktor_stream_port::TcpCloseCommand::ConfirmedClose	stream-tcp-port
@@ -4487,6 +4662,15 @@ pub fraktor_stream_port::TlsHandshakeStatus::NeedTask	stream-tls-port
 pub fraktor_stream_port::TlsHandshakeStatus::NeedUnwrap	stream-tls-port
 pub fraktor_stream_port::TlsHandshakeStatus::NeedWrap	stream-tls-port
 pub fraktor_stream_port::TlsHandshakeStatus::NotHandshaking	stream-tls-port
+pub fraktor_stream_port::ZstdCompressProgress::consumed: usize	data-value
+pub fraktor_stream_port::ZstdCompressProgress::flushed: bool	data-value
+pub fraktor_stream_port::ZstdCompressProgress::produced: usize	data-value
+pub fraktor_stream_port::ZstdDecompressProgress::consumed: usize	data-value
+pub fraktor_stream_port::ZstdDecompressProgress::frame_complete: bool	data-value
+pub fraktor_stream_port::ZstdDecompressProgress::produced: usize	data-value
+pub fraktor_stream_port::ZstdEndDirective::Continue	data-value
+pub fraktor_stream_port::ZstdEndDirective::End	data-value
+pub fraktor_stream_port::ZstdEndDirective::Flush	data-value
 pub fraktor_stream_testkit::testkit::AsyncTimeSignal::Complete	gap-testkit-state
 pub fraktor_stream_testkit::testkit::AsyncTimeSignal::Error(StreamError)	gap-testkit-state
 pub fraktor_stream_testkit::testkit::AsyncTimeSignal::Next(T)	gap-testkit-state
@@ -4640,6 +4824,7 @@ pub mod fraktor_stream_kernel::kernel	namespace
 pub mod fraktor_stream_kernel::kernel::attributes	namespace
 pub mod fraktor_stream_kernel::kernel::boundary	namespace
 pub mod fraktor_stream_kernel::kernel::buffer	namespace
+pub mod fraktor_stream_kernel::kernel::compression	namespace
 pub mod fraktor_stream_kernel::kernel::dsl	namespace
 pub mod fraktor_stream_kernel::kernel::error	namespace
 pub mod fraktor_stream_kernel::kernel::framing	namespace
@@ -4660,6 +4845,7 @@ pub mod fraktor_stream_kernel_domain::boundary	namespace
 pub mod fraktor_stream_kernel_domain::buffer	namespace
 pub mod fraktor_stream_kernel_domain::buffering	namespace
 pub mod fraktor_stream_kernel_domain::byte_string_parser	namespace
+pub mod fraktor_stream_kernel_domain::compression	namespace
 pub mod fraktor_stream_kernel_domain::converters	namespace
 pub mod fraktor_stream_kernel_domain::file_io	namespace
 pub mod fraktor_stream_kernel_domain::framing	namespace
@@ -5014,14 +5200,22 @@ pub struct fraktor_actor_typed::stash::StashBuffer<T: 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::stash::StashOverflowException	gap-typed-runtime
 pub struct fraktor_actor_typed::timer::TimerKey	gap-typed-runtime
 pub struct fraktor_actor_typed::timer::TimerScheduler<T: 'static>	gap-typed-runtime
+pub struct fraktor_stream::dsl::Compression	namespace-type
 pub struct fraktor_stream::dsl::FileIO	namespace-type
 pub struct fraktor_stream::dsl::Framing	namespace-type
 pub struct fraktor_stream::dsl::JsonFraming	namespace-type
 pub struct fraktor_stream::dsl::StreamConverters	namespace-type
+pub struct fraktor_stream_adaptor_deflate::MinizDeflateCodecFactory	stream-compression-codec-adaptor
+pub struct fraktor_stream_adaptor_deflate::MinizDeflater	stream-compression-codec-adaptor
+pub struct fraktor_stream_adaptor_deflate::MinizInflater	stream-compression-codec-adaptor
 pub struct fraktor_stream_adaptor_std::StdBlockingByteSink	stream-io-std-boundary
 pub struct fraktor_stream_adaptor_std::StdBlockingByteSource	stream-io-std-boundary
 pub struct fraktor_stream_adaptor_std::StdFileChannel	stream-io-std-boundary
 pub struct fraktor_stream_adaptor_std::StdFileChannelOpener	stream-io-std-boundary
+pub struct fraktor_stream_adaptor_zstd::ZstdCodecFactory	stream-compression-codec-adaptor
+pub struct fraktor_stream_adaptor_zstd::ZstdCompressContext	stream-compression-codec-adaptor
+pub struct fraktor_stream_adaptor_zstd::ZstdDecompressContext	stream-compression-codec-adaptor
+pub struct fraktor_stream_adaptor_zstd::ZstdDictCompress	stream-compression-codec-adaptor
 pub struct fraktor_stream_kernel::async_time::BackpressureTimeoutStage	gap-stream-runtime
 pub struct fraktor_stream_kernel::async_time::CompletionTimeoutStage	gap-stream-runtime
 pub struct fraktor_stream_kernel::async_time::FlowWithContext<I, Out, Ctx>	gap-stream-runtime
@@ -5063,6 +5257,18 @@ pub struct fraktor_stream_kernel::kernel::buffer::BufferFactory	gap-stream-runti
 pub struct fraktor_stream_kernel::kernel::buffer::FixedSizeBuffer<T>	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::buffer::ResizableMultiReaderRingBuffer<T>	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::buffer::RingCursor	gap-stream-runtime
+pub struct fraktor_stream_kernel::kernel::compression::CompressorStage	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::DataFormatError	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::DeflateCompressor	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::GzipCompressor	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::InflateDecoderStep	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::ZipError	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::ZstdCompressionSettings	stream-compression-settings
+pub struct fraktor_stream_kernel::kernel::compression::ZstdCompressor	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::ZstdDecompressionSettings	stream-compression-settings
+pub struct fraktor_stream_kernel::kernel::compression::ZstdDecompressorStage	stream-compression-stage
+pub struct fraktor_stream_kernel::kernel::compression::ZstdDictionary	stream-compression-settings
+pub struct fraktor_stream_kernel::kernel::compression::ZstdError	stream-compression-stage
 pub struct fraktor_stream_kernel::kernel::dsl::Flow<In, Out, Mat>	gap-stream-dsl
 pub struct fraktor_stream_kernel::kernel::dsl::RunnableGraph<Mat>	gap-stream-dsl
 pub struct fraktor_stream_kernel::kernel::dsl::Sink<In, Mat>	gap-stream-dsl
@@ -5170,6 +5376,10 @@ pub struct fraktor_stream_kernel_domain::buffer::RingBufferBounds	gap-stream-dom
 pub struct fraktor_stream_kernel_domain::buffering::BatchBudget	gap-stream-domain
 pub struct fraktor_stream_kernel_domain::buffering::BufferOverflowPolicy	gap-stream-domain
 pub struct fraktor_stream_kernel_domain::byte_string_parser::ParseRecursionBudget	data-value
+pub struct fraktor_stream_kernel_domain::compression::Crc32	stream-compression-crc32
+pub struct fraktor_stream_kernel_domain::compression::DictionarySlice	stream-compression-dictionary-slice
+pub struct fraktor_stream_kernel_domain::compression::GzipFlags	stream-compression-gzip-flags
+pub struct fraktor_stream_kernel_domain::compression::ZstdParameterBounds	stream-compression-zstd-parameter-bounds
 pub struct fraktor_stream_kernel_domain::converters::ReadRequest	data-value
 pub struct fraktor_stream_kernel_domain::converters::SinkPullGate	data-value
 pub struct fraktor_stream_kernel_domain::file_io::ChunkRead	data-value
@@ -5199,10 +5409,14 @@ pub struct fraktor_stream_kernel_domain::traversal::IslandCursor	gap-stream-doma
 pub struct fraktor_stream_kernel_domain::traversal::KeepPlan	gap-stream-domain
 pub struct fraktor_stream_kernel_domain::traversal::MatStackDelta	gap-stream-domain
 pub struct fraktor_stream_port::FileWriteOptions	data-value
+pub struct fraktor_stream_port::InflateProgress	stream-compression-port
 pub struct fraktor_stream_port::PortIoError	data-value
 pub struct fraktor_stream_port::TlsEngineResult	stream-tls-port
+pub struct fraktor_stream_port::ZstdCompressProgress	stream-compression-port
+pub struct fraktor_stream_port::ZstdDecompressProgress	stream-compression-port
 pub struct fraktor_stream_testkit::testkit::AsyncTimeChain	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::AsyncTimeProbe<S, T>	gap-testkit-state
+pub struct fraktor_stream_testkit::testkit::CoderSpecTexts	data-value
 pub struct fraktor_stream_testkit::testkit::GraphInterpreterSpecKit	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::GraphSeqSink<T>	gap-testkit-state
 pub struct fraktor_stream_testkit::testkit::GraphSinkProbe<T>	gap-testkit-state
@@ -5344,6 +5558,7 @@ pub trait fraktor_stream_kernel::kernel::boundary::Publisher<T>: Send + Sync	gap
 pub trait fraktor_stream_kernel::kernel::boundary::Subscriber<T>: Send + Sync	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::boundary::Subscription: Send + Sync	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::buffer::StreamBuffer<T>: Send	gap-stream-runtime
+pub trait fraktor_stream_kernel::kernel::compression::Compressor: Send	stream-compression-stage
 pub trait fraktor_stream_kernel::kernel::graph_ops::GraphStage: Send + 'static	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::io::ParseStep<T>: Send	stream-parser-recursion
 pub trait fraktor_stream_kernel::kernel::operators::FlowStage: Send	gap-stream-runtime
@@ -5353,11 +5568,17 @@ pub trait fraktor_stream_kernel::kernel::stage::InHandler: Send	gap-stream-runti
 pub trait fraktor_stream_kernel::kernel::stage::OutHandler: Send	gap-stream-runtime
 pub trait fraktor_stream_port::BlockingByteSinkPort: Send	stream-converter-sink
 pub trait fraktor_stream_port::BlockingByteSourcePort: Send	stream-converter-source
-pub trait fraktor_stream_port::CompressionCodecPort: Send	stream-compression-port
+pub trait fraktor_stream_port::DeflateCodecFactoryPort: Send + Sync	stream-compression-port
+pub trait fraktor_stream_port::DeflaterPort: Send	stream-compression-port
 pub trait fraktor_stream_port::FileChannelOpenerPort: Send + Sync	stream-file-channel
 pub trait fraktor_stream_port::FileChannelPort: Send	stream-file-channel
+pub trait fraktor_stream_port::InflaterPort: Send	stream-compression-port
 pub trait fraktor_stream_port::TcpConnectionPort: Send	stream-tcp-port
 pub trait fraktor_stream_port::TlsEnginePort: Send	stream-tls-port
+pub trait fraktor_stream_port::ZstdCodecFactoryPort: Send + Sync	stream-compression-port
+pub trait fraktor_stream_port::ZstdCompressContextPort: Send	stream-compression-port
+pub trait fraktor_stream_port::ZstdDecompressContextPort: Send	stream-compression-port
+pub trait fraktor_stream_port::ZstdDictCompressPort: Send	stream-compression-port
 pub trait fraktor_testkit::fraktorspec::FraktorSpecHooks	gap-testkit-state
 pub trait fraktor_testkit::test_kit::AutoPilot: Send	gap-testkit-state
 pub type fraktor_actor_kernel::kernel::actor::extension::ExtensionId::Ext	gap-actor-executor

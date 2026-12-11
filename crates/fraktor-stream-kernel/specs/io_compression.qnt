@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// Clean-room Quint specification of the compression flows: the compressor stage
-// (compress / flush / finish / close), the gzip and deflate decoders driven by the
-// ByteStringParser steps, and the zstd context and dictionary lifecycle
-// (Pekko v2.0.0, commit 9fbd2283b1cf701c90a1223bf621942c191db61f).
-//
-// Written from the Pekko main code and tests only:
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/CompressionUtils.scala:31-63
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/DeflateDecompressorBase.scala:42-62
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/GzipDecompressor.scala:29-73
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdCompressor.scala:42-114
-//   - stream/src/main/scala/org/apache/pekko/stream/ZstdCompressionSettings.scala:37-44
-//   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDictionaryImpl.scala:32-36
-//
-// Rust-specific abnormal transitions (owner 2026-12-10):
-//   (1) the final block returned by finish() is emitted before the stage completes (pendingFinal),
-//   (2) a stop with unflushed compressor state closes the native context exactly once,
-//   (3) a pull delivered while the final block is being emitted never calls the compressor again.
+// Pekko v2.0.0: CompressionUtils.scala:31-63, ZstdCompressor.scala:42-114,
+// ZstdCompressionSettings.scala:37-44, ZstdDecompressionSettings.scala:36-39
+// and ZstdDictionaryImpl.scala:32-36. A final block stays pending until the
+// downstream pull, and stopping disposes the context even with output queued.
 module io_compression {
   pure val MAX_CHUNKS = 2
 
@@ -27,11 +14,21 @@ module io_compression {
   pure def dictionarySliceValid(offset: int, sliceLength: int, dictSize: int): bool =
     offset >= 0 and sliceLength >= 0 and offset <= dictSize - sliceLength
 
-  // GzipDecompressor.scala:47-54 — the header check rejects a bad magic or method
-  pure def gzipHeaderAccepted(id1: int, id2: int, method: int): bool =
-    id1 == 31 and id2 == 139 and method == 8
+  // ZstdDecompressionSettings.scala:36-39 — maxBytesPerChunk and windowLogMax validation
+  pure def zstdDecompressionSettingsValid(maxBytesPerChunk: int, windowLogMax: int, minWindow: int, maxWindow: int): bool =
+    maxBytesPerChunk > 0 and (windowLogMax == 0 or (windowLogMax >= minWindow and windowLogMax <= maxWindow))
 
-  // decoder phase: 0 = ReadHeaders, 1 = inflating, 2 = ReadTrailer
+  // ZstdCompressor.scala:73-91, ZstdDecompressor.scala:52-62 — how a dictionary is loaded:
+  // 0 = whole, 1 = whole with a level, 2 = slice with a level, 3 = slice, 4 = offset without length
+  pure def dictionaryShape(hasLevel: bool, hasOffset: bool, hasLength: bool): int =
+    if (hasOffset != hasLength) 4
+    else if (hasOffset) (if (hasLevel) 2 else 3)
+    else if (hasLevel) 1
+    else 0
+
+  // CompressionUtils.scala:46-47 — a non-empty output is pushed, an empty one pulls upstream
+  pure def compressedOutputPushes(outputLength: int): bool = outputLength > 0
+
   type CompressionState = {
     encChunks: int,
     finishing: bool,
@@ -42,34 +39,50 @@ module io_compression {
     ctxCloses: int,
     dictCloses: int,
     compressAfterFinish: bool,
-    decPhase: int,
-    deflateMode: bool,
-    decStarted: bool,
-    decAcceptFinish: bool,
-    decOutput: int,
-    memberOutput: int,
-    decUpstreamClosed: bool,
-    decCompleted: bool,
-    decFailed: bool,
-    headerRejected: bool,
+    encLastOutputEmpty: bool,
+    encLastAnswer: int,
+    encLevel: int,
+    encWindowLog: int,
+    zMaxBytesPerChunk: int,
+    zWindowLogMax: int,
+    dictShape: int,
   }
 
   var st: CompressionState
 
   val encTerminal: bool = st.encCompleted or st.encStopped
-  val decTerminal: bool = st.decCompleted or st.decFailed
 
   action init: bool = st' = {
-    encChunks: 0, finishing: false, pendingFinal: false, finalEmitted: false, encCompleted: false,
-    encStopped: false, ctxCloses: 0, dictCloses: 0, compressAfterFinish: false,
-    decPhase: 0, deflateMode: false, decStarted: false, decAcceptFinish: true, decOutput: 0, memberOutput: 0, decUpstreamClosed: false,
-    decCompleted: false, decFailed: false, headerRejected: false,
+    encChunks: 0,
+    finishing: false,
+    pendingFinal: false,
+    finalEmitted: false,
+    encCompleted: false,
+    encStopped: false,
+    ctxCloses: 0,
+    dictCloses: 0,
+    compressAfterFinish: false,
+    encLastOutputEmpty: false,
+    encLastAnswer: 0,
+    encLevel: 3,
+    encWindowLog: 0,
+    zMaxBytesPerChunk: 131072,
+    zWindowLogMax: 0,
+    dictShape: 0,
   }
 
-  // CompressionUtils.scala:39-48 — compress (or compressAndFlush) one element
+  // CompressionUtils.scala:39-48 — compress (or compressAndFlush) one element; its output is pushed
   action encPush: bool = all {
     not(encTerminal), not(st.finishing), st.encChunks < MAX_CHUNKS,
-    st' = { ...st, encChunks: st.encChunks + 1 },
+    st' = { ...st, encChunks: st.encChunks + 1, encLastOutputEmpty: false,
+            encLastAnswer: if (compressedOutputPushes(1)) 1 else 2 },
+  }
+
+  // CompressionUtils.scala:46-47 — the compressor buffered the whole element: pull the next one
+  action encPushEmpty: bool = all {
+    not(encTerminal), not(st.finishing), st.encChunks < MAX_CHUNKS,
+    st' = { ...st, encChunks: st.encChunks + 1, encLastOutputEmpty: true,
+            encLastAnswer: if (compressedOutputPushes(0)) 1 else 2 },
   }
 
   // CompressionUtils.scala:52-56 — finish() runs once; its output is emitted before completion
@@ -105,95 +118,66 @@ module io_compression {
     st' = { ...st, encStopped: true, ctxCloses: 1, dictCloses: 1 },
   }
 
-  // DeflateDecompressor.scala:28-38 — the deflate decoder has no header or trailer and starts inflating
-  action selectDeflate: bool = all {
-    not(decTerminal), not(st.decStarted), not(st.decUpstreamClosed),
-    st' = { ...st, deflateMode: true, decStarted: true, decPhase: 1 },
+  // ZstdCompressionSettings.scala:37-44, ZstdDecompressionSettings.scala:36-39 — the operators are
+  // only created from settings in range, with a dictionary whose offset and length come together
+  action configure(level: int, windowLog: int, maxBytesPerChunk: int, windowLogMax: int, hasLevel: bool, hasOffset: bool, hasLength: bool): bool = all {
+    st.encChunks == 0, not(st.finishing), not(encTerminal),
+    zstdSettingsValid(level, windowLog, -131072, 22, 10, 31),
+    zstdDecompressionSettingsValid(maxBytesPerChunk, windowLogMax, 10, 31),
+    dictionaryShape(hasLevel, hasOffset, hasLength) != 4,
+    st' = { ...st, encLevel: level, encWindowLog: windowLog, zMaxBytesPerChunk: maxBytesPerChunk,
+            zWindowLogMax: windowLogMax, dictShape: dictionaryShape(hasLevel, hasOffset, hasLength) },
   }
 
-  // GzipDecompressor.scala:44-58 — a valid header starts inflating and refuses upstream finish
-  action decHeaderOk: bool = all {
-    not(decTerminal), not(st.deflateMode), st.decPhase == 0,
-    st' = { ...st, decPhase: 1, decAcceptFinish: false, memberOutput: 0, decStarted: true },
-  }
-
-  // GzipDecompressor.scala:47-54, DeflateSpec "throw early if header is corrupt"
-  action decHeaderCorrupt: bool = all {
-    not(decTerminal), not(st.deflateMode), st.decPhase == 0, st.decAcceptFinish,
-    st' = { ...st, decFailed: true, headerRejected: true, decStarted: true },
-  }
-
-  // DeflateDecompressorBase.scala:51-54 — inflated bytes are emitted and the step repeats
-  action decInflateChunk: bool = all {
-    not(decTerminal), st.decPhase == 1, st.decOutput < MAX_CHUNKS,
-    st' = { ...st, decOutput: st.decOutput + 1, memberOutput: st.memberOutput + 1 },
-  }
-
-  // DeflateDecompressorBase.scala:53-56 — the inflater finished: read the trailer next
-  action decInflateEnd: bool = all {
-    not(decTerminal), not(st.deflateMode), st.decPhase == 1,
-    st' = { ...st, decPhase: 2 },
-  }
-
-  // GzipDecompressor.scala:65-72 — a valid trailer returns to ReadHeaders (concatenated members)
-  action decTrailerOk: bool = all {
-    not(decTerminal), st.decPhase == 2,
-    st' = { ...st, decPhase: 0, decAcceptFinish: true, memberOutput: 0 },
-  }
-
-  action decTrailerCorrupt: bool = all {
-    not(decTerminal), st.decPhase == 2,
-    st' = { ...st, decFailed: true },
-  }
-
-  // ByteStringParser.scala:97-103, GzipDecompressor.scala:37-38 — gzip completes only on a
-  // member boundary, otherwise "Truncated GZIP stream"; DeflateDecompressor.scala:31-33 — deflate
-  // completes on truncation
-  action decUpstreamFinish: bool = all {
-    not(decTerminal), not(st.decUpstreamClosed),
-    if (st.deflateMode or (st.decAcceptFinish and st.decPhase == 0))
-      st' = { ...st, decUpstreamClosed: true, decCompleted: true }
-    else
-      st' = { ...st, decUpstreamClosed: true, decFailed: true },
+  action configureAny: bool = {
+    // Enumerate the enabled successors of configure. The rejected candidates
+    // and unpaired dictionary parts cannot advance to a configured state.
+    nondet level = oneOf(Set(3, 22))
+    nondet windowLog = oneOf(Set(0, 23))
+    nondet windowLogMax = oneOf(Set(0, 24))
+    nondet hasLevel = oneOf(Set(true, false))
+    nondet hasOffset = oneOf(Set(true, false))
+    configure(level, windowLog, 1024, windowLogMax, hasLevel, hasOffset, hasOffset)
   }
 
   action idle: bool = st' = st
 
   action step: bool = any {
+    configureAny,
     encPush,
+    encPushEmpty,
     encUpstreamFinish,
     encEmitFinal,
     encReentrantPull,
     encStop,
     encSetupFails,
-    selectDeflate,
-    decHeaderOk,
-    decHeaderCorrupt,
-    decInflateChunk,
-    decInflateEnd,
-    decTrailerOk,
-    decTrailerCorrupt,
-    decUpstreamFinish,
     idle,
   }
 
   // --- Invariants ---
   val nativeContextClosedAtMostOnce = st.ctxCloses <= 1 and st.dictCloses <= 1
+
   val stopReleasesNativeContext = st.encStopped implies (st.ctxCloses == 1 and st.dictCloses == 1)
+
   val finalBlockBeforeCompletion = st.encCompleted implies (st.finalEmitted and not(st.pendingFinal))
+
   val noCompressAfterFinish = not(st.compressAfterFinish)
-  val decoderCompletesOnMemberBoundary = (st.decCompleted and not(st.deflateMode)) implies (st.decPhase == 0 and st.decAcceptFinish)
-  val deflateTruncationCompletes = (st.deflateMode and st.decUpstreamClosed) implies st.decCompleted
-  val corruptHeaderFailsEarly = st.headerRejected implies (st.decFailed and st.memberOutput == 0)
+
+  val emptyOutputPullsUpstream = st.encLastAnswer != 0 implies (st.encLastAnswer == (if (st.encLastOutputEmpty) 2 else 1))
+
+  val settingsWithinRange = and {
+    zstdSettingsValid(st.encLevel, st.encWindowLog, -131072, 22, 10, 31),
+    zstdDecompressionSettingsValid(st.zMaxBytesPerChunk, st.zWindowLogMax, 10, 31),
+    st.dictShape != 4,
+  }
 
   val invariant = and {
     nativeContextClosedAtMostOnce,
     stopReleasesNativeContext,
     finalBlockBeforeCompletion,
     noCompressAfterFinish,
-    decoderCompletesOnMemberBoundary,
-    deflateTruncationCompletes,
-    corruptHeaderFailsEarly,
+    emptyOutputPullsUpstream,
+    settingsWithinRange,
   }
 
   // --- Negative-control bug actions ---
@@ -217,22 +201,15 @@ module io_compression {
     st' = { ...st, encChunks: st.encChunks + 1, compressAfterFinish: true },
   }
 
-  action bugCompleteTruncatedMember: bool = all {
-    not(decTerminal), st.decPhase != 0,
-    st' = { ...st, decUpstreamClosed: true, decCompleted: true },
+  action bugEmptyOutputStalls: bool = all {
+    not(encTerminal), not(st.finishing),
+    st' = { ...st, encChunks: st.encChunks + 1, encLastOutputEmpty: true, encLastAnswer: 1 },
   }
 
-  action bugInflateBeforeHeaderCheck: bool = all {
-    not(decTerminal), st.decPhase == 0,
-    st' = { ...st, decOutput: st.decOutput + 1, memberOutput: st.memberOutput + 1, decFailed: true, headerRejected: true },
+  action bugAcceptOutOfRangeSettings: bool = all {
+    st.encChunks == 0,
+    st' = { ...st, encLevel: 23, zMaxBytesPerChunk: 0, dictShape: dictionaryShape(false, true, false) },
   }
-
-  action bugDeflateFailsOnTruncation: bool = all {
-    not(decTerminal), st.deflateMode, not(st.decUpstreamClosed),
-    st' = { ...st, decUpstreamClosed: true, decFailed: true },
-  }
-
-  action mutantStep: bool = any { step, bugCompleteTruncatedMember }
 
   // --- Positive witness runs ---
   run compressFinishEmitsFinalBlockTest =
@@ -271,53 +248,21 @@ module io_compression {
         not(dictionarySliceValid(-1, 1, 4)),
       })
 
-  run gzipConcatenatedMembersTest =
+  run compressEmptyOutputPullsTest =
     init
-      .then(decHeaderOk)
-      .then(decInflateChunk)
-      .then(decInflateEnd)
-      .then(decTrailerOk)
-      .then(decHeaderOk)
-      .then(decInflateChunk)
-      .then(decInflateEnd)
-      .then(decTrailerOk)
-      .then(decUpstreamFinish)
+      .then(encPushEmpty)
+      .then(encPush)
+      .then(encUpstreamFinish)
+      .then(encEmitFinal)
+      .then(encStop)
       .expect(and {
         invariant,
-        st.decCompleted,
-        st.decOutput == 2,
-        gzipHeaderAccepted(31, 139, 8),
-        not(gzipHeaderAccepted(31, 139, 7)),
+        st.encCompleted,
+        st.encLastAnswer == 1,
+        compressedOutputPushes(3),
+        not(compressedOutputPushes(0)),
       })
 
-  run gzipTruncatedInputFailsTest =
-    init
-      .then(decHeaderOk)
-      .then(decInflateChunk)
-      .then(decInflateEnd)
-      .then(decUpstreamFinish)
-      .expect(and { invariant, st.decFailed, not(st.decCompleted) })
-
-  run deflateTruncationCompletesTest =
-    init
-      .then(selectDeflate)
-      .then(decInflateChunk)
-      .then(decUpstreamFinish)
-      .expect(and { invariant, st.decCompleted, not(st.decFailed) })
-
-  run corruptHeaderFailsEarlyTest =
-    init
-      .then(decHeaderCorrupt)
-      .expect(and { invariant, st.decFailed, st.decOutput == 0 })
-
-  run corruptTrailerFailsTest =
-    init
-      .then(decHeaderOk)
-      .then(decInflateEnd)
-      .then(decTrailerCorrupt)
-      .expect(and { invariant, st.decFailed })
-
-  // --- Negative-control runs ---
   run bugDoubleCloseContextTest =
     init
       .then(encStop)
@@ -342,22 +287,31 @@ module io_compression {
       .then(bugCompressOnReentrantPull)
       .expect(not(noCompressAfterFinish) and not(invariant))
 
-  run bugCompleteTruncatedMemberTest =
+  run bugEmptyOutputStallsTest =
     init
-      .then(decHeaderOk)
-      .then(decInflateChunk)
-      .then(bugCompleteTruncatedMember)
-      .expect(not(decoderCompletesOnMemberBoundary) and not(invariant))
+      .then(bugEmptyOutputStalls)
+      .expect(not(emptyOutputPullsUpstream) and not(invariant))
 
-  run bugInflateBeforeHeaderCheckTest =
+  run bugAcceptOutOfRangeSettingsTest =
     init
-      .then(bugInflateBeforeHeaderCheck)
-      .expect(not(corruptHeaderFailsEarly) and not(invariant))
+      .then(bugAcceptOutOfRangeSettings)
+      .expect(not(settingsWithinRange) and not(invariant))
 
-  run bugDeflateFailsOnTruncationTest =
+  run configuredSettingsTest =
     init
-      .then(selectDeflate)
-      .then(decInflateChunk)
-      .then(bugDeflateFailsOnTruncation)
-      .expect(not(deflateTruncationCompletes) and not(invariant))
+      .then(configure(22, 23, 1024, 24, true, true, true))
+      .then(encPush)
+      .then(encUpstreamFinish)
+      .then(encEmitFinal)
+      .expect(and {
+        invariant, st.encLevel == 22, st.zWindowLogMax == 24, st.dictShape == 2,
+        dictionaryShape(false, false, false) == 0,
+        dictionaryShape(true, false, false) == 1,
+        dictionaryShape(true, true, true) == 2,
+        dictionaryShape(false, true, true) == 3,
+        dictionaryShape(false, true, false) == 4,
+        zstdDecompressionSettingsValid(1024, 0, 10, 31),
+        not(zstdDecompressionSettingsValid(0, 0, 10, 31)),
+        not(zstdDecompressionSettingsValid(1024, 9, 10, 31)),
+      })
 }

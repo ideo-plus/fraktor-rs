@@ -19,6 +19,7 @@
 mod async_time_chain;
 mod async_time_probe;
 mod async_time_signal;
+mod coder_spec_texts;
 mod graph_interpreter_spec_kit;
 mod graph_seq_sink;
 mod graph_sink_probe;
@@ -40,6 +41,7 @@ mod upstream_signal;
 pub use async_time_chain::AsyncTimeChain;
 pub use async_time_probe::AsyncTimeProbe;
 pub use async_time_signal::AsyncTimeSignal;
+pub use coder_spec_texts::CoderSpecTexts;
 pub use graph_interpreter_spec_kit::GraphInterpreterSpecKit;
 pub use graph_seq_sink::GraphSeqSink;
 pub use graph_sink_probe::GraphSinkProbe;

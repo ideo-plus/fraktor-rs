@@ -617,6 +617,410 @@ def byte_string_parser.parse_recursion_budget.ParseRecursionBudget.try_step
   else let i ← self.remaining - 1#u32
        ok (some { remaining := i })
 
+/-- [fraktor_stream_kernel_domain::compression::compressed_output::{fraktor_stream_kernel_domain::compression::compressed_output::CompressedOutput}::of]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/compressed_output.rs', lines 32:2-38:3
+    Visibility: public -/
+def compression.compressed_output.CompressedOutput.of
+  (length : Std.Usize) :
+  Result compression.compressed_output.CompressedOutput
+  := do
+  if length > 0#usize
+  then ok compression.compressed_output.CompressedOutput.Push
+  else ok compression.compressed_output.CompressedOutput.Pull
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::POLYNOMIAL]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 20:0-20:36 -/
+@[global_simps, irreducible]
+def compression.crc32.POLYNOMIAL : Std.U32 := 3988292384#u32
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::INITIAL_REGISTER]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 21:0-21:42 -/
+@[global_simps, irreducible]
+def compression.crc32.INITIAL_REGISTER : Std.U32 := 4294967295#u32
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 32:2-34:3
+    Visibility: public -/
+def compression.crc32.Crc32.new : Result compression.crc32.Crc32 := do
+  ok { register := compression.crc32.INITIAL_REGISTER }
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::bit_step]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 38:2-44:3
+    Visibility: public -/
+def compression.crc32.Crc32.bit_step
+  (register : Std.U32) : Result Std.U32 := do
+  let i ← lift (register &&& 1#u32)
+  if i = 1#u32
+  then let i1 ← register >>> 1#i32
+       ok (i1 ^^^ compression.crc32.POLYNOMIAL)
+  else register >>> 1#i32
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::byte_step]: loop 0:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 51:4-54:5
+    Visibility: public -/
+@[rust_loop]
+def compression.crc32.Crc32.byte_step_loop
+  (value : Std.U32) (bit : Std.I32) : Result Std.U32 := do
+  if bit < 8#i32
+  then
+    let value1 ← compression.crc32.Crc32.bit_step value
+    let bit1 ← bit + 1#i32
+    compression.crc32.Crc32.byte_step_loop value1 bit1
+  else ok value
+partial_fixpoint
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::byte_step]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 48:2-56:3
+    Visibility: public -/
+def compression.crc32.Crc32.byte_step
+  (register : Std.U32) (byte : Std.U8) : Result Std.U32 := do
+  let i ← lift (UScalar.cast .U32 byte)
+  let value ← lift (register ^^^ i)
+  compression.crc32.Crc32.byte_step_loop value 0#i32
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::update]: loop 0:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 63:4-66:5
+    Visibility: public -/
+@[rust_loop]
+def compression.crc32.Crc32.update_loop
+  (bytes : Slice Std.U8) (register : Std.U32) (index : Std.Usize) :
+  Result Std.U32
+  := do
+  let i := Slice.len bytes
+  if index < i
+  then
+    let i1 ← Slice.index_usize bytes index
+    let register1 ← compression.crc32.Crc32.byte_step register i1
+    let index1 ← index + 1#usize
+    compression.crc32.Crc32.update_loop bytes register1 index1
+  else ok register
+partial_fixpoint
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::update]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 60:2-68:3
+    Visibility: public -/
+def compression.crc32.Crc32.update
+  (self : compression.crc32.Crc32) (bytes : Slice Std.U8) :
+  Result compression.crc32.Crc32
+  := do
+  let register ←
+    compression.crc32.Crc32.update_loop bytes self.register 0#usize
+  ok { register }
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::{fraktor_stream_kernel_domain::compression::crc32::Crc32}::value]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 72:2-74:3
+    Visibility: public -/
+def compression.crc32.Crc32.value
+  (self : compression.crc32.Crc32) : Result Std.U32 := do
+  ok (~~~ self.register)
+
+/-- [fraktor_stream_kernel_domain::compression::dictionary_shape::{fraktor_stream_kernel_domain::compression::dictionary_shape::DictionaryShape}::classify]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/dictionary_shape.rs', lines 38:2-52:3
+    Visibility: public -/
+def compression.dictionary_shape.DictionaryShape.classify
+  (has_level : Bool) (has_offset : Bool) (has_length : Bool) :
+  Result compression.dictionary_shape.DictionaryShape
+  := do
+  if has_offset != has_length
+  then ok compression.dictionary_shape.DictionaryShape.Unpaired
+  else
+    if has_offset
+    then
+      if has_level
+      then ok compression.dictionary_shape.DictionaryShape.SliceWithLevel
+      else ok compression.dictionary_shape.DictionaryShape.Slice
+    else
+      if has_level
+      then ok compression.dictionary_shape.DictionaryShape.WholeWithLevel
+      else ok compression.dictionary_shape.DictionaryShape.Whole
+
+/-- [fraktor_stream_kernel_domain::compression::dictionary_slice::{fraktor_stream_kernel_domain::compression::dictionary_slice::DictionarySlice}::is_within]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/dictionary_slice.rs', lines 26:2-28:3
+    Visibility: public -/
+def compression.dictionary_slice.DictionarySlice.is_within
+  (offset : Std.I32) (length : Std.I32) (size : Std.I32) : Result Bool := do
+  if offset >= 0#i32
+  then
+    if length >= 0#i32
+    then
+      if size >= 0#i32
+      then
+        let i ← lift (IScalar.cast .I64 offset)
+        let i1 ← lift (IScalar.cast .I64 size)
+        let i2 ← lift (IScalar.cast .I64 length)
+        let i3 ← i1 - i2
+        ok (i <= i3)
+      else ok false
+    else ok false
+  else ok false
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::FHCRC]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 20:0-20:20 -/
+@[global_simps, irreducible] def compression.gzip_flags.FHCRC : Std.U8 := 2#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::FEXTRA]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 21:0-21:21 -/
+@[global_simps, irreducible] def compression.gzip_flags.FEXTRA : Std.U8 := 4#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::FNAME]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 22:0-22:20 -/
+@[global_simps, irreducible] def compression.gzip_flags.FNAME : Std.U8 := 8#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::FCOMMENT]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 23:0-23:24 -/
+@[global_simps, irreducible]
+def compression.gzip_flags.FCOMMENT : Std.U8 := 16#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::{fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags}::new]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 34:2-36:3
+    Visibility: public -/
+def compression.gzip_flags.GzipFlags.new
+  (flags : Std.U8) : Result compression.gzip_flags.GzipFlags := do
+  ok { flags }
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::{fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags}::is_set]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 40:2-42:3
+    Visibility: public -/
+def compression.gzip_flags.GzipFlags.is_set
+  (self : compression.gzip_flags.GzipFlags) (bit : Std.U8) : Result Bool := do
+  let i ← lift (self.flags &&& bit)
+  ok (i != 0#u8)
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::{fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags}::has_extra]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 46:2-48:3
+    Visibility: public -/
+def compression.gzip_flags.GzipFlags.has_extra
+  (self : compression.gzip_flags.GzipFlags) : Result Bool := do
+  compression.gzip_flags.GzipFlags.is_set self compression.gzip_flags.FEXTRA
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::{fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags}::has_name]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 52:2-54:3
+    Visibility: public -/
+def compression.gzip_flags.GzipFlags.has_name
+  (self : compression.gzip_flags.GzipFlags) : Result Bool := do
+  compression.gzip_flags.GzipFlags.is_set self compression.gzip_flags.FNAME
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::{fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags}::has_comment]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 58:2-60:3
+    Visibility: public -/
+def compression.gzip_flags.GzipFlags.has_comment
+  (self : compression.gzip_flags.GzipFlags) : Result Bool := do
+  compression.gzip_flags.GzipFlags.is_set self compression.gzip_flags.FCOMMENT
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::{fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags}::has_header_crc]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 64:2-66:3
+    Visibility: public -/
+def compression.gzip_flags.GzipFlags.has_header_crc
+  (self : compression.gzip_flags.GzipFlags) : Result Bool := do
+  compression.gzip_flags.GzipFlags.is_set self compression.gzip_flags.FHCRC
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::ID1]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 20:0-20:21 -/
+@[global_simps, irreducible]
+def compression.gzip_header_decision.ID1 : Std.U8 := 31#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::ID2]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 21:0-21:21 -/
+@[global_simps, irreducible]
+def compression.gzip_header_decision.ID2 : Std.U8 := 139#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::DEFLATE_METHOD]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 22:0-22:29 -/
+@[global_simps, irreducible]
+def compression.gzip_header_decision.DEFLATE_METHOD : Std.U8 := 8#u8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::{fraktor_stream_kernel_domain::compression::gzip_header_decision::GzipHeaderDecision}::first_magic_matches]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 38:2-40:3
+    Visibility: public -/
+def compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches
+  (byte : Std.U8) : Result Bool := do
+  ok (byte = compression.gzip_header_decision.ID1)
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::{fraktor_stream_kernel_domain::compression::gzip_header_decision::GzipHeaderDecision}::second_magic_matches]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 44:2-46:3
+    Visibility: public -/
+def compression.gzip_header_decision.GzipHeaderDecision.second_magic_matches
+  (byte : Std.U8) : Result Bool := do
+  ok (byte = compression.gzip_header_decision.ID2)
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::{fraktor_stream_kernel_domain::compression::gzip_header_decision::GzipHeaderDecision}::decide]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 50:2-58:3
+    Visibility: public -/
+def compression.gzip_header_decision.GzipHeaderDecision.decide
+  (id1 : Std.U8) (id2 : Std.U8) (method : Std.U8) :
+  Result compression.gzip_header_decision.GzipHeaderDecision
+  := do
+  let b ←
+    compression.gzip_header_decision.GzipHeaderDecision.first_magic_matches id1
+  if b
+  then
+    let b1 ←
+      compression.gzip_header_decision.GzipHeaderDecision.second_magic_matches
+        id2
+    if b1
+    then
+      if method != compression.gzip_header_decision.DEFLATE_METHOD
+      then
+        ok
+          compression.gzip_header_decision.GzipHeaderDecision.UnsupportedMethod
+      else ok compression.gzip_header_decision.GzipHeaderDecision.Accept
+    else ok compression.gzip_header_decision.GzipHeaderDecision.NotGzip
+  else ok compression.gzip_header_decision.GzipHeaderDecision.NotGzip
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_trailer_decision::{fraktor_stream_kernel_domain::compression::gzip_trailer_decision::GzipTrailerDecision}::checksum_matches]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_trailer_decision.rs', lines 34:2-36:3
+    Visibility: public -/
+def compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches
+  (read_crc : Std.U32) (crc : Std.U32) : Result Bool := do
+  ok (read_crc = crc)
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_trailer_decision::{fraktor_stream_kernel_domain::compression::gzip_trailer_decision::GzipTrailerDecision}::decide]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_trailer_decision.rs', lines 41:2-49:3
+    Visibility: public -/
+def compression.gzip_trailer_decision.GzipTrailerDecision.decide
+  (read_crc : Std.U32) (crc : Std.U32) (read_size : Std.U32)
+  (bytes_written : Std.U64) :
+  Result compression.gzip_trailer_decision.GzipTrailerDecision
+  := do
+  let b ←
+    compression.gzip_trailer_decision.GzipTrailerDecision.checksum_matches
+      read_crc crc
+  if b
+  then
+    let i ← lift (UScalar.cast .U32 bytes_written)
+    if read_size != i
+    then ok compression.gzip_trailer_decision.GzipTrailerDecision.SizeMismatch
+    else ok compression.gzip_trailer_decision.GzipTrailerDecision.Accept
+  else ok compression.gzip_trailer_decision.GzipTrailerDecision.CrcMismatch
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_finish_decision::{fraktor_stream_kernel_domain::compression::zstd_finish_decision::ZstdFinishDecision}::finish]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_finish_decision.rs', lines 55:2-61:3
+    Visibility: public -/
+def compression.zstd_finish_decision.ZstdFinishDecision.finish
+  (frame_complete : Bool) :
+  Result compression.zstd_finish_decision.ZstdFinishDecision
+  := do
+  if frame_complete
+  then ok compression.zstd_finish_decision.ZstdFinishDecision.Complete
+  else ok compression.zstd_finish_decision.ZstdFinishDecision.Truncated
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_finish_decision::{fraktor_stream_kernel_domain::compression::zstd_finish_decision::ZstdFinishDecision}::on_upstream_finish]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_finish_decision.rs', lines 38:2-51:3
+    Visibility: public -/
+def compression.zstd_finish_decision.ZstdFinishDecision.on_upstream_finish
+  (has_input : Bool) (output_pending : Bool) (frame_complete : Bool)
+  (out_available : Bool) :
+  Result compression.zstd_finish_decision.ZstdFinishDecision
+  := do
+  if has_input
+  then
+    if out_available
+    then ok compression.zstd_finish_decision.ZstdFinishDecision.Decompress
+    else ok compression.zstd_finish_decision.ZstdFinishDecision.Wait
+  else
+    if output_pending
+    then
+      if out_available
+      then ok compression.zstd_finish_decision.ZstdFinishDecision.Decompress
+      else ok compression.zstd_finish_decision.ZstdFinishDecision.Wait
+    else
+      compression.zstd_finish_decision.ZstdFinishDecision.finish frame_complete
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_finish_decision::{fraktor_stream_kernel_domain::compression::zstd_finish_decision::ZstdFinishDecision}::output_pending]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_finish_decision.rs', lines 66:2-68:3
+    Visibility: public -/
+def compression.zstd_finish_decision.ZstdFinishDecision.output_pending
+  (frame_complete : Bool) (output_full : Bool) : Result Bool := do
+  if frame_complete
+  then ok false
+  else ok output_full
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::MIN_LEVEL]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 26:2-26:40
+    Visibility: public -/
+@[global_simps, irreducible]
+def compression.zstd_parameter_bounds.ZstdParameterBounds.MIN_LEVEL
+  : Result Std.I32 := do
+  let i ← 1#i32 <<< 17#i32
+  -. i
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::MAX_LEVEL]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 28:2-28:32
+    Visibility: public -/
+@[global_simps, irreducible]
+def compression.zstd_parameter_bounds.ZstdParameterBounds.MAX_LEVEL
+  : Std.I32 :=
+  22#i32
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::MIN_WINDOW_LOG]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 32:2-32:37
+    Visibility: public -/
+@[global_simps, irreducible]
+def compression.zstd_parameter_bounds.ZstdParameterBounds.MIN_WINDOW_LOG
+  : Std.I32 :=
+  10#i32
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::MAX_WINDOW_LOG]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 34:2-34:37
+    Visibility: public -/
+@[global_simps, irreducible]
+def compression.zstd_parameter_bounds.ZstdParameterBounds.MAX_WINDOW_LOG
+  : Std.I32 :=
+  31#i32
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::level_valid]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 40:2-42:3
+    Visibility: public -/
+def compression.zstd_parameter_bounds.ZstdParameterBounds.level_valid
+  (level : Std.I32) : Result Bool := do
+  let i ← compression.zstd_parameter_bounds.ZstdParameterBounds.MIN_LEVEL
+  if level >= i
+  then
+    ok (level <=
+      compression.zstd_parameter_bounds.ZstdParameterBounds.MAX_LEVEL)
+  else ok false
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::window_log_valid]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 46:2-48:3
+    Visibility: public -/
+def compression.zstd_parameter_bounds.ZstdParameterBounds.window_log_valid
+  (window_log : Std.I32) : Result Bool := do
+  if window_log = 0#i32
+  then ok true
+  else
+    if window_log >=
+      compression.zstd_parameter_bounds.ZstdParameterBounds.MIN_WINDOW_LOG
+    then
+      ok (window_log <=
+        compression.zstd_parameter_bounds.ZstdParameterBounds.MAX_WINDOW_LOG)
+    else ok false
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::compression_valid]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 52:2-54:3
+    Visibility: public -/
+def compression.zstd_parameter_bounds.ZstdParameterBounds.compression_valid
+  (level : Std.I32) (window_log : Std.I32) : Result Bool := do
+  let b ←
+    compression.zstd_parameter_bounds.ZstdParameterBounds.level_valid level
+  if b
+  then
+    compression.zstd_parameter_bounds.ZstdParameterBounds.window_log_valid
+      window_log
+  else ok false
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::{fraktor_stream_kernel_domain::compression::zstd_parameter_bounds::ZstdParameterBounds}::decompression_valid]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_parameter_bounds.rs', lines 59:2-61:3
+    Visibility: public -/
+def compression.zstd_parameter_bounds.ZstdParameterBounds.decompression_valid
+  (max_bytes_per_chunk : Std.I32) (window_log_max : Std.I32) :
+  Result Bool
+  := do
+  if max_bytes_per_chunk > 0#i32
+  then
+    compression.zstd_parameter_bounds.ZstdParameterBounds.window_log_valid
+      window_log_max
+  else ok false
+
 /-- [fraktor_stream_kernel_domain::converters::read_request::{fraktor_stream_kernel_domain::converters::read_request::ReadRequest}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/converters/read_request.rs', lines 33:2-35:3
     Visibility: public -/

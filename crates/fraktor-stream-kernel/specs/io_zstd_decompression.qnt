@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZstdDecompressor.scala:79-139 (Pekko v2.0.0). The decoder owns its context and
+// pending output until it terminates or is stopped. Compression settings are
+// validated separately in io_compression.qnt.
+module io_zstd_decompression {
+  // ZstdDecompressor.scala:112-137 — on upstream finish: 0 = complete, 1 = "Truncated zstd stream",
+  // 2 = decompress now, 3 = decompress on the next pull
+  pure def zstdFinishDecision(hasInput: bool, outputPending: bool, frameComplete: bool, outAvailable: bool): int =
+    if (not(hasInput) and not(outputPending)) (if (frameComplete) 0 else 1)
+    else if (outAvailable) 2
+    else 3
+
+  // ZstdDecompressor.scala:125-126 — zstd may still hold output when a frame is open and the
+  // last call filled the output buffer
+  pure def zstdOutputPending(frameComplete: bool, outputFull: bool): bool = not(frameComplete) and outputFull
+
+  type DecoderState = {
+    zHasInput: bool,
+    zOutputPending: bool,
+    zFrameComplete: bool,
+    zInClosed: bool,
+    zCompleted: bool,
+    zFailed: bool,
+    zTruncated: bool,
+    zStopped: bool,
+    zCtxCloses: int,
+  }
+
+  var st: DecoderState
+
+  val zTerminal: bool = st.zCompleted or st.zFailed or st.zStopped
+
+  action init: bool = st' = {
+    zHasInput: false,
+    zOutputPending: false,
+    zFrameComplete: true,
+    zInClosed: false,
+    zCompleted: false,
+    zFailed: false,
+    zTruncated: false,
+    zStopped: false,
+    zCtxCloses: 0,
+  }
+
+  // ZstdDecompressor.scala:104-107 — an element arrives
+  action zPush: bool = all {
+    not(zTerminal), not(st.zInClosed), not(st.zHasInput),
+    st' = { ...st, zHasInput: true },
+  }
+
+  // ZstdDecompressor.scala:123-131 — one decompressByteBufferStream call: the frame may complete,
+  // the output buffer may fill (zstd then holds more output), the input may be used up
+  action zDecompressStep(frameDone: bool, outputFull: bool, consumedAll: bool): bool = all {
+    not(zTerminal), st.zHasInput or st.zOutputPending,
+    st' = { ...st, zFrameComplete: frameDone, zOutputPending: zstdOutputPending(frameDone, outputFull),
+            zHasInput: st.zHasInput and not(consumedAll) },
+  }
+
+  action zDecompress: bool = {
+    nondet frameDone = oneOf(Set(true, false))
+    nondet outputFull = oneOf(Set(true, false))
+    nondet consumedAll = oneOf(Set(true, false))
+    zDecompressStep(frameDone, outputFull, consumedAll)
+  }
+
+  // ZstdDecompressor.scala:112-114, 135-137 — upstream finish completes or fails at once when nothing
+  // is left, otherwise the stage keeps decompressing on pulls
+  action zUpstreamFinish: bool = all {
+    not(zTerminal), not(st.zInClosed),
+    st' = { ...st, zInClosed: true,
+            zCompleted: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 0,
+            zFailed: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 1,
+            zTruncated: zstdFinishDecision(st.zHasInput, st.zOutputPending, st.zFrameComplete, true) == 1 },
+  }
+
+  // ZstdDecompressor.scala:132 — a pull after upstream finish with nothing left ends the stream
+  action zFinishOnPull: bool = all {
+    not(zTerminal), st.zInClosed, not(st.zHasInput), not(st.zOutputPending),
+    st' = { ...st, zCompleted: st.zFrameComplete, zFailed: not(st.zFrameComplete), zTruncated: not(st.zFrameComplete) },
+  }
+
+  // ZstdDecompressor.scala:139 — postStop closes the context once
+  action zStop: bool = all {
+    not(st.zStopped),
+    st' = { ...st, zStopped: true, zCtxCloses: if (st.zCtxCloses == 0) 1 else st.zCtxCloses },
+  }
+
+  // ZstdDecompressor.scala:83-91 — a failed setup closes the context before the logic exists
+  action zSetupFails: bool = all {
+    not(zTerminal), not(st.zHasInput), not(st.zInClosed), st.zCtxCloses == 0,
+    st' = { ...st, zFailed: true, zCtxCloses: 1 },
+  }
+
+  action idle: bool = st' = st
+
+  action step: bool = any {
+    zPush,
+    zDecompress,
+    zUpstreamFinish,
+    zFinishOnPull,
+    zStop,
+    zSetupFails,
+    idle,
+  }
+
+  val zstdCompletesOnFrameBoundary = st.zCompleted implies (st.zFrameComplete and not(st.zHasInput) and not(st.zOutputPending))
+  val zstdTruncationOnlyInsideFrame = st.zTruncated implies (st.zFailed and not(st.zFrameComplete))
+  val zstdContextClosedOnce = st.zCtxCloses <= 1 and (st.zStopped implies st.zCtxCloses == 1)
+  val invariant = and {
+    zstdCompletesOnFrameBoundary,
+    zstdTruncationOnlyInsideFrame,
+    zstdContextClosedOnce,
+  }
+
+  action bugZstdCompleteMidFrame: bool = all {
+    not(zTerminal), not(st.zInClosed),
+    st' = { ...st, zInClosed: true, zCompleted: true },
+  }
+
+  action bugZstdDropPendingOutput: bool = all {
+    not(zTerminal), st.zOutputPending, not(st.zHasInput),
+    st' = { ...st, zInClosed: true, zCompleted: true },
+  }
+
+  action bugZstdDoubleClose: bool = all {
+    st.zStopped,
+    st' = { ...st, zCtxCloses: st.zCtxCloses + 1 },
+  }
+
+  run zstdFramesCompleteTest =
+    init
+      .then(zPush)
+      .then(zDecompressStep(false, true, true))
+      .then(zDecompressStep(true, false, true))
+      .then(zPush)
+      .then(zDecompressStep(true, false, true))
+      .then(zUpstreamFinish)
+      .then(zStop)
+      .expect(and {
+        invariant,
+        st.zCompleted,
+        st.zCtxCloses == 1,
+        zstdFinishDecision(false, false, true, false) == 0,
+        zstdFinishDecision(false, false, false, true) == 1,
+        zstdFinishDecision(true, false, true, true) == 2,
+        zstdFinishDecision(false, true, false, false) == 3,
+      })
+
+  run zstdTruncatedFrameFailsTest =
+    init
+      .then(zPush)
+      .then(zDecompressStep(false, false, true))
+      .then(zUpstreamFinish)
+      .then(zStop)
+      .expect(and { invariant, st.zFailed, st.zTruncated, not(st.zCompleted), st.zCtxCloses == 1 })
+
+  run zstdPendingOutputDrainedAfterFinishTest =
+    init
+      .then(zPush)
+      .then(zDecompressStep(false, true, true))
+      .then(zUpstreamFinish)
+      .then(zDecompressStep(true, false, true))
+      .then(zFinishOnPull)
+      .then(zStop)
+      .expect(and { invariant, st.zCompleted, not(st.zOutputPending) })
+
+  run zstdDecoderSetupFailureClosesContextTest =
+    init
+      .then(zSetupFails)
+      .expect(and { invariant, st.zFailed, st.zCtxCloses == 1 })
+
+  // --- Negative-control runs ---
+  run bugZstdCompleteMidFrameTest =
+    init
+      .then(zPush)
+      .then(zDecompressStep(false, false, true))
+      .then(bugZstdCompleteMidFrame)
+      .expect(not(zstdCompletesOnFrameBoundary) and not(invariant))
+
+  run bugZstdDropPendingOutputTest =
+    init
+      .then(zPush)
+      .then(zDecompressStep(false, true, true))
+      .then(bugZstdDropPendingOutput)
+      .expect(not(zstdCompletesOnFrameBoundary) and not(invariant))
+
+  run bugZstdDoubleCloseTest =
+    init
+      .then(zStop)
+      .then(bugZstdDoubleClose)
+      .expect(not(zstdContextClosedOnce) and not(invariant))
+}

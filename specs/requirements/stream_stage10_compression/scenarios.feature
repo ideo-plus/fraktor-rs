@@ -32,3 +32,27 @@
     前提 zstd の設定と辞書がある
     もし 範囲の外の level・windowLog・辞書の切り出しを渡す
     ならば 設定は拒まれ、範囲の中の値だけが受け付けられる
+
+  @SCN-SCO-006 @EARS-SCO-010 @status:reverse-draft
+  シナリオ: 圧縮器が要素をすべて溜めたとき圧縮ステージは上流へ pull する
+    前提 圧縮ステージは要素を待っている
+    もし 圧縮器が空の出力を返す要素が届く
+    ならば ステージは何も push せずに次の要素を pull し、出力のある要素は push する
+
+  @SCN-SCO-007 @EARS-SCO-011 @EARS-SCO-012 @status:reverse-draft
+  シナリオ: gzip の trailer の食い違いで失敗し止まったステージは inflater を1回終了させる
+    前提 gzip の復号ステージは member を展開し終えて trailer を待っている
+    もし CRC-32 か ISIZE の食い違う trailer が届くか、ステージが止まる
+    ならば ステージは失敗し、止まったときは inflater をちょうど1回終了させる
+
+  @SCN-SCO-008 @EARS-SCO-013 @EARS-SCO-014 @status:reverse-draft
+  シナリオ: zstd の復号は frame の境界でだけ完了し途中の終わりで失敗し文脈を1回閉じる
+    前提 zstd の復号ステージは frame を復号している
+    もし 出力の buffer が埋まって zstd が出力を抱えたまま上流が完了するか、frame の途中で上流が完了する
+    ならば 抱えた出力を pull で出し切って frame の境界で完了するか「Truncated zstd stream」で失敗し、止まると文脈をちょうど1回閉じる
+
+  @SCN-SCO-009 @EARS-SCO-015 @EARS-SCO-008 @status:reverse-draft
+  シナリオ: zstd の圧縮と復号の設定と辞書を原典と同じ範囲で受け付ける
+    前提 zstd の圧縮と復号の設定がある
+    もし level・windowLog・maxBytesPerChunk・windowLogMax・辞書の offset と length を渡す
+    ならば 範囲の中の値と揃った offset と length だけでステージが作られる

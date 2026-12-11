@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! `ZstdCompressionSettings` (`ZstdCompressionSettings.scala:27-121`).
+
+use alloc::format;
+
+use fraktor_stream_kernel_domain::compression::ZstdParameterBounds;
+
+use crate::kernel::{compression::ZstdDictionary, error::StreamError, io::IllegalArgumentError};
+
+/// Settings of the zstd compression operator; every `with_*` validates and returns a new value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZstdCompressionSettings {
+  level: i32,
+  auto_flush: bool,
+  window_log: i32,
+  dictionary: Option<ZstdDictionary>,
+}
+
+impl ZstdCompressionSettings {
+  /// The defaults: level 3, auto flush, the window of the level, no dictionary.
+  #[must_use]
+  pub const fn new() -> Self {
+    Self { level: ZstdParameterBounds::DEFAULT_LEVEL, auto_flush: true, window_log: 0, dictionary: None }
+  }
+
+  fn validated(self) -> Result<Self, StreamError> {
+    if !ZstdParameterBounds::level_valid(self.level) {
+      return Err(StreamError::from_error(IllegalArgumentError::requirement_failed(&format!(
+        "level must be between {} and {}, was {}",
+        ZstdParameterBounds::MIN_LEVEL,
+        ZstdParameterBounds::MAX_LEVEL,
+        self.level
+      ))));
+    }
+    if !ZstdParameterBounds::window_log_valid(self.window_log) {
+      return Err(StreamError::from_error(IllegalArgumentError::requirement_failed(&format!(
+        "windowLog must be 0 or between {} and {}, was {}",
+        ZstdParameterBounds::MIN_WINDOW_LOG,
+        ZstdParameterBounds::MAX_WINDOW_LOG,
+        self.window_log
+      ))));
+    }
+    Ok(self)
+  }
+
+  /// The compression level.
+  #[must_use]
+  pub const fn level(&self) -> i32 {
+    self.level
+  }
+
+  /// Whether each element is flushed.
+  #[must_use]
+  pub const fn auto_flush(&self) -> bool {
+    self.auto_flush
+  }
+
+  /// The log2 of the window size, 0 for the default of the level.
+  #[must_use]
+  pub const fn window_log(&self) -> i32 {
+    self.window_log
+  }
+
+  /// The dictionary.
+  #[must_use]
+  pub const fn dictionary(&self) -> Option<&ZstdDictionary> {
+    self.dictionary.as_ref()
+  }
+
+  /// Sets the level (`withLevel`).
+  ///
+  /// # Errors
+  /// Returns `IllegalArgumentError` for a level outside the zstd range.
+  pub fn with_level(&self, level: i32) -> Result<Self, StreamError> {
+    Self { level, ..self.clone() }.validated()
+  }
+
+  /// Sets whether each element is flushed (`withAutoFlush`).
+  #[must_use]
+  pub fn with_auto_flush(&self, auto_flush: bool) -> Self {
+    Self { auto_flush, ..self.clone() }
+  }
+
+  /// Sets the window log (`withWindowLog`).
+  ///
+  /// # Errors
+  /// Returns `IllegalArgumentError` for a value other than 0 outside the zstd range.
+  pub fn with_window_log(&self, window_log: i32) -> Result<Self, StreamError> {
+    Self { window_log, ..self.clone() }.validated()
+  }
+
+  /// Sets the dictionary (`withDictionary`).
+  #[must_use]
+  pub fn with_dictionary(&self, dictionary: ZstdDictionary) -> Self {
+    Self { dictionary: Some(dictionary), ..self.clone() }
+  }
+
+  /// Removes the dictionary (`withoutDictionary`).
+  #[must_use]
+  pub fn without_dictionary(&self) -> Self {
+    Self { dictionary: None, ..self.clone() }
+  }
+}
+
+impl Default for ZstdCompressionSettings {
+  fn default() -> Self {
+    Self::new()
+  }
+}

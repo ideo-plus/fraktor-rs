@@ -32,6 +32,13 @@ pub enum IoErrorKind {
   InvalidArgument,
   /// The channel or stream was closed (`ClosedChannelException`, `IOException("Stream closed")`).
   Closed,
+  /// Corrupt compressed data (`java.util.zip.DataFormatException`).
+  DataFormat,
+  /// A libzstd failure (`com.github.luben.zstd.ZstdException`).
+  Zstd,
+  /// The native codec state was released (`IllegalStateException` of a closed zstd context or
+  /// an ended `Deflater`).
+  IllegalState,
   /// Any other IO failure (`IOException`).
   Other,
 }

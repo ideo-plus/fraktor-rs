@@ -34,3 +34,11 @@ requirements:
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/ZstdCompressionSettings.scala:37-44
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDictionaryImpl.scala:32-36
+- id: SRS-SCO-004
+  parent: SRS-SCO-000
+  title: zstd の復号と文脈の解放
+  description: zstd の復号ステージは残りの入力と zstd が抱える出力を復号し終えてから frame の境界でだけ完了し、frame の途中の終わりで失敗し、文脈をちょうど1回閉じること。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/impl/io/compression/ZstdDecompressor.scala:52-139
+  - stream/src/main/scala/org/apache/pekko/stream/ZstdDecompressionSettings.scala:36-39
