@@ -48,6 +48,12 @@ impl SerializationError {
     )
   }
 
+  // A built-in serializer was given the absent value where Pekko dereferences
+  // it and throws `NullPointerException`.
+  pub(super) fn null_pointer(target: &str) -> Self {
+    Self::new(SerializationErrorKind::NullPointer, format!("the null value cannot be used as [{target}]"))
+  }
+
   // A fixed-width reader was given fewer bytes than it reads, where Pekko's
   // array access throws `ArrayIndexOutOfBoundsException` at `index`.
   pub(super) fn index_out_of_bounds(index: usize, length: usize) -> Self {

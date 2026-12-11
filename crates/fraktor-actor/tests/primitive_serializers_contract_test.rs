@@ -28,7 +28,7 @@ use fraktor_actor_kernel::kernel::{
   bytes::{byte_iterator::ByteOrder, byte_string::ByteString, ByteBuffer},
   message::Message,
   serialization::{
-    ByteBufferSerializer, DeserializeContext, SerializableType, Serialization, SerializationError,
+    ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType, Serialization, SerializationError,
     SerializationErrorKind, SerializationExtension, SerializationSettings, SerializationSetup, Serializer,
     SerializerDetails, SerializerId,
   },
@@ -453,14 +453,114 @@ fn a_byte_string_fills_a_small_buffer_before_overflowing() {
   }
 }
 
+// Inputs and the strings that Java's `new String(bytes, UTF_8)` gives for them,
+// observed with JDK 26 (`String.decodeUTF8_UTF16`), which Pekko's
+// StringSerializer calls (`PrimitiveSerializers.scala:119`, `:125`).
+const JAVA_UTF8: [(&str, &str); 24] = [
+  ("ff61e282", "\u{FFFD}a\u{FFFD}"),
+  ("eda080", "\u{FFFD}"),
+  ("eda080e282ac", "\u{FFFD}\u{20AC}"),
+  ("e08080", "\u{FFFD}\u{FFFD}\u{FFFD}"),
+  ("e0a080", "\u{800}"),
+  ("c0af", "\u{FFFD}\u{FFFD}"),
+  ("c280", "\u{80}"),
+  ("c2", "\u{FFFD}"),
+  ("c241", "\u{FFFD}A"),
+  ("e282", "\u{FFFD}"),
+  ("e241", "\u{FFFD}A"),
+  ("e0", "\u{FFFD}"),
+  ("f0", "\u{FFFD}"),
+  ("f09080", "\u{FFFD}"),
+  ("f0908041", "\u{FFFD}A"),
+  ("f08080", "\u{FFFD}\u{FFFD}\u{FFFD}"),
+  ("f4908080", "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"),
+  ("f5808080", "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"),
+  ("f8", "\u{FFFD}"),
+  ("80", "\u{FFFD}"),
+  ("f0b0b041", "\u{FFFD}A"),
+  ("edbfbf", "\u{FFFD}"),
+  ("efbfbf", "\u{FFFF}"),
+  ("f09f9880", "\u{1F600}"),
+];
+
+fn hex(text: &str) -> Vec<u8> {
+  (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect()
+}
+
+// The inputs whose decoding by the string serializer, from bytes or from a
+// buffer, differs from Java's.
+fn java_utf8_violations(serialization: &Serialization) -> Vec<&'static str> {
+  JAVA_UTF8
+    .into_iter()
+    .filter(|(input, expected)| {
+      let bytes = hex(input);
+      let text = read(serialization, SerializerId::PRIMITIVE_STRING, &bytes).unwrap();
+      let from_buffer = read_buffer(serialization, SerializerId::PRIMITIVE_STRING, ByteOrder::LittleEndian, &bytes);
+      text.downcast_ref::<String>().map(String::as_str) != Some(*expected)
+        || from_buffer.downcast_ref::<String>().map(String::as_str) != Some(*expected)
+    })
+    .map(|(input, _)| input)
+    .collect()
+}
+
 #[test]
-fn malformed_utf8_reads_with_replacement_characters() {
+fn malformed_utf8_reads_with_the_replacements_of_java() {
   let serialization = extension(&reference_system("PrimitiveUtf8"));
-  let bytes = [0xff, b'a', 0xe2, 0x82];
-  let text = read(&serialization, SerializerId::PRIMITIVE_STRING, &bytes).unwrap();
-  assert_eq!(text.downcast_ref::<String>().map(String::as_str), Some("\u{FFFD}a\u{FFFD}"));
-  let from_buffer = read_buffer(&serialization, SerializerId::PRIMITIVE_STRING, ByteOrder::LittleEndian, &bytes);
-  assert_eq!(from_buffer.downcast_ref::<String>().map(String::as_str), Some("\u{FFFD}a\u{FFFD}"));
+  assert_eq!(java_utf8_violations(&serialization), Vec::<&str>::new());
+
+  // Negative control: Rust's own replacement rules differ from Java's for an
+  // encoded surrogate, so the table rejects a reader that uses them.
+  let lossy = JAVA_UTF8
+    .into_iter()
+    .filter(|(input, expected)| String::from_utf8_lossy(&hex(input)) != *expected)
+    .map(|(input, _)| input)
+    .collect::<Vec<_>>();
+  assert!(lossy.contains(&"eda080") && lossy.contains(&"edbfbf"), "{lossy:?}");
+
+  // Valid UTF-8 reads back unchanged.
+  let mut state = 0x5EED_u32;
+  for _ in 0..256 {
+    let text = (0..16)
+      .filter_map(|_| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        char::from_u32(state % 0x11_0000)
+      })
+      .collect::<String>();
+    let restored = read(&serialization, SerializerId::PRIMITIVE_STRING, text.as_bytes()).unwrap();
+    assert_eq!(restored.downcast_ref::<String>(), Some(&text));
+  }
+}
+
+// Scala's `Long.unbox` and `Int.unbox` read the null value as zero
+// (`PrimitiveSerializers.scala:35`, `:41`, `:76`, `:81`). The String and
+// ByteString serializers dereference it (`:122`, `:140-145`, `:149-151`) and
+// BooleanSerializer rejects it as `Non boolean flag: null` (`:183`, `:200`).
+#[test]
+fn the_null_value_follows_the_unboxing_of_the_original() {
+  let serialization = extension(&reference_system("PrimitiveNull"));
+  let null = NullSerializer::null_message();
+  for (id, zero) in [(18, vec![0_u8; 8]), (19, vec![0_u8; 4])] {
+    let serializer = serialization.serializer_by_identity(SerializerId::new(id)).unwrap();
+    assert_eq!(serializer.to_binary(&null).unwrap(), zero, "{}", serializer.class_name());
+    let mut buffer = ByteBuffer::allocate(16);
+    serializer.as_byte_buffer().unwrap().to_binary_into(&null, &mut buffer).unwrap();
+    assert_eq!(buffer.position(), zero.len());
+  }
+  for (id, kind) in [
+    (20, SerializationErrorKind::NullPointer),
+    (21, SerializationErrorKind::NullPointer),
+    (35, SerializationErrorKind::IllegalArgument),
+  ] {
+    let serializer = serialization.serializer_by_identity(SerializerId::new(id)).unwrap();
+    let error = serializer.to_binary(&null).unwrap_err();
+    assert_eq!(error.kind(), kind, "{}", serializer.class_name());
+    let mut buffer = ByteBuffer::allocate(16);
+    let error = serializer.as_byte_buffer().unwrap().to_binary_into(&null, &mut buffer).unwrap_err();
+    assert_eq!(error.kind(), kind, "{}", serializer.class_name());
+    assert_eq!(buffer.position(), 0);
+  }
+  let boolean = serialization.serializer_by_identity(SerializerId::PRIMITIVE_BOOLEAN).unwrap();
+  assert_eq!(boolean.to_binary(&null).unwrap_err().message(), "Non boolean flag: null");
 }
 
 #[test]

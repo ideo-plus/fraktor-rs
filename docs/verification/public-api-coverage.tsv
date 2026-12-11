@@ -4415,6 +4415,7 @@ pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::Illegal
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::IllegalState	data-value
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::JavaSerializationDisabled	data-value
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::NotSerializable	serialization-errors-and-null
+pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::NullPointer	serialization-errors-and-null
 pub fraktor_actor_kernel::kernel::serialization::SerializationErrorKind::Other	data-value
 pub fraktor_actor_kernel::kernel::text::version::VersionParseError::Empty	gap-collections
 pub fraktor_actor_kernel::kernel::text::version::VersionParseError::InvalidNumber	gap-collections

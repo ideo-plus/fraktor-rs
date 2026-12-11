@@ -181,3 +181,21 @@ requirements:
     sources:
       - actor/src/main/resources/reference.conf:869-872
       - actor/src/main/scala/org/apache/pekko/serialization/Serialization.scala:510-523
+  - id: EARS-SER-022
+    parent: SRS-SER-013
+    pattern: unwanted
+    text: もし読んだバイト列が不正な UTF-8 を含む場合、直列化器は Java の new String(bytes, UTF_8) と同じ単位で不正な列を置換文字 1 つに置き換えなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:116-125
+  - id: EARS-SER-023
+    parent: SRS-SER-016
+    pattern: unwanted
+    text: もしプリミティブの直列化器に値の欠如を渡した場合、直列化器は Long と Int では 0 を書き、String と ByteString では NullPointer、Boolean では IllegalArgument の失敗を返さなければならない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:34-36
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:76-76
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:122-122
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:139-145
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:179-186

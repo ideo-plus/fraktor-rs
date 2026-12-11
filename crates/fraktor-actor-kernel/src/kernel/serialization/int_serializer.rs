@@ -20,7 +20,10 @@ use alloc::vec::Vec;
 
 use crate::kernel::{bytes::ByteBuffer, message::Message};
 
-use super::{ByteBufferSerializer, DeserializeContext, SerializableType, SerializationError, Serializer, SerializerId};
+use super::{
+  ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType, SerializationError, Serializer,
+  SerializerId,
+};
 
 /// The built-in serializer for `i32`, written as 4 little-endian bytes.
 ///
@@ -39,7 +42,11 @@ impl IntSerializer {
     Self { id }
   }
 
+  // Scala's `unbox` reads the null value as zero.
   fn payload(message: &Message) -> Result<i32, SerializationError> {
+    if NullSerializer::is_null_message(message) {
+      return Ok(0);
+    }
     message.downcast_ref::<i32>().copied().ok_or_else(|| SerializationError::class_cast(message, "java.lang.Integer"))
   }
 }

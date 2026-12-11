@@ -112,7 +112,7 @@ requirements:
   - id: SRS-SER-013
     parent: SRS-SER-009
     title: 文字列の書式
-    description: String を UTF-8 のバイト列で書き、読むときは不正な列を置換文字にして失敗しない。
+    description: String を UTF-8 のバイト列で書き、読むときは不正な列を Java の new String(bytes, UTF_8) と同じ単位で置換文字にして失敗しない。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:107-127
@@ -135,7 +135,7 @@ requirements:
   - id: SRS-SER-016
     parent: SRS-SER-009
     title: 型の違う値の拒否
-    description: プリミティブの直列化器は、受け持つ型でない値を書かずに失敗する。原典の ClassCastException は ClassCast、IllegalArgumentException は IllegalArgument の失敗の種類で表し、利用者は種類で分けられる。
+    description: プリミティブの直列化器は、受け持つ型でない値を書かずに失敗する。値の欠如は、Long と Int では原典の unbox と同じく 0 として書き、String と ByteString では NullPointer、Boolean では IllegalArgument で拒む。原典の ClassCastException は ClassCast、IllegalArgumentException は IllegalArgument の失敗の種類で表し、利用者は種類で分けられる。
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:34-36

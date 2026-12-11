@@ -133,3 +133,15 @@
     前提 org.apache.pekko.util.ByteString に別の直列化器を割り当てる
     もし 具象の表現の割り当てがあるときと無いときに ByteString の直列化器を引く
     ならば 具象の割り当てがあればそれが、無ければ抽象の名前の割り当てが選ばれる
+
+  @SCN-SER-023 @EARS-SER-022 @status:reverse-draft
+  シナリオ: 不正な UTF-8 を読む
+    前提 符号化したサロゲートや途中で切れた列などの不正な UTF-8 と、JDK で観測した文字列がある
+    もし バイト配列とバッファから読む
+    ならば JDK と同じ文字列が返る
+
+  @SCN-SER-024 @EARS-SER-023 @status:reverse-draft
+  シナリオ: 値の欠如を渡す
+    前提 プリミティブの直列化器と値の欠如がある
+    もし バイト配列とバッファに書く
+    ならば Long と Int は 0 を書き、String と ByteString は NullPointer、Boolean は IllegalArgument を返す

@@ -24,6 +24,7 @@ mod byte_buffer_serializer;
 mod byte_string_serializer;
 mod deserialize_context;
 mod int_serializer;
+mod java_utf8_decoder;
 mod long_serializer;
 mod null_serializer;
 mod serializable_type;

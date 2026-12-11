@@ -493,9 +493,10 @@
     "pbt": [
       "crates/fraktor-actor/tests/serialization_contract_test.rs#absent_and_incompatible_serializers_report_the_exact_failure",
       "crates/fraktor-actor/tests/byte_buffer_serialization_test.rs#out_of_bounds_operations_do_not_move_the_cursor",
-      "crates/fraktor-actor/tests/primitive_serializers_contract_test.rs#payloads_of_another_type_are_rejected_before_writing"
+      "crates/fraktor-actor/tests/primitive_serializers_contract_test.rs#payloads_of_another_type_are_rejected_before_writing",
+      "crates/fraktor-actor/tests/primitive_serializers_contract_test.rs#the_null_value_follows_the_unboxing_of_the_original"
     ],
-    "scope": "未設定 ID、無効にした割り当て、バッファの容量のエラーを照合する。受信バイト列の長さを変え、ID 0 の読み取りが値の欠如を返すことを確かめる。プリミティブの直列化器に別の型の値を渡し、型の変換の失敗（ClassCast）と引数の失敗（IllegalArgument）を種類で分けられることを確かめる。"
+    "scope": "未設定 ID、無効にした割り当て、バッファの容量のエラーを照合する。受信バイト列の長さを変え、ID 0 の読み取りが値の欠如を返すことを確かめる。プリミティブの直列化器に別の型の値を渡し、型の変換の失敗（ClassCast）と引数の失敗（IllegalArgument）を種類で分けられることを確かめる。値の欠如を Long・Int は 0 として書き、String・ByteString は NullPointer、Boolean は IllegalArgument で拒むことを確かめる。"
   },
   "serialization-extension-creation": {
     "mbt": [

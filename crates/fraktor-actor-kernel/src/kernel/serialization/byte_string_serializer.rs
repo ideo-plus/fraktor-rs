@@ -23,7 +23,10 @@ use crate::kernel::{
   message::Message,
 };
 
-use super::{ByteBufferSerializer, DeserializeContext, SerializableType, SerializationError, Serializer, SerializerId};
+use super::{
+  ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType, SerializationError, Serializer,
+  SerializerId,
+};
 
 /// The built-in serializer for `ByteString`, written as its bytes in order.
 ///
@@ -44,6 +47,9 @@ impl ByteStringSerializer {
   }
 
   fn payload(message: &Message) -> Result<&ByteString, SerializationError> {
+    if NullSerializer::is_null_message(message) {
+      return Err(SerializationError::null_pointer("org.apache.pekko.util.ByteString"));
+    }
     message
       .downcast_ref::<ByteString>()
       .ok_or_else(|| SerializationError::class_cast(message, "org.apache.pekko.util.ByteString"))

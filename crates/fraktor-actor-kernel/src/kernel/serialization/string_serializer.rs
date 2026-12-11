@@ -20,12 +20,16 @@ use alloc::{string::String, vec::Vec};
 
 use crate::kernel::{bytes::ByteBuffer, message::Message};
 
-use super::{ByteBufferSerializer, DeserializeContext, SerializableType, SerializationError, Serializer, SerializerId};
+use super::{
+  java_utf8_decoder::JavaUtf8Decoder, ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType,
+  SerializationError, Serializer, SerializerId,
+};
 
 /// The built-in serializer for `String`, written as its UTF-8 bytes.
 ///
-/// Reading replaces malformed UTF-8 with U+FFFD instead of failing, as Java's
-/// `new String(bytes, UTF_8)` in Pekko's `StringSerializer` does.
+/// Reading replaces malformed UTF-8 with U+FFFD instead of failing, with the
+/// same replacements as Java's `new String(bytes, UTF_8)` in Pekko's
+/// `StringSerializer`.
 pub(super) struct StringSerializer {
   id: SerializerId,
 }
@@ -40,11 +44,14 @@ impl StringSerializer {
   }
 
   fn payload(message: &Message) -> Result<&String, SerializationError> {
+    if NullSerializer::is_null_message(message) {
+      return Err(SerializationError::null_pointer("java.lang.String"));
+    }
     message.downcast_ref::<String>().ok_or_else(|| SerializationError::class_cast(message, "java.lang.String"))
   }
 
   fn decode(bytes: &[u8]) -> Message {
-    Message::new(String::from_utf8_lossy(bytes).into_owned())
+    Message::new(JavaUtf8Decoder::decode(bytes))
   }
 }
 

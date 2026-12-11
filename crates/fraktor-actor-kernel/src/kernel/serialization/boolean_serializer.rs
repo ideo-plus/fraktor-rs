@@ -21,8 +21,8 @@ use alloc::{format, vec, vec::Vec};
 use crate::kernel::{bytes::ByteBuffer, message::Message};
 
 use super::{
-  ByteBufferSerializer, DeserializeContext, SerializableType, SerializationError, SerializationErrorKind, Serializer,
-  SerializerId,
+  ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType, SerializationError,
+  SerializationErrorKind, Serializer, SerializerId,
 };
 
 /// The built-in serializer for `bool`, written as the byte 1 or 0.
@@ -47,6 +47,10 @@ impl BooleanSerializer {
     match message.downcast_ref::<bool>() {
       | Some(true) => Ok(Self::TRUE_BYTE),
       | Some(false) => Ok(Self::FALSE_BYTE),
+      // Pekko prints the null value as `null`.
+      | None if NullSerializer::is_null_message(message) => {
+        Err(SerializationError::new(SerializationErrorKind::IllegalArgument, "Non boolean flag: null"))
+      },
       | None => Err(SerializationError::new(
         SerializationErrorKind::IllegalArgument,
         format!("Non boolean flag: [{}]", message.payload_type_name()),

@@ -118,7 +118,6 @@ scenarios:
     rust_tests:
       - crates/fraktor-actor/tests/primitives_serialization_spec.rs::string_serializer_serializes_and_deserializes_each_scenario
       - crates/fraktor-actor/tests/primitives_serialization_spec.rs::string_serializer_serializes_and_deserializes_each_scenario_using_byte_buffers
-      - crates/fraktor-actor/tests/primitive_serializers_contract_test.rs::malformed_utf8_reads_with_replacement_characters
   SCN-SER-017:
     quint_excluded_reason: 値の変換で状態を持たない。原典の 6 つの ByteString の往復を Rust の試験で照合する。
     rust_tests:
@@ -149,6 +148,14 @@ scenarios:
     quint_excluded_reason: 割り当ての表を一度引いて決まる。具象の割り当ての有無で選ばれる直列化器を Rust の試験で照合する。親子の並べ替えは W2 の Quint が受け持つ。
     rust_tests:
       - crates/fraktor-actor/tests/primitive_serializers_contract_test.rs::the_abstract_byte_string_name_binds_every_representation
+  SCN-SER-023:
+    quint_excluded_reason: 一度の読み取りの入力だけで決まる。JDK で観測した表と有効な UTF-8 の往復を Rust の試験で照合し、Rust の from_utf8_lossy の置き換えを負の対照にする。
+    rust_tests:
+      - crates/fraktor-actor/tests/primitive_serializers_contract_test.rs::malformed_utf8_reads_with_the_replacements_of_java
+  SCN-SER-024:
+    quint_excluded_reason: 一度の書き込みの値だけで決まる。5 つの直列化器の値の欠如の扱いを Rust の試験で照合する。
+    rust_tests:
+      - crates/fraktor-actor/tests/primitive_serializers_contract_test.rs::the_null_value_follows_the_unboxing_of_the_original
 negative_control_runs:
   duplicateIdTest:
     ears_ids: [EARS-SER-001]
@@ -164,7 +171,7 @@ gaps:
     reason: 段の表で W2・W5 または承認済みの JVM 固有差の記録に割り当てられたケース。
   - id: GAP-SER-PRIMITIVE-FORMATS
     issue: '#1759'
-    ears_ids: [EARS-SER-010, EARS-SER-011, EARS-SER-012, EARS-SER-013, EARS-SER-014, EARS-SER-015, EARS-SER-016, EARS-SER-017, EARS-SER-018, EARS-SER-019, EARS-SER-020, EARS-SER-021]
+    ears_ids: [EARS-SER-010, EARS-SER-011, EARS-SER-012, EARS-SER-013, EARS-SER-014, EARS-SER-015, EARS-SER-016, EARS-SER-017, EARS-SER-018, EARS-SER-019, EARS-SER-020, EARS-SER-021, EARS-SER-022, EARS-SER-023]
     reason: 段 W3 は状態を持たない値の変換で、Quint を持たない（設計 serialization-port-plan.md の段の表）。負の対照は primitive_serializers_contract_test.rs の壊した直列化器 BigEndianLong・BigEndianInt・LenientBoolean で、整数の書式とフラグのバイトの性質の関数がそれを退ける。
   - id: GAP-SER-STATELESS
     issue: '#1759'
