@@ -102,32 +102,35 @@ class FastGatesTest(unittest.TestCase):
 
     def test_paths_select_only_their_gates(self) -> None:
         cases = {
-            "docs/notes.md": (),
+            "README.md": (),
+            "docs/notes.md": ("ledger",),
             "crates/a/src/deep/new file.rs": ("license", "hygiene", "aislop"),
             "crates/a/specs/model.qnt": ("python", "hygiene"),
             "tools/license-headers/header_check.py": ("python", "license", "aislop"),
-            "docs/design/issue-206-known-exceptions.md": ("license",),
+            "docs/design/issue-206-known-exceptions.md": ("ledger", "license"),
             "ledger/nodes.yaml": ("ledger",),
             "docs/baseline/v2.0.0-port-targets.tsv": ("ledger",),
             "tools/pekko-source/pekko-baseline.env": ("python", "ledger"),
             "tools/merge-gate/merge_queue_gate.py": ("python", "aislop"),
-            "scripts/check_src_hygiene_test.py": ("python", "aislop"),
-            "scripts/bug_pr_mbt.py": ("python", "aislop"),
-            "scripts/gha_expr.py": ("python", "aislop"),
-            "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
-            "scripts/check_ignored_tests.py": ("python", "hygiene", "aislop"),
-            "scripts/check_ignored_tests_test.py": ("python", "aislop"),
-            "scripts/check_typed_actor_context_tests.py": ("python", "hygiene", "aislop"),
-            "scripts/check_typed_actor_context_tests_test.py": ("python", "aislop"),
-            "scripts/check_direct_spin_mutex.py": ("python", "hygiene", "aislop"),
-            "scripts/check_direct_spin_mutex_test.py": ("python", "aislop"),
-            "scripts/direct-spin-mutex-baseline.json": ("hygiene",),
-            "scripts/direct-spin-mutex-exclusions.json": ("hygiene",),
-            "scripts/quint_lean_inventory.py": ("python", "aislop"),
-            "docs/design/quint-lean-coverage.md": ("python",),
+            "scripts/check_src_hygiene_test.py": ("python", "ledger", "aislop"),
+            "scripts/bug_pr_mbt.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/gha_expr.py": ("python", "ledger", "aislop"),
+            "scripts/src-hygiene-allow-baseline.json": ("ledger", "hygiene"),
+            "scripts/check_ignored_tests.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_ignored_tests_test.py": ("python", "ledger", "aislop"),
+            "scripts/ignored_tests_scan.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/review_bot_wait.py": ("python", "ledger", "aislop"),
+            "scripts/check_typed_actor_context_tests.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_typed_actor_context_tests_test.py": ("python", "ledger", "aislop"),
+            "scripts/check_direct_spin_mutex.py": ("python", "ledger", "hygiene", "aislop"),
+            "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
+            "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
+            "scripts/direct-spin-mutex-exclusions.json": ("ledger", "hygiene"),
+            "scripts/quint_lean_inventory.py": ("python", "ledger", "aislop"),
+            "docs/design/quint-lean-coverage.md": ("python", "ledger"),
             "tools/kernel-source-tests/src/lib.rs": ("hygiene", "aislop"),
             "examples/demo/main.rs": ("hygiene", "aislop"),
-            "scripts/aislop-accepted.json": ("aislop",),
+            "scripts/aislop-accepted.json": ("ledger", "aislop"),
         }
         for path, gates in cases.items():
             with self.subTest(path=path):
@@ -168,16 +171,16 @@ class FastGatesTest(unittest.TestCase):
 
     def test_rename_checks_the_old_and_new_paths(self) -> None:
         self.git("mv", "crates/a/src/lib.rs", "docs/old.rs")
-        self.assert_gates("license", "hygiene", "aislop")
+        self.assert_gates("ledger", "license", "hygiene", "aislop")
 
     def test_deleted_manifest_entry_selects_license_gate(self) -> None:
         self.git("rm", "docs/licensed.md")
-        self.assert_gates("license")
+        self.assert_gates("ledger", "license")
 
     def test_new_tracked_spdx_selects_license_gate(self) -> None:
         self.write("docs/new.md", "<!-- SPDX-License-Identifier: MIT -->\n")
         self.git("add", "docs/new.md")
-        self.assert_gates("license")
+        self.assert_gates("ledger", "license")
 
     def test_existing_pekko_checkout_is_reused(self) -> None:
         self.write("ledger/nodes.yaml")
@@ -185,7 +188,7 @@ class FastGatesTest(unittest.TestCase):
         self.assert_gates("ledger")
 
     def test_license_gate_uses_pekko_repo_without_preparing(self) -> None:
-        self.write("docs/design/issue-206-known-exceptions.md")
+        self.write("crates/a/src/lib.rs", "changed\n")
         self.env["PEKKO_REPO"] = str(self.repo / "elsewhere")
         result = self.run_gates()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -195,7 +198,7 @@ class FastGatesTest(unittest.TestCase):
 
     def test_license_gate_checks_the_origins_of_changed_files(self) -> None:
         self.write("docs/design/issue-206-known-exceptions.md")
-        self.assert_gates("license")
+        self.assert_gates("ledger", "license")
         calls = self.log.read_text(encoding="utf-8").splitlines()
         self.assertIn(
             "uv run --with pyyaml python3 tools/license-headers/check_changed_origins.py", calls,
@@ -204,7 +207,7 @@ class FastGatesTest(unittest.TestCase):
     def test_unselected_aislop_needs_no_node_modules(self) -> None:
         (self.repo / "node_modules").rmdir()
         self.assert_gates()
-        self.write("scripts/aislop-accepted.json")
+        self.write(".aislop/config.json")
         self.assert_gates(args=("--skip-aislop",))
 
     def test_all_and_github_actions_run_every_gate(self) -> None:
@@ -245,10 +248,11 @@ class FastGatesTest(unittest.TestCase):
 
     def test_a_slow_test_runs_when_a_path_it_reads_changes(self) -> None:
         cases = {
-            "scripts/bug_pr_mbt.py": {"scripts/bug_pr_mbt_test.py"},
+            "scripts/bug_pr_mbt.py": {"scripts/bug_pr_mbt_test.py", "scripts/select_fast_gates_audit_test.py"},
             "ledger/tools/pekko_baseline.py": {
                 "ledger/tools/goal_complete_gate_test.py", "ledger/tools/verify_red_test.py",
                 "ledger/tools/verify_green_test.py", "ledger/tools/pekko_baseline_test.py",
+                "scripts/select_fast_gates_audit_test.py",
             },
             ".github/workflows/ci.yml": {"ledger/tools/pekko_baseline_test.py"},
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
@@ -314,6 +318,17 @@ class FastGatesTest(unittest.TestCase):
                     self.assertTrue(
                         test.selected_by({module}), f"{test.path} imports {module}, which its inputs miss",
                     )
+
+    def test_relocate_scope_md_selects_ledger_gate(self) -> None:
+        for path in ("docs/design/example.md", "docs/notes.md", "scripts/notes.md", ".takt/notes.md", "ledger/notes.md"):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                result = self.run_gates("--skip-aislop")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+                self.assertIn("uv run --with pyyaml python3 ledger/tools/relocate_nodes.py check", calls)
 
 def local_import_closure(start: Path) -> set[str]:
     """Return the repo files a test imports, directly or not, from its own directory or scripts/."""
