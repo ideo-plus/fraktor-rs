@@ -52,6 +52,9 @@ uv run python3 scripts/check_examples_output.py
 | 20 | `stream_quickstart_sample` | `Source`・`Flow`・`Sink`・`RunnableGraph`・需要駆動配送・完了とエラー伝播・`StreamMaterializer::shutdown` | 入門 | stream | `docs/src/test/scala/docs/stream/QuickStartDocSpec.scala` |
 | 21 | `stream_materializer_attributes_sample` | `StreamMaterializer`・`Attributes`（入力バッファ・名前・設定継承）・materialized value 合成・fusing / 非同期境界 | 初級 | stream | `docs/src/test/scala/docs/stream/CompositionDocSpec.scala`, `docs/src/test/scala/docs/stream/StreamBuffersRateSpec.scala` |
 | 22 | `stream_custom_graph_stage_sample` | `StageLogic`（`InHandler` / `OutHandler`）によるカスタム変換ステージ（偶数フィルタ・累積集計）・`GraphInterpreter`・`DetacherLogic` | 中級 | stream | `docs/src/test/scala/docs/stream/customization/CustomLinearProcessingSpec.scala` |
+| 23 | `classic_router_pool_group` | ルータ（RoundRobin / Random / Broadcast / ScatterGatherFirstCompleted の pool・group、SmallestMailbox の pool と直接選択、routee 管理・`Broadcast(PoisonPill)`） | 中級 | classic | `docs/src/test/scala/docs/routing/RouterDocSpec.scala` |
+| 24 | `classic_custom_routing_logic` | カスタム `RoutingLogic`（`RedundancyRoutingLogic`）と `CustomRoutee` テスト | 上級 | classic | `docs/src/test/scala/docs/routing/CustomRouterDocSpec.scala` |
+| 25 | `classic_worker_pool` | ワーカープール（`Master` 内蔵 `Router` と `Terminated` 時の自動補充） | 中級 | classic | `docs/src/test/scala/docs/routing/RouterDocSpec.scala`（`#router-in-actor`） |
 
 ### テスト例（`examples/tests/`）
 

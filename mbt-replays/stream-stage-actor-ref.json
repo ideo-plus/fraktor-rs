@@ -1,0 +1,9 @@
+{
+  "spec": "crates/fraktor-stream-kernel/specs/stage_actor_ref.qnt",
+  "package": "fraktor-stream-kernel",
+  "target": "stage_actor_ref_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "test": "stage_actor_ref_runs_replay_on_interpreter",
+  "selection_tracking_issue": 1898
+}

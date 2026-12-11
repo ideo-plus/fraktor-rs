@@ -27,24 +27,26 @@
 //! type alone would take them for the same message (#1468); Pekko compares
 //! them with `!=` (`DeathWatch.scala:126-131`).
 //!
-//! The three "fail when" cases check that the watcher stops, as the
-//! original's `expectStopped()` does. The original also expects the
-//! `IllegalStateException` in the log through `LoggingTestKit`, which waits
-//! for #1395; the classic `watch_with_redefinition_test.rs` of
-//! `fraktor-actor` checks the text on the same kernel path.
+//! The three "fail when" cases expect the text of the original's
+//! `IllegalStateException` in the log through `LoggingTestKit`, and check
+//! that the watcher stops, as the original's `expectStopped()` does. The text
+//! names the registered and the new message by the type of the actor's
+//! messages, as `toString` names a case object (#1574).
 //!
 //! The other three cases wait for supervision (#1397) and `LoggingTestKit`
 //! (#1395): the two that expect `ChildFailed` and the DeathPact case.
 
-use core::convert::Infallible;
+use core::{any::type_name, convert::Infallible};
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Behaviors, Signal},
 };
-use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, test_probe::TestProbe};
+use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, logging_test_kit::LoggingTestKit, test_probe::TestProbe};
 
 const SYSTEM_NAME: &str = "WatchSpec";
+
+const NOT_OVERWRITTEN: &str = "termination message was not overwritten";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stop;
@@ -195,6 +197,17 @@ impl ErrorTestSetup {
   fn expect_stopped(&self) {
     self.stop_probe.expect_terminated(&self.watcher);
   }
+
+  /// Expects the failure whose text renders the registered and the new
+  /// message as `from` and `to`, while `code` runs.
+  fn expect_not_overwritten(&self, from: &str, to: &str, code: impl FnOnce()) {
+    let expected = format!("{NOT_OVERWRITTEN} from [{from}] to [{to}]");
+    LoggingTestKit::error(expected).expect(self.kit.system(), code);
+  }
+}
+
+fn some_message() -> String {
+  format!("Some({})", type_name::<Message>())
 }
 
 use CustomTerminationMessage::{CustomTerminationMessage as Custom1, CustomTerminationMessage2 as Custom2};
@@ -291,7 +304,9 @@ fn allow_watch_message_redefinition_using_unwatch() {
 fn fail_when_watch_is_used_after_watch_with_on_same_subject() {
   let setup = ErrorTestSetup::new();
   setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
-  setup.watcher.tell(Message::StartWatching(setup.terminator.clone()));
+  setup.expect_not_overwritten(&some_message(), "None", || {
+    setup.watcher.tell(Message::StartWatching(setup.terminator.clone()));
+  });
   // supervisor should have stopped the actor
   setup.expect_stopped();
   drop(setup.kit);
@@ -303,7 +318,9 @@ fn fail_when_watch_is_used_after_watch_with_on_same_subject() {
 fn fail_when_watch_with_is_used_after_watch_with_with_different_termination_message() {
   let setup = ErrorTestSetup::new();
   setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
-  setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom2));
+  setup.expect_not_overwritten(&some_message(), &some_message(), || {
+    setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom2));
+  });
   // supervisor should have stopped the actor
   setup.expect_stopped();
   drop(setup.kit);
@@ -314,7 +331,9 @@ fn fail_when_watch_with_is_used_after_watch_with_with_different_termination_mess
 fn fail_when_watch_with_is_used_after_watch_on_same_subject() {
   let setup = ErrorTestSetup::new();
   setup.watcher.tell(Message::StartWatching(setup.terminator.clone()));
-  setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
+  setup.expect_not_overwritten("None", &some_message(), || {
+    setup.watcher.tell(Message::StartWatchingWith(setup.terminator.clone(), Custom1));
+  });
   // supervisor should have stopped the actor
   setup.expect_stopped();
   drop(setup.kit);

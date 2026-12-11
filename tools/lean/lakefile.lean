@@ -45,6 +45,7 @@ lean_lib «CoreTime» {}
 
 @[default_target] lean_lib «RouterDelivery» {}
 
+@[default_target] lean_lib «OptimalSizeExploringResizer» {}
 @[default_target] lean_lib «LoggerInit» {}
 
 @[default_target] lean_lib «UtcTimeOfDay» {}
@@ -77,6 +78,8 @@ lean_lib «CoreTime» {}
 @[default_target] lean_lib «StreamStage5» {}
 
 @[default_target] lean_lib «CircuitBreaker» {}
+
+@[default_target] lean_lib «TypedProps» {}
 
 lean_lib «RoundUpModel» {}
 

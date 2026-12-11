@@ -27,11 +27,13 @@
 
 use core::time::Duration;
 
-use fraktor_actor_kernel::kernel::actor::deploy::{
-  DefaultResizer, Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, NumberOfInstances, RouterSelection,
-  Scope,
+use fraktor_actor_kernel::kernel::actor::{
+  deploy::{
+    DefaultResizer, Deploy, DeployError, DeployedResizer, DeployedRouter, Deployer, DeploymentSection,
+    NumberOfInstances, RouterSelection, Scope,
+  },
+  PoolKind,
 };
-use fraktor_actor_kernel::kernel::actor::PoolKind;
 
 use fraktor_actor_kernel::kernel::actor::deploy::ResizerSection;
 fn section(router: RouterSelection) -> DeploymentSection {
@@ -237,7 +239,7 @@ fn deployer_section_with_a_resizer_section_yields_a_pool_with_the_default_resize
     DeployedRouter::Pool {
       kind: PoolKind::RoundRobin,
       nr_of_instances: 1,
-      resizer: Some(DefaultResizer::defaults()),
+      resizer: Some(DeployedResizer::Default(DefaultResizer::defaults())),
       use_pool_dispatcher: false,
     }
   );
