@@ -6136,10 +6136,10 @@ nodes:
     module: actor-tests
     class: SerializationSetupSpec
     test_cases_approx: 6
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'W1 (#1759) で 113・118・123 行の 3 件を移植。設計の元帥裁定 msg_16314c89d028 と元帥項目 3047 e57571 を参照。残りは Java の直列化の扱いを確かめる W2 を待つ。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit']
     premise_flags: ['java-serialization']
@@ -6147,13 +6147,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/serialization_setup_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala
   name: actor-tests:SerializeSpec
@@ -6162,10 +6162,10 @@ nodes:
     module: actor-tests
     class: SerializeSpec
     test_cases_approx: 45
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 'W1 (#1759) で 193・254・260・273・298・401・416・448・462・507・598 行の 11 件を移植。元帥裁定 msg_16314c89d028 と元帥項目 3047 e57571 を参照。残りは W2・W3・W5 と JVM 固有差の記録を待つ。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'event-filter']
     premise_flags: ['java-serialization']
@@ -6173,13 +6173,19 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 46
+    ported: 11
+    passing: 11
     excluded: []
+    not_built:
+      - name: 'Serialization: look for various constructors'
+        reason: 'Scala の反射による構築子の選択を、名前で登録したファクトリに置き換える（J1 E1、元帥項目 3047 e57571）。'
+        alternative: 'crates/fraktor-actor/tests/serialization_contract_test.rs::string_manifest_and_nested_bytes_follow_the_wire_request で系を参照するファクトリと参照しないファクトリを起動時に呼ぶ。'
+        approved_by: 'オーナー（元帥項目 3047 e57571）'
+        approved_at: '2026-12-11'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/serialize_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/io/SimpleDnsCacheSpec.scala
   name: actor-tests:SimpleDnsCacheSpec

@@ -5,19 +5,26 @@ the sources it takes the names and marks from."""
 import json
 import struct
 import unittest
+from collections import Counter
 
 import check
 
 SLICE = "LIBRARY_EXTENSIONS"
 FRAKTOR_MARK = 0x4652_4B46
 LIBRARY_MARK = 0x4652_4B4C
-KNOWN = {FRAKTOR_MARK: "FRAKTOR_MARK", LIBRARY_MARK: "LIBRARY_MARK"}
+KNOWN = check.RegistrationMarks(
+    {FRAKTOR_MARK: "FRAKTOR_MARK", LIBRARY_MARK: "LIBRARY_MARK"},
+    Counter({"FRAKTOR_MARK": 2, "LIBRARY_MARK": 1}),
+)
 FLASH = check.Region(0x0800_0000, 0x0100_0000)
 SHT_NOBITS = 8
 
 
 def entries(*marks):
     return b"".join(struct.pack("<II", mark, 0x0800_0101) for mark in marks)
+
+
+ALL_REGISTRATIONS = entries(FRAKTOR_MARK, FRAKTOR_MARK, LIBRARY_MARK)
 
 
 def elf32(sections):
@@ -68,30 +75,30 @@ class PlacementTest(unittest.TestCase):
     def place(self, sections):
         return check.placement(sections, SLICE, FLASH, KNOWN)[0]
 
-    def test_both_marks_in_flash_after_rodata_are_placed(self):
-        self.assertEqual(self.place(rodata_then(0x0800_1100, entries(FRAKTOR_MARK, LIBRARY_MARK))), check.IN_FLASH)
+    def test_all_registrations_in_flash_after_rodata_are_placed(self):
+        self.assertEqual(self.place(rodata_then(0x0800_1100, ALL_REGISTRATIONS)), check.IN_FLASH)
 
     def test_a_section_in_ram_is_outside_flash(self):
-        self.assertEqual(self.place(rodata_then(0x2000_000C, entries(FRAKTOR_MARK, LIBRARY_MARK))), check.OUTSIDE_FLASH)
+        self.assertEqual(self.place(rodata_then(0x2000_000C, ALL_REGISTRATIONS)), check.OUTSIDE_FLASH)
 
     def test_a_section_that_runs_past_flash_is_outside_it(self):
-        self.assertEqual(self.place(rodata_then(0x08FF_FFF8, entries(FRAKTOR_MARK, LIBRARY_MARK))), check.OUTSIDE_FLASH)
+        self.assertEqual(self.place(rodata_then(0x08FF_FFF8, ALL_REGISTRATIONS)), check.OUTSIDE_FLASH)
 
     def test_a_missing_section_is_reported(self):
         rodata = (".rodata", check.SHT_PROGBITS, 0x0800_1000, b"\0" * 4)
         self.assertEqual(self.place(check.read_sections(elf32([rodata]))), check.NO_SECTION)
 
     def test_a_section_without_contents_in_the_file_is_not_in_the_image(self):
-        self.assertEqual(self.place(rodata_then(0x0800_1100, 16, kind=SHT_NOBITS)), check.NOT_IN_IMAGE)
+        self.assertEqual(self.place(rodata_then(0x0800_1100, len(ALL_REGISTRATIONS), kind=SHT_NOBITS)), check.NOT_IN_IMAGE)
 
     def test_a_section_inside_rodata_is_before_its_end(self):
-        self.assertEqual(self.place(rodata_then(0x0800_1080, entries(FRAKTOR_MARK, LIBRARY_MARK))), check.BEFORE_RODATA)
+        self.assertEqual(self.place(rodata_then(0x0800_1080, ALL_REGISTRATIONS)), check.BEFORE_RODATA)
 
     def test_a_missing_registration_is_wrong_contents(self):
-        self.assertEqual(self.place(rodata_then(0x0800_1100, entries(FRAKTOR_MARK))), check.WRONG_CONTENTS)
+        self.assertEqual(self.place(rodata_then(0x0800_1100, entries(FRAKTOR_MARK, LIBRARY_MARK))), check.WRONG_CONTENTS)
 
     def test_an_entry_without_a_mark_is_wrong_contents(self):
-        self.assertEqual(self.place(rodata_then(0x0800_1100, entries(FRAKTOR_MARK, 0))), check.WRONG_CONTENTS)
+        self.assertEqual(self.place(rodata_then(0x0800_1100, entries(FRAKTOR_MARK, 0, LIBRARY_MARK))), check.WRONG_CONTENTS)
 
 
 class ReadCargoTest(unittest.TestCase):
@@ -153,7 +160,15 @@ class SourcesTest(unittest.TestCase):
     def test_the_slice_and_marks_are_read_from_fraktor_actor(self):
         source = check.SLICE_SOURCE.read_text()
         self.assertEqual(check.slice_name(source), SLICE)
-        self.assertEqual(check.marks(source), KNOWN)
+        self.assertEqual(check.marks(source).names, KNOWN.names)
+
+    def test_the_expected_internal_count_is_read_from_the_kernel(self):
+        source = "\n".join((
+            f"const FRAKTOR_MARK: u32 = {FRAKTOR_MARK:#x};",
+            f"const LIBRARY_MARK: u32 = {LIBRARY_MARK:#x};",
+            "const EXPECTED_FROM_FRAKTOR: usize = 3;",
+        ))
+        self.assertEqual(check.marks(source).counts, Counter({"FRAKTOR_MARK": 3, "LIBRARY_MARK": 1}))
 
     def test_the_flash_region_is_read_from_memory_x(self):
         self.assertEqual(check.flash((check.HERE / "memory.x").read_text()), FLASH)

@@ -26,15 +26,24 @@ use crate::kernel::sync::Arc;
 /// The four states mirror the life of Pekko's `ConcurrentHashMap` entry
 /// and its kept failure: not yet created (no entry), being created,
 /// created, and failed with the failure kept. A request that finds
-/// `Creating` fails with an in-progress error; it does not wait, because
-/// creation runs under `&mut` access to the system (see [`ExtensionError`]).
+/// `Creating` fails without waiting because creation runs under `&mut` access
+/// to the system. A configured re-entry failure becomes the kept failure.
 #[derive(Clone)]
 pub(crate) enum ExtensionEntry {
   /// Creation has started and has not finished. Also the state a panicked
   /// creation leaves behind.
-  Creating,
+  Creating(Option<ExtensionError>),
   /// Creation succeeded; the value is shared by every later request.
   Created(Arc<dyn Any + Send + Sync>),
   /// Creation failed; the failure is kept and returned to later requests.
   Failed(ExtensionError),
+}
+
+impl ExtensionEntry {
+  pub(crate) fn accessed(&mut self) -> Self {
+    if let Self::Creating(Some(error)) = self {
+      *self = Self::Failed(error.clone());
+    }
+    self.clone()
+  }
 }

@@ -14,9 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Immutable byte sequences and byte iterators.
+//! Byte buffers, immutable byte sequences and byte iterators.
 //!
 //! Groups the byte-oriented modules ported from `org.apache.pekko.util`.
 
+mod byte_buffer;
+mod byte_buffer_error;
 pub mod byte_iterator;
 pub mod byte_string;
+
+pub use byte_buffer::ByteBuffer;
+pub use byte_buffer_error::ByteBufferError;
