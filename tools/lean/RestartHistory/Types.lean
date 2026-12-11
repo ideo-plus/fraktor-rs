@@ -81,6 +81,15 @@ inductive dispatch.dispatcher_selection.DispatcherSelection where
 | FromProps : dispatch.dispatcher_selection.DispatcherSelection
 | UseDefault : dispatch.dispatcher_selection.DispatcherSelection
 
+/-- [fraktor_actor_kernel_domain::dispatch::push_timeout::PushTimeout]
+    Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs', lines 34:0-41:1
+    Visibility: public -/
+@[discriminant isize]
+inductive dispatch.push_timeout.PushTimeout where
+| Immediate : dispatch.push_timeout.PushTimeout
+| Finite : core.time.Duration → dispatch.push_timeout.PushTimeout
+| Infinite : dispatch.push_timeout.PushTimeout
+
 /-- [fraktor_actor_kernel_domain::event::logger_init_reply::LoggerInitReply]
     Source: 'crates/fraktor-actor-kernel-domain/src/event/logger_init_reply.rs', lines 26:0-35:1
     Visibility: public -/
@@ -176,6 +185,57 @@ structure executor.termination_settle_input.TerminationSettleInput where
   end_requested : Bool
   reserved : Bool
   manual_empty : Bool
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_stop_kind::FsmStopKind]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_stop_kind.rs', lines 24:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive fsm.fsm_stop_kind.FsmStopKind where
+| Normal : fsm.fsm_stop_kind.FsmStopKind
+| Shutdown : fsm.fsm_stop_kind.FsmStopKind
+| Failure : fsm.fsm_stop_kind.FsmStopKind
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_machine_state::FsmMachineState]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_machine_state.rs', lines 36:0-75:1
+    Visibility: public -/
+structure fsm.fsm_machine_state.FsmMachineState where
+  state : Std.U32
+  data : Std.U32
+  stop_reason : Option fsm.fsm_stop_kind.FsmStopKind
+  next_state_data : Option Std.U32
+  alive : Bool
+  handler_calls : Std.U32
+  since_clear : Std.U32
+  last_handler_reason : Option fsm.fsm_stop_kind.FsmStopKind
+  last_handler_state : Std.U32
+  last_handler_data : Std.U32
+  last_stop_arg_reason : Option fsm.fsm_stop_kind.FsmStopKind
+  last_stop_arg_state : Std.U32
+  last_stop_arg_data : Std.U32
+  last_from : Std.U32
+  last_to : Std.U32
+  transition_prev_data : Std.U32
+  transition_next_data : Std.U32
+  notified_on_last_step : Bool
+  stayed_on_last_step : Bool
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_termination_decision::FsmTerminationDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_termination_decision.rs', lines 27:0-36:1
+    Visibility: public -/
+structure fsm.fsm_termination_decision.FsmTerminationDecision where
+  proceed : Bool
+  invoke_handler : Bool
+  use_target_state : Bool
+  use_new_data : Bool
+
+/-- [fraktor_actor_kernel_domain::fsm::fsm_transition_decision::FsmTransitionDecision]
+    Source: 'crates/fraktor-actor-kernel-domain/src/fsm/fsm_transition_decision.rs', lines 28:0-37:1
+    Visibility: public -/
+structure fsm.fsm_transition_decision.FsmTransitionDecision where
+  moved : Bool
+  reported : Bool
+  clears_stop_reason : Bool
+  clears_next_state_data : Bool
 
 /-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase]
     Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 24:0-31:1

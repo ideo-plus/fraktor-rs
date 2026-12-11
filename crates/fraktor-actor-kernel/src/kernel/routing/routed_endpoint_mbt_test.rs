@@ -22,9 +22,9 @@
 //! routes through it directly. Its routing logic is the model's user code:
 //! each selection reports whether the endpoint's lock is held and, when it
 //! is free and the step asks for it, routes one more message through the
-//! same endpoint. Each user routee the driver adds reports the same on its
-//! drop. The driver keeps no reference to the routees it adds, so clearing
-//! them drops each one where the endpoint lets go of it.
+//! same endpoint. The added routees report whether the lock is held during
+//! delivery and destruction. Removal matches an actor reference with an
+//! inert endpoint so the replaced router can release the last live endpoint.
 
 use alloc::{format, vec::Vec};
 
@@ -34,11 +34,13 @@ use serde::Deserialize;
 
 use super::super::RoutedEndpoint;
 use crate::kernel::{
-  actor::actor_ref::ActorRef,
+  actor::actor_ref::{next_actor_ref, ActorRef, Endpoint},
   actor::actor_system::ActorSystem,
-  actor::{Actor, ActorContext, Props},
+  actor::{Actor, ActorContext, DeadLetter, Props},
+  event::EventClass,
+  executor::{FunctionBoundary, NoOpBoundary},
   message::Message,
-  routing::{CustomRoutee, Routee, Router, RoutingLogic},
+  routing::{Broadcast, CustomRoutee, Routee, Router, RoutingLogic},
   sync::{Arc, Weak},
   tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, TraceMutant},
 };
@@ -56,6 +58,7 @@ struct Observed {
   reenter: AtomicBool,
   nested_routed: AtomicBool,
   delivered: AtomicUsize,
+  dead_letters: AtomicUsize,
   dropped: AtomicUsize,
 }
 
@@ -78,11 +81,18 @@ impl CustomRoutee for Recording {
   }
 }
 
-/// A user's routee whose drop is user code.
+/// Marker message telling [`Selecting`] to return [`Routee::NoRoutee`].
+#[derive(Clone, Copy)]
+struct NoRouteeTrigger;
+
+/// A probe owned by a routee's delivery handler.
 struct Dropping(Arc<Observed>);
 
-impl CustomRoutee for Dropping {
-  fn send(&self, _message: Message, _sender: ActorRef) {}
+impl Dropping {
+  fn record_delivery(&self) {
+    let _endpoint = self.0.check_lock();
+    self.0.delivered.fetch_add(1, Ordering::SeqCst);
+  }
 }
 
 impl Drop for Dropping {
@@ -102,8 +112,12 @@ struct Selecting {
 }
 
 impl RoutingLogic for Selecting {
-  fn select(&self, _message: &Message, _routees: &[Routee]) -> Routee {
-    if let Some(endpoint) = self.observed.check_lock() {
+  fn select(&self, message: &Message, _routees: &[Routee]) -> Routee {
+    let endpoint = self.observed.check_lock();
+    if message.is::<NoRouteeTrigger>() {
+      return Routee::NoRoutee;
+    }
+    if let Some(endpoint) = endpoint {
       if self.observed.reenter.swap(false, Ordering::SeqCst) {
         self.observed.nested_routed.store(true, Ordering::SeqCst);
         endpoint.route_message(Message::new(()), self.sender.clone());
@@ -121,6 +135,17 @@ impl Actor for Idle {
   }
 }
 
+struct DeadLetterCounter(Arc<Observed>);
+
+impl Actor for DeadLetterCounter {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
+    if message.is::<DeadLetter>() {
+      self.0.dead_letters.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok(())
+  }
+}
+
 struct Fixture {
   system: ActorSystem,
   endpoint: Arc<RoutedEndpoint>,
@@ -131,9 +156,15 @@ impl Fixture {
   fn new() -> Self {
     let mut system = ActorSystem::new("RouterSelectReentry", Arc::new(ChannelBoundary::new()));
     let head = system.actor_of(Props::new(|| Idle));
+    let observed = Arc::new(Observed::default());
+    let counter_observed = Arc::clone(&observed);
+    let dead_letter_listener = system.actor_of(Props::new(move || DeadLetterCounter(Arc::clone(&counter_observed))));
+    assert!(
+      system.event_stream().subscribe(Some(dead_letter_listener), EventClass::of::<DeadLetter>()),
+      "dead-letter listener subscribes"
+    );
     system.run_until_idle();
     let mailbox = Arc::clone(head.mailbox_endpoint().expect("an actor has a mailbox"));
-    let observed = Arc::new(Observed::default());
     let logic = Selecting {
       observed: Arc::clone(&observed),
       recording: Routee::Custom(Arc::new(Recording(Arc::clone(&observed)))),
@@ -151,6 +182,7 @@ impl Fixture {
 struct EndpointState {
   routees: usize,
   delivered: usize,
+  dead_letters: usize,
   dropped: usize,
   holds_lock: bool,
   nested_routed: bool,
@@ -177,6 +209,7 @@ impl State<EndpointDriver> for EndpointState {
     Ok(Self {
       routees: fixture.endpoint.routees().len(),
       delivered: observed.delivered.load(Ordering::SeqCst),
+      dead_letters: observed.dead_letters.load(Ordering::SeqCst),
       dropped: observed.dropped.load(Ordering::SeqCst),
       holds_lock: observed.holds_lock.load(Ordering::SeqCst),
       nested_routed: observed.nested_routed.load(Ordering::SeqCst),
@@ -202,9 +235,38 @@ impl Driver for EndpointDriver {
         fixture.endpoint.route_message(Message::new(()), fixture.system.dead_letters());
         Ok(())
       },
+      | "routeNoRoutee" => {
+        let fixture = self.fixture.as_mut().ok_or_else(|| io::Error::other("a step before init"))?;
+        fixture.observed.reenter.store(false, Ordering::SeqCst);
+        fixture.endpoint.route_message(Message::new(NoRouteeTrigger), fixture.system.dead_letters());
+        fixture.system.run_until_idle();
+        Ok(())
+      },
+      | "broadcast" => {
+        let fixture = self.fixture.as_mut().ok_or_else(|| io::Error::other("a step before init"))?;
+        fixture.endpoint.route_message(Message::new(Broadcast(Message::new(()))), fixture.system.dead_letters());
+        fixture.system.run_until_idle();
+        Ok(())
+      },
       | "addRoutee" => {
         let fixture = self.fixture()?;
-        fixture.endpoint.add_routee(Routee::Custom(Arc::new(Dropping(Arc::clone(&fixture.observed)))));
+        let probe = Dropping(Arc::clone(&fixture.observed));
+        let boundary = FunctionBoundary::new(Arc::new(move |_: &ActorRef, _: Message| probe.record_delivery()));
+        let path = fixture.system.dead_letters().path().parent().with_child("routee");
+        fixture.endpoint.add_routee(Routee::ActorRef(next_actor_ref(path, Arc::new(boundary))));
+        Ok(())
+      },
+      | "removeRoutee" => {
+        let fixture = self.fixture()?;
+        let routees = fixture.endpoint.routees();
+        let Some(Routee::ActorRef(routee)) = routees.first() else {
+          return Err(io::Error::other("removeRoutee requires an actor routee").into());
+        };
+        let weak_routee = routee.downgrade();
+        let target = Routee::ActorRef(routee.with_endpoint(Endpoint::Boundary(Arc::new(NoOpBoundary))));
+        drop(routees);
+        fixture.endpoint.remove_routee(&target);
+        assert!(weak_routee.upgrade().is_none(), "the removed routee's endpoint is released");
         Ok(())
       },
       | "clearRoutees" => {
@@ -254,8 +316,23 @@ fn router_select_reentry_mbt_rejects_each_mutant() {
       // A send from inside a selection is lost.
       Mutant {
         name: "nested-send-lost",
-        from: "    delivered' = delivered + (if (reenter) 2 else 1),",
-        to: "    delivered' = delivered + 1,",
+        from:
+          "    holdsLock' = false,\n    nestedRouted' = reenter,\n    delivered' = delivered + (if (reenter) 2 else 1),",
+        to: "    holdsLock' = false,\n    nestedRouted' = reenter,\n    delivered' = delivered + 1,",
+        differs: |model, rust| model.delivered != rust.delivered,
+      },
+      // NoRoutee silently drops instead of forwarding to dead letters.
+      Mutant {
+        name: "no-routee-silent-drop",
+        from: "    holdsLock' = false,\n    deadLetters' = deadLetters + 1,",
+        to: "    holdsLock' = false,\n    deadLetters' = deadLetters,",
+        differs: |model, rust| model.dead_letters != rust.dead_letters,
+      },
+      // Broadcast delivers nothing even when routees exist.
+      Mutant {
+        name: "broadcast-drops-all",
+        from: "    delivered' = delivered + routees,",
+        to: "    delivered' = delivered,",
         differs: |model, rust| model.delivered != rust.delivered,
       },
     ],

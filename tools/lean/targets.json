@@ -151,6 +151,21 @@
       }
     },
     {
+      "name": "FsmTransition",
+      "lake_target": "FsmTransition",
+      "depends_on": ["RestartHistory"],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/fsm.rs",
+        "crates/fraktor-actor-kernel-domain/src/fsm/*",
+        "crates/fraktor-actor-kernel/src/kernel/actor/fsm_transition.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/FsmTransition.lean",
+        "tools/lean/FsmTransition/*"
+      ],
+      "axioms_file": "FsmTransition/Axioms.lean"
+    },
+    {
       "name": "ReceiveTimeout",
       "lake_target": "ReceiveTimeout",
       "rust_paths": [
@@ -350,6 +365,35 @@
       ],
       "axioms_file": null,
       "extract": null
+    },
+    {
+      "name": "TimerFloor",
+      "lake_target": "TimerFloor",
+      "rust_paths": [
+        "crates/fraktor-actor-kernel/src/kernel/executor/timer_floor.rs"
+      ],
+      "lean_paths": [
+        "tools/lean/TimerFloor.lean",
+        "tools/lean/TimerFloor/*"
+      ],
+      "axioms_file": null,
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel",
+        "start_from": "crate::kernel::executor::timer_floor::TimerFloor::bound,crate::kernel::executor::timer_floor::TimerFloor::reaches",
+        "rustc_cap_lints": true,
+        "cargo_args": [
+          "-p",
+          "fraktor-actor-kernel"
+        ],
+        "llbc_name": "Generated.llbc",
+        "aeneas_flags": [],
+        "generated_files": [
+          {
+            "generated": "Generated.lean",
+            "committed": "tools/lean/TimerFloor/Generated.lean"
+          }
+        ]
+      }
     },
     {
       "name": "ResizerBounds",
@@ -586,13 +630,29 @@
     {
       "name": "BoundedPushWait",
       "lake_target": "BoundedPushWait",
-      "rust_paths": [],
+      "rust_paths": [
+        "crates/fraktor-actor-kernel-domain/src/dispatch/push_timeout.rs"
+      ],
       "lean_paths": [
         "tools/lean/BoundedPushWait.lean",
-        "tools/lean/BoundedPushWait/*"
+        "tools/lean/BoundedPushWait/*",
+        "tools/lean/CoreTime.lean"
       ],
       "axioms_file": "BoundedPushWait/Axioms.lean",
-      "extract": null
+      "extract": {
+        "crate_dir": "crates/fraktor-actor-kernel-domain",
+        "start_from": "crate::dispatch::push_timeout::PushTimeout::from_duration,crate::dispatch::push_timeout::PushTimeout::from_signed_nanos,crate::dispatch::push_timeout::PushTimeout::resolve,crate::dispatch::push_timeout::PushTimeout::is_immediate",
+        "rustc_cap_lints": true,
+        "cargo_args": ["--lib"],
+        "llbc_name": "BoundedPushWait.llbc",
+        "aeneas_flags": ["-split-files", "-loops-to-rec"],
+        "generated_files": [
+          {"generated": "Types.lean", "committed": "tools/lean/BoundedPushWait/Types.lean"},
+          {"generated": "Funs.lean", "committed": "tools/lean/BoundedPushWait/Funs.lean"},
+          {"generated": "TypesExternal_Template.lean", "committed": "tools/lean/BoundedPushWait/TypesExternal_Template.lean"},
+          {"generated": "FunsExternal_Template.lean", "committed": "tools/lean/BoundedPushWait/FunsExternal_Template.lean"}
+        ]
+      }
     },
     {
       "name": "TypedInterceptor",

@@ -35,7 +35,9 @@ type OnSignal<T> = Box<dyn Fn(&mut dyn ActorContext<T>, &Signal) -> Result<Behav
 /// another one or, without it, leaves every signal unhandled.
 ///
 /// Mirrors `BehaviorImpl.ReceiveBehavior` and `ReceiveMessageBehavior`, whose
-/// `onSignal` defaults to `unhandledSignal`.
+/// `onSignal` defaults to `unhandledSignal` (`BehaviorImpl.scala:73-76`): a
+/// [`Signal::MessageAdaptionFailure`] the behavior leaves unhandled fails it
+/// with the cause, so its supervision handles the failure.
 pub(crate) struct ReceiveBehavior<T: 'static> {
   on_message: OnMessage<T>,
   on_signal: Option<OnSignal<T>>,
@@ -53,9 +55,13 @@ impl<T: 'static> ExtensibleBehavior<T> for ReceiveBehavior<T> {
   }
 
   fn receive_signal(&self, ctx: &mut dyn ActorContext<T>, signal: &Signal) -> Result<Behavior<T>, ActorError> {
-    match &self.on_signal {
-      | Some(on_signal) => on_signal(ctx, signal),
-      | None => Ok(Behavior::unhandled()),
+    let next = match &self.on_signal {
+      | Some(on_signal) => on_signal(ctx, signal)?,
+      | None => Behavior::unhandled(),
+    };
+    match signal {
+      | Signal::MessageAdaptionFailure(failure) if next.is_unhandled() => Err(failure.exception().clone()),
+      | _ => Ok(next),
     }
   }
 }

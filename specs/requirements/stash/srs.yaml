@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+domain: stash
+domain_code: STASH
+requirements:
+  - id: SRS-STASH-000
+    parent: null
+    title: Pekko v2.0.0 との Stash 振る舞い互換
+    description: Classic アクターの Stash（退避・戻し・上限・停止時解放・Terminated 再受信）について、Apache Pekko v2.0.0 と外部から観察できる振る舞いが同じであること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:70-284
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:122-179
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:119-192
+  - id: SRS-STASH-001
+    parent: SRS-STASH-000
+    title: Stash 容量上限の維持
+    description: 有界 Stash を持つアクターは、設定された stash 容量の上限を超える件数のメッセージを退避しないこと。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:181-189
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:138-150
+  - id: SRS-STASH-002
+    parent: SRS-STASH-000
+    title: unstashAll 時の先頭戻しと溢れメッセージの DeadLetters 配送
+    description: unstashAll 時に退避済みメッセージを FIFO 順でメールボックス先頭へ戻し、有界メールボックスの空きを超える場合は溢れた古い側のメッセージを、その中で新しいものから順に DeadLetters へ送ること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-251
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:122-136
+  - id: SRS-STASH-003
+    parent: SRS-STASH-000
+    title: アクター停止時の退避メッセージ解放と保存則
+    description: >-
+      アクターが停止するとき、退避済みメッセージのうちメールボックスに収まるものを退避順にメールボックスの先頭へ戻すこと。
+      メールボックスに収まらなかった退避済みメッセージは退避した順序を逆にして DeadLetters へ配送すること。
+      その後、メールボックスの未処理分を先頭から DeadLetters へ配送すること。退避済みメッセージは失わず、重複させないこと。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:93-101
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:133-136
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala:148-150
+  - id: SRS-STASH-004
+    parent: SRS-STASH-000
+    title: 退避した Terminated メッセージの再受信登録
+    description: 退避された Terminated メッセージを unstashAll したとき、メールボックス溢れで DeadLetters に出た場合を含めて再受信できる登録を維持し、再送時に 1 回だけ受信できるようにすること。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:265-276
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:83-98
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:186-190
