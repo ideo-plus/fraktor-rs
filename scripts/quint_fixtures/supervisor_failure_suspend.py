@@ -11,6 +11,7 @@ FIXTURE = actor_fixture(
             "processes_while_suspended",
             (("val delivered = not(s.workerSuspended)", "val delivered = true"),),
             ("descendantsSuspendBeforeDecisionTest",),
+            violates=("noPongWhileSuspended", "pingWhileSuspended"),
         ),
     ),
 )

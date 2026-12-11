@@ -23,6 +23,9 @@ class Mutant:
     runs: tuple[str, ...] = ()
     # (run, steps): the steps of that run the copy does not take.
     skips: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # (term, action): the spec's `invariant` fails on the copy because `term`,
+    # one of its parts, fails right after `action`.
+    violates: tuple[str, str] | None = None
 
     def apply(self, spec: str, source: str) -> str:
         for before, after in self.edits:
