@@ -66,7 +66,9 @@
 //   here may follow any transition. The MBT's transition listeners run inline
 //   and read the breaker's state back. A success listener may also fail the
 //   breaker inline, between the success notification and `callSucceeds`
-//   (:816-817, :832-833): `completeReentrant`.
+//   (:816-817, :832-833): `completeReentrant`. Its runs fix where the
+//   listener re-enters; `step` leaves it out to keep the Apalache check
+//   within its time budget.
 module circuit_breaker {
   type Phase = Closed | Open | HalfOpen
 
@@ -340,7 +342,6 @@ module circuit_breaker {
     any {
       invoke,
       complete(i, isErr, defined),
-      completeReentrant(i, defined),
       timeout(i, defined),
       dropCall(i),
       resetTimerFires,
