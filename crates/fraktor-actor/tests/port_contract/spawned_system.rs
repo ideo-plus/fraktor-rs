@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use std::env;
+use std::io::{self, Write};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
@@ -59,7 +60,7 @@ fn spawned_system_seeds_retry_jitter_per_process() {
       .expect("the driver joins")
       .expect("the system terminates");
   });
-  println!("\nretry-delays={delays:?}");
+  writeln!(io::stdout(), "\nretry-delays={delays:?}").expect("report the retry delays to the parent");
 }
 
 fn retry_delays_from_child() -> String {
