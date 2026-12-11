@@ -82,6 +82,18 @@ def graph_ops.balance_demand.BalanceDemand.on_downstream_finish
       let i ← self.downstreams_running - 1#u32
       ok (some { need_downstream_pulls, downstreams_running := i })
 
+/-- [fraktor_stream_kernel_domain::graph_ops::bidi_termination::{fraktor_stream_kernel_domain::graph_ops::bidi_termination::BidiTermination}::opposite]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/bidi_termination.rs', lines 35:2-40:3
+    Visibility: public -/
+def graph_ops.bidi_termination.BidiTermination.opposite
+  (self : graph_ops.bidi_termination.BidiTermination)
+  (outcome : lifecycle.stage_outcome.StageOutcome) :
+  Result (Option lifecycle.stage_outcome.StageOutcome)
+  := do
+  match self with
+  | graph_ops.bidi_termination.BidiTermination.Independent => ok none
+  | graph_ops.bidi_termination.BidiTermination.Coupled => ok (some outcome)
+
 /-- [fraktor_stream_kernel_domain::graph_ops::broadcast_cancel_policy::{fraktor_stream_kernel_domain::graph_ops::broadcast_cancel_policy::BroadcastCancelPolicy}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/broadcast_cancel_policy.rs', lines 28:2-34:3
     Visibility: public -/
@@ -437,6 +449,31 @@ def graph_ops.interleave_cursor.InterleaveCursor.upstreams_closed
   (self : graph_ops.interleave_cursor.InterleaveCursor) : Result Bool := do
   ok (self.running = 0#u32)
 
+/-- [fraktor_stream_kernel_domain::graph_ops::or_else_input::{fraktor_stream_kernel_domain::graph_ops::or_else_input::OrElseInput}::select]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/or_else_input.rs', lines 33:2-41:3
+    Visibility: public -/
+def graph_ops.or_else_input.OrElseInput.select
+  (primary_open : Bool) (fallback_open : Bool) :
+  Result (Option graph_ops.or_else_input.OrElseInput)
+  := do
+  if primary_open
+  then ok (some graph_ops.or_else_input.OrElseInput.Primary)
+  else
+    if fallback_open
+    then ok (some graph_ops.or_else_input.OrElseInput.Fallback)
+    else ok none
+
+/-- [fraktor_stream_kernel_domain::graph_ops::or_else_input::{fraktor_stream_kernel_domain::graph_ops::or_else_input::OrElseInput}::closes_fallback]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/or_else_input.rs', lines 45:2-50:3
+    Visibility: public -/
+def graph_ops.or_else_input.OrElseInput.closes_fallback
+  (self : graph_ops.or_else_input.OrElseInput) (fallback_open : Bool) :
+  Result Bool
+  := do
+  match self with
+  | graph_ops.or_else_input.OrElseInput.Primary => ok fallback_open
+  | graph_ops.or_else_input.OrElseInput.Fallback => ok false
+
 /-- [fraktor_stream_kernel_domain::graph_ops::partition_downstreams::{fraktor_stream_kernel_domain::graph_ops::partition_downstreams::PartitionDownstreams}::new]:
     Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/partition_downstreams.rs', lines 29:2-31:3
     Visibility: public -/
@@ -552,5 +589,14 @@ def graph_ops.priority_draw.PriorityDraw.offer
       let i ← self.remaining - priority
       ok (graph_ops.priority_pick.PriorityPick.Skip { remaining := i })
   else ok (graph_ops.priority_pick.PriorityPick.Skip self)
+
+/-- [fraktor_stream_kernel_domain::graph_ops::wire_tap_branch::{fraktor_stream_kernel_domain::graph_ops::wire_tap_branch::WireTapBranch}::controls_upstream]:
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/wire_tap_branch.rs', lines 31:2-33:3
+    Visibility: public -/
+def graph_ops.wire_tap_branch.WireTapBranch.controls_upstream
+  (self : graph_ops.wire_tap_branch.WireTapBranch) : Result Bool := do
+  match self with
+  | graph_ops.wire_tap_branch.WireTapBranch.Main => ok true
+  | graph_ops.wire_tap_branch.WireTapBranch.Tap => ok false
 
 end fraktor_stream_kernel_domain

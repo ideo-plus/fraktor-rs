@@ -22,7 +22,7 @@ use fraktor_stream_kernel_domain::graph_ops::{FreePortSearch, GraphBuildStatus, 
 
 use super::{
   graph_edge::GraphEdge, stage_node::StageNode, Detacher, GraphStage, Inlet, Outlet, PartialGraph, PartialGraphPorts,
-  PortOps, UniformFanInShape, UniformFanOutShape,
+  PortOps, ReversePortOps, UniformFanInShape, UniformFanOutShape,
 };
 use crate::kernel::{
   interpreter::{Connection, GraphInterpreter},
@@ -55,6 +55,10 @@ impl GraphDsl {
   #[must_use]
   pub const fn status(&self) -> GraphBuildStatus {
     self.status
+  }
+
+  pub(crate) fn reject(&mut self) {
+    self.status = self.status.after_step(false);
   }
 
   /// Returns the number of stages added so far.
@@ -116,6 +120,11 @@ impl GraphDsl {
   /// Starts chained port operations from `outlet` (`~>`).
   pub fn from<T>(&mut self, outlet: Outlet<T>) -> PortOps<'_, T> {
     PortOps::new(self, outlet)
+  }
+
+  /// Starts chained port operations from the target inlet (`<~`).
+  pub fn to<T>(&mut self, inlet: Inlet<T>) -> ReversePortOps<'_, T> {
+    ReversePortOps::new(self, inlet)
   }
 
   /// Wires `from` to `to`, rejecting the builder when either port is already wired

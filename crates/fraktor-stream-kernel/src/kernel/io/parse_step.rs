@@ -18,7 +18,7 @@
 
 use crate::kernel::{
   error::StreamError,
-  io::{ByteReader, IllegalStateError, ParseError, ParseResult},
+  io::{ByteReader, IllegalStateError, ParseError, ParseResult, Truncation},
 };
 
 /// One state of a byte parser.
@@ -34,8 +34,16 @@ pub trait ParseStep<T>: Send {
     false
   }
 
-  /// The failure reported when the stream ends in the middle of this step.
-  fn on_truncation(&self) -> StreamError {
-    StreamError::from_error(IllegalStateError::new("truncated data in ByteStringParser"))
+  /// Returns `true` while the step may emit buffered output with no more input.
+  fn can_work_without_input(&self) -> bool {
+    false
   }
+
+  /// The reaction when the stream ends in the middle of this step.
+  fn on_truncation(&self) -> Truncation {
+    Truncation::Fail(StreamError::from_error(IllegalStateError::new("truncated data in ByteStringParser")))
+  }
+
+  /// Releases what the step holds when the stage stops (`postStop`).
+  fn on_stop(&mut self) {}
 }

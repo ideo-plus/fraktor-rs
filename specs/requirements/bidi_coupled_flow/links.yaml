@@ -33,7 +33,14 @@ scenarios:
     - ch2Fail
     mbt_replays:
     - mbt-replays/stream-bidi-coupled-flow.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/bidi_coupled_flow_mbt_test.rs::bidi_coupled_flow_runs_replay
+    - crates/fraktor-stream-testkit/tests/bidi_flow_spec.rs::work_top_bottom_in_isolation
+    - crates/fraktor-stream-testkit/tests/bidi_flow_spec.rs::materialize_to_its_value
+    - crates/fraktor-stream-testkit/tests/bidi_flow_spec.rs::combine_materialization_values
+    - crates/fraktor-stream-testkit/tests/flow_join_spec.rs::allow_for_merge_cycle
+    - crates/fraktor-stream-testkit/tests/flow_join_spec.rs::allow_for_concat_cycle
+    - crates/fraktor-stream-testkit/tests/flow_join_spec.rs::allow_for_interleave_cycle
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/BidiFlow.scala:23-325
   SCN-BCF-002:
@@ -50,7 +57,9 @@ scenarios:
     - ch2Cancel
     mbt_replays:
     - mbt-replays/stream-bidi-coupled-flow.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/bidi_coupled_flow_mbt_test.rs::bidi_coupled_flow_runs_replay
+    - crates/fraktor-stream-testkit/tests/coupled_termination_flow_spec.rs::test_interpreter_effects_table
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/CoupledTerminationFlow.scala:21-51
 negative_control_runs:
@@ -59,22 +68,22 @@ negative_control_runs:
     - EARS-BCF-001
     breaks:
     - uncoupledChannelsStayIndependent
-    mbt_excluded_reason: 壊れたモード。Stage 5A では quint test と Apalache ミュータントで不変条件破綻を検証し、Stage
-      5B-5F（#1891）で Rust 負の対照へ接続する
+    mbt_replays:
+    - mbt-replays/stream-bidi-coupled-flow-mutants.json
   bugCoupledLeavesOtherChannelOpenOnCompleteTest:
     ears_ids:
     - EARS-BCF-002
     breaks:
     - coupledAnyCompleteCompletesBoth
-    mbt_excluded_reason: 壊れたモード。Stage 5A では quint test と Apalache ミュータントで不変条件破綻を検証し、Stage
-      5B-5F（#1891）で Rust 負の対照へ接続する
+    mbt_replays:
+    - mbt-replays/stream-bidi-coupled-flow-mutants.json
   bugCoupledSwallowsCancelTest:
     ears_ids:
     - EARS-BCF-003
     breaks:
     - coupledAnyFailOrCancelPropagates
-    mbt_excluded_reason: 壊れたモード。Stage 5A では quint test と Apalache ミュータントで不変条件破綻を検証し、Stage
-      5B-5F（#1891）で Rust 負の対照へ接続する
+    mbt_replays:
+    - mbt-replays/stream-bidi-coupled-flow-mutants.json
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/BidiFlowSpec.scala
   case: work top/bottom in isolation
@@ -164,4 +173,4 @@ gaps:
 - id: GAP-BCF-001
   kind: missing-in-quint
   issue: '#1891'
-  note: BidiFlowSpec の materialized value 検証など終端独立性以外のケースは段 5B の Pekko Spec 移植で検証する
+  note: Quint の終端モデルは materialized value を持たないため、bidi_flow_spec.rs の materialize_to_its_value と combine_materialization_values で検証する

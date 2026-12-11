@@ -446,6 +446,10 @@ impl<'a> StageContext<'a> {
     self.connections[self.in_connections[inlet.index()]].port_state().in_closed
   }
 
+  pub(crate) fn is_inlet_cancel_deferred(&self, inlet: InletId) -> bool {
+    self.deferred_cancels.iter().any(|cancellation| cancellation.inlet() == inlet.index() && cancellation.is_pending())
+  }
+
   /// Grabs the type-erased delivered element from `inlet`.
   pub fn grab_any(&mut self, inlet: InletId) -> Option<Box<dyn Any + Send>> {
     let conn_id = self.in_connections[inlet.index()];

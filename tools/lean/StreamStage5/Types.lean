@@ -27,6 +27,22 @@ structure graph_ops.balance_demand.BalanceDemand where
   need_downstream_pulls : Std.U32
   downstreams_running : Std.U32
 
+/-- [fraktor_stream_kernel_domain::graph_ops::bidi_termination::BidiTermination]
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/bidi_termination.rs', lines 23:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive graph_ops.bidi_termination.BidiTermination where
+| Independent : graph_ops.bidi_termination.BidiTermination
+| Coupled : graph_ops.bidi_termination.BidiTermination
+
+/-- [fraktor_stream_kernel_domain::lifecycle::stage_outcome::StageOutcome]
+    Source: 'crates/fraktor-stream-kernel-domain/src/lifecycle/stage_outcome.rs', lines 21:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive lifecycle.stage_outcome.StageOutcome where
+| Complete : lifecycle.stage_outcome.StageOutcome
+| Fail : lifecycle.stage_outcome.StageOutcome
+
 /-- [fraktor_stream_kernel_domain::graph_ops::broadcast_cancel_policy::BroadcastCancelPolicy]
     Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/broadcast_cancel_policy.rs', lines 21:0-23:1
     Visibility: public -/
@@ -106,6 +122,14 @@ structure graph_ops.interleave_cursor.InterleaveCursor where
   input_ports : Std.U32
   running : Std.U32
 
+/-- [fraktor_stream_kernel_domain::graph_ops::or_else_input::OrElseInput]
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/or_else_input.rs', lines 21:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive graph_ops.or_else_input.OrElseInput where
+| Primary : graph_ops.or_else_input.OrElseInput
+| Fallback : graph_ops.or_else_input.OrElseInput
+
 /-- [fraktor_stream_kernel_domain::graph_ops::partition_downstreams::PartitionDownstreams]
     Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/partition_downstreams.rs', lines 21:0-24:1
     Visibility: public -/
@@ -135,5 +159,13 @@ inductive graph_ops.priority_pick.PriorityPick where
 | Skip :
   graph_ops.priority_draw.PriorityDraw →
   graph_ops.priority_pick.PriorityPick
+
+/-- [fraktor_stream_kernel_domain::graph_ops::wire_tap_branch::WireTapBranch]
+    Source: 'crates/fraktor-stream-kernel-domain/src/graph_ops/wire_tap_branch.rs', lines 21:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive graph_ops.wire_tap_branch.WireTapBranch where
+| Main : graph_ops.wire_tap_branch.WireTapBranch
+| Tap : graph_ops.wire_tap_branch.WireTapBranch
 
 end fraktor_stream_kernel_domain

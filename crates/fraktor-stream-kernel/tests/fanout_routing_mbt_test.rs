@@ -28,7 +28,7 @@ use std::{collections::BTreeMap, fmt};
 
 use fraktor_stream_kernel::kernel::{
   error::StreamError,
-  graph_ops::{Balance, Broadcast, GraphDsl, GraphStage, Inlet, Outlet, Partition, UniformFanOutShape},
+  graph_ops::{Balance, Broadcast, GraphDsl, GraphStage, Inlet, Outlet, Partition, UniformFanOutShape, WireTap},
   interpreter::GraphInterpreter,
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -151,6 +151,8 @@ fn build(init: &str) -> GraphInterpreter {
     wire(Balance::<i32>::with_eager_cancel(2, wait_for_all, eager_cancel).unwrap())
   } else if init == "initPartition" {
     wire(Partition::<i32>::new(2, |_| OUT_OF_BOUNDS).unwrap())
+  } else if init == "initWireTap" {
+    wire(WireTap::<i32>::new())
   } else {
     panic!("unexpected Quint init action: {init}")
   }
@@ -194,12 +196,15 @@ fn stage_state(interpreter: &GraphInterpreter) -> u8 {
 
 fn apply(interpreter: &mut GraphInterpreter, action: &str) {
   match action {
-    | "bcastPull0" | "balPull0" | "bugBroadcastPullsWithOneMissing" | "bugBalanceDropsWaitForAll" => {
-      pull(interpreter, SINK0)
-    },
+    | "bcastPull0"
+    | "balPull0"
+    | "bugBroadcastPullsWithOneMissing"
+    | "bugBalanceDropsWaitForAll"
+    | "wireTapMainPull" => pull(interpreter, SINK0),
     | "bcastPull1" => pull(interpreter, SINK1),
     | "bcastPush" => push(interpreter, 7),
     | "bcastCancel1" | "balCancel1" | "bugBroadcastIgnoresEagerCancel" => cancel(interpreter, SINK1),
+    | "wireTapTapCancel" | "bugWireTapCancelsMain" => cancel(interpreter, SINK1),
     | "partPushOob" => {
       pull(interpreter, SINK0);
       push(interpreter, 7);
@@ -209,18 +214,20 @@ fn apply(interpreter: &mut GraphInterpreter, action: &str) {
   }
 }
 
-/// The first step and spec field whose observed value differs from the trace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The first step and spec field whose observed value differs from the trace, with both values.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Mismatch {
   step: usize,
   field: &'static str,
+  expected: String,
+  actual: String,
 }
 
 fn check<V: PartialEq + fmt::Debug>(step: usize, field: &'static str, actual: V, expected: V) -> Result<(), Mismatch> {
   if actual == expected {
     Ok(())
   } else {
-    Err(Mismatch { step, field })
+    Err(Mismatch { step, field, expected: format!("{expected:?}"), actual: format!("{actual:?}") })
   }
 }
 
@@ -256,11 +263,13 @@ fn fanout_routing_runs_replay() {
   }
 }
 
-const EXPECTED_REJECTIONS: [(&str, Mismatch); 4] = [
-  ("bugBalanceDropsWaitForAllTest", Mismatch { step: 1, field: "inPulled" }),
-  ("bugBroadcastIgnoresEagerCancelTest", Mismatch { step: 1, field: "stageState" }),
-  ("bugBroadcastPullsWithOneMissingTest", Mismatch { step: 1, field: "inPulled" }),
-  ("broadcastSyncPullPushTest", Mismatch { step: 1, field: "inPulled" }),
+/// Each broken trace with the first diverging step, field, trace value and observed value.
+const EXPECTED_REJECTIONS: [(&str, usize, &str, &str, &str); 5] = [
+  ("bugBalanceDropsWaitForAllTest", 1, "inPulled", "true", "false"),
+  ("bugBroadcastIgnoresEagerCancelTest", 1, "stageState", "0", "1"),
+  ("bugBroadcastPullsWithOneMissingTest", 1, "inPulled", "true", "false"),
+  ("broadcastSyncPullPushTest", 1, "inPulled", "true", "false"),
+  ("bugWireTapCancelsMainTest", 1, "stageState", "1", "0"),
 ];
 
 #[test]
@@ -272,13 +281,18 @@ fn fanout_routing_rejects_broken_modes() {
     for (run_name, rows) in &traces(fixture) {
       let expected = EXPECTED_REJECTIONS
         .iter()
-        .find(|(name, _)| name == run_name)
-        .map(|(_, mismatch)| *mismatch)
+        .find(|(name, ..)| name == run_name)
+        .map(|&(_, step, field, expected, actual)| Mismatch {
+          step,
+          field,
+          expected: expected.to_owned(),
+          actual: actual.to_owned(),
+        })
         .unwrap_or_else(|| panic!("{run_name}: no expected rejection recorded"));
       assert_eq!(
         replay_run(rows).err(),
         Some(expected),
-        "{run_name}: the broken trace must fail on its own step and field"
+        "{run_name}: the broken trace must fail on its own step, field and values"
       );
     }
   }

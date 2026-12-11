@@ -18,7 +18,7 @@
 
 use fraktor_stream_kernel_domain::graph_ops::GraphWiringError;
 
-use super::{GraphDsl, Inlet, Outlet, UniformFanInShape};
+use super::{FlowShape, GraphDsl, Inlet, Outlet, UniformFanInShape};
 use crate::kernel::attributes::Attributes;
 
 /// Pending wiring that starts at an outlet, created by [`GraphDsl::from`].
@@ -35,6 +35,12 @@ impl<'a, T> PortOps<'a, T> {
   /// Wires the outlet to `inlet` (`~>`).
   pub fn to(self, inlet: Inlet<T>) -> Result<(), GraphWiringError> {
     self.builder.connect(self.outlet, inlet)
+  }
+
+  /// Wires the outlet through a flow and continues at its output.
+  pub fn via<O>(self, flow: &FlowShape<T, O>) -> Result<PortOps<'a, O>, GraphWiringError> {
+    self.builder.connect(self.outlet, flow.inlet())?;
+    Ok(PortOps::new(self.builder, flow.outlet()))
   }
 
   /// Wires the outlet to the lowest free inlet of `junction` (`~>` on a fan-in shape).

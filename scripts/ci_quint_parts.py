@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Chooses the parts of ci.yml's quint job (#1457).
 
-A PR to main and a merge group run the spec and fixture parts only when they
+A PR to main and a merge group run the spec, fixture and mutant parts only when they
 change what those parts read: a Quint spec, a fixture, an MBT or Quint Verify
 registration, a script of the Quint steps, the pinned and patched quint or its
 evaluator, or this choice and its workflow. These parts read no Rust source
@@ -25,8 +25,9 @@ import re
 import subprocess
 import sys
 
-PARTS = (("specs", 20), ("mbt", 15), ("fixtures", 25))
-SPEC_PARTS = {"specs", "fixtures"}
+# mutants runs the quint run mutant checks apart from specs, whose time is near its bound (#1743).
+PARTS = (("specs", 20), ("mbt", 15), ("fixtures", 25), ("mutants", 5))
+SPEC_PARTS = {"specs", "fixtures", "mutants"}
 SPEC_INPUTS = re.compile(
     r"\.qnt$"
     r"|^crates/[^/]+/specs/"

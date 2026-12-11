@@ -31,3 +31,11 @@ import StreamStage5
 #print axioms StreamStage5.Proofs.concat_advance_moves_by_one
 #print axioms StreamStage5.Proofs.concat_exhausted_cursor_stays
 #print axioms StreamStage5.Proofs.interleave_counter_stays_below_segment_size
+#print axioms StreamStage5.Proofs.independent_bidi_leaves_other_channel_open
+#print axioms StreamStage5.Proofs.coupled_bidi_completes_other_channel
+#print axioms StreamStage5.Proofs.coupled_bidi_fails_other_channel
+#print axioms StreamStage5.Proofs.or_else_primary_closes_open_fallback
+#print axioms StreamStage5.Proofs.or_else_closed_primary_switches_iff_fallback_open
+#print axioms StreamStage5.Proofs.or_else_open_primary_remains_selected
+#print axioms StreamStage5.Proofs.wire_tap_observer_does_not_control_upstream
+#print axioms StreamStage5.Proofs.wire_tap_main_controls_upstream

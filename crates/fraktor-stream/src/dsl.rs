@@ -14,14 +14,17 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! User entry points for framing and IO (`scaladsl/Framing.scala`, `scaladsl/JsonFraming.scala`,
-//! `scaladsl/FileIO.scala`, `scaladsl/StreamConverters.scala`).
+//! User entry points for framing, compression and IO (`scaladsl/Framing.scala`,
+//! `scaladsl/JsonFraming.scala`, `scaladsl/Compression.scala`, `scaladsl/FileIO.scala`,
+//! `scaladsl/StreamConverters.scala`).
 
+mod compression;
 mod file_io;
 mod framing;
 mod json_framing;
 mod stream_converters;
 
+pub use compression::Compression;
 pub use file_io::FileIO;
 pub use framing::Framing;
 pub use json_framing::JsonFraming;

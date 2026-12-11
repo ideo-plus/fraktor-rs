@@ -54,6 +54,8 @@ scenarios:
     - mbt-replays/stream-graph-dsl-topology.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/graph_dsl_topology_mbt_test.rs::graph_dsl_topology_runs_replay
+    - crates/fraktor-stream-testkit/tests/reverse_arrow_spec.rs::work_across_a_flow_shape
+    - crates/fraktor-stream-testkit/tests/reverse_arrow_spec.rs::work_towards_uniform_fan_out_shape
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1865-1920
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Graph.scala:1962-1975

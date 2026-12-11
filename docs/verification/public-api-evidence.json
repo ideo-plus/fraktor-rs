@@ -550,6 +550,25 @@
     "exclude": "pure-dto-accessor",
     "reason": "保存した値をそのまま返す getter。委譲先の getter を含む。値を決めるコンストラクタと状態を更新する操作は個別の台帳行で扱う。"
   },
+  "stream-bidi-coupled-runtime": {
+    "mbt": [
+      "stream-bidi-coupled-flow"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt#coupledAnyCompleteCompletesBoth",
+      "crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt#coupledAnyFailOrCancelPropagates",
+      "crates/fraktor-stream-kernel/specs/bidi_coupled_flow.qnt#uncoupledChannelsStayIndependent"
+    ],
+    "scope": "実グラフで結合終端の BidiFlow と Flow の完了・失敗・キャンセルの伝播を毎段照合する。"
+  },
+  "stream-bidi-termination-decision": {
+    "lean": [
+      "tools/lean/StreamStage5/Proofs.lean#independent_bidi_leaves_other_channel_open",
+      "tools/lean/StreamStage5/Proofs.lean#coupled_bidi_completes_other_channel",
+      "tools/lean/StreamStage5/Proofs.lean#coupled_bidi_fails_other_channel"
+    ],
+    "scope": "独立終端は片方の終端をもう片方へ伝えず、結合終端は完了・失敗を反対側へ伝えることを証明する。"
+  },
   "stream-buffer-selection": {
     "lean": [
       "tools/lean/StreamDomain/Proofs.lean#buffer_selection_rejects_zero",
@@ -561,9 +580,149 @@
     "exclude": "pending-issue:#1900",
     "reason": "部分入力時のカーソル移動、バイト順、バイト列の切り出しは Reader 固有の契約。既存の例示テストに加えて入力長と断片化の組み合わせを照合する。"
   },
+  "stream-compression-codec-adaptor": {
+    "pbt": [
+      "crates/fraktor-stream/tests/support/coder_spec_cases.rs#works_for_any_split_in_prefix_plus_suffix"
+    ],
+    "scope": "miniz_oxide と libzstd へ委譲する codec のアダプタ。gzip・deflate・zstd の各 Spec で、圧縮した入力を任意の位置で 2 つに分けて伸長しても同じ結果になることを照合する。"
+  },
+  "stream-compression-compressed-output": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#compressed_output_push_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#compressedOutputPushes",
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#emptyOutputPullsUpstream"
+    ],
+    "scope": "圧縮の出力が空なら push せず上流に pull し、空でなければ push する。"
+  },
+  "stream-compression-crc32": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#crc32_update_append"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#crc32Update",
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#crc32Value"
+    ],
+    "scope": "gzip の CRC32 を 1 バイトずつ更新し、分けて更新した値と一度に更新した値が一致する。"
+  },
+  "stream-compression-dictionary-shape": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#dictionary_shape_unpaired_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#dictionaryShape"
+    ],
+    "scope": "zstd の辞書の指定を、全体・level つき・部分指定に分け、offset と length の片方だけの指定を退ける。"
+  },
+  "stream-compression-dictionary-slice": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#dictionary_slice_within_iff"
+    ],
+    "scope": "辞書の部分指定（offset・length）が辞書の範囲に収まるときだけ受け入れる。"
+  },
+  "stream-compression-gzip-flags": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#gzip_flag_set_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#gzipFlagSet"
+    ],
+    "scope": "gzip ヘッダの FLG のビットから、FEXTRA・FNAME・FCOMMENT・FHCRC の有無を読む。"
+  },
+  "stream-compression-gzip-header-decision": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#gzip_header_magic_checked_first",
+      "tools/lean/StreamDomain/Proofs.lean#gzip_header_accept_iff",
+      "tools/lean/StreamDomain/Proofs.lean#gzip_first_magic_matches_iff",
+      "tools/lean/StreamDomain/Proofs.lean#gzip_second_magic_matches_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#gzipHeaderDecision",
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#corruptHeaderFailsEarly"
+    ],
+    "scope": "gzip ヘッダの ID1・ID2 を先に見て gzip でない入力を退け、圧縮方式 8 以外を未対応として退ける。"
+  },
+  "stream-compression-gzip-trailer-decision": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#gzip_trailer_accept_iff",
+      "tools/lean/StreamDomain/Proofs.lean#gzip_checksum_matches_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#gzipTrailerDecision",
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#corruptTrailerFails"
+    ],
+    "scope": "gzip トレーラの CRC32 と、2^32 を法とした入力長が両方一致するときだけ受け入れ、壊れたトレーラは失敗にする。"
+  },
+  "stream-compression-parser-input": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#inflateChunkLimitAllowsMaterialization",
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#deflateDrainsPendingOutput"
+    ],
+    "scope": "初期パーサーの作成を実体化まで遅らせ、入力が尽きても inflater の保留出力を最後まで出す。"
+  },
   "stream-compression-port": {
-    "exclude": "pending-issue:#1900",
-    "reason": "圧縮・伸長のポート契約。チャンク境界での flush と finish の出力、および close 時の結果は段 10 の圧縮実装で照合する。"
+    "pbt": [
+      "crates/fraktor-stream/tests/support/coder_spec_cases.rs#works_for_any_split_in_prefix_plus_suffix"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#inflaterEndedOnceOnStop",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdContextClosedOnce"
+    ],
+    "scope": "圧縮のポート契約。ステージは停止で inflater と zstd の context を一度だけ閉じ、ポートの進み具合で入力の消費と出力を進める。実装を通した伸長は、入力を任意の位置で 2 つに分けても同じ結果を出す。"
+  },
+  "stream-compression-settings": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#zstd_window_log_zero_valid",
+      "tools/lean/StreamDomain/Proofs.lean#zstd_decompression_needs_positive_chunk",
+      "tools/lean/StreamDomain/Proofs.lean#dictionary_shape_unpaired_iff",
+      "tools/lean/StreamDomain/Proofs.lean#dictionary_slice_within_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#settingsWithinRange",
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#zstdDecompressionSettingsValid",
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#dictionaryShape"
+    ],
+    "scope": "zstd の圧縮・伸長の設定と辞書の指定を、範囲外の level・windowLog・チャンクの上限と、対にならない offset・length を退けて組み立てる。"
+  },
+  "stream-compression-stage": {
+    "pbt": [
+      "crates/fraktor-stream/tests/support/coder_spec_cases.rs#works_for_any_split_in_prefix_plus_suffix"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#emptyOutputPullsUpstream",
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#inflaterEndedOnceOnStop",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdCompletesOnFrameBoundary",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdTruncationOnlyInsideFrame",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdContextClosedOnce",
+      "crates/fraktor-stream-kernel/specs/io_inflate.qnt#corruptTrailerFails"
+    ],
+    "scope": "圧縮・伸長のステージは、空の出力で上流に pull し、停止で inflater と zstd の context を一度だけ閉じ、gzip の壊れたトレーラと zstd のフレーム途中の終わりを失敗にする。伸長は入力を任意の位置で 2 つに分けても同じ結果を出す。"
+  },
+  "stream-compression-zstd-finish-decision": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#zstd_finish_completes_iff",
+      "tools/lean/StreamDomain/Proofs.lean#zstd_finish_truncated_iff",
+      "tools/lean/StreamDomain/Proofs.lean#zstd_output_pending_iff"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdFinishDecision",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdOutputPending",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdCompletesOnFrameBoundary",
+      "crates/fraktor-stream-kernel/specs/io_zstd_decompression.qnt#zstdTruncationOnlyInsideFrame"
+    ],
+    "scope": "上流が終わったとき、zstd のフレームの境界なら完了、フレームの途中なら途中切れの失敗にする。出力が残る間は完了しない。"
+  },
+  "stream-compression-zstd-parameter-bounds": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#zstd_window_log_zero_valid",
+      "tools/lean/StreamDomain/Proofs.lean#zstd_decompression_needs_positive_chunk"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#zstdDecompressionSettingsValid",
+      "crates/fraktor-stream-kernel/specs/io_compression.qnt#settingsWithinRange"
+    ],
+    "scope": "zstd の level・windowLog・伸長の windowLogMax とチャンクの上限を範囲で判定する。windowLog 0 は既定値として受け入れ、チャンクの上限は正でなければならない。"
   },
   "stream-consume-demand": {
     "lean": [
@@ -686,6 +845,10 @@
     "exclude": "pending-issue:#1900",
     "reason": "長さプレフィックスを書き出すエンコーダ。フレームを受信するモデルに加え、実出力の長さ表現と最大長を送信側で照合する。"
   },
+  "stream-graph-fragment-composition": {
+    "exclude": "pending-issue:#1891",
+    "reason": "型付きの部分グラフの組み立て、逆方向の配線、BidiFlow の合成・反転・join と Framing の往復アダプターは、Pekko の移植試験だけが確かめる。合成の結合則と物化値の組み合わせの照合は段 5 で決める。"
+  },
   "stream-io-result": {
     "quint": [
       "crates/fraktor-stream-kernel/specs/io_file.qnt#ioResultCompletedOnce",
@@ -725,6 +888,24 @@
       "tools/lean/StreamDomain/Proofs.lean#length_field_accept_iff"
     ],
     "scope": "長さ欄の大きさで最大長と最小チャンクを判定する。計算関数がある場合の負の長さも扱う。"
+  },
+  "stream-or-else-input-decision": {
+    "lean": [
+      "tools/lean/StreamStage5/Proofs.lean#or_else_primary_closes_open_fallback",
+      "tools/lean/StreamStage5/Proofs.lean#or_else_closed_primary_switches_iff_fallback_open",
+      "tools/lean/StreamStage5/Proofs.lean#or_else_open_primary_remains_selected"
+    ],
+    "scope": "一次入力の最初の要素で予備入力を閉じ、一次入力が空で完了したときだけ予備入力へ切り替えることを証明する。"
+  },
+  "stream-or-else-runtime": {
+    "mbt": [
+      "stream-concat-interleave-orelse"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt#orElseCancelsSecondaryOnFirstPrimaryPush",
+      "crates/fraktor-stream-kernel/specs/concat_interleave_orelse.qnt#orElsePrimaryFailNeverSwitches"
+    ],
+    "scope": "インタープリタ上で OrElse の一次入力の push・完了・失敗と予備入力の取り消しを照合する。"
   },
   "stream-parser-recursion": {
     "quint": [
@@ -801,6 +982,22 @@
       "crates/fraktor-stream-kernel/specs/virtual_publisher.qnt#invariant"
     ],
     "scope": "登録順による引き渡しと後続購読者の拒否を照合する。"
+  },
+  "stream-wire-tap-branch-decision": {
+    "lean": [
+      "tools/lean/StreamStage5/Proofs.lean#wire_tap_observer_does_not_control_upstream",
+      "tools/lean/StreamStage5/Proofs.lean#wire_tap_main_controls_upstream"
+    ],
+    "scope": "上流の需要と終端を主経路だけが決め、観測側は上流を制御しないことを証明する。"
+  },
+  "stream-wire-tap-runtime": {
+    "mbt": [
+      "stream-fanout-routing"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/fanout_routing.qnt#wireTapNeverCancelsMainOnTapClose"
+    ],
+    "scope": "インタープリタ上で WireTap の観測側のキャンセル後も主経路が流れ続けることを照合する。"
   },
   "termination-settle": {
     "lean": [

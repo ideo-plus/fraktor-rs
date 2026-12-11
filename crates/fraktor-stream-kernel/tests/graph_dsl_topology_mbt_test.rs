@@ -137,7 +137,7 @@ impl Topology {
     match action {
       | "connectEdge00" | "connectDuplicateRejected" | "bugDoubleWireAccepted" => {
         let (from, to) = (self.bcast.out(0), self.merge.in_port(0));
-        self.last_wiring = Some(self.builder().connect(from, to));
+        self.last_wiring = Some(self.builder().to(to).from(from));
       },
       | "connectAutoFanIn" | "connectAutoExhaustedRejected" | "bugAutoAllocReusesWiredPort" => {
         let source = self.builder().add(SourceStage);

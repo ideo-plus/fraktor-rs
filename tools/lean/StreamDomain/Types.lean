@@ -149,6 +149,65 @@ inductive buffering.overflow_strategy_kind.OverflowStrategyKind where
 structure byte_string_parser.parse_recursion_budget.ParseRecursionBudget where
   remaining : Std.U32
 
+/-- [fraktor_stream_kernel_domain::compression::compressed_output::CompressedOutput]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/compressed_output.rs', lines 22:0-27:1
+    Visibility: public -/
+@[discriminant isize]
+inductive compression.compressed_output.CompressedOutput where
+| Push : compression.compressed_output.CompressedOutput
+| Pull : compression.compressed_output.CompressedOutput
+
+/-- [fraktor_stream_kernel_domain::compression::crc32::Crc32]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/crc32.rs', lines 25:0-27:1
+    Visibility: public -/
+structure compression.crc32.Crc32 where
+  register : Std.U32
+
+/-- [fraktor_stream_kernel_domain::compression::dictionary_shape::DictionaryShape]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/dictionary_shape.rs', lines 22:0-33:1
+    Visibility: public -/
+@[discriminant isize]
+inductive compression.dictionary_shape.DictionaryShape where
+| Whole : compression.dictionary_shape.DictionaryShape
+| WholeWithLevel : compression.dictionary_shape.DictionaryShape
+| SliceWithLevel : compression.dictionary_shape.DictionaryShape
+| Slice : compression.dictionary_shape.DictionaryShape
+| Unpaired : compression.dictionary_shape.DictionaryShape
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_flags::GzipFlags]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_flags.rs', lines 27:0-29:1
+    Visibility: public -/
+structure compression.gzip_flags.GzipFlags where
+  flags : Std.U8
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_header_decision::GzipHeaderDecision]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_header_decision.rs', lines 26:0-33:1
+    Visibility: public -/
+@[discriminant isize]
+inductive compression.gzip_header_decision.GzipHeaderDecision where
+| Accept : compression.gzip_header_decision.GzipHeaderDecision
+| NotGzip : compression.gzip_header_decision.GzipHeaderDecision
+| UnsupportedMethod : compression.gzip_header_decision.GzipHeaderDecision
+
+/-- [fraktor_stream_kernel_domain::compression::gzip_trailer_decision::GzipTrailerDecision]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/gzip_trailer_decision.rs', lines 22:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive compression.gzip_trailer_decision.GzipTrailerDecision where
+| Accept : compression.gzip_trailer_decision.GzipTrailerDecision
+| CrcMismatch : compression.gzip_trailer_decision.GzipTrailerDecision
+| SizeMismatch : compression.gzip_trailer_decision.GzipTrailerDecision
+
+/-- [fraktor_stream_kernel_domain::compression::zstd_finish_decision::ZstdFinishDecision]
+    Source: 'crates/fraktor-stream-kernel-domain/src/compression/zstd_finish_decision.rs', lines 22:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive compression.zstd_finish_decision.ZstdFinishDecision where
+| Complete : compression.zstd_finish_decision.ZstdFinishDecision
+| Truncated : compression.zstd_finish_decision.ZstdFinishDecision
+| Decompress : compression.zstd_finish_decision.ZstdFinishDecision
+| Wait : compression.zstd_finish_decision.ZstdFinishDecision
+
 /-- [fraktor_stream_kernel_domain::converters::read_request::ReadRequest]
     Source: 'crates/fraktor-stream-kernel-domain/src/converters/read_request.rs', lines 21:0-28:1
     Visibility: public -/

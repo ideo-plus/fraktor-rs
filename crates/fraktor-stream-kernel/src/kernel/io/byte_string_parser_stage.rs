@@ -25,7 +25,7 @@ use fraktor_stream_kernel_domain::byte_string_parser::ParseRecursionBudget;
 use crate::kernel::{
   attributes::Attributes,
   error::StreamError,
-  io::{ByteReader, IllegalStateError, NextParseStep, ParseError, ParseStep},
+  io::{ByteReader, IllegalStateError, NextParseStep, ParseError, ParseStep, Truncation},
   operators::{FlowStage, SharedCore},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -34,9 +34,11 @@ use crate::kernel::{
 const DEFAULT_RECURSION_LIMIT: u32 = 1000;
 const COMPACTION_THRESHOLD: u32 = 16;
 
+type ParseStepFactory<T> = Box<dyn FnOnce() -> Box<dyn ParseStep<T>> + Send>;
+
 /// Parses a byte stream into elements with a chain of [`ParseStep`]s.
 pub struct ByteStringParserStage<T> {
-  initial: Box<dyn ParseStep<T>>,
+  initial: ParseStepFactory<T>,
   recursion_limit: u32,
   attributes: Attributes,
   _element: PhantomData<fn() -> T>,
@@ -46,8 +48,14 @@ impl<T: Send + 'static> ByteStringParserStage<T> {
   /// A parser that starts with `initial` (`startWith`).
   #[must_use]
   pub fn new(initial: impl ParseStep<T> + 'static) -> Self {
+    Self::from_factory(move || initial)
+  }
+
+  /// Creates the initial parse step when the stream materializes.
+  #[must_use]
+  pub fn from_factory<P: ParseStep<T> + 'static>(initial: impl FnOnce() -> P + Send + 'static) -> Self {
     Self {
-      initial: Box::new(initial),
+      initial: Box::new(move || Box::new(initial())),
       recursion_limit: DEFAULT_RECURSION_LIMIT,
       attributes: Attributes::name("ByteStringParser"),
       _element: PhantomData,
@@ -71,6 +79,17 @@ struct ParsingState<T> {
 }
 
 impl<T: Send + 'static> ParsingState<T> {
+  fn can_parse(&self) -> bool {
+    !self.buffer.is_empty() || self.current.can_work_without_input()
+  }
+
+  fn truncate(&self, cx: &mut StageContext<'_>) {
+    match self.current.on_truncation() {
+      | Truncation::Complete => cx.complete_stage(),
+      | Truncation::Fail(error) => cx.fail_stage(error),
+    }
+  }
+
   fn do_parse(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     let mut budget = ParseRecursionBudget::new(self.recursion_limit);
     loop {
@@ -92,13 +111,13 @@ impl<T: Send + 'static> ParsingState<T> {
   // Returns `true` when the step produced no element and parsing continues at once.
   fn do_parse_inner(&mut self, cx: &mut StageContext<'_>) -> Result<bool, StreamError> {
     let closed = cx.is_closed_in(InletId::new(0));
-    if self.buffer.is_empty() {
+    if !self.can_parse() {
       if !closed {
         cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)?;
       } else if self.accept_upstream_finish {
         cx.complete_stage();
       } else {
-        cx.fail_stage(self.current.on_truncation());
+        self.truncate(cx);
       }
       return Ok(false);
     }
@@ -127,7 +146,7 @@ impl<T: Send + 'static> ParsingState<T> {
           self.buffer = reader.remaining_data();
         }
         if closed {
-          cx.fail_stage(self.current.on_truncation());
+          self.truncate(cx);
         } else {
           cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)?;
         }
@@ -164,11 +183,11 @@ impl<T: Send + 'static> InHandler for ParsingInHandler<T> {
       if cx.is_available_out(OutletId::new(0)) {
         state.do_parse(cx)
       } else {
-        if state.buffer.is_empty() {
+        if !state.can_parse() {
           if state.accept_upstream_finish {
             cx.complete_stage();
           } else {
-            cx.fail_stage(state.current.on_truncation());
+            state.truncate(cx);
           }
         }
         Ok(())
@@ -193,7 +212,7 @@ impl<T: Send + 'static> FlowStage for ByteStringParserStage<T> {
     let state = SharedCore::new(
       ParsingState {
         buffer: ByteString::empty(),
-        current: self.initial,
+        current: (self.initial)(),
         accept_upstream_finish: true,
         until_compact: COMPACTION_THRESHOLD,
         recursion_limit: self.recursion_limit,
@@ -204,7 +223,8 @@ impl<T: Send + 'static> FlowStage for ByteStringParserStage<T> {
     logic.set_label("ByteStringParser");
     logic.set_cancellation_strategy(effective.effective_cancellation_strategy());
     logic.set_in_handler(0, Box::new(ParsingInHandler { state: state.clone() }));
-    logic.set_out_handler(0, Box::new(ParsingOutHandler { state }));
+    logic.set_out_handler(0, Box::new(ParsingOutHandler { state: state.clone() }));
+    logic.set_post_stop_fallible(move || state.run(|state| StreamError::catching(|| state.current.on_stop())));
     logic
   }
 }
