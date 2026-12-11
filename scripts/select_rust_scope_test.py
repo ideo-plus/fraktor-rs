@@ -81,6 +81,15 @@ class SelectRustScopeTest(unittest.TestCase):
         )
         self.assertEqual(scope_for_paths(["scripts/syn_check_at_base.sh"], GRAPH), SYN_CHECK)
 
+    def test_api_coverage_ledger_does_not_expand_rust_scope(self) -> None:
+        ledger = [
+            "docs/verification/public-api-baseline.sha256",
+            "docs/verification/public-api-coverage.tsv",
+            "docs/verification/public-api-evidence.json",
+        ]
+        self.assertEqual(scope_for_paths(ledger, GRAPH), set())
+        self.assertEqual(scope_for_paths([*ledger, "tools/syn-check/src/pub_api.rs"], GRAPH), SYN_CHECK)
+
     def test_syn_check_with_anything_rust_selects_the_whole_workspace(self) -> None:
         for path in (
             "crates/fraktor-actor-port/src/lib.rs", "Cargo.lock", "tools/actor-architecture/src/lib.rs",
