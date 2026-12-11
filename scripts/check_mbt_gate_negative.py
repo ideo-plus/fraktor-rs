@@ -27,7 +27,9 @@ from check_mbt_gate_negative_syntax import (
 from check_mbt_gate_scan import ReplayEntry, Violation, fail
 
 QUINT_RUNNER = ("quint_connect", "runner", "run_test")
-MBT_HELPERS = {"run_mbt", "run_mbt_with_step", "replay_mbt", "assert_rejects_mutants", "assert_rejects_run_mutants"}
+MBT_HELPERS = {
+    "run_mbt", "run_mbt_with_step", "replay_mbt", "assert_rejects_mutants", "assert_rejects_mutants_at", "assert_rejects_run_mutants",
+}
 INCLUDE_MACROS = {"include_str", "include_bytes"}
 FILE_READERS = {("std", "fs", "read"), ("std", "fs", "read_to_string"), ("std", "fs", "File", "open")}
 RUST_ESCAPE = re.compile(
