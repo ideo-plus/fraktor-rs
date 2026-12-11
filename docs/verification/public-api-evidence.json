@@ -431,9 +431,10 @@
   },
   "pool-drain": {
     "lean": [
-      "tools/lean/PoolDrain/Proofs.lean#decide_refines"
+      "tools/lean/PoolDrain/Proofs.lean#decide_refines",
+      "tools/lean/PoolDrain/Proofs.lean#redrive_when_end_moves_elsewhere"
     ],
-    "scope": "未完了の実行・遅延コールバックが残ると idle へ移らない判定を証明する。"
+    "scope": "未完了の実行・遅延コールバックが残るか、ほかの文脈が終わりを進めている間は idle へ移らない判定を証明する。"
   },
   "pretty-duration": {
     "pbt": [
@@ -466,6 +467,21 @@
       "tools/lean/RestartHistory/Proofs.lean#request_permission_refines"
     ],
     "scope": "再起動回数と再起動窓の関係を Rust 抽出結果で証明する。"
+  },
+  "serialization-async-interface": {
+    "pbt": [
+      "crates/fraktor-actor/tests/async_serialize_spec.rs#async_and_sync_operations_round_trip_every_payload"
+    ],
+    "scope": "割り当てた二つの型と空・多バイト・長い文字列のペイロードで、非同期の口と同期の口の往復、識別子、名前、manifest を照合する。"
+  },
+  "serialization-async-sync-call": {
+    "mbt": [
+      "async-serializer-sync-call"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/async_serializer_sync_call.qnt#invariant"
+    ],
+    "scope": "公開の SerializationExtension から AsyncDelegatingSerializer の同期の口を呼び、警告の数と向き、future の poll・完了・破棄、待てる構成と待てない構成の結果を照合する。"
   },
   "serialization-buffer": {
     "pbt": [

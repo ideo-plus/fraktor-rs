@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use crate::kernel::message::Message;
 
 use super::{
-  ByteBufferSerializer, DeserializeContext, SerializableType, SerializationError, SerializerId,
+  AsyncSerializer, ByteBufferSerializer, DeserializeContext, SerializableType, SerializationError, SerializerId,
   SerializerWithStringManifest,
 };
 
@@ -55,6 +55,13 @@ pub trait Serializer: Send + Sync + 'static {
 
   /// Returns the buffer interface when the serializer implements it.
   fn as_byte_buffer(&self) -> Option<&dyn ByteBufferSerializer> {
+    None
+  }
+
+  /// Returns the async interface when the serializer implements it.
+  ///
+  /// Mirrors the `AsyncSerializer` trait a Pekko serializer mixes in.
+  fn as_async(&self) -> Option<&dyn AsyncSerializer> {
     None
   }
 }

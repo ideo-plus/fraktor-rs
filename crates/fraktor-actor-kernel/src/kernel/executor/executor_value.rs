@@ -45,6 +45,7 @@ use fraktor_actor_port::{
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
+use spin::Once;
 
 #[cfg(feature = "blocking-api")]
 use super::reply_address::SYSTEM_BOUND_PRUNE_MIN;
@@ -915,7 +916,9 @@ struct SyncFrameEntry {
 }
 
 pub(super) struct ExecutorState {
-  pub(super) actors: BTreeMap<ActorKey, ActorEntry>,
+  /// Boxed, so that a node of the tree moves a pointer, not the entry,
+  /// when an actor is added or removed.
+  pub(super) actors: BTreeMap<ActorKey, Box<ActorEntry>>,
   ref_parents: Vec<ParentEntry>,
   active_runs: usize,
   /// The frames of the active [`InRunGuard`]s in the order they entered,
@@ -973,7 +976,6 @@ pub(super) struct ExecutorState {
   /// The warning Pekko's scheduler logs when it raised the tick, held until
   /// the event stream is installed.
   tick_duration_warning: Option<String>,
-  debug: DebugSettings,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
   termination_cause: Option<TerminationFailure>,
@@ -1156,7 +1158,7 @@ impl ExecutorState {
   }
 
   fn entry(&self, target: &ActorRef) -> Option<&ActorEntry> {
-    self.actors.get(&target.key())
+    self.actors.get(&target.key()).map(Box::as_ref)
   }
 
   fn parent_entry(&self, parent: &ActorRef) -> Option<&ParentEntry> {
@@ -1226,6 +1228,9 @@ pub(crate) struct SharedTables {
   /// Whether `pending_unsubscriber_debug` holds an event, set in the same
   /// sections of `inner` that change it.
   unsubscriber_debug_waiting: AtomicBool,
+  /// The `pekko.actor.debug` settings, installed once while the system
+  /// starts, so a run reads them without the executor's lock.
+  debug: Once<DebugSettings>,
   fatal: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
   failure_descriptions: FailureDescriptions,
@@ -1403,7 +1408,6 @@ impl Executor {
       deployer: Deployer::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       tick_duration_warning,
-      debug: DebugSettings::defaults(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -1512,6 +1516,7 @@ impl Executor {
         routes_closed,
         settle_attention,
         unsubscriber_debug_waiting: AtomicBool::new(false),
+        debug: Once::new(),
         fatal: AtomicBool::new(false),
         fatal_error_settings,
         failure_descriptions: setup.get::<FailureDescriptions>().cloned().unwrap_or_default(),
@@ -2939,8 +2944,19 @@ impl SharedTables {
 
   /// Decides whether pool-backed draining should drain queued tasks, wait for
   /// in-flight workers, re-drive the executor, or finish as idle.
+  ///
+  /// A system that has not closed is not idle while another context moves its
+  /// end on: it is ready to close, another context drives the end, or a run of
+  /// another context is active. The close is made where a drive returns with
+  /// no run active, and a run of another context, such as the ticket of a
+  /// pinned executor, can hold it past the caller's own return (#2486).
   pub(crate) fn pool_drain_decision(&self, observed_epoch: u64) -> PoolDrainDecision {
-    self.internal_task_executor.drain_decision(observed_epoch)
+    let context = self.effective_context_key();
+    let end_moves_elsewhere = !self.is_terminated()
+      && self
+        .inner
+        .with(|s| s.lifecycle.is_finish_ready() || s.lifecycle.is_terminating() || s.has_other_active_runs(context));
+    self.internal_task_executor.drain_decision(observed_epoch, end_moves_elsewhere)
   }
 
   /// Waits outside the system permit for in-flight pool workers to complete.
@@ -2968,14 +2984,17 @@ impl SharedTables {
     self.inner.with(|s| s.deferred_completion_contexts.get(&context).copied().unwrap_or(0) > 0)
   }
 
-  /// Installs the `pekko.actor.debug` settings of the system.
+  /// Installs the `pekko.actor.debug` settings of the system, once while
+  /// it starts (Pekko's `settings` never change after that).
   pub(crate) fn set_debug_settings(&self, debug: DebugSettings) {
-    self.inner.with(|s| s.debug = debug);
+    let installed = *self.debug.call_once(|| debug);
+    debug_assert_eq!(installed, debug, "the debug settings are installed once");
   }
 
-  /// Returns the `pekko.actor.debug` settings of the system.
+  /// Returns the `pekko.actor.debug` settings of the system, the defaults
+  /// until they are installed.
   pub(crate) fn debug_settings(&self) -> DebugSettings {
-    self.inner.with(|s| s.debug)
+    self.debug.get().copied().unwrap_or_else(DebugSettings::defaults)
   }
 
   /// Returns whether actor lifecycle debug events are published.
@@ -3880,7 +3899,7 @@ impl SharedTables {
     if let Some(names) = s.entryless_child_names.remove(&self_ref.key()) {
       entry.child_names = names;
     }
-    s.actors.insert(self_ref.key(), entry);
+    s.actors.insert(self_ref.key(), Box::new(entry));
     parent.and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox)))
   }
 
@@ -4693,18 +4712,24 @@ impl SharedTables {
 
   /// Handles a system message in the run of `cell` (Pekko's
   /// `ActorCell.systemInvoke`).
+  ///
+  /// The state is read once before the first message and once after each
+  /// handled one, and the state after a message is the state the next one
+  /// meets, as Pekko's `invokeAll` passes `newState` on as `currentState`
+  /// (`ActorCell.scala:501-551`).
   fn system_invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, message: SystemMessage) {
     let self_ref = cell.self_ref();
+    let mut state = self.stash_state(&self_ref, mailbox);
+    let mut next = Some(message);
     let mut queue: VecDeque<SystemMessage> = VecDeque::new();
-    queue.push_back(message);
-    while let Some(message) = queue.pop_front() {
-      if self.should_stash(cell, mailbox, &message) {
+    while let Some(message) = next.take().or_else(|| queue.pop_front()) {
+      if Self::should_stash(state, &message) {
         cell.push_system_stash(message);
         continue;
       }
-      let before = self.stash_state(cell, mailbox);
+      let before = state;
       self.handle_system(cell, mailbox, message);
-      if !self.has_entry(&self_ref) {
+      let Some(after) = self.stash_state_if_live(&self_ref, mailbox) else {
         // The actor has finished: what it had set aside dies with its
         // cell (Pekko's `clearFieldsForTermination` calls `unstashAll()`
         // and discards the result at `ActorCell.scala:742`). The rest of
@@ -4713,8 +4738,9 @@ impl SharedTables {
         // `sendAllToDeadLetters` (`ActorCell.scala:506-513, 550`).
         self.send_all_system_to_dead_letters(queue);
         return;
-      }
-      if self.stash_state(cell, mailbox) < before {
+      };
+      state = after;
+      if state < before {
         let stashed = cell.drain_system_stash();
         for message in stashed.into_iter().rev() {
           queue.push_front(message);
@@ -4735,10 +4761,25 @@ impl SharedTables {
     }
   }
 
-  /// Returns how much of its system queue `cell` must set aside.
-  fn stash_state(&self, cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> u8 {
-    let waits = self.inner.with(|s| s.parent_entry(&cell.self_ref()).is_some_and(ParentEntry::waits_for_children));
-    if waits {
+  /// Returns how much of its system queue `actor` must set aside.
+  fn stash_state(&self, actor: &ActorRef, mailbox: &Mailbox<ActorCell>) -> u8 {
+    let waits = self.inner.with(|s| s.parent_entry(actor).is_some_and(ParentEntry::waits_for_children));
+    Self::stash_level(waits, mailbox)
+  }
+
+  /// Returns the stash state of `actor`, or `None` once it has left the
+  /// actor table, reading both in one section.
+  fn stash_state_if_live(&self, actor: &ActorRef, mailbox: &Mailbox<ActorCell>) -> Option<u8> {
+    let waits = self.inner.with(|s| {
+      s.actors.contains_key(&actor.key()).then(|| s.parent_entry(actor).is_some_and(ParentEntry::waits_for_children))
+    })?;
+    Some(Self::stash_level(waits, mailbox))
+  }
+
+  /// Returns Pekko's `calculateState` (`ActorCell.scala:501-504`): 2 while
+  /// the actor waits for children, 1 while its mailbox is suspended, else 0.
+  fn stash_level(waits_for_children: bool, mailbox: &Mailbox<ActorCell>) -> u8 {
+    if waits_for_children {
       2
     } else if mailbox.suspend_count() > 0 {
       1
@@ -4747,13 +4788,13 @@ impl SharedTables {
     }
   }
 
-  /// Returns whether `message` is set aside in the state `cell` is in.
+  /// Returns whether `message` is set aside in stash state `state`.
   ///
   /// `Watch`, `Unwatch`, and `DeathWatchNotification` are never set aside:
   /// Pekko's versions implement neither `StashWhenFailed` nor
   /// `StashWhenWaitingForChildren`, so a suspended actor still takes them.
-  fn should_stash(&self, cell: &ActorCell, mailbox: &Mailbox<ActorCell>, message: &SystemMessage) -> bool {
-    match self.stash_state(cell, mailbox) {
+  fn should_stash(state: u8, message: &SystemMessage) -> bool {
+    match state {
       | 0 => false,
       | 1 => matches!(message, SystemMessage::Failed(_)),
       | _ => matches!(
