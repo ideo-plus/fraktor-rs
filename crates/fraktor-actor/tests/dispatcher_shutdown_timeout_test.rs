@@ -40,6 +40,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor_kernel::kernel::dispatch::{DispatcherPrerequisites, Dispatchers, Throughput, DEFAULT_DISPATCHER_ID};
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_port::DispatcherExecutorFactory;
+use fraktor_testkit::test_kit_extension::TestKitSettings;
 use std::any::Any;
 use support::{JoinedThreadsFactory, THREADS};
 
@@ -68,9 +69,8 @@ fn pooled_system(name: &str, dispatchers: Dispatchers) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
 }
 
-/// Waits at most `max` for `condition`, driving the system's scheduler while
-/// it waits (`TestKit.awaitCond`).
-fn await_cond(system: &mut ActorSystem, max: Duration, mut condition: impl FnMut() -> bool) -> bool {
+/// Waits at most `max` for `condition` while the pool runs independently.
+fn await_cond(max: Duration, mut condition: impl FnMut() -> bool) -> bool {
   let deadline = Instant::now() + max;
   loop {
     if condition() {
@@ -79,7 +79,6 @@ fn await_cond(system: &mut ActorSystem, max: Duration, mut condition: impl FnMut
     if Instant::now() >= deadline {
       return false;
     }
-    system.run_until_idle();
     thread::sleep(Duration::from_millis(10));
   }
 }
@@ -119,6 +118,8 @@ fn system_with_pool(name: &str, factory: &Arc<JoinedThreadsFactory>, shutdown_ti
 fn an_idle_dispatcher_stops_its_threads_after_its_shutdown_timeout_and_starts_again_for_a_new_actor() {
   let factory = Arc::new(JoinedThreadsFactory::default());
   let mut system = system_with_pool("ShutdownTimeout", &factory, Duration::from_millis(50));
+  let scheduler = Arc::downgrade(&system.scheduler());
+  let settings = TestKitSettings::from_system(&system);
   let errors = Arc::new(Errors::default());
   system.set_event_sink(Arc::clone(&errors) as Arc<dyn EventSink>);
   let prefix = format!("ShutdownTimeout-{POOL}");
@@ -126,21 +127,26 @@ fn an_idle_dispatcher_stops_its_threads_after_its_shutdown_timeout_and_starts_ag
 
   let first = system.actor_of(echo(&replies).with_dispatcher(POOL));
   first.tell("hello", system.dead_letters());
-  let name = replied.recv_timeout(Duration::from_secs(10)).expect("the actor ran on the pool");
+  let name = replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the actor ran on the pool");
   assert!(name.starts_with(&prefix), "ran on {name:?}");
   system.stop(&first);
   assert!(
-    await_cond(&mut system, Duration::from_secs(5), || factory.running(&[&prefix]) == 0),
+    await_cond(settings.dilated(Duration::from_secs(5)), || factory.running(&[&prefix]) == 0),
     "the idle dispatcher stops its threads"
   );
 
   let second = system.actor_of(echo(&replies).with_dispatcher(POOL));
   second.tell("hello again", system.dead_letters());
-  let name = replied.recv_timeout(Duration::from_secs(10)).expect("the new actor runs on the pool");
+  let name = replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the new actor runs on the pool");
   assert!(name.starts_with(&prefix), "ran on {name:?}");
   assert_eq!(factory.running(&[&prefix]), THREADS, "the dispatcher made its executor again");
   assert!(errors.messages.lock().unwrap().is_empty(), "no refusal was reported: {:?}", errors.messages.lock().unwrap());
   system.close().expect("the system closes");
+  drop(system);
+  assert!(
+    await_cond(settings.dilated(Duration::from_secs(3)), || scheduler.upgrade().is_none()),
+    "the background driver releases the scheduler"
+  );
 }
 
 /// An actor that comes before the `shutdown-timeout` passes keeps the
@@ -149,21 +155,37 @@ fn an_idle_dispatcher_stops_its_threads_after_its_shutdown_timeout_and_starts_ag
 fn an_actor_attaching_within_the_shutdown_timeout_keeps_the_threads() {
   let factory = Arc::new(JoinedThreadsFactory::default());
   let mut system = system_with_pool("ShutdownCancelled", &factory, Duration::from_secs(60));
+  let settings = TestKitSettings::from_system(&system);
   let prefix = format!("ShutdownCancelled-{POOL}");
   let (replies, replied) = mpsc::channel();
 
   let first = system.actor_of(echo(&replies).with_dispatcher(POOL));
   first.tell("hello", system.dead_letters());
-  replied.recv_timeout(Duration::from_secs(10)).expect("the actor ran on the pool");
+  replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the actor ran on the pool");
   system.stop(&first);
   let second = system.actor_of(echo(&replies).with_dispatcher(POOL));
   second.tell("hello again", system.dead_letters());
-  replied.recv_timeout(Duration::from_secs(10)).expect("the new actor runs on the pool");
+  replied.recv_timeout(settings.dilated(Duration::from_secs(10))).expect("the new actor runs on the pool");
 
   assert_eq!(factory.running(&[&prefix]), THREADS, "the same executor serves the next actor");
   system.close().expect("the system closes");
   assert!(
-    await_cond(&mut system, Duration::from_secs(3), || factory.running(&[&prefix]) == 0),
+    await_cond(settings.dilated(Duration::from_secs(3)), || factory.running(&[&prefix]) == 0),
     "the system's end stops the threads"
   );
+}
+
+#[test]
+fn a_shutdown_timeout_outside_the_scheduler_range_is_rejected_at_startup() {
+  let dispatchers = Dispatchers::with_defaults()
+    .with_executor(POOL, Arc::new(JoinedThreadsFactory::default()), Throughput::new(5))
+    .with_shutdown_timeout(POOL, Duration::MAX);
+  let setup = ActorSystemSetup::empty()
+    .with_setup(DispatcherPrerequisites::new(Arc::new(CondvarSignalFactory)))
+    .with_setup(dispatchers);
+
+  let error = ActorSystem::try_with_setup("ShutdownOutOfRange", Arc::new(ChannelBoundary::new()), setup)
+    .expect_err("the configured timeout exceeds the wheel's range");
+  assert!(error.to_string().contains(POOL));
+  assert!(error.to_string().contains("maximum delay"));
 }

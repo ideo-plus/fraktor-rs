@@ -16,6 +16,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::mem;
 use core::time::Duration;
@@ -26,7 +27,7 @@ use spin::Mutex;
 use super::{LazyDispatcherExecutor, DEFAULT_SHUTDOWN_TIMEOUT};
 use crate::kernel::actor::scheduler::LightArrayRevolverScheduler;
 use crate::kernel::actor::SchedulerSettings;
-use crate::kernel::dispatch::PoolAttachment;
+use crate::kernel::dispatch::{DispatcherPool, PoolAttachment, Ticket};
 use crate::kernel::sync::{Arc, Weak};
 use fraktor_actor_kernel_domain::dispatch::{DispatcherLifecycle, ShutdownSchedule};
 use fraktor_actor_port::{Clock, DispatcherExecutor, DispatcherExecutorFactory, RejectedExecution};
@@ -109,6 +110,7 @@ impl DispatcherExecutor for Held {
 struct HeldFactory {
   made: Mutex<Vec<Arc<Held>>>,
   shutdowns: Arc<AtomicUsize>,
+  on_create: Mutex<Option<Task>>,
 }
 
 impl HeldFactory {
@@ -146,6 +148,10 @@ impl DispatcherExecutorFactory for HeldFactory {
       shutdowns: Arc::clone(&self.shutdowns),
     });
     self.made.lock().push(Arc::clone(&held));
+    let on_create = self.on_create.lock().take();
+    if let Some(on_create) = on_create {
+      on_create();
+    }
     Box::new(HeldHandle(held))
   }
 
@@ -323,4 +329,42 @@ fn a_shutdown_dropped_unrun_shuts_the_idle_executor_down() {
   drop(rig.scheduler.take());
   assert_eq!(rig.factory.shutdowns(), 1);
   assert!(rig.dispatcher.lifecycle().schedule() == ShutdownSchedule::Unscheduled);
+}
+
+#[test]
+fn creation_started_before_the_last_detach_cannot_install_an_executor() {
+  let rig = Rig::new();
+  let attachment = PoolAttachment::shared(&rig.dispatcher);
+  let clock = Arc::clone(&rig.clock);
+  let scheduler = Arc::clone(rig.scheduler.as_ref().unwrap());
+  *rig.factory.on_create.lock() = Some(Box::new(move || {
+    drop(attachment);
+    scheduler.fire_due_tasks();
+    clock.advance(DEFAULT_SHUTDOWN_TIMEOUT + TICK * 2);
+    scheduler.fire_due_tasks();
+  }));
+
+  assert!(rig.dispatcher.executor().is_none());
+  assert_eq!(rig.factory.shutdowns(), 1);
+  assert!(rig.dispatcher.current_executor().is_none());
+}
+
+#[test]
+fn creation_started_before_termination_cannot_install_an_executor() {
+  let rig = Rig::new();
+  let pool = Arc::new(DispatcherPool::with_dispatchers(
+    vec![Arc::clone(&rig.dispatcher)],
+    None,
+    None,
+    Box::new(|_slot| -> Ticket { Box::new(|| {}) }),
+    Box::new(|| {}),
+  ));
+  let _attachment = pool.attach(0).expect("the slot has an inhabitant");
+  let pool_weak = Arc::downgrade(&pool);
+  *rig.factory.on_create.lock() = Some(Box::new(move || pool_weak.upgrade().unwrap().shutdown()));
+
+  assert!(!pool.dispatch(0), "the ticket raced with pool shutdown");
+  assert!(!pool.dispatch(0), "mailbox admission stays closed");
+  assert_eq!(rig.factory.shutdowns(), 1);
+  assert!(rig.dispatcher.current_executor().is_none());
 }
