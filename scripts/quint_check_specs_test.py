@@ -37,9 +37,9 @@ def fake_quint(command, *args):
     marker = Path(spec).read_text().splitlines()[0]
     if command == "test" and marker == "module evaluator { run readyTest = true }":
         return 0
-    # uutils cat splice(2)s into a non-append file at a stale offset, over a line quint wrote.
+    # uutils tee splice(2)s into a non-append file at a stale offset, over a line quint wrote.
     if stat.S_ISREG(os.fstat(2).st_mode) and not fcntl.fcntl(2, fcntl.F_GETFL) & os.O_APPEND:
-        sys.exit("the log that quint's stderr shares with cat is not opened for append")
+        sys.exit("the log that quint's stderr shares with its stdout is not opened for append")
     mode = marker.removeprefix("// ")
     print(f"stdout {command} {spec}", flush=True)
     # Node writes to a pipe without blocking, and quint's process.exit drops what the pipe has not taken yet.
@@ -75,6 +75,9 @@ def fake_quint(command, *args):
     if command == "run" and options == RUN_OPTIONS:
         if mode == "broken invariant":
             sys.exit("Invariant violated")
+        if mode == "truncated":
+            print("[State 17]\n{\n  mode: 0,\n}", end="")
+            return 0
         print(f"Trace length statistics: max={1 if mode == 'no step' else 21}, min=21")
         return 0
     sys.exit(f"unexpected Quint invocation: {command} {options}")
@@ -157,6 +160,7 @@ class QuintCheckSpecsTest(unittest.TestCase):
         failures = [
             self.spec("a", "type error", "bad_type"), self.spec("b", "broken invariant", "bad_invariant"),
             self.spec("c", "bad name", "bad_run"), self.spec("d", "no step", "disabled_step"),
+            self.spec("e", "truncated", "truncated_run"),
         ]
         good = self.spec("z")
         result = self.check()
@@ -168,6 +172,8 @@ class QuintCheckSpecsTest(unittest.TestCase):
         self.assertIn("Invariant violated", groups[failures[1]])
         self.assertTrue(any("names do not end in Test" in line for line in groups[failures[2]]))
         self.assertTrue(any("no trace took a step" in line for line in groups[failures[3]]))
+        self.assertTrue(groups[failures[4]][-2].endswith(
+            f"}}::error file={failures[4]}::quint run printed no trace length statistics"), groups[failures[4]])
         self.assertIn("Trace length statistics: max=21, min=21", groups[good])
         self.assertEqual(result.stdout.split("::endgroup::\n")[-1].splitlines(), [
             f"::error file={spec}::quint check failed (see the group for {spec} above)" for spec in failures
