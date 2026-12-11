@@ -23,24 +23,29 @@ use core::{
   result,
   sync::atomic::{AtomicU8, Ordering},
 };
-use std::io;
+use std::{
+  io,
+  panic::{catch_unwind, AssertUnwindSafe},
+};
 
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
-  Driver, Result, State, Step,
+  Config as DriverConfig, Driver, Result, State, Step,
 };
 use serde::{de::Error, Deserialize, Deserializer};
+use spin::Mutex;
 
 use super::{
-  death_watch_executor, AcquireCell, Actor, ActorContext, ActorRef, Envelope, EventStreamBus, Executor, Message, Next,
-  Props, Terminated,
+  death_watch_executor, AcquireCell, Actor, ActorContext, ActorRef, Envelope, EventStreamBus, Executor, Guardian,
+  Message, Next, Props, Terminated,
 };
 use crate::kernel::{
   actor::{
     dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind, PushTimeout},
-    supervision::ActorError,
-    DeadLetter, SuppressedDeadLetter,
+    supervision::{ActorError, FailureKind},
+    DeadLetter, StashOverflowException, SuppressedDeadLetter,
   },
+  dispatch::{Failure, RestartCause, SystemMessage},
   event::EventClass,
   sync::Arc,
   tests::{
@@ -57,6 +62,7 @@ const MAILBOX_CAP: usize = 3;
 const MODE_HANDLE: u8 = 0;
 const MODE_STASH: u8 = 1;
 const MODE_RESEND: u8 = 2;
+const MODE_STASH_TWICE: u8 = 3;
 const TERMINATED_ID: i64 = 0;
 
 struct Unstash;
@@ -65,6 +71,14 @@ struct Unstash;
 struct NoticeReplay {
   original: Option<Message>,
   receives: i64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum StashError {
+  None,
+  StashOverflow,
+  DoubleStash,
 }
 
 fn message_id(message: &Message) -> i64 {
@@ -77,8 +91,9 @@ fn message_id(message: &Message) -> i64 {
 
 struct ControlledStasher {
   mode: Arc<AtomicU8>,
-  handled: Arc<spin::Mutex<Vec<i64>>>,
-  notice: Arc<spin::Mutex<NoticeReplay>>,
+  handled: Arc<Mutex<Vec<i64>>>,
+  notice: Arc<Mutex<NoticeReplay>>,
+  last_error: Arc<Mutex<StashError>>,
 }
 
 impl Actor for ControlledStasher {
@@ -89,9 +104,20 @@ impl Actor for ControlledStasher {
     }
     match self.mode.load(Ordering::SeqCst) {
       | MODE_STASH => {
-        if context.try_stash().is_err() {
+        if let Err(error) = context.try_stash() {
+          assert_eq!(error, StashOverflowException::new(STASH_CAP));
+          *self.last_error.lock() = StashError::StashOverflow;
           self.handled.lock().push(message_id(&message));
         } else if message.is::<Terminated>() {
+          self.notice.lock().original = Some(message);
+        }
+      },
+      | MODE_STASH_TWICE => {
+        context.try_stash().expect("first stash succeeds");
+        let panic = catch_unwind(AssertUnwindSafe(|| context.try_stash())).expect_err("the second stash must panic");
+        assert_eq!(panic.downcast_ref::<&str>().copied(), Some("Can't stash the same message more than once"));
+        *self.last_error.lock() = StashError::DoubleStash;
+        if message.is::<Terminated>() {
           self.notice.lock().original = Some(message);
         }
       },
@@ -117,6 +143,8 @@ impl Actor for ControlledStasher {
 struct BoundedStashState {
   #[serde(deserialize_with = "deserialize_stash")]
   stashed: Vec<i64>,
+  #[serde(rename = "queued", deserialize_with = "deserialize_queue_count")]
+  queued_len: usize,
   #[serde(deserialize_with = "deserialize_dead_letters")]
   dead: Vec<i64>,
   handled: Vec<i64>,
@@ -125,6 +153,17 @@ struct BoundedStashState {
   stopped: bool,
   #[serde(rename = "resentReceives")]
   resent_receives: i64,
+  #[serde(rename = "lastError")]
+  last_error: StashError,
+}
+
+fn deserialize_queue_count<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<usize, D::Error> {
+  #[derive(Deserialize)]
+  struct Queue {
+    count: usize,
+  }
+
+  Ok(Queue::deserialize(deserializer)?.count)
 }
 
 fn deserialize_stash<'de, D: Deserializer<'de>>(deserializer: D) -> result::Result<Vec<i64>, D::Error> {
@@ -163,9 +202,10 @@ struct BoundedStashDriver {
   actor: ActorRef,
   sender: ActorRef,
   mode: Arc<AtomicU8>,
-  handled: Arc<spin::Mutex<Vec<i64>>>,
-  dead: Arc<spin::Mutex<Vec<i64>>>,
-  notice: Arc<spin::Mutex<NoticeReplay>>,
+  handled: Arc<Mutex<Vec<i64>>>,
+  dead: Arc<Mutex<Vec<i64>>>,
+  notice: Arc<Mutex<NoticeReplay>>,
+  last_error: Arc<Mutex<StashError>>,
   next_id: i64,
 }
 
@@ -189,7 +229,7 @@ impl BoundedStashDriver {
 
     let dead_letter_bus = EventStreamBus::new();
     executor.set_dead_letter_bus(dead_letter_bus.downgrade());
-    let dead = Arc::new(spin::Mutex::new(Vec::new()));
+    let dead = Arc::new(Mutex::new(Vec::new()));
     let dead_inbox = Arc::clone(&dead);
     let collector =
       executor.function_ref("mbtBoundedStashDeadLetters", move |_: Option<&ActorRef>, message: Message| {
@@ -205,29 +245,43 @@ impl BoundedStashDriver {
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>());
 
     let mode = Arc::new(AtomicU8::new(MODE_HANDLE));
-    let handled = Arc::new(spin::Mutex::new(Vec::new()));
-    let notice = Arc::new(spin::Mutex::new(NoticeReplay::default()));
+    let handled = Arc::new(Mutex::new(Vec::new()));
+    let notice = Arc::new(Mutex::new(NoticeReplay::default()));
+    let last_error = Arc::new(Mutex::new(StashError::None));
     let actor = executor
       .try_spawn_user(
         Props::new({
           let mode = Arc::clone(&mode);
           let handled = Arc::clone(&handled);
           let notice = Arc::clone(&notice);
+          let last_error = Arc::clone(&last_error);
           move || ControlledStasher {
             mode: Arc::clone(&mode),
             handled: Arc::clone(&handled),
             notice: Arc::clone(&notice),
+            last_error: Arc::clone(&last_error),
           }
         })
         .with_dispatcher("bounded3"),
         None,
       )
       .expect("spawn bounded stash actor");
-    let sender = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("spawn sender");
+    let sender = executor.try_spawn_user(Props::new(|| Guardian), None).expect("spawn sender");
     // Process initial SystemMessage::Create so the actor is live before step 1.
     executor.run_until_idle();
 
-    Self { executor, _dead_letter_bus: dead_letter_bus, actor, sender, mode, handled, dead, notice, next_id: 0 }
+    Self {
+      executor,
+      _dead_letter_bus: dead_letter_bus,
+      actor,
+      sender,
+      mode,
+      handled,
+      dead,
+      notice,
+      last_error,
+      next_id: 0,
+    }
   }
 
   fn stashed_ids(&self) -> Vec<i64> {
@@ -275,6 +329,36 @@ impl BoundedStashDriver {
     assert!(matches!(outcome, Next::Continue));
   }
 
+  fn restart(&self) {
+    let mailbox = self.executor.mailbox_of(&self.actor).expect("the stash actor has a mailbox");
+    let AcquireCell::Acquired(mut cell) = mailbox.acquire_cell_for_run() else {
+      panic!("the stash actor's cell is available between steps");
+    };
+    let cause = RestartCause::of(&Failure {
+      child: self.actor.clone(),
+      kind: FailureKind::MessageHandling,
+      cause_name: "Exception",
+      message: None,
+      cause_type: "Exception",
+      cause_payload: None,
+      original_actor: None,
+      initialization_path: None,
+      restart_cause: None,
+      escalation: false,
+    });
+    self.executor.system_invoke(&mut cell, &mailbox, SystemMessage::Suspend);
+    self.executor.system_invoke(&mut cell, &mailbox, SystemMessage::Recreate { cause });
+    mailbox.put_back_cell(cell);
+  }
+
+  fn run_queued(&self, mode: u8, action: &str) -> Result {
+    self.mode.store(mode, Ordering::SeqCst);
+    if !self.executor.run_one() {
+      return Err(io::Error::other(format!("{action} expected one queued message to run")).into());
+    }
+    Ok(())
+  }
+
   fn resend_terminated(&self) {
     let original = self.notice.lock().original.clone().expect("the original Terminated was stashed");
     self.mode.store(MODE_RESEND, Ordering::SeqCst);
@@ -286,50 +370,35 @@ impl BoundedStashDriver {
 impl State<BoundedStashDriver> for BoundedStashState {
   fn from_driver(driver: &BoundedStashDriver) -> Result<Self> {
     let stashed = driver.stashed_ids();
+    let queued_len = driver.queued_len();
     let dead = driver.dead.lock().clone();
     let handled = driver.handled.lock().clone();
     let stopped = driver.is_stopped();
-    let expected_queued = (driver.next_id as usize)
-      .checked_sub(stashed.len() + dead.len() + handled.len())
-      .ok_or_else(|| io::Error::other("message accounting underflow"))?;
-    let actual_queued = driver.queued_len();
-    if actual_queued != expected_queued {
-      return Err(
-        io::Error::other(format!("mailbox length mismatch: actual={actual_queued}, expected={expected_queued}")).into(),
-      );
-    }
     let resent_receives = driver.notice.lock().receives;
-    Ok(Self { stashed, dead, handled, next_id: driver.next_id, stopped, resent_receives })
+    let last_error = *driver.last_error.lock();
+    Ok(Self { stashed, queued_len, dead, handled, next_id: driver.next_id, stopped, resent_receives, last_error })
   }
 }
 
 impl Driver for BoundedStashDriver {
   type State = BoundedStashState;
 
-  fn config() -> quint_connect::Config {
-    quint_connect::Config { state: &[], nondet: &["lastAction"] }
+  fn config() -> DriverConfig {
+    DriverConfig { state: &[], nondet: &["lastAction"] }
   }
 
   fn step(&mut self, step: &Step) -> Result {
-    match step.action_taken.as_str() {
+    *self.last_error.lock() = StashError::None;
+    let action = step.action_taken.as_str();
+    match action {
       | "Init" => *self = Self::default(),
       | "Tell" => self.tell_next(),
       | "StashTerminated" => self.stash_terminated(),
-      | "StashNext" => {
-        self.mode.store(MODE_STASH, Ordering::SeqCst);
-        let ran = self.executor.run_one();
-        if !ran {
-          return Err(io::Error::other("stashNext expected one queued message to run").into());
-        }
-      },
+      | "StashNext" | "StashOverflow" => self.run_queued(MODE_STASH, action)?,
+      | "StashTwice" => self.run_queued(MODE_STASH_TWICE, action)?,
       | "UnstashAll" => self.unstash_all(),
-      | "HandleOne" => {
-        self.mode.store(MODE_HANDLE, Ordering::SeqCst);
-        let ran = self.executor.run_one();
-        if !ran {
-          return Err(io::Error::other("handleOne expected one queued message to run").into());
-        }
-      },
+      | "PreRestart" => self.restart(),
+      | "HandleOne" => self.run_queued(MODE_HANDLE, action)?,
       | "Stop" => {
         self.executor.stop(&self.actor);
         self.executor.run_until_idle();
@@ -384,7 +453,14 @@ fn named_run(run: &str) -> Config<TestConfig> {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn bounded_stash_matches_quint_spec() {
-  for run in [TERMINATED_RUN, "overflowDropsTheOldestTest", "stopReturnsTheStashInOrderTest"] {
+  for run in [
+    TERMINATED_RUN,
+    "overflowDropsTheOldestTest",
+    "stopReturnsTheStashInOrderTest",
+    "stashOverflowRejectsAtCapacityTest",
+    "doubleStashRejectedTest",
+    "preRestartUnstashesAllTest",
+  ] {
     if let Err(error) = run_test(BoundedStashDriver::default(), named_run(run)) {
       panic!("{run}: {error}");
     }
@@ -419,6 +495,34 @@ fn bounded_stash_rejects_each_mutant() {
       Some("Stop"),
       |model, rust| model.stopped && rust.stopped && model.dead.is_empty() && rust.dead == [0, 1],
       |driver| run_test(driver, named_run("bugStopDropsStashTest")),
+    ),
+    rejected_as_named(
+      "stash-overflow-no-error",
+      BoundedStashDriver::default(),
+      Some("StashOverflow"),
+      |model, rust| model.last_error == StashError::None && rust.last_error == StashError::StashOverflow,
+      |driver| run_test(driver, named_run("bugStashOverflowNoErrorTest")),
+    ),
+    rejected_as_named(
+      "double-stash-allowed",
+      BoundedStashDriver::default(),
+      Some("StashTwice"),
+      |model, rust| {
+        model.stashed == [0, 0]
+          && rust.stashed == [0]
+          && model.last_error == StashError::None
+          && rust.last_error == StashError::DoubleStash
+      },
+      |driver| run_test(driver, named_run("bugDoubleStashAllowedTest")),
+    ),
+    rejected_as_named(
+      "pre-restart-skips-unstash",
+      BoundedStashDriver::default(),
+      Some("PreRestart"),
+      |model, rust| {
+        model.stashed.is_empty() && rust.stashed.is_empty() && model.queued_len == 1 && rust.queued_len == 3
+      },
+      |driver| run_test(driver, named_run("bugPreRestartSkipsUnstashTest")),
     ),
   ]);
 
