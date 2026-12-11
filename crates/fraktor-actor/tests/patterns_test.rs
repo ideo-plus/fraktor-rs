@@ -17,8 +17,9 @@
 //! Port of Pekko v2.0.0
 //! `actor-tests/src/test/java/org/apache/pekko/pattern/PatternsTest.java`.
 //!
-//! The original has 35 cases. 24 are ported here; the 11 Java
-//! `CompletionStage` overloads that repeat a ported case are approved
+//! The original has 35 cases. 23 are ported here. The 11 Java
+//! `CompletionStage` overloads that repeat a ported case and
+//! `testCompletedWithTimeout`, whose text is the Java API's, are approved
 //! exclusions recorded in `ledger/nodes.yaml`.
 //!
 //! - The Java API's `CompletionStage`, `long timeoutMillis`, `Duration` and
@@ -502,23 +503,20 @@ fn test_failed_completed_stage_with_timeout() {
   assert_illegal_state(&completed.expect_err("the stage fails"), "Illegal!");
 }
 
-// L606 `testCompletedWithTimeout`
-//
-// This case differs from the original, and the ledger counts it as not
-// passing. Both of Pekko's APIs build the text `s"Timeout of $duration
-// expired"` (`FutureTimeoutSupport.scala:109` and `:145`). The Java API's
-// `java.time.Duration` prints as `PT0.2S`, which `PatternsTest.java:613`
-// checks and this test checks too. The Rust API is one function and prints
-// the Scala API's `FiniteDuration` form, `200 milliseconds` (`timeout.rs:71`),
-// so the test is ignored until #2562 settles the difference.
+// L606 `testCompletedWithTimeout` is an approved exclusion (marshal's item 3157
+// e59640): its `Timeout of PT0.2S expired` (`PatternsTest.java:613`) is the
+// Java API's `java.time.Duration#toString()`. Both of Pekko's APIs build the
+// text `s"Timeout of $duration expired"` (`FutureTimeoutSupport.scala:109`
+// and `:129-145`); the Rust API is one function and prints the Scala API's
+// `FiniteDuration` form (`timeout.rs:71`). This test replaces the case and
+// pins that text.
 #[test]
-#[ignore = "https://github.com/ideo-plus/fraktor-rs/issues/2562"]
-fn test_completed_with_timeout() {
+fn completed_with_timeout_reports_the_scala_api_text() {
   let clock = ManualClock::default();
   let delayed_stage = timeout(TWO_HUNDRED_MILLIS, |delay| clock.after(delay), pending::<&str>);
   let error: TimeoutException =
     drive(&clock, delayed_stage, TWO_HUNDRED_MILLIS).expect_err("the stage never completes");
-  assert_eq!(error.to_string(), "Timeout of PT0.2S expired");
+  assert_eq!(error.to_string(), "Timeout of 200 milliseconds expired");
 }
 
 // L618 `testGracefulStop`
