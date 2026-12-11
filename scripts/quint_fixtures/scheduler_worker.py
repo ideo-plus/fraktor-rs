@@ -14,13 +14,24 @@ FIXTURE = actor_fixture(
         "failingTaskTest",
         "failingLogTest",
         "failingLogWhileClosingTest",
+        "closeFromItsOwnTickTimesOutTest",
     ),
     fields=(
         "worker", "stopped", "closer", "tickRuns", "onCloseRuns", "taskFailedLogs", "driverFailedLogs", "goesOnLogs",
         "timeoutLogs",
     ),
     mutants=(
-        Mutant("close_does_not_wait", (), ("closeDoesNotWaitTest",)),
-        Mutant("driver_dies", (), ("driverDiesTest",)),
+        Mutant(
+            "close_does_not_wait",
+            (('action init = initWith("fixed")', 'action init = initWith("closeDoesNotWait")'),),
+            ("closeDoesNotWaitTest",),
+            violates=("closeReturnsAfterTick", "close"),
+        ),
+        Mutant(
+            "driver_dies",
+            (('action init = initWith("fixed")', 'action init = initWith("driverDies")'),),
+            ("driverDiesTest",),
+            violates=("driverOutlivesFailures", "endTickWithLogFailure"),
+        ),
     ),
 )

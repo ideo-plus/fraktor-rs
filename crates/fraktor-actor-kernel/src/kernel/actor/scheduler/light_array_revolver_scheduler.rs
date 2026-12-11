@@ -368,8 +368,13 @@ impl SchedulerInner {
     for holder in tasks_to_run {
       match &catcher {
         | Some(catcher) => {
+          // The holder is released under the catcher too: the last reference
+          // to a task's executor may go with it, and its drop may panic.
+          let mut holder = Some(holder);
           let failure = catcher.run(&mut || {
-            holder.execute_task();
+            if let Some(holder) = holder.take() {
+              holder.execute_task();
+            }
           });
           let reported = self.log_under(catcher.as_ref(), failure_event(failure, Failure::Task));
           if let Some(event) = failure_event(reported, Failure::Driver) {

@@ -1304,6 +1304,56 @@ fn the_background_driver_outlives_a_log_that_panics_and_reports_it_once() {
   );
 }
 
+/// Runs a task inline, and panics when it is dropped.
+struct PanicsOnDrop;
+
+impl TaskExecutor for PanicsOnDrop {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    task();
+  }
+}
+
+impl Drop for PanicsOnDrop {
+  fn drop(&mut self) {
+    panic!("the executor's drop failed");
+  }
+}
+
+/// The driver releases a task it ran under its catcher: an executor whose
+/// drop panics, released with the task's last reference, does not stop the
+/// driver.
+#[test]
+fn the_background_driver_outlives_a_task_executor_whose_drop_panics() {
+  let clock = Arc::new(RealClock { origin: Instant::now() });
+  let scheduler = Arc::new(LightArrayRevolverScheduler::new(
+    SchedulerSettings::new(Duration::from_millis(10)),
+    clock as Arc<dyn Clock>,
+  ));
+  scheduler.set_failure_catcher(Some(Arc::new(UnwindCatcher)));
+  let logged = Arc::new(Mutex::new(Vec::new()));
+  let log_target = Arc::clone(&logged);
+  scheduler.set_timer_task_log(Arc::new(move |event| log_target.lock().push(kind(&event))));
+  let handle = scheduler
+    .schedule_once(Duration::from_millis(10), Arc::new(FnSchedulerTask::new(|| {})), Arc::new(PanicsOnDrop))
+    .expect("the task on the failing executor is scheduled");
+  drop(handle);
+  let (ran, later) = mpsc::channel();
+  let ran = StdMutex::new(ran);
+  scheduler
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::new(move || ran.lock().unwrap().send(()).unwrap())),
+      Arc::new(InlineTaskExecutor::new()),
+    )
+    .expect("the next task is scheduled");
+
+  LightArrayRevolverScheduler::start_background(&scheduler, &StdThreads, Some(&CondvarSignals));
+
+  later.recv_timeout(dilated(Duration::from_secs(5))).expect("the driver runs the next task after the drop failed");
+  scheduler.close();
+  assert_eq!(*logged.lock(), [String::from("task failed: the executor's drop failed")]);
+}
+
 /// A scheduler on a real clock with its background driver, whose first task
 /// blocks the driver's tick until the test releases it.
 struct BlockedTick {

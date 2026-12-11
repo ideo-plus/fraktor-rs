@@ -86,6 +86,7 @@ struct Traces {
   racer_installs_first_test: Vec<State>,
   racer_survives_reserver_panic_test: Vec<State>,
   reentry_races_without_context_test: Vec<State>,
+  reentry_installs_before_join_test: Vec<State>,
 }
 
 #[derive(Deserialize)]
@@ -144,18 +145,28 @@ enum Release {
   Reenter,
 }
 
-/// Runs each task on the caller's thread.
+/// The executor the factory's call back makes, which no caller of the trace
+/// holds.
+const MADE_BY_REENTRY: usize = 2;
+
+/// Runs each task on the caller's thread, and records which executor ran a
+/// task or was shut down by the caller whose factory call made it.
 struct InlineExecutor {
+  maker: usize,
   shutdowns: Arc<AtomicUsize>,
+  ran: Arc<Mutex<Vec<usize>>>,
+  shut: Arc<Mutex<Vec<usize>>>,
 }
 
 impl DispatcherExecutor for InlineExecutor {
   fn execute(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), RejectedExecution> {
+    self.ran.lock().unwrap().push(self.maker);
     task();
     Ok(())
   }
 
   fn shutdown(&self) {
+    self.shut.lock().unwrap().push(self.maker);
     self.shutdowns.fetch_add(1, Ordering::SeqCst);
   }
 }
@@ -163,6 +174,10 @@ impl DispatcherExecutor for InlineExecutor {
 /// Holds the call of each caller until the trace releases it.
 struct HeldFactory {
   shutdowns: Arc<AtomicUsize>,
+  /// The makers of the executors that ran a task, in order.
+  ran: Arc<Mutex<Vec<usize>>>,
+  /// The makers of the executors shut down, in order.
+  shut: Arc<Mutex<Vec<usize>>>,
   releases: [Mutex<mpsc::Receiver<Release>>; 2],
   in_factory: [AtomicBool; 2],
   /// The execution context the factory calls back into.
@@ -186,6 +201,7 @@ impl HeldFactory {
 impl DispatcherExecutorFactory for HeldFactory {
   fn create(&self, _name: &str) -> Box<dyn DispatcherExecutor> {
     let held = CALLER.with(Cell::get).filter(|_| !NESTED.with(Cell::get));
+    let maker = held.unwrap_or(MADE_BY_REENTRY);
     if let Some(caller) = held {
       self.in_factory[caller].store(true, Ordering::SeqCst);
       let release = loop {
@@ -198,7 +214,12 @@ impl DispatcherExecutorFactory for HeldFactory {
       self.in_factory[caller].store(false, Ordering::SeqCst);
       assert!(release == Release::Make, "{FACTORY_FAILED}");
     }
-    Box::new(InlineExecutor { shutdowns: Arc::clone(&self.shutdowns) })
+    Box::new(InlineExecutor {
+      maker,
+      shutdowns: Arc::clone(&self.shutdowns),
+      ran: Arc::clone(&self.ran),
+      shut: Arc::clone(&self.shut),
+    })
   }
 
   fn create_pinned(&self, name: &str) -> Box<dyn DispatcherExecutor> {
@@ -276,6 +297,8 @@ impl Rig {
     let (second, second_release) = mpsc::channel();
     let factory = Arc::new(HeldFactory {
       shutdowns: Arc::new(AtomicUsize::new(0)),
+      ran: Arc::new(Mutex::new(Vec::new())),
+      shut: Arc::new(Mutex::new(Vec::new())),
       releases: [Mutex::new(first_release), Mutex::new(second_release)],
       in_factory: [AtomicBool::new(false), AtomicBool::new(false)],
       context: Mutex::new(None),
@@ -328,14 +351,17 @@ impl Rig {
     }
   }
 
-  /// Lets every factory call return, and names the callers that do not end
-  /// within `SETTLE`: a caller the dispatcher never wakes is left behind.
-  fn finish(self) -> Vec<usize> {
+  /// Lets every factory call return, and tells how each caller ended, or
+  /// `None` for one that did not end within `SETTLE`: a caller the
+  /// dispatcher never wakes is left behind.
+  fn finish(self) -> Ended {
+    let ran = Arc::clone(&self.factory.ran);
+    let shut = Arc::clone(&self.factory.shut);
+    let mut outcomes = self.outcomes.map(Some);
     for release in &self.releases {
       release.send(Release::Make).unwrap_or_default();
     }
     let deadline = Instant::now() + dilated(SETTLE);
-    let mut stuck = Vec::new();
     for (caller, thread) in self.threads.into_iter().enumerate() {
       let Some(thread) = thread else {
         continue;
@@ -343,14 +369,21 @@ impl Rig {
       while !thread.is_finished() && Instant::now() < deadline {
         thread::sleep(dilated(Duration::from_millis(1)));
       }
-      if thread.is_finished() {
-        drop(thread.join());
-      } else {
-        stuck.push(caller);
-      }
+      outcomes[caller] = thread.is_finished().then(|| thread.join().expect("the caller reports its outcome"));
     }
-    stuck
+    let ran = ran.lock().unwrap().clone();
+    let shut = shut.lock().unwrap().clone();
+    Ended { outcomes, ran, shut }
   }
+}
+
+/// How the callers of a run ended once every factory call returned, and the
+/// makers of the executors that ran a task or were shut down.
+#[derive(Debug)]
+struct Ended {
+  outcomes: [Option<&'static str>; 2],
+  ran: Vec<usize>,
+  shut: Vec<usize>,
 }
 
 /// The first step a run parts from its trace at.
@@ -362,8 +395,8 @@ struct Divergence {
 }
 
 /// Does each action of `states` on a fresh system, and returns the first
-/// step it does not match, or `None`. Every caller ends afterwards.
-fn divergence(states: &[State]) -> Option<Divergence> {
+/// step it does not match, or `None`, and how the callers ended.
+fn replay(states: &[State]) -> (Option<Divergence>, Ended) {
   let mut rig = Rig::new();
   let mut found = None;
   for state in states {
@@ -393,9 +426,14 @@ fn divergence(states: &[State]) -> Option<Divergence> {
       break;
     }
   }
-  let stuck = rig.finish();
-  assert!(stuck.is_empty(), "callers {stuck:?} did not end");
-  found
+  let ended = rig.finish();
+  assert!(ended.outcomes.iter().all(Option::is_some), "a caller did not end: {ended:?}");
+  (found, ended)
+}
+
+/// The first step `states` parts from its trace at, or `None`.
+fn divergence(states: &[State]) -> Option<Divergence> {
+  replay(states).0
 }
 
 #[test]
@@ -403,30 +441,44 @@ fn dispatcher_creation_racing_host_replays_on_the_execution_context() {
   let traces =
     itf::from_str::<Traces>(include_str!("../../../crates/fraktor-actor/tests/dispatcher_creation_traces.json"))
       .expect("decode the dispatcher creation traces");
+  // Each run with the maker of the executor installed first, which runs
+  // every task while the other is shut down unused.
   let runs = [
-    ("racingCallersShareOneExecutorTest", traces.racing_callers_share_one_executor_test),
-    ("racerInstallsFirstTest", traces.racer_installs_first_test),
-    ("racerSurvivesReserverPanicTest", traces.racer_survives_reserver_panic_test),
+    ("racingCallersShareOneExecutorTest", traces.racing_callers_share_one_executor_test, Some((0, 1))),
+    ("racerInstallsFirstTest", traces.racer_installs_first_test, Some((1, 0))),
+    ("racerSurvivesReserverPanicTest", traces.racer_survives_reserver_panic_test, None),
   ];
-  let reentry = traces.reentry_races_without_context_test;
-  for (name, states) in runs {
-    let parted = divergence(&states);
+  for (name, states, installed) in runs {
+    let (parted, ended) = replay(&states);
     if cfg!(feature = "std") {
       let parted = parted.unwrap_or_else(|| panic!("{name}: a host that waits parts from the racing run"));
       assert_waits_instead_of_racing(name, &parted);
+      // Once the factory returns, the waiter takes the executor it made.
+      assert_eq!(ended.outcomes, [Some("got"), Some("got")], "{name}: {ended:?}");
     } else if let Some(parted) = parted {
       panic!("{name}: {parted:?}");
+    } else if let Some((kept, unused)) = installed {
+      assert_eq!((ended.ran.as_slice(), ended.shut.as_slice()), (&[kept, kept][..], &[unused][..]), "{name}: {ended:?}");
     }
   }
   // The factory's call back races the factory on a host that names no
-  // context; a host that does refuses it.
-  let parted = divergence(&reentry);
-  if cfg!(feature = "std") {
-    let parted = parted.expect("a host that names contexts parts from the racing call back");
-    assert_eq!(parted.action, "firstReenters", "{parted:?}");
-    assert_eq!((parted.expected.reentry, parted.seen.reentry), ("got", "refused"), "{parted:?}");
-  } else if let Some(parted) = parted {
-    panic!("reentryRacesWithoutContextTest: {parted:?}");
+  // context; a host that does refuses it. A caller that asks after the call
+  // back installed its executor takes it.
+  let reentries = [
+    ("reentryRacesWithoutContextTest", traces.reentry_races_without_context_test, &[MADE_BY_REENTRY; 2][..]),
+    ("reentryInstallsBeforeJoinTest", traces.reentry_installs_before_join_test, &[MADE_BY_REENTRY; 3][..]),
+  ];
+  for (name, states, ran) in reentries {
+    let (parted, ended) = replay(&states);
+    if cfg!(feature = "std") {
+      let parted = parted.unwrap_or_else(|| panic!("{name}: a host that names contexts parts from the racing call back"));
+      assert_eq!(parted.action, "firstReenters", "{name}: {parted:?}");
+      assert_eq!((parted.expected.reentry, parted.seen.reentry), ("got", "refused"), "{name}: {parted:?}");
+    } else if let Some(parted) = parted {
+      panic!("{name}: {parted:?}");
+    } else {
+      assert_eq!((ended.ran.as_slice(), ended.shut.as_slice()), (ran, &[0][..]), "{name}: {ended:?}");
+    }
   }
 }
 

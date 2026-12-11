@@ -191,13 +191,14 @@ module dispatcher_creation {
   }
 
   // A caller holding an inhabitant finds the creation in flight, and waits
-  // for it or races it.
+  // for it or races it. An executor already installed, as the factory's call
+  // back installs one on a host that names no context, is taken first.
   action awaitCreation(caller: str, other: str, isFirst: bool): bool = all {
     caller == IDLE,
     not(terminated),
     inhabitants > 0,
     other == CREATING,
-    val joined = joinCreation(mode, hostWaits)
+    val joined = if (live) GOT else joinCreation(mode, hostWaits)
     val refused = joined == REFUSED
     if (isFirst) move(joined, second, live, 0, refused) else move(first, joined, live, 0, refused),
   }
@@ -360,6 +361,14 @@ module dispatcher_creation {
       .expect(reentry == GOT and live and invariant)
       .then(firstMakes)
       .expect(first == GOT and shutdowns == 1 and invariant)
+
+  // The call back installed the executor before the second caller asks: the
+  // second caller takes it, and the factory's executor is shut down unused.
+  run reentryInstallsBeforeJoinTest =
+    initRacingHost.then(arrive).then(firstCreates).then(firstReenters).then(secondJoins)
+      .expect(reentry == GOT and second == GOT and first == CREATING and live and shutdowns == 0 and invariant)
+      .then(firstMakes)
+      .expect(first == GOT and second == GOT and shutdowns == 1 and invariant)
 
   run reentryWaitsTest =
     initReentryWaits.then(arrive).then(firstCreates).then(firstReenters)

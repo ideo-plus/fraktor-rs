@@ -37,6 +37,8 @@ module dispatcher_execution_context {
   var executorLive: bool
   var executors: int
   var lastRanOn: int
+  // The executors up to this one were shut down.
+  var retired: int
 
   action init = all {
     executorMode' = "pool",
@@ -51,6 +53,7 @@ module dispatcher_execution_context {
     executorLive' = false,
     executors' = 0,
     lastRanOn' = 0,
+    retired' = 0,
   }
 
   action setMode(mode: str): bool = all {
@@ -68,6 +71,7 @@ module dispatcher_execution_context {
     executorLive' = executorLive,
     executors' = executors,
     lastRanOn' = lastRanOn,
+    retired' = retired,
   }
 
   action armRejections(count: int): bool = all {
@@ -86,6 +90,7 @@ module dispatcher_execution_context {
     executorLive' = executorLive,
     executors' = executors,
     lastRanOn' = lastRanOn,
+    retired' = retired,
   }
 
   // The executor a task runs on: the live one, or a new one.
@@ -106,6 +111,7 @@ module dispatcher_execution_context {
       executorLive' = executorLive,
       executors' = executors,
       lastRanOn' = lastRanOn,
+      retired' = retired,
     } else all {
       executorMode' = executorMode,
       shutDown' = shutDown,
@@ -119,6 +125,7 @@ module dispatcher_execution_context {
       executorLive' = (executorMode == "pool" and not(shutDown)),
       executors' = if (executorMode == "pool") runsOn(executorLive, executors) else executors,
       lastRanOn' = if (executorMode == "pool") runsOn(executorLive, executors) else lastRanOn,
+      retired' = retired,
     }
   }
 
@@ -135,6 +142,7 @@ module dispatcher_execution_context {
     executorLive' = executorLive,
     executors' = executors,
     lastRanOn' = lastRanOn,
+    retired' = retired,
   }
 
   action shutdown: bool = all {
@@ -150,6 +158,7 @@ module dispatcher_execution_context {
     executorLive' = false,
     executors' = executors,
     lastRanOn' = lastRanOn,
+    retired' = if (executorLive) executors else retired,
   }
 
   action step = any {
@@ -162,7 +171,12 @@ module dispatcher_execution_context {
     shutdown,
   }
 
+  // A task never runs on an executor the system shut down.
+  val noTaskOnRetiredExecutor: bool =
+    (executorMode == "pool" and (lastOutcome == "ok" or lastOutcome == "task-panic")) implies lastRanOn > retired
+
   val invariant = all {
+    noTaskOnRetiredExecutor,
     not(callerBlocked),
     lastOutcome == "ok" implies all {
       not(callerPanicked),

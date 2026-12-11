@@ -33,8 +33,9 @@
 // - in-flight: `close` comes while the tick runs its task (`close` in
 //   `inTick`), and the tick ends while `close` waits.
 // - unrun Drop: when the wait runs out, the tasks left are dropped unrun.
-// - re-entry: a task of the tick that calls `close` itself waits for its own
-//   tick, which ends only after the wait runs out (`closeTimesOut`).
+// - re-entry: a task of the tick that calls `close` itself (`closeFromTick`)
+//   waits for its own tick, which ends only after the wait runs out
+//   (`closeTimesOut`); that `close` never returns as one that waited.
 //
 // Broken modes, each the negative control of one invariant:
 // - `closeDoesNotWait`: `close` returns while the tick still runs its task
@@ -64,6 +65,8 @@ module scheduler_worker {
   var driverFailedLogs: int
   var goesOnLogs: int
   var timeoutLogs: int
+  // `close` was called by the tick's own task.
+  var closedFromTick: bool
 
   action initWith(m: str): bool = all {
     mode' = m,
@@ -77,6 +80,7 @@ module scheduler_worker {
     driverFailedLogs' = 0,
     goesOnLogs' = 0,
     timeoutLogs' = 0,
+    closedFromTick' = false,
   }
 
   action init = initWith("fixed")
@@ -99,6 +103,7 @@ module scheduler_worker {
     driverFailedLogs' = driverFailedLogs,
     goesOnLogs' = goesOnLogs,
     timeoutLogs' = timeoutLogs,
+    closedFromTick' = closedFromTick,
   }
 
   // The tick's task ends, the tick with it. A `close` that waits for it
@@ -107,6 +112,8 @@ module scheduler_worker {
   // "log" (the log failed as it reported the task's failure).
   action endTick(failure: str): bool = all {
     worker == IN_TICK,
+    // A task that called `close` is held in it until the wait runs out.
+    not(closedFromTick and closer == WAITING),
     val dies = failure == "log" and mode == "driverDies"
     val wakes = closer == WAITING
     all {
@@ -121,6 +128,7 @@ module scheduler_worker {
       stopped' = stopped,
       ticks' = ticks,
       timeoutLogs' = timeoutLogs,
+      closedFromTick' = closedFromTick,
     },
   }
 
@@ -145,7 +153,27 @@ module scheduler_worker {
       driverFailedLogs' = driverFailedLogs,
       goesOnLogs' = goesOnLogs,
       timeoutLogs' = timeoutLogs,
+      closedFromTick' = closedFromTick,
     },
+  }
+
+  // The tick's own task closes the scheduler: it waits for the tick it is
+  // part of, which cannot end before the wait runs out.
+  action closeFromTick = all {
+    closer == IDLE,
+    worker == IN_TICK,
+    stopped' = true,
+    closer' = if (mode == "closeDoesNotWait") RETURNED else WAITING,
+    onCloseRuns' = if (mode == "closeDoesNotWait") onCloseRuns + 1 else onCloseRuns,
+    closedFromTick' = true,
+    mode' = mode,
+    worker' = worker,
+    ticks' = ticks,
+    tickRuns' = tickRuns,
+    taskFailedLogs' = taskFailedLogs,
+    driverFailedLogs' = driverFailedLogs,
+    goesOnLogs' = goesOnLogs,
+    timeoutLogs' = timeoutLogs,
   }
 
   // The wait runs out before the tick ends: nothing left runs, and the
@@ -164,6 +192,7 @@ module scheduler_worker {
     taskFailedLogs' = taskFailedLogs,
     driverFailedLogs' = driverFailedLogs,
     goesOnLogs' = goesOnLogs,
+    closedFromTick' = closedFromTick,
   }
 
   // `close` returned or gave up, and no tick is in progress: nothing is
@@ -182,10 +211,12 @@ module scheduler_worker {
     driverFailedLogs' = driverFailedLogs,
     goesOnLogs' = goesOnLogs,
     timeoutLogs' = timeoutLogs,
+    closedFromTick' = closedFromTick,
   }
 
   action step = any {
-    beginTick, endTickCleanly, endTickWithTaskFailure, endTickWithLogFailure, close, closeTimesOut, settled,
+    beginTick, endTickCleanly, endTickWithTaskFailure, endTickWithLogFailure, close, closeFromTick, closeTimesOut,
+    settled,
   }
 
   // `close` returns only once the tick in progress ended.
@@ -200,6 +231,10 @@ module scheduler_worker {
   // The driver outlives a failure of its own.
   val driverOutlivesFailures: bool = worker != DEAD
 
+  // A `close` called by the tick's own task never returns as one that waited
+  // for the tick.
+  val closeFromTickTimesOut: bool = closedFromTick implies closer != RETURNED
+
   // The driver says it goes on only after a failure of its own.
   val goesOnAfterFailure: bool = goesOnLogs <= driverFailedLogs
 
@@ -209,6 +244,7 @@ module scheduler_worker {
     onCloseRunsOnce,
     driverOutlivesFailures,
     goesOnAfterFailure,
+    closeFromTickTimesOut,
   }
 
   // `close` waits for the tick in progress, then runs the task run on close.
@@ -229,6 +265,16 @@ module scheduler_worker {
   run closeBetweenTicksTest =
     init.then(beginTick).then(endTickCleanly).then(close)
       .expect(closer == RETURNED and onCloseRuns == 1 and worker == GONE and invariant)
+
+  // The tick's own task closes the scheduler: the wait runs out, nothing
+  // runs on close, and the task goes on once `close` gives up.
+  run closeFromItsOwnTickTimesOutTest =
+    init.then(beginTick).then(closeFromTick)
+      .expect(closer == WAITING and worker == IN_TICK and onCloseRuns == 0 and invariant)
+      .then(closeTimesOut)
+      .expect(closer == TIMED_OUT and timeoutLogs == 1 and onCloseRuns == 0 and invariant)
+      .then(endTickCleanly)
+      .expect(worker == GONE and tickRuns == 1 and onCloseRuns == 0 and invariant)
 
   // A task that fails is logged, and the driver runs the next tick.
   run failingTaskTest =

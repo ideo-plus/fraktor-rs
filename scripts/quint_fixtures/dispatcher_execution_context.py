@@ -73,6 +73,7 @@ FIXTURE = actor_fixture(
                 ),
             ),
             runs=("shutdownRecreatesExecutorTest",),
+            violates=("noTaskOnRetiredExecutor", "executeTask"),
         ),
     ),
 )

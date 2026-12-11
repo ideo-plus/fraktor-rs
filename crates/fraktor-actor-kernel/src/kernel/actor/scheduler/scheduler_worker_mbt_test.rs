@@ -20,7 +20,7 @@
 //! with its background driver on a real clock. Each tick of a run is a task
 //! that comes due at once and holds the driver until the trace ends it, as
 //! it returns, fails, or fails while the log fails too. `close` runs on a
-//! thread of its own. Where the driver and `close` are, what ran and what
+//! thread of its own, or in the tick's task itself (`closeFromTick`). Where the driver and `close` are, what ran and what
 //! the scheduler logged are compared with the trace after every step.
 
 use alloc::string::String;
@@ -41,7 +41,7 @@ use crate::kernel::actor::scheduler::{
   FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, SchedulerLogEvent, TaskExecutor,
 };
 use crate::kernel::actor::SchedulerSettings;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::UnwindCatcher;
 use fraktor_actor_port::Clock;
 
@@ -104,6 +104,8 @@ enum End {
   Cleanly,
   WithTaskFailure,
   WithLogFailure,
+  /// The task closes the scheduler, then waits for how it ends.
+  Close,
 }
 
 /// The scheduler of a run, its driver's tick and its `close`.
@@ -117,6 +119,9 @@ struct Rig {
   logged: Arc<Mutex<Vec<SchedulerLogEvent>>>,
   break_log: Arc<AtomicBool>,
   closer: Option<JoinHandle<()>>,
+  /// The tick's task called `close`, and whether that `close` returned.
+  closing_in_tick: Arc<AtomicBool>,
+  closed_in_tick: Arc<AtomicBool>,
 }
 
 impl Rig {
@@ -159,6 +164,8 @@ impl Rig {
       logged,
       break_log,
       closer: None,
+      closing_in_tick: Arc::new(AtomicBool::new(false)),
+      closed_in_tick: Arc::new(AtomicBool::new(false)),
     }
   }
 
@@ -170,13 +177,25 @@ impl Rig {
     let in_tick = Arc::clone(&self.in_tick);
     let tick_runs = Arc::clone(&self.tick_runs);
     let break_log = Arc::clone(&self.break_log);
+    let scheduler: Weak<LightArrayRevolverScheduler> = Arc::downgrade(&self.scheduler);
+    let closing = Arc::clone(&self.closing_in_tick);
+    let closed = Arc::clone(&self.closed_in_tick);
     self
       .scheduler
       .schedule_once(
         Duration::from_millis(1),
         Arc::new(FnSchedulerTask::new(move || {
           in_tick.store(true, Ordering::SeqCst);
-          let end = ended.lock().unwrap().recv_timeout(dilated(LIMIT)).unwrap_or(End::Cleanly);
+          let ended = ended.lock().unwrap();
+          let mut end = ended.recv_timeout(dilated(LIMIT)).unwrap_or(End::Cleanly);
+          if end == End::Close {
+            closing.store(true, Ordering::SeqCst);
+            if let Some(scheduler) = scheduler.upgrade() {
+              scheduler.close();
+            }
+            closed.store(true, Ordering::SeqCst);
+            end = ended.recv_timeout(dilated(LIMIT)).unwrap_or(End::Cleanly);
+          }
           tick_runs.fetch_add(1, Ordering::SeqCst);
           in_tick.store(false, Ordering::SeqCst);
           if end == End::WithLogFailure {
@@ -204,12 +223,21 @@ impl Rig {
 
   fn see(&self) -> Seen {
     let timeouts = self.count(|event| matches!(event, SchedulerLogEvent::CloseTimedOut { .. }));
-    let closer = match &self.closer {
+    let in_tick_closer = if !self.closing_in_tick.load(Ordering::SeqCst) {
+      None
+    } else if !self.closed_in_tick.load(Ordering::SeqCst) {
+      Some("waiting")
+    } else if timeouts > 0 {
+      Some("timedOut")
+    } else {
+      Some("returned")
+    };
+    let closer = in_tick_closer.unwrap_or(match &self.closer {
       | None => "idle",
       | Some(closer) if !closer.is_finished() => "waiting",
       | Some(_) if timeouts > 0 => "timedOut",
       | Some(_) => "returned",
-    };
+    });
     let worker = if self.in_tick.load(Ordering::SeqCst) {
       "inTick"
     } else if self.scheduler.is_closed() {
@@ -263,6 +291,7 @@ fn divergence(states: &[State]) -> Option<Divergence> {
       | "endTickWithTaskFailure" => rig.end_tick(End::WithTaskFailure),
       | "endTickWithLogFailure" => rig.end_tick(End::WithLogFailure),
       | "close" => rig.close(),
+      | "closeFromTick" => rig.end_tick(End::Close),
       | other => panic!("the replay has no action {other}"),
     }
     let expected = state.expected();
@@ -293,6 +322,7 @@ struct Traces {
   failing_task_test: Vec<State>,
   failing_log_test: Vec<State>,
   failing_log_while_closing_test: Vec<State>,
+  close_from_its_own_tick_times_out_test: Vec<State>,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +348,7 @@ fn scheduler_worker_replays_on_the_scheduler() {
     ("failingTaskTest", traces.failing_task_test),
     ("failingLogTest", traces.failing_log_test),
     ("failingLogWhileClosingTest", traces.failing_log_while_closing_test),
+    ("closeFromItsOwnTickTimesOutTest", traces.close_from_its_own_tick_times_out_test),
   ];
   for (name, states) in runs {
     if let Some(divergence) = divergence(&states) {
