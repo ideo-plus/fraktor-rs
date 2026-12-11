@@ -11,11 +11,13 @@ import posixpath
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
+LEDGER_NODES = Path("ledger/nodes.yaml")
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
@@ -61,7 +63,7 @@ GATE_INPUTS = {
         "scripts/ci_quint_parts.py", "scripts/merge_group_sweep.py", "scripts/quint_net_report.py",
         "scripts/review_bot_wait*.py", "scripts/review_ci_sync*.py",
         "scripts/check_test_files_run*.py", "scripts/check_examples_output*.py",
-        "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md", "*.qnt",
+        "scripts/quint_lean_inventory*.py", "docs/design/quint-lean-coverage.md", "docs/goals/*", "*.qnt",
         "tools/opencode-router/*", "*_test.py", "*.sh",
         "package.json", "rust-toolchain.toml",
     ),
@@ -246,6 +248,67 @@ def license_inputs_changed(paths: set[str], base: str) -> bool:
     return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:"))
 
 
+def _parse_yaml_scalar(raw: str) -> str | None:
+    """Extract a plain or quoted YAML scalar value, ignoring null/empty/inline comments."""
+    val = raw.strip()
+    if not val:
+        return None
+    if val[0] in ("'", '"'):
+        quote = val[0]
+        end = val.find(quote, 1)
+        val = val[1:end] if end != -1 else val[1:]
+    else:
+        val = val.split(" #", 1)[0].strip()
+    if not val or val in ("null", "~", "[]"):
+        return None
+    return val
+
+
+def ledger_registered_inputs(ledger_path: Path = LEDGER_NODES) -> tuple[set[str], tuple[str, ...]]:
+    """Return (exact_paths, crate_src_globs) referenced by ledger/nodes.yaml without PyYAML."""
+    if not ledger_path.is_file():
+        return set(), ()
+    exact_paths: set[str] = set()
+    src_globs: set[str] = set()
+    in_outside = False
+    outside_indent = 0
+    for line in ledger_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if in_outside and (indent < outside_indent or (indent == outside_indent and not stripped.startswith("- "))):
+            in_outside = False
+        if stripped.startswith("cases_outside_test_file:"):
+            rest = stripped.split(":", 1)[1].strip()
+            in_outside = not rest or rest.startswith("#")
+            outside_indent = indent
+            continue
+        item = stripped[2:].lstrip() if stripped.startswith("- ") else stripped
+        if item.startswith(("test_file:", "rust_test:")):
+            val = _parse_yaml_scalar(item.split(":", 1)[1])
+            if val:
+                exact_paths.add(val)
+        elif in_outside and item.startswith("file:"):
+            val = _parse_yaml_scalar(item.split(":", 1)[1])
+            if val:
+                exact_paths.add(val)
+                if "/src/" in val:
+                    src_globs.add(f"{val.split('/src/', 1)[0]}/src/*.rs")
+    return exact_paths, tuple(sorted(src_globs))
+
+
+def ledger_path_matcher(ledger_path: Path = LEDGER_NODES) -> Callable[[str], bool]:
+    """Return a predicate matching paths read by pekko_baseline.py check-ledger."""
+    exact_paths, src_globs = ledger_registered_inputs(ledger_path)
+    return lambda path: path in exact_paths or any(fnmatchcase(path, pattern) for pattern in src_globs)
+
+
+def ledger_inputs_changed(paths: set[str], ledger_path: Path = LEDGER_NODES) -> bool:
+    matches = ledger_path_matcher(ledger_path)
+    return any(matches(path) for path in paths)
+
+
 def changed_paths(base: str) -> set[str]:
     untracked = git_output("ls-files", "-z", "--others", "--exclude-standard")
     return tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
@@ -275,6 +338,8 @@ def gates_for_changes() -> set[str]:
     }
     if "python" not in gates and paths & registered_mbt_sources():
         gates.add("python")
+    if paths and "ledger" not in gates and ledger_inputs_changed(paths):
+        gates.add("ledger")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
     return gates
