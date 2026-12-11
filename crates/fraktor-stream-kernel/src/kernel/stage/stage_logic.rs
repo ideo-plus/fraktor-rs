@@ -22,7 +22,10 @@ use core::any::Any;
 use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::lifecycle::{EmittingLifecycleState, ShutdownCounter};
 
-use super::{deferred_cancel::DeferredCancel, CancellationStrategy, InHandler, OutHandler, StageContext};
+use super::{
+  deferred_cancel::DeferredCancel, AsyncBinding, AsyncCallback, CancellationStrategy, InHandler, OutHandler,
+  StageAsync, StageContext,
+};
 use crate::kernel::{error::StreamError, shape::InletId, supervision::SupervisionDecider};
 
 type PreStartHook = Box<dyn FnOnce(&mut StageContext<'_>) -> Result<(), StreamError> + Send>;
@@ -37,6 +40,7 @@ pub(crate) type StagePartsMut<'a> = (
   &'a mut [VecDeque<EmitIter>],
   CancellationStrategy,
   &'a mut Vec<DeferredCancel>,
+  &'a mut StageAsync,
 );
 
 /// Holds handlers, connection indices, deferred emit queues, and lifecycle state for one stage.
@@ -53,6 +57,7 @@ pub struct StageLogic {
   supervision_decider: SupervisionDecider,
   cancellation_strategy: CancellationStrategy,
   deferred_cancels: Vec<DeferredCancel>,
+  async_parts: StageAsync,
   started: bool,
   finalized: bool,
   pre_start_count: usize,
@@ -85,6 +90,7 @@ impl StageLogic {
       supervision_decider: SupervisionDecider::stopping(),
       cancellation_strategy: CancellationStrategy::PropagateFailure,
       deferred_cancels: Vec::new(),
+      async_parts: StageAsync::new(),
       started: false,
       finalized: false,
       pre_start_count: 0,
@@ -93,6 +99,23 @@ impl StageLogic {
       on_pre_start: None,
       on_post_stop: None,
     }
+  }
+
+  /// Creates an async callback through which code outside the stage hands `T` values to
+  /// `handler`, which runs inside this stage (`getAsyncCallback`, `GraphStage.scala:1433-1530`).
+  ///
+  /// The interpreter starts the callback before the stage's `preStart` and stops it after its
+  /// `postStop`: values invoked before the start are delivered first, in order, and values
+  /// invoked after the stop are dropped without running `handler`.
+  pub fn async_callback<T: Send + 'static>(
+    &mut self,
+    handler: impl FnMut(&mut StageContext<'_>, T) -> Result<(), StreamError> + Send + 'static,
+  ) -> AsyncCallback<T> {
+    self.async_parts.callback(Box::new(handler))
+  }
+
+  pub(crate) fn bind_async(&mut self, binding: AsyncBinding) {
+    self.async_parts.bind(binding);
   }
 
   /// Sets a diagnostic label for snapshots (`GraphInterpreter.scala:948`).
@@ -255,6 +278,7 @@ impl StageLogic {
       &mut self.emit_iters,
       self.cancellation_strategy,
       &mut self.deferred_cancels,
+      &mut self.async_parts,
     )
   }
 
@@ -344,5 +368,6 @@ impl StageLogic {
       iters.clear();
     }
     self.deferred_cancels.clear();
+    self.async_parts.close();
   }
 }

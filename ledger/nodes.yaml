@@ -29266,7 +29266,7 @@ nodes:
     module: stream-tests
     class: AsyncCallbackSpec
     test_cases_approx: 9
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -29277,14 +29277,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 9
+    ported: 9
+    passing: 9
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/async_callback_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/AttributesSpec.scala
   name: stream-tests:AttributesSpec
   kind: test
@@ -31377,7 +31378,7 @@ nodes:
     module: stream-tests
     class: FlowMapAsyncSpec
     test_cases_approx: 30
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31388,14 +31389,25 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 30
+    ported: 30
+    passing: 30
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_map_async_spec.rs
+    cases_outside_test_file:
+    - case: 'A Flow with mapAsync must: log error when future fails with resume supervision'
+      file: crates/fraktor-stream-kernel/src/async_map_test.rs
+      test: a_flow_with_map_async_must_log_error_when_future_fails_with_resume_supervision
+    - case: 'A Flow with mapAsync must: log error when mapAsync function throws with resume supervision'
+      file: crates/fraktor-stream-kernel/src/async_map_test.rs
+      test: a_flow_with_map_async_must_log_error_when_map_async_function_throws_with_resume_supervision
+    - case: 'A Flow with mapAsync must: not log when log level is Off and resume supervision is used'
+      file: crates/fraktor-stream-kernel/src/async_map_test.rs
+      test: a_flow_with_map_async_must_not_log_when_log_level_is_off_and_resume_supervision_is_used
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowMapAsyncUnorderedSpec.scala
   name: stream-tests:FlowMapAsyncUnorderedSpec
   kind: test
@@ -31403,7 +31415,7 @@ nodes:
     module: stream-tests
     class: FlowMapAsyncUnorderedSpec
     test_cases_approx: 22
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -31414,14 +31426,25 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 22
+    ported: 22
+    passing: 22
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-testkit
+    test_file: crates/fraktor-stream-testkit/tests/flow_map_async_unordered_spec.rs
+    cases_outside_test_file:
+    - case: 'A Flow with mapAsyncUnordered must: log error when future fails with resume supervision'
+      file: crates/fraktor-stream-kernel/src/async_map_test.rs
+      test: a_flow_with_map_async_unordered_must_log_error_when_future_fails_with_resume_supervision
+    - case: 'A Flow with mapAsyncUnordered must: log error when mapAsyncUnordered function throws with resume supervision'
+      file: crates/fraktor-stream-kernel/src/async_map_test.rs
+      test: a_flow_with_map_async_unordered_must_log_error_when_map_async_unordered_function_throws_with_resume_supervision
+    - case: 'A Flow with mapAsyncUnordered must: not log when log level is Off and resume supervision is used'
+      file: crates/fraktor-stream-kernel/src/async_map_test.rs
+      test: a_flow_with_map_async_unordered_must_not_log_when_log_level_is_off_and_resume_supervision_is_used
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowMapConcatSpec.scala
   name: stream-tests:FlowMapConcatSpec
   kind: test

@@ -21,6 +21,7 @@
 
 #![no_std]
 
+pub mod async_slots;
 pub mod async_time;
 pub mod attributes;
 pub mod boundary;
