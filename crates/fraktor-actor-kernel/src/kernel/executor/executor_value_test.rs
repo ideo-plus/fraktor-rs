@@ -11117,3 +11117,35 @@ fn an_actor_reads_as_running_while_it_answers_whether_to_retain_the_message() {
   assert!(!observed.is_empty());
   assert!(observed.iter().all(|terminated| !terminated), "{observed:?}");
 }
+
+/// Regression (review of PR #2405): the receive timeout twin of
+/// `a_time_read_before_a_clock_switch_does_not_fire_a_moved_fsm_timer`.
+#[test]
+fn a_time_read_before_a_clock_switch_does_not_fire_a_moved_receive_timeout() {
+  struct SetsTimeout;
+
+  impl Actor for SetsTimeout {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+      Ok(())
+    }
+
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) -> Result<(), ActorError> {
+      context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_millis(10)));
+      Ok(())
+    }
+  }
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_millis(100)))));
+  executor.try_spawn_user(Props::new(|| SetsTimeout), None).unwrap();
+  executor.run_until_idle();
+  let (stale_now, stale_generation) = executor.now_with_generation().unwrap();
+
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
+
+  let moved = executor.inner.with(|s| s.receive_timeout_index.keys().next().unwrap().0);
+  assert!(moved <= stale_now, "the switch moves the deadline below the stale time");
+  assert!(!executor.fire_one_receive_timeout(stale_now, stale_generation));
+  executor.fire_due_timers();
+  assert_eq!(executor.inner.with(|s| s.receive_timeout_index.len()), 1);
+}

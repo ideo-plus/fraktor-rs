@@ -2470,10 +2470,7 @@ impl SharedTables {
         self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
       s.clock_generation.advance();
       let generation = s.clock_generation;
-      let old_clock = self.clock.with(|slot| {
-        slot.1 = generation;
-        slot.0.replace(clock)
-      });
+      let (old_clock, _) = self.clock.with(|slot| mem::replace(slot, (Some(clock), generation)));
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
         let delta_nanos = (installed_now.as_nanos() as i128).saturating_sub(previous_now.as_nanos() as i128);
