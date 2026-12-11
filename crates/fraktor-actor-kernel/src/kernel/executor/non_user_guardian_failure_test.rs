@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use super::*;
+use crate::kernel::tests::dilated;
 
 #[cfg(test)]
 use std::{eprintln, sync::mpsc, thread};
@@ -166,7 +167,7 @@ fn non_user_guardian_failure_root_blocks_a_second_thread_during_notification() {
   let trace = Arc::new(ProviderTrace {
     on_first: Some(Box::new(move || {
       entered.send(()).unwrap();
-      pause.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+      pause.lock().unwrap().recv_timeout(dilated(Duration::from_secs(10))).unwrap();
     })),
     ..ProviderTrace::default()
   });
@@ -176,7 +177,7 @@ fn non_user_guardian_failure_root_blocks_a_second_thread_during_notification() {
     let guardian = &selected.root_guardian;
     selected.guardian_failed_with_failure(guardian, &failure(guardian, "first root", None));
   });
-  receipt.recv_timeout(Duration::from_secs(10)).unwrap();
+  receipt.recv_timeout(dilated(Duration::from_secs(10))).unwrap();
   let guardian = &executor.root_guardian;
   executor.guardian_failed_with_failure(guardian, &failure(guardian, "second root", None));
   release.send(()).unwrap();

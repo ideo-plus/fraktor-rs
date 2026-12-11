@@ -23,6 +23,7 @@
 // of the trace is what had happened by then, so each is a prefix of what the
 // replay records.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -190,7 +191,10 @@ impl Replay {
 
   fn send(&self, context: &str, command: Command) {
     self.commands[context].send(command).expect("the context's thread runs");
-    self.acks.recv_timeout(ACK_LIMIT).unwrap_or_else(|_| panic!("{context} did not finish its step"));
+    self
+      .acks
+      .recv_timeout(TestTimeFactor::from_env().dilated(ACK_LIMIT))
+      .unwrap_or_else(|_| panic!("{context} did not finish its step"));
   }
 
   fn take(&mut self, action: &str) {

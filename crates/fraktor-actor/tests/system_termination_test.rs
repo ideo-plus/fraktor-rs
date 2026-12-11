@@ -28,6 +28,7 @@
 // A guardian watch that stays until the guardian ends comes from #431 and
 // #441 (PR #472). The tests that watch a guardian need that change.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Weak};
@@ -1116,7 +1117,9 @@ fn ask_reply_deferred_until_stop_survives_terminate() {
 
   system.terminate_and_run();
 
-  let reply = ask.try_await_result(Duration::from_secs(1)).map(|reply| reply.downcast_ref::<&str>().copied());
+  let reply = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .map(|reply| reply.downcast_ref::<&str>().copied());
   assert!(matches!(reply, Ok(Some("done"))), "the ask gets its reply: {reply:?}");
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
 }
@@ -1136,7 +1139,9 @@ fn ask_reply_deferred_until_stop_follows_an_individual_stop() {
 
   system.run_until_idle();
 
-  let reply = ask.try_await_result(Duration::from_secs(1)).map(|reply| reply.downcast_ref::<&str>().copied());
+  let reply = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .map(|reply| reply.downcast_ref::<&str>().copied());
   assert!(matches!(reply, Ok(Some("done"))), "the ask gets its reply: {reply:?}");
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
   system.terminate_and_run();
@@ -2527,7 +2532,7 @@ fn register_after_termination(through_weak: bool) -> Option<(usize, String, Vec<
     let seen = reentries.lock().expect("the reentries").clone();
     drop(sender.send((runs.load(Ordering::SeqCst), refusal, seen)));
   });
-  receiver.recv_timeout(Duration::from_secs(10)).ok()
+  receiver.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(10))).ok()
 }
 
 // #1414: a refused callback is dropped once the system has let go of its

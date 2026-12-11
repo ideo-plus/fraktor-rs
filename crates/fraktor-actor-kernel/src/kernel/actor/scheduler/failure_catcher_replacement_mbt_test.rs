@@ -21,6 +21,7 @@
 //! of the trace is what had happened by then, so each is a prefix of what the
 //! replay records.
 
+use crate::kernel::tests::dilated;
 use alloc::{
   format,
   string::{String, ToString},
@@ -44,7 +45,6 @@ use fraktor_actor_port::{
 };
 
 use std::thread;
-use std::time;
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// The address of each installed catcher with its id, so that a read names the
@@ -129,7 +129,7 @@ fn observe() -> Vec<String> {
     let seen = log.lock().clone();
     done.send(seen).expect("the test waits for the installs");
   });
-  match finished.recv_timeout(time::Duration::from_secs(10)) {
+  match finished.recv_timeout(dilated(Duration::from_secs(10))) {
     | Ok(seen) => seen,
     | Err(RecvTimeoutError::Timeout) => {
       panic!("set_failure_catcher did not return: the replaced catcher's drop waited on the lock it was dropped under")

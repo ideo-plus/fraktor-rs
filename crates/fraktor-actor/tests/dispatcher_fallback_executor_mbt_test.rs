@@ -19,6 +19,7 @@
 //! observing lazy fallback pool allocation, slot reuse, thread names, and
 //! rejection of unconfigured deployment `pool-dispatcher` ids.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -134,7 +135,7 @@ fn spawn_and_check_thread(system: &mut ActorSystem, dispatcher_id: &str) -> bool
     return false;
   };
   actor.tell("ping", system.dead_letters());
-  let name = rx.recv_timeout(WAIT).expect("actor ran on inherited pool");
+  let name = rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("actor ran on inherited pool");
   let expected_prefix = format!("{SYSTEM_NAME}-{dispatcher_id}-");
   let number =
     name.strip_prefix(&expected_prefix).unwrap_or_else(|| panic!("expected prefix {expected_prefix:?}, got {name:?}"));

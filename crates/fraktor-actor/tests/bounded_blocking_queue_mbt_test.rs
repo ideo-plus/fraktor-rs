@@ -26,6 +26,7 @@
 // or waits on a condition, which is where the run's state has no woken
 // waiter. The conditions count their enrolled waiters for that.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   cell::Cell,
   collections::{BTreeMap, VecDeque},
@@ -456,12 +457,12 @@ impl<B: Backing> World<B> {
   }
 
   fn settle(&mut self) -> bool {
-    let deadline = Instant::now() + SETTLE;
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(SETTLE);
     while Instant::now() < deadline {
       if self.settled() {
         return true;
       }
-      thread::sleep(Duration::from_millis(1));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
     }
     false
   }
@@ -488,7 +489,7 @@ impl<B: Backing> World<B> {
 impl<B: Backing> Drop for World<B> {
   // Lets every waiting thread return, so that no thread outlives the run.
   fn drop(&mut self) {
-    let deadline = Instant::now() + SETTLE;
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(SETTLE);
     while !(self.putters.is_empty() && self.takers.is_empty()) && Instant::now() < deadline {
       if !self.putters.is_empty() {
         self.queue.clear();
@@ -497,7 +498,7 @@ impl<B: Backing> Drop for World<B> {
         let _refused = self.queue.offer(Value(-1));
       }
       self.settled();
-      thread::sleep(Duration::from_millis(1));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
     }
   }
 }
@@ -727,12 +728,12 @@ impl Replayed for MailboxWorld {
   }
 
   fn settle(&mut self) -> bool {
-    let deadline = Instant::now() + SETTLE;
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(SETTLE);
     while Instant::now() < deadline {
       if self.settled() {
         return true;
       }
-      thread::sleep(Duration::from_millis(1));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
     }
     false
   }
@@ -766,12 +767,12 @@ impl Replayed for MailboxWorld {
 impl Drop for MailboxWorld {
   // Lets every waiting sender return, so that no thread outlives the run.
   fn drop(&mut self) {
-    let deadline = Instant::now() + SETTLE;
+    let deadline = Instant::now() + TestTimeFactor::from_env().dilated(SETTLE);
     while !self.putters.is_empty() && Instant::now() < deadline {
       drop(self.queue.drain());
       self.queue.wake_waiting_senders();
       self.settled();
-      thread::sleep(Duration::from_millis(1));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
     }
   }
 }

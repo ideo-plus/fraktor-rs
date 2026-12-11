@@ -19,6 +19,7 @@
 // Another thread that drives the system meanwhile is still refused early
 // until stage 5 (#256).
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
@@ -191,7 +192,9 @@ fn another_thread_does_not_wait_for_an_unrelated_receive_on_a_system_with_prereq
       let outcome = catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text);
       done_tx.send(outcome).ok();
     });
-    let outcome = done_rx.recv_timeout(HANG_LIMIT).expect("concurrent call must not block on unrelated receive");
+    let outcome = done_rx
+      .recv_timeout(TestTimeFactor::from_env().dilated(HANG_LIMIT))
+      .expect("concurrent call must not block on unrelated receive");
     caller.join().unwrap();
     record(&outer_log, outcome.unwrap_or_else(|| "completed concurrently".to_string()));
   }));
@@ -500,7 +503,9 @@ fn a_termination_callback_may_stop_another_function_reference() {
     system.run_until_idle();
     done.send(entries(&log)).unwrap();
   });
-  let observed = finished.recv_timeout(HANG_LIMIT).expect("a callback that stops another reference must return");
+  let observed = finished
+    .recv_timeout(TestTimeFactor::from_env().dilated(HANG_LIMIT))
+    .expect("a callback that stops another reference must return");
   assert_eq!(observed, ["first ended", "second ended"]);
 }
 
@@ -601,7 +606,9 @@ fn end_the_system_from_a_termination_callback() -> EndFromCallback {
     system.run_until_idle();
     done.send(EndFromCallback { log, future, wakes }).unwrap();
   });
-  finished.recv_timeout(HANG_LIMIT).expect("a callback that ends the system must return")
+  finished
+    .recv_timeout(TestTimeFactor::from_env().dilated(HANG_LIMIT))
+    .expect("a callback that ends the system must return")
 }
 
 // #707: the end of the system must not drop the notice of `second`, which
@@ -757,7 +764,9 @@ fn terminate_the_system_from_a_termination_callback(order: TerminateInCallback) 
     drop(system);
     done.send(EndFromCallback { log, future, wakes }).unwrap();
   });
-  finished.recv_timeout(HANG_LIMIT).expect("a callback that terminates the system must return")
+  finished
+    .recv_timeout(TestTimeFactor::from_env().dilated(HANG_LIMIT))
+    .expect("a callback that terminates the system must return")
 }
 
 // #836: Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`),

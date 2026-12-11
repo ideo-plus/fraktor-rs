@@ -17,6 +17,7 @@
 //! Contract tests for `Behaviors::with_timers`, `TimerScheduler`, and
 //! `ActorContext::schedule_once` in `BehaviorTestKit` (#1335).
 
+use fraktor_testkit_typed::TestKitSettings;
 use std::{
   sync::{Arc, Barrier, Condvar, Mutex},
   thread,
@@ -458,7 +459,10 @@ fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_eff
 
   let entered_ok = {
     let is_entered = entered.0.lock().unwrap();
-    let (guard, _) = entered.1.wait_timeout_while(is_entered, Duration::from_secs(5), |flag| !*flag).unwrap();
+    let (guard, _) = entered
+      .1
+      .wait_timeout_while(is_entered, TestKitSettings::new().dilated(Duration::from_secs(5)), |flag| !*flag)
+      .unwrap();
     *guard
   };
   if !entered_ok {
@@ -472,13 +476,23 @@ fn completed_cancel_on_start_scheduler_is_not_overtaken_by_following_context_eff
   let unwatch_done_wait = Arc::clone(&unwatch_done);
   let releaser = thread::spawn(move || {
     let entered_cancel = cancel_entered_wait.0.lock().unwrap();
-    drop(cancel_entered_wait.1.wait_timeout_while(entered_cancel, Duration::from_secs(5), |flag| !*flag).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    drop(
+      cancel_entered_wait
+        .1
+        .wait_timeout_while(entered_cancel, TestKitSettings::new().dilated(Duration::from_secs(5)), |flag| !*flag)
+        .unwrap(),
+    );
+    let deadline = Instant::now() + TestKitSettings::new().dilated(Duration::from_secs(5));
     while timers_for_releaser.is_timer_active("k") && Instant::now() < deadline {
       thread::yield_now();
     }
     let done = unwatch_done_wait.0.lock().unwrap();
-    drop(unwatch_done_wait.1.wait_timeout_while(done, Duration::from_millis(50), |flag| !*flag).unwrap());
+    drop(
+      unwatch_done_wait
+        .1
+        .wait_timeout_while(done, TestKitSettings::new().dilated(Duration::from_millis(50)), |flag| !*flag)
+        .unwrap(),
+    );
     signal_flag(&release_clone);
   });
 

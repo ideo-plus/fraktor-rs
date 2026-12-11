@@ -26,6 +26,7 @@
 use core::error::Error;
 use core::fmt;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::pattern::{ErrorMessage, StatusAskError, StatusReply};
@@ -112,10 +113,11 @@ fn ask_with_status_returns_original_error() {
 fn ask_probe(reply: StatusReply) -> Result<Message, StatusAskError> {
   let mut spec = FraktorSpec::new("JavaAPI");
   let mut probe = TestProbe::new(spec.system_mut());
-  let result = probe.ref_handle().ask_with_status("request", Timeout::new(ASK_TIMEOUT));
+  let result =
+    probe.ref_handle().ask_with_status("request", Timeout::new(TestTimeFactor::from_env().dilated(ASK_TIMEOUT)));
   probe.expect_msg("request");
   probe.last_message().sender().tell(reply, spec.system().dead_letters());
-  let result = result.try_await_result(ASK_TIMEOUT);
+  let result = result.try_await_result(TestTimeFactor::from_env().dilated(ASK_TIMEOUT));
   spec.terminate();
   result
 }

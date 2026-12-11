@@ -24,6 +24,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::panic::{self, AssertUnwindSafe};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -295,16 +296,19 @@ fn blocking_wait_times_out_when_running_and_completes_across_threads() {
   let mut system = new_system(ActorSystemSetup::empty());
   let future = system.when_terminated();
 
-  assert_eq!(future.try_await_result(Duration::from_millis(20)), Err(TerminationWaitError::WaitTimedOut));
+  assert_eq!(
+    future.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_millis(20))),
+    Err(TerminationWaitError::WaitTimedOut)
+  );
 
   let (ready_tx, ready_rx) = mpsc::channel();
   let waiter_future = future.clone();
   let handle = thread::spawn(move || {
     ready_tx.send(()).expect("signal waiter ready");
-    waiter_future.await_result(Duration::from_secs(2))
+    waiter_future.await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
   });
 
-  ready_rx.recv_timeout(Duration::from_secs(1)).expect("waiter thread started");
+  ready_rx.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("waiter thread started");
   system.terminate_and_run();
 
   let terminated = handle.join().expect("waiter thread joined").expect("normal termination succeeds");
@@ -319,7 +323,7 @@ fn blocking_wait_drives_system_via_wait_driver_for_success_and_root_failure() {
   tell_guardian(&ok_system, &["user"], Kill);
 
   let ok_terminated = ok_future
-    .try_await_result(Duration::from_secs(2))
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
     .expect("wait driver drives termination within limit")
     .expect("/user Kill completes with Ok");
   assert_root_terminated(&ok_terminated);
@@ -330,7 +334,7 @@ fn blocking_wait_drives_system_via_wait_driver_for_success_and_root_failure() {
   tell_guardian(&fail_system, &[], Kill);
 
   let failure = fail_future
-    .await_result(Duration::from_secs(2))
+    .await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(2)))
     .expect_err("root Kill returns Err(TerminationFailure) from await_result");
   assert_killed_root_failure(&failure);
 }

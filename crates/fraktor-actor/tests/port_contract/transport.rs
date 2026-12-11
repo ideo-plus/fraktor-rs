@@ -16,6 +16,7 @@
 
 //! The contract of `Transport<E>`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -52,8 +53,11 @@ fn polling_within_returns_none_when_nothing_arrives<T: Transport<u32>>(new: impl
   let transport = new();
   let started = Instant::now();
 
-  assert!(transport.poll_within(Duration::from_millis(10)).is_none());
-  assert!(started.elapsed() >= Duration::from_millis(10), "the poll waits its whole max");
+  assert!(transport.poll_within(TestTimeFactor::from_env().dilated(Duration::from_millis(10))).is_none());
+  assert!(
+    started.elapsed() >= TestTimeFactor::from_env().dilated(Duration::from_millis(10)),
+    "the poll waits its whole max"
+  );
 }
 
 fn a_posted_value_is_polled_once_and_clears_the_pending_count<T: Transport<u32>>(new: impl Fn() -> T) {
@@ -82,14 +86,17 @@ fn a_post_from_another_thread_ends_a_poll_within<T: Transport<u32> + 'static>(ne
   let poster = thread::spawn({
     let transport = Arc::clone(&transport);
     move || {
-      thread::sleep(Duration::from_millis(50));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
       transport.post(7);
     }
   });
   let started = Instant::now();
 
-  assert_eq!(transport.poll_within(Duration::from_secs(10)), Some(7));
-  assert!(started.elapsed() < Duration::from_secs(5), "the poll slept past the post");
+  assert_eq!(transport.poll_within(TestTimeFactor::from_env().dilated(Duration::from_secs(10))), Some(7));
+  assert!(
+    started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_secs(5)),
+    "the poll slept past the post"
+  );
   poster.join().expect("the posting thread does not panic");
 }
 
@@ -102,14 +109,14 @@ fn two_waiting_polls_each_take_one_of_two_posts<T: Transport<u32> + 'static>(new
       let started_tx = started_tx.clone();
       thread::spawn(move || {
         started_tx.send(()).ok();
-        transport.poll_within(Duration::from_secs(10))
+        transport.poll_within(TestTimeFactor::from_env().dilated(Duration::from_secs(10)))
       })
     })
     .collect();
   for _ in 0..2 {
     started_rx.recv().expect("the waiting thread starts");
   }
-  thread::sleep(Duration::from_millis(100));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   let started = Instant::now();
 
   transport.post(1);
@@ -119,7 +126,7 @@ fn two_waiting_polls_each_take_one_of_two_posts<T: Transport<u32> + 'static>(new
   taken.sort_unstable();
 
   assert_eq!(taken, [Some(1), Some(2)], "each waiting poll takes one value");
-  assert!(started.elapsed() < Duration::from_secs(5), "no poll waited out its max");
+  assert!(started.elapsed() < TestTimeFactor::from_env().dilated(Duration::from_secs(5)), "no poll waited out its max");
 }
 
 // A long `poll_within` on one thread must not hold up the polls of another
@@ -138,11 +145,11 @@ fn poll_while_another_thread_waits<T: Transport<u32> + 'static>(
     let transport = Arc::clone(&transport);
     move || {
       started_tx.send(()).ok();
-      transport.poll_within(Duration::from_secs(60))
+      transport.poll_within(TestTimeFactor::from_env().dilated(Duration::from_secs(60)))
     }
   });
   started_rx.recv().expect("the waiting thread starts");
-  thread::sleep(Duration::from_millis(200));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(200)));
 
   let (polled_tx, polled_rx) = mpsc::channel();
   let poller = thread::spawn({
@@ -151,7 +158,7 @@ fn poll_while_another_thread_waits<T: Transport<u32> + 'static>(
       polled_tx.send(poll(&transport)).ok();
     }
   });
-  let polled = polled_rx.recv_timeout(DEADLINE);
+  let polled = polled_rx.recv_timeout(TestTimeFactor::from_env().dilated(DEADLINE));
 
   transport.post(7);
   let waited = waiter.join().expect("the waiting thread does not panic");
@@ -166,8 +173,8 @@ fn a_short_poll_within_keeps_its_max_while_another_thread_waits_long<T: Transpor
 
   poll_while_another_thread_waits(new(), |transport| {
     let started = Instant::now();
-    let polled = transport.poll_within(MAX);
-    assert!(started.elapsed() >= MAX, "the short poll waits its whole max");
+    let polled = transport.poll_within(TestTimeFactor::from_env().dilated(MAX));
+    assert!(started.elapsed() >= TestTimeFactor::from_env().dilated(MAX), "the short poll waits its whole max");
     polled
   });
 }

@@ -16,6 +16,7 @@
 
 //! The contract of a driver that moves a wheel through `SchedulerTick`.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -108,10 +109,10 @@ impl TickDriver for TokioDriverOnRuntime {
 }
 
 fn wait_for(what: &str, condition: impl Fn() -> bool) {
-  let deadline = Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(Duration::from_secs(5));
   while !condition() {
     assert!(Instant::now() < deadline, "{what} within 5 seconds");
-    thread::sleep(Duration::from_millis(1));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(1)));
   }
 }
 
@@ -139,9 +140,9 @@ fn the_driver_steps_a_closed_wheel_no_more<D: TickDriver>() {
 
   wait_for("the driver steps the wheel", || wheel.steps() >= 1);
   driver.close();
-  thread::sleep(Duration::from_millis(50));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(50)));
   let steps = wheel.steps();
-  thread::sleep(Duration::from_millis(100));
+  thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   assert_eq!(wheel.steps(), steps, "the driver stepped the wheel after it closed");
 }
 

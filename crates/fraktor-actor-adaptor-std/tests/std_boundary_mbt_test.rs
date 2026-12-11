@@ -39,6 +39,9 @@ use fraktor_actor_adaptor_std::ChannelBoundary;
 use fraktor_actor_port::{Transport, WakeSignal};
 use serde::Deserialize;
 
+mod test_support;
+use test_support::dilated;
+
 /// The limit of a waiting thread's own wait. It is longer than `WAKE_WAIT`, so
 /// a wait that returns only at its limit never passes for one a `post` or a
 /// `notify` woke.
@@ -161,7 +164,7 @@ impl Replay {
     let boundary = Arc::new(ChannelBoundary::new());
     let signal = boundary.wake_signal();
     Self {
-      window: STILL_BLOCKED,
+      window: dilated(STILL_BLOCKED),
       boundary,
       signal,
       drops: Arc::new(Mutex::new(Vec::new())),
@@ -203,7 +206,7 @@ impl Replay {
       | "poll" => self.last_polled = self.boundary.poll().map_or(0, Value::consume),
       | "pollWithin" => {
         let boundary = Arc::clone(&self.boundary);
-        self.poller = Worker::start(move || boundary.poll_within(THREAD_MAX).map(Value::consume));
+        self.poller = Worker::start(move || boundary.poll_within(dilated(THREAD_MAX)).map(Value::consume));
       },
       | "close" => self.boundary.close(),
       | "notify" => self.signal.notify(),
@@ -212,7 +215,7 @@ impl Replay {
           self.earlier_wakes += 1;
         }
         let signal = Arc::clone(&self.signal);
-        self.sleeper = Worker::start(move || signal.wait(THREAD_MAX));
+        self.sleeper = Worker::start(move || signal.wait(dilated(THREAD_MAX)));
       },
       | other => panic!("unknown action in std_boundary trace: {other}"),
     }
@@ -230,9 +233,9 @@ impl Replay {
     if any_blocks {
       thread::sleep(self.window);
     }
-    self.poller.collect(if poller_blocks { Duration::ZERO } else { WAKE_WAIT });
-    self.sleeper.collect(if sleeper_blocks { Duration::ZERO } else { WAKE_WAIT });
-    self.reentry.collect(if reentry_blocks { Duration::ZERO } else { WAKE_WAIT });
+    self.poller.collect(if poller_blocks { Duration::ZERO } else { dilated(WAKE_WAIT) });
+    self.sleeper.collect(if sleeper_blocks { Duration::ZERO } else { dilated(WAKE_WAIT) });
+    self.reentry.collect(if reentry_blocks { Duration::ZERO } else { dilated(WAKE_WAIT) });
   }
 
   fn actual(&self) -> Observed {
@@ -288,9 +291,9 @@ impl Drop for Replay {
     // Release the sleeper. A poller still waiting is left to end by its own
     // limit rather than joined.
     self.signal.notify();
-    self.sleeper.collect(WAKE_WAIT);
-    self.poller.collect(WAKE_WAIT);
-    self.reentry.collect(WAKE_WAIT);
+    self.sleeper.collect(dilated(WAKE_WAIT));
+    self.poller.collect(dilated(WAKE_WAIT));
+    self.reentry.collect(dilated(WAKE_WAIT));
   }
 }
 
@@ -304,7 +307,7 @@ fn replay(name: &str, negative: bool) -> Result<(), Diverged> {
   let mut replay = Replay::new();
   for (index, row) in rows.iter().enumerate() {
     if negative && index + 1 == rows.len() {
-      replay.window = NEGATIVE_WINDOW;
+      replay.window = dilated(NEGATIVE_WINDOW);
     }
     replay.step(&row.action);
     replay.observe(&row.s);

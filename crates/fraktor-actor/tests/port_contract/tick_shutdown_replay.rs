@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -50,7 +51,9 @@ impl SchedulerTick for Wheel {
     let started = self.started.lock().unwrap().take().expect("one step starts");
     let release = self.release.lock().unwrap().take().expect("one step waits for release");
     started.send(()).ok();
-    release.recv_timeout(Duration::from_secs(5)).expect("the replay releases the step");
+    release
+      .recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(5)))
+      .expect("the replay releases the step");
     self.busy.store(false, Ordering::Release);
     TickOutcome::Sleep(LONG_SLEEP)
   }
@@ -131,7 +134,7 @@ fn replay(name: &str) -> Option<&'static str> {
             driver.close();
           } else if name == "losesWakeTest" {
             wheel.close();
-            sleep(Duration::from_secs(1)).await;
+            sleep(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).await;
             assert!(Arc::strong_count(&wheel) > 2, "the task still holds the wheel without the wake");
             disagreement = Some("requestShutdown");
           } else {
@@ -140,11 +143,11 @@ fn replay(name: &str) -> Option<&'static str> {
         },
         | "stepSleeps" => {
           release.take().expect("the step is waiting").send(()).expect("the step can finish");
-          sleep(Duration::from_millis(2)).await;
+          sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(2))).await;
           assert!(!wheel.busy.load(Ordering::Acquire));
         },
         | "stopReady" | "wakeSleeper" => {
-          timeout(Duration::from_secs(1), joining.as_mut())
+          timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(1)), joining.as_mut())
             .await
             .unwrap_or_else(|_| panic!("{}: the driver must finish before the wheel's timer", row.action))
             .expect("the driver joins");

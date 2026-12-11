@@ -27,6 +27,7 @@
 // Each state of a trace is what had happened by then, so each is a prefix of
 // what the replay records.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -147,7 +148,7 @@ fn observe_answered_close() -> Vec<String> {
       notified.recv().expect("terminate() notifies the hook");
       // `terminate()` returns as soon as no work is left, which is well
       // before this.
-      thread::sleep(Duration::from_millis(100));
+      thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
       record(&log, "answer");
       hook.tell("release", dead_letters);
     }
@@ -163,14 +164,15 @@ fn observe_answered_close() -> Vec<String> {
 /// Calls `close()` while nobody answers for the hook. Returns what the
 /// observer saw by the time `close()` returned.
 fn observe_unanswered_close() -> Vec<String> {
-  let limit = Duration::from_millis(50);
+  let factor = TestTimeFactor::from_env();
+  let limit = factor.dilated(Duration::from_millis(50));
   let Closing { mut system, hook, notified: _notified, log } = closing("ActorSystemCloseTimesOut", limit);
   let started = Instant::now();
   let result = system.close();
   let waited = started.elapsed();
   assert_eq!(result, Err(TerminationWaitError::WaitTimedOut));
   assert!(
-    waited >= limit && waited < Duration::from_secs(10),
+    waited >= limit && waited < factor.dilated(Duration::from_secs(10)),
     "close() waits the limit of its setup, {limit:?}, not {waited:?}"
   );
   record_close(&log, result);

@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::test_kit_extension::TestTimeFactor;
 use core::time::Duration;
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -72,12 +73,12 @@ fn spawn_shutdown(kit: Arc<MetricsKit>, reporter_exited: Arc<AtomicBool>) -> (Re
     kit.shutdown_metrics();
     finished.send(reporter_exited.load(Ordering::Acquire)).ok();
   });
-  ready.recv_timeout(HANG_TIMEOUT).expect("shutdown caller started");
+  ready.recv_timeout(TestTimeFactor::from_env().dilated(HANG_TIMEOUT)).expect("shutdown caller started");
   (returned, caller)
 }
 
 fn wait_for_unlocked_join(kit: &MetricsKit) {
-  let deadline = Instant::now() + HANG_TIMEOUT;
+  let deadline = Instant::now() + TestTimeFactor::from_env().dilated(HANG_TIMEOUT);
   loop {
     match kit.shared.reporter_thread.try_lock() {
       | Ok(state) if matches!(*state, ReporterThreadState::Joining) => return,
@@ -110,14 +111,14 @@ fn concurrent_shutdowns_both_wait_for_the_reporter_thread() {
   // dropping the kit could try to join the reporter.
   let release_writer = release;
   kit.average_gauge(&MetricKey::from_string("avg-size")).expect("register gauge").add(4);
-  writer_entered.recv_timeout(HANG_TIMEOUT).expect("reporter entered the writer");
+  writer_entered.recv_timeout(TestTimeFactor::from_env().dilated(HANG_TIMEOUT)).expect("reporter entered the writer");
 
   let (first_returned, first) = spawn_shutdown(Arc::clone(&kit), Arc::clone(&reporter_exited));
   wait_for_unlocked_join(&kit);
 
   let (second_returned, second) = spawn_shutdown(Arc::clone(&kit), Arc::clone(&reporter_exited));
   assert_eq!(
-    second_returned.recv_timeout(EARLY_RETURN_WINDOW),
+    second_returned.recv_timeout(TestTimeFactor::from_env().dilated(EARLY_RETURN_WINDOW)),
     Err(mpsc::RecvTimeoutError::Timeout),
     "the second shutdown returned while the reporter was still blocked in the writer"
   );
@@ -133,7 +134,9 @@ fn concurrent_shutdowns_both_wait_for_the_reporter_thread() {
 
   for (name, returned, caller) in [("first", first_returned, first), ("second", second_returned, second)] {
     assert!(
-      returned.recv_timeout(HANG_TIMEOUT).expect("shutdown returned after writer release"),
+      returned
+        .recv_timeout(TestTimeFactor::from_env().dilated(HANG_TIMEOUT))
+        .expect("shutdown returned after writer release"),
       "the {name} shutdown returned before the reporter exited"
     );
     caller.join().expect("shutdown caller");

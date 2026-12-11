@@ -20,6 +20,7 @@
 //! hierarchy bulk restarts.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -308,7 +309,7 @@ fn make_strategy(kind: StrategyKind, max_retries: u32, next_directive: Arc<Mutex
 fn ask(system: &mut ActorSystem, target: &ActorRef, message: impl Any + Send + Sync) -> Message {
   let reply = target.ask(message);
   system.run_until_idle();
-  reply.try_await_result(Duration::from_secs(1)).expect("actor answers")
+  reply.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("actor answers")
 }
 
 fn assert_ping(system: &mut ActorSystem, target: &ActorRef) {

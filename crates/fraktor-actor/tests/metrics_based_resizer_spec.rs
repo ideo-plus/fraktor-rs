@@ -40,6 +40,7 @@ use fraktor_actor_kernel::kernel::{
   },
 };
 use fraktor_actor_port::Clock;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 struct ManualClock {
   nanos: AtomicU64,
@@ -108,7 +109,8 @@ fn section_defaults_for_code() -> OptimalSizeExploringResizerSection {
 fn pool_size(system: &mut ActorSystem, router: &ActorRef) -> usize {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers");
+  let reply =
+    ask.try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1))).expect("the router answers");
   reply.downcast_ref::<Routees>().expect("the reply is Routees").routees().len()
 }
 

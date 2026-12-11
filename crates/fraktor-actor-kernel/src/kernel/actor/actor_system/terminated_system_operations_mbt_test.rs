@@ -19,6 +19,7 @@
 //! terminated. A second system watches the first one's event stream, so the
 //! dead letters the terminated system publishes are still counted.
 
+use crate::kernel::tests::dilated;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -143,7 +144,7 @@ impl Fixture {
     if action == "Terminate" {
       let terminated = self.system.terminate();
       self.settle();
-      if !terminated.try_await_result(POSITIVE).is_ok_and(|result| result.is_ok()) {
+      if !terminated.try_await_result(dilated(POSITIVE)).is_ok_and(|result| result.is_ok()) {
         return Err(IllegalStateException::new("the system did not terminate cleanly".into()).into());
       }
       self.outcome = Outcome::Idle;
@@ -160,20 +161,20 @@ impl Fixture {
         self.told(letters, received)
       },
       | "AskRef" => {
-        let future = self.alive.ask_with_timeout("question", Timeout::new(POSITIVE));
+        let future = self.alive.ask_with_timeout("question", Timeout::new(dilated(POSITIVE)));
         self.settle();
         ask_outcome(&future, &self.alive)?
       },
       | "AskSelection" => {
         let selection = self.system.actor_selection(&self.alive.path());
-        let future = selection.ask_with_timeout("question", Timeout::new(POSITIVE));
+        let future = selection.ask_with_timeout("question", Timeout::new(dilated(POSITIVE)));
         self.settle();
         ask_outcome(&future, &selection)?
       },
       | "ResolveOne" => {
-        let future = self.system.actor_selection(&self.alive.path()).resolve_one(Timeout::new(POSITIVE));
+        let future = self.system.actor_selection(&self.alive.path()).resolve_one(Timeout::new(dilated(POSITIVE)));
         self.settle();
-        match future.try_await_result(POSITIVE) {
+        match future.try_await_result(dilated(POSITIVE)) {
           | Ok(_) => Outcome::Resolved,
           | Err(ResolveOneError::Refused(ScheduleError::SchedulerShutDown(_))) => Outcome::Refused,
           | Err(_) => Outcome::NotFound,

@@ -76,6 +76,7 @@
 // and in what the requester receives.
 
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -779,7 +780,7 @@ fn replay_with_tick(label: &str, trace: Vec<Step>, tick_ms: u64) -> Result<(), B
   thread::spawn(move || {
     let _ = answer.send(replay(trace, tick_ms, initial_state, &reached));
   });
-  match answered.recv_timeout(REPLAY_LIMIT) {
+  match answered.recv_timeout(TestTimeFactor::from_env().dilated(REPLAY_LIMIT)) {
     | Ok(result) => result,
     | Err(error) => panic!("{label}: {error}, last at {}", progress.lock().unwrap()),
   }

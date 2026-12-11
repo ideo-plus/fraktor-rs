@@ -25,6 +25,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 use std::sync::Arc;
 
@@ -145,7 +146,7 @@ fn reply_to_futures() {
   probe.expect_msg_within(zero(), "hello");
   probe.last_message().sender().tell("world", probe.ref_handle());
   assert!(future.is_completed());
-  assert_eq!(future.await_result(five_seconds()), "world");
+  assert_eq!(future.await_result(TestTimeFactor::from_env().dilated(five_seconds())), "world");
 }
 
 // "A TestProbe" must { "reply to messages" in { ... } }
@@ -211,10 +212,14 @@ fn restart_a_failing_child_if_the_given_supervisor_says_so() {
     SupervisorStrategy::default_strategy(),
   );
 
-  spec.fraktor_spec.await_assert(Duration::from_secs(3), Duration::from_millis(100), || {
-    child.tell("hello", child.clone());
-    assert!(restarts.load(Ordering::SeqCst) > 1, "the failing child was not restarted");
-  });
+  spec.fraktor_spec.await_assert(
+    Duration::from_secs(3),
+    TestTimeFactor::from_env().dilated(Duration::from_millis(100)),
+    || {
+      child.tell("hello", child.clone());
+      assert!(restarts.load(Ordering::SeqCst) > 1, "the failing child was not restarted");
+    },
+  );
 }
 
 // "A TestProbe" must {
@@ -386,9 +391,13 @@ fn expect_no_message_should_pull_the_thingy() {
   probe.ref_handle().tell("nein", probe.ref_handle());
   probe.ref_handle().tell("nie", probe.ref_handle());
 
-  spec.fraktor_spec.eventually(Duration::from_secs(3), Duration::from_millis(50), || {
-    probe.expect_no_message(Duration::from_millis(100));
-  });
+  spec.fraktor_spec.eventually(
+    Duration::from_secs(3),
+    TestTimeFactor::from_env().dilated(Duration::from_millis(50)),
+    || {
+      probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
+    },
+  );
 
   probe.ref_handle().tell("tak", probe.ref_handle());
   probe.expect_msg("tak");

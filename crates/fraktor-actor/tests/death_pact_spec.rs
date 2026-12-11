@@ -27,6 +27,7 @@
 
 use core::fmt::{Debug, Display};
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -372,7 +373,7 @@ fn r3_unhandled_terminated_unwinds_and_skips_trailing_code() {
   let terminated = probe.expect_msg_terminated_within(default_timeout());
   assert_eq!(terminated.target(), &monitor);
   assert!(!ran_after_unhandled.load(Ordering::SeqCst), "code after context.unhandled(terminated) must not run");
-  probe.expect_no_message(short_no_msg_timeout());
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(short_no_msg_timeout()));
 }
 
 #[test]
@@ -431,7 +432,7 @@ fn r5_watch_with_custom_unhandled_publishes_unhandled_and_keeps_monitor_alive() 
   spec.system_mut().stop(&target);
   spec.system_mut().run_until_idle();
 
-  probe.expect_no_message(short_no_msg_timeout());
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(short_no_msg_timeout()));
 
   monitor.tell("ping", spec.test_actor());
   spec.system_mut().run_until_idle();
@@ -489,7 +490,7 @@ fn r6_custom_decider_restarts_death_pact_within_budget_then_stops() {
 
   assert_eq!(pre_restarts.load(Ordering::SeqCst), 1, "first DeathPact should run pre_restart");
   assert_eq!(post_restarts.load(Ordering::SeqCst), 1, "first DeathPact should run post_restart");
-  probe.expect_no_message(short_no_msg_timeout());
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(short_no_msg_timeout()));
 
   monitor.tell("ping", spec.test_actor());
   spec.system_mut().run_until_idle();

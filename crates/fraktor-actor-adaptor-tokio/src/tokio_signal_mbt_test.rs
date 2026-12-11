@@ -17,6 +17,7 @@
 //! Model-based replay tests for [`TokioSignal`](crate::TokioSignal) against
 //! `crates/fraktor-actor/specs/tokio_signal.qnt`.
 
+use crate::tests::dilated;
 use core::{
   future::Future,
   pin::Pin,
@@ -24,6 +25,7 @@ use core::{
 };
 use std::{
   collections::BTreeMap,
+  panic::{self, AssertUnwindSafe},
   sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc,
@@ -175,6 +177,7 @@ impl<'a> Driver<'a> {
   }
 
   fn spawn_sync_wait(&self, timeout: Duration) -> ParkedThread {
+    let timeout = dilated(timeout);
     let sig = Arc::clone(self.signal);
     let (started_tx, started_rx) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
@@ -184,13 +187,13 @@ impl<'a> Driver<'a> {
       let got = sig.wait(timeout);
       let _send = tx.send((got, start.elapsed()));
     });
-    started_rx.recv_timeout(SYNC_TIMEOUT).expect("waiter thread started");
-    thread::sleep(Duration::from_millis(10));
+    started_rx.recv_timeout(dilated(SYNC_TIMEOUT)).expect("waiter thread started");
+    thread::sleep(dilated(Duration::from_millis(10)));
     ParkedThread { rx, handle }
   }
 
   fn finish_parked(parked: ParkedThread) -> (bool, Duration) {
-    let result = parked.rx.recv_timeout(SYNC_TIMEOUT).expect("parked waiter finished");
+    let result = parked.rx.recv_timeout(dilated(PARK_WAIT_TIMEOUT + SYNC_TIMEOUT)).expect("parked waiter finished");
     parked.handle.join().expect("waiter thread did not panic");
     result
   }
@@ -238,7 +241,7 @@ impl<'a> Driver<'a> {
       | "parkWaiter" => {
         if let Some(notified) = self.armed_notified.take() {
           if self.first_woken_by_notify {
-            let woke = block_until(notified, deadline_after(Duration::from_millis(50))).is_some();
+            let woke = block_until(notified, deadline_after(dilated(Duration::from_millis(50)))).is_some();
             if woke && self.signal.raised.swap(false, Ordering::SeqCst) {
               self.waiter_phase = "GotTrue";
               self.consume_count += 1;
@@ -285,7 +288,8 @@ impl<'a> Driver<'a> {
           return;
         }
         let (got, elapsed) = Self::finish_parked(self.parked_sync.take().expect("first waiter parked"));
-        assert!(elapsed < PARK_WAIT_TIMEOUT, "parked waiter must wake before timeout");
+        let limit = dilated(PARK_WAIT_TIMEOUT);
+        assert!(elapsed < limit, "parked waiter must wake before timeout: waited {elapsed:?}, limit {limit:?}");
         if got {
           self.waiter_phase = "GotTrue";
           self.consume_count += 1;
@@ -478,4 +482,27 @@ fn tokio_signal_rejects_negative_control_runs() {
       err.detail
     );
   }
+}
+
+#[test]
+fn a_parked_waiter_that_runs_out_its_timeout_fails_the_wake_check() {
+  let signal = Arc::new(TokioSignal::new());
+  let mut driver = Driver::new(&signal);
+  driver.parked_sync = Some(driver.spawn_sync_wait(PARK_WAIT_TIMEOUT));
+  driver.waiter_phase = "Parked";
+
+  let failure = panic::catch_unwind(AssertUnwindSafe(|| driver.step("wakeParked", None, None)))
+    .expect_err("a waiter nobody notified must not pass for one that woke before its timeout");
+
+  let message = failure
+    .downcast_ref::<String>()
+    .map(String::as_str)
+    .or_else(|| failure.downcast_ref::<&str>().copied())
+    .unwrap_or_default();
+  assert!(
+    message.contains("parked waiter must wake before timeout"),
+    "the wake check, not another step, must reject the waiter: {message}"
+  );
+  assert_eq!(driver.waiter_phase, "Parked", "the rejected wake records no outcome");
+  assert_eq!(driver.consume_count, 0, "the rejected wake consumes nothing");
 }

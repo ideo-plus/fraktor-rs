@@ -45,13 +45,13 @@ use tokio::time::timeout;
 use tokio::time::Instant;
 const LONG_SLEEP: Duration = Duration::from_secs(3600);
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the replay waits, unscaled, for a step the driver must not begin.
+/// Base observation window for a step the driver must not begin.
 const NO_STEP_WINDOW: Duration = Duration::from_millis(100);
 
-fn scaled(duration: Duration) -> Duration {
+fn dilated(duration: Duration) -> Duration {
   let factor = env::var("FRAKTOR_TEST_TIME_FACTOR")
     .ok()
-    .and_then(|value| value.parse::<f64>().ok())
+    .and_then(|value| value.trim().parse::<f64>().ok())
     .filter(|factor| factor.is_finite() && *factor > 0.0)
     .unwrap_or(1.0);
   duration.mul_f64(factor)
@@ -99,7 +99,7 @@ impl SchedulerTick for ScriptedWheel {
   fn next_tick(&self) -> TickOutcome {
     self.in_step.store(true, Ordering::Release);
     self.entered.lock().unwrap().send(()).ok();
-    let decision = self.decisions.lock().unwrap().recv_timeout(STEP_TIMEOUT).unwrap_or(StepDecision::Stopped);
+    let decision = self.decisions.lock().unwrap().recv_timeout(dilated(STEP_TIMEOUT)).unwrap_or(StepDecision::Stopped);
     self.in_step.store(false, Ordering::Release);
     match decision {
       | StepDecision::Advanced => {
@@ -282,10 +282,10 @@ impl ObservedDriver {
 }
 
 async fn wait_wheel_released(wheel: &Arc<ScriptedWheel>, target_count: usize) {
-  let deadline = Instant::now() + STEP_TIMEOUT;
+  let deadline = Instant::now() + dilated(STEP_TIMEOUT);
   while Arc::strong_count(wheel) > target_count {
     assert!(tokio::time::Instant::now() < deadline, "the driver task must exit and release the wheel");
-    sleep(Duration::from_millis(2)).await;
+    sleep(dilated(Duration::from_millis(2))).await;
   }
 }
 
@@ -324,24 +324,24 @@ fn replay(name: &str) -> Option<String> {
         | "initDropKeepsOpen"
         | "initStepAfterReentrantClose" => {},
         | "beginStep" => {
-          entered_rx.recv_timeout(STEP_TIMEOUT).expect("the driver enters next_tick");
+          entered_rx.recv_timeout(dilated(STEP_TIMEOUT)).expect("the driver enters next_tick");
           observed.driver_phase = "InStep";
         },
         | "stepAdvanced" => {
           decision_tx.send(StepDecision::Advanced).expect("send Advanced");
-          left_rx.recv_timeout(STEP_TIMEOUT).expect("stepAdvanced finishes");
+          left_rx.recv_timeout(dilated(STEP_TIMEOUT)).expect("stepAdvanced finishes");
           observed.driver_phase = "Idle";
         },
         | "stepClosesDriver" => {
           decision_tx.send(StepDecision::CloseDriverThenAdvance).expect("send CloseDriverThenAdvance");
-          left_rx.recv_timeout(STEP_TIMEOUT).expect("stepClosesDriver finishes");
-          let stepped_again = entered_rx.recv_timeout(scaled(NO_STEP_WINDOW)).is_ok();
+          left_rx.recv_timeout(dilated(STEP_TIMEOUT)).expect("stepClosesDriver finishes");
+          let stepped_again = entered_rx.recv_timeout(dilated(NO_STEP_WINDOW)).is_ok();
           observed.driver_phase = if stepped_again { "InStep" } else { "Idle" };
         },
         | "stepSleeps" => {
           decision_tx.send(StepDecision::Sleep(LONG_SLEEP)).expect("send Sleep");
-          left_rx.recv_timeout(STEP_TIMEOUT).expect("stepSleeps finishes");
-          sleep(Duration::from_millis(5)).await;
+          left_rx.recv_timeout(dilated(STEP_TIMEOUT)).expect("stepSleeps finishes");
+          sleep(dilated(Duration::from_millis(5))).await;
           let expected_alive_refs = if driver.is_some() { 2 } else { 1 };
           let still_sleeping =
             Arc::strong_count(&wheel) > expected_alive_refs && !wheel.in_step.load(Ordering::Acquire);
@@ -386,7 +386,7 @@ fn replay(name: &str) -> Option<String> {
             ready
           } else {
             assert!(!pending_shutdowns.is_empty(), "a pending shutdown future exists");
-            timeout(STEP_TIMEOUT, poll_any_shutdown(&mut pending_shutdowns))
+            timeout(dilated(STEP_TIMEOUT), poll_any_shutdown(&mut pending_shutdowns))
               .await
               .expect("shutdown completes within timeout")
           };
@@ -411,7 +411,7 @@ fn replay(name: &str) -> Option<String> {
       decision_tx.send(StepDecision::Stopped).ok();
     }
     if let Some(driver) = driver.take() {
-      let _ = timeout(STEP_TIMEOUT, driver.shutdown()).await;
+      let _ = timeout(dilated(STEP_TIMEOUT), driver.shutdown()).await;
     }
     disagreement
   })

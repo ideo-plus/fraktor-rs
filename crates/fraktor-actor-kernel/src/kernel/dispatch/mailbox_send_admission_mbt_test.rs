@@ -62,7 +62,7 @@ use crate::kernel::{
   executor::NoOpBoundary,
   message::{Envelope, Message},
   sync::{Arc, SpinLockFactory, Weak},
-  tests::{assert_rejects_mutants_at, finishes_within, pick_value, run_mbt, TraceMutant},
+  tests::{assert_rejects_mutants_at, dilated, finishes_within, pick_value, run_mbt, TraceMutant},
 };
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/mailbox_send_admission.qnt";
@@ -343,7 +343,7 @@ impl Driver for AdmissionDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn mailbox_send_admission_mbt() {
-  finishes_within(DEADLINE, "the replay of mailbox_send_admission", || {
+  finishes_within(dilated(DEADLINE), "the replay of mailbox_send_admission", || {
     let driver = AdmissionDriver::default();
     let reached = Arc::clone(&driver.reached);
     run_mbt("mailbox_send_admission_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
@@ -362,7 +362,7 @@ type Mutant = TraceMutant<'static, AdmissionState>;
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn mailbox_send_admission_mbt_rejects_each_mutant() {
-  finishes_within(DEADLINE, "the mutants of mailbox_send_admission", || {
+  finishes_within(dilated(DEADLINE), "the mutants of mailbox_send_admission", || {
     assert_rejects_mutants_at(
       "mailbox_send_admission",
       SPEC,

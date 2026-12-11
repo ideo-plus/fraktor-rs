@@ -31,6 +31,7 @@
 
 use core::any::Any;
 use core::time::Duration;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -105,7 +106,7 @@ impl Actor for RelayActor {
         sender_thread,
       });
     });
-    if let Ok(observed) = done_rx.recv_timeout(WAIT) {
+    if let Ok(observed) = done_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)) {
       handle.join().expect("relay sender thread must not panic");
       *self.outcome.lock().unwrap() = Some(observed);
     };
@@ -159,7 +160,7 @@ struct BlockerActor {
 impl Actor for BlockerActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
     self.entered.lock().unwrap().send(()).unwrap();
-    self.release.lock().unwrap().recv_timeout(WAIT).expect("test releases blocker");
+    self.release.lock().unwrap().recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("test releases blocker");
     Ok(())
   }
 }
@@ -238,7 +239,7 @@ impl Actor for ResumingGrandParent {
           target.tell(4_i64, target.clone());
           let _ = done_tx.send(sender_thread);
         });
-        if let Ok(sender_thread) = done_rx.recv_timeout(WAIT) {
+        if let Ok(sender_thread) = done_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)) {
           handle.join().expect("suspended sender thread must not panic");
           let unprocessed_before_resume = !target_log.lock().unwrap().messages.contains(&4_i64);
           *suspended_send.lock().unwrap() = Some(SuspendedSendObservation { sender_thread, unprocessed_before_resume });
@@ -292,7 +293,7 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
   let holder = thread::spawn(move || {
     system.run_one();
   });
-  entered_rx.recv_timeout(WAIT).expect("blocker holds permit");
+  entered_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).expect("blocker holds permit");
 
   let (sent_two_tx, sent_two_rx) = channel();
   let sender_two = thread::spawn({
@@ -302,7 +303,7 @@ fn resume_after_deferral_and_suspend_drains_queued_messages_on_resuming_thread()
       let _ = sent_two_tx.send(());
     }
   });
-  let sent_two_finished = sent_two_rx.recv_timeout(WAIT).is_ok();
+  let sent_two_finished = sent_two_rx.recv_timeout(TestTimeFactor::from_env().dilated(WAIT)).is_ok();
 
   release_tx.send(()).unwrap();
   holder.join().expect("holder thread finished");

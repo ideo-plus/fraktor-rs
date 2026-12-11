@@ -39,6 +39,7 @@ use fraktor_actor_kernel::kernel::{
   routing::{DefaultOptimalSizeExploringResizer, GetRoutees, Resizer, Routee, Routees},
 };
 use fraktor_actor_port::Clock;
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 
 struct FixedClock(AtomicU64);
 
@@ -65,7 +66,9 @@ fn routees(system: &mut ActorSystem, count: usize) -> Vec<Routee> {
 fn pool_size(system: &mut ActorSystem, router: &ActorRef) -> usize {
   let ask = router.ask(GetRoutees);
   system.run_until_idle();
-  let reply = ask.try_await_result(Duration::from_secs(1)).expect("router answers GetRoutees");
+  let reply = ask
+    .try_await_result(TestTimeFactor::from_env().dilated(Duration::from_secs(1)))
+    .expect("router answers GetRoutees");
   reply.downcast_ref::<Routees>().expect("Routees reply").routees().len()
 }
 

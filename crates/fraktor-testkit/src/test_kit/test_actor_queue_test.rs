@@ -16,6 +16,7 @@
 
 //! Unit tests for the queue of the test actor.
 
+use crate::test_kit_extension::TestTimeFactor;
 use core::time::Duration;
 use std::sync::Arc;
 
@@ -47,7 +48,7 @@ fn expect_one_dead_letter(listener: &mut TestProbe, recipient: &ActorRef) {
   let letter = listener.expect_msg_type::<DeadLetter>();
   assert!(*letter.message() == "put back", "the dead letter carries {:?}", letter.message());
   assert_eq!(*letter.recipient(), *recipient);
-  listener.expect_no_message(Duration::from_millis(100));
+  listener.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
 }
 
 #[test]

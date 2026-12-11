@@ -16,6 +16,7 @@
 
 //! Unit tests for [`LockCell`](super::LockCell) on the kernel's spin lock.
 
+use crate::kernel::tests::dilated;
 use std::panic;
 use std::string::String;
 use std::sync::mpsc;
@@ -101,7 +102,8 @@ fn a_reentry_panics_with_the_name_and_both_places() {
     done_tx.send((message, outer_line, after)).expect("report the outcome");
   });
 
-  let (message, line, after) = done_rx.recv_timeout(PATIENCE).expect("the re-entry returned instead of hanging");
+  let (message, line, after) =
+    done_rx.recv_timeout(dilated(PATIENCE)).expect("the re-entry returned instead of hanging");
   let message = message.expect_err("the re-entry panicked");
   assert!(message.contains("lock `Test::value` taken again at"), "{message}");
   assert!(message.contains(&std::format!("lock_cell_test.rs:{line}:")), "{message}");
@@ -121,7 +123,7 @@ fn the_same_reentry_on_the_bare_lock_hangs() {
   });
 
   assert_eq!(
-    done_rx.recv_timeout(WINDOW),
+    done_rx.recv_timeout(dilated(WINDOW)),
     Err(mpsc::RecvTimeoutError::Timeout),
     "the bare lock let its holder in again, or the holder ended without waiting"
   );
@@ -144,17 +146,17 @@ fn another_thread_waits_instead_of_panicking() {
       });
     })
   };
-  held_rx.recv_timeout(PATIENCE).expect("the holder took the cell");
+  held_rx.recv_timeout(dilated(PATIENCE)).expect("the holder took the cell");
   let (read_tx, read_rx) = mpsc::channel();
   let reader = {
     let cell = Arc::clone(&cell);
     thread::spawn(move || read_tx.send(cell.with(|value| *value)).expect("report the read"))
   };
 
-  let early = read_rx.recv_timeout(WINDOW).is_ok();
+  let early = read_rx.recv_timeout(dilated(WINDOW)).is_ok();
   release_tx.send(()).expect("release the holder");
   assert!(!early, "another thread entered while the holder was inside");
-  assert_eq!(read_rx.recv_timeout(PATIENCE), Ok(1), "the other thread runs after the holder");
+  assert_eq!(read_rx.recv_timeout(dilated(PATIENCE)), Ok(1), "the other thread runs after the holder");
   holder.join().expect("the holder");
   reader.join().expect("the reader did not panic");
 }
@@ -200,7 +202,8 @@ fn static_lock_cell_reentry_panics_with_the_name_and_both_places() {
     done_tx.send((message, outer_line, after)).expect("report the outcome");
   });
 
-  let (message, line, after) = done_rx.recv_timeout(PATIENCE).expect("the re-entry returned instead of hanging");
+  let (message, line, after) =
+    done_rx.recv_timeout(dilated(PATIENCE)).expect("the re-entry returned instead of hanging");
   let message = message.expect_err("the re-entry panicked");
   assert!(message.contains("lock `Test::static_value` taken again at"), "{message}");
   assert!(message.contains(&std::format!("lock_cell_test.rs:{line}:")), "{message}");

@@ -28,6 +28,7 @@
 // threads, and re-entrant calls from snapshot closures, the latter guarded by
 // a watchdog thread so a deadlock fails instead of hanging.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::{
   collections::{BTreeMap, BTreeSet},
   sync::{
@@ -188,7 +189,7 @@ fn reentrant_calls_from_snapshot_closures_neither_deadlock_nor_change_the_snapsh
     let result = run.join();
     let _ = sender.send(result);
   });
-  match receiver.recv_timeout(Duration::from_secs(30)) {
+  match receiver.recv_timeout(TestTimeFactor::from_env().dilated(Duration::from_secs(30))) {
     | Ok(Ok(())) => {},
     | Ok(Err(payload)) => panic::resume_unwind(payload),
     | Err(RecvTimeoutError::Timeout) => panic!("the re-entrant test did not finish within 30 seconds"),

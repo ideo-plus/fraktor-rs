@@ -33,6 +33,8 @@ mod boundary;
 mod dispatch;
 mod scheduler;
 mod task_spawner;
+#[cfg(test)]
+mod tests;
 mod time;
 mod wait;
 

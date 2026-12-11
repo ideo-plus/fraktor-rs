@@ -32,6 +32,7 @@
 //   (`unhandled message from {path}: {message:?}` in this port); no case
 //   here reads it.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -155,7 +156,7 @@ fn does_not_trigger_on_transition_for_stay() {
   assert_eq!(initial, (0, 0));
 
   fsm.tell("stay", sender(&spec));
-  probe.expect_no_message(Duration::from_millis(500));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(500)));
 
   fsm.tell("goto-self", sender(&spec));
   let again: (i32, i32) = probe.expect_msg_type();
@@ -209,7 +210,7 @@ fn does_not_fail_when_a_listener_goes_away() {
   assert_eq!(terminated.target(), &listener);
   fsm.tell("tick", sender(&spec));
   fsm.tell("tick", sender(&spec));
-  probe.expect_no_message(Duration::from_millis(100));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
 
   // The machine kept running and toggled twice, so it is back in state 0.
   fsm.tell(SubscribeTransitionCallBack(probe_ref.clone()), sender(&spec));
@@ -249,7 +250,7 @@ fn removes_stopped_listeners() {
     if count == 0 {
       break;
     }
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   }
   assert_eq!(answered, Some(0), "the stopped listener is still in the set");
   spec.terminate();
@@ -316,7 +317,7 @@ fn does_not_trigger_a_transition_event_on_stay() {
   // The explicit `stay()` of state 0 must not produce a transition event.
   fsm.tell("stay", sender(&spec));
   // The original's `expectNoMessage()` uses the 100 ms default.
-  probe.expect_no_message(Duration::from_millis(100));
+  probe.expect_no_message(TestTimeFactor::from_env().dilated(Duration::from_millis(100)));
   spec.terminate();
 }
 

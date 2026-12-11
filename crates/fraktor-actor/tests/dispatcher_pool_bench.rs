@@ -20,6 +20,7 @@
 //! -- --ignored --nocapture`. Speed is reported only; it never stops the
 //! work.
 
+use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -70,9 +71,10 @@ fn pooled_system(name: &str, threads: usize, dispatcher: &str, throughput: u32) 
 }
 
 fn await_count(handled: &AtomicUsize, expected: usize) {
+  let limit = TestTimeFactor::from_env().dilated(LIMIT);
   let started = Instant::now();
   while handled.load(Ordering::Relaxed) < expected {
-    assert!(started.elapsed() < LIMIT, "only {} of {expected} messages arrived", handled.load(Ordering::Relaxed));
+    assert!(started.elapsed() < limit, "only {} of {expected} messages arrived", handled.load(Ordering::Relaxed));
     thread::yield_now();
   }
 }
