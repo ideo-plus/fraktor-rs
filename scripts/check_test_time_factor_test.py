@@ -402,6 +402,31 @@ fn fn_value_same_name() {
         self.assertIn("Duration::from_millis(31)", result.stderr)
         self.assertIn("Duration::from_millis(33)", result.stderr)
 
+    def test_inherent_clone_inner_factory_and_tuple_match_shadowing_still_fail(self) -> None:
+        self.write("crates/actor/tests/inner_and_tuple.rs", """
+struct FakeClock;
+impl FakeClock {
+  fn clone(&self) -> std::sync::mpsc::Receiver<()> { todo!() }
+  fn recv_timeout(&self, _d: Duration) {}
+}
+fn make() -> FakeClock { FakeClock }
+#[test]
+fn edge_cases(pair: Option<(std::sync::mpsc::Receiver<()>, u8)>) {
+  fn make() -> std::sync::mpsc::Receiver<()> { todo!() }
+  let c = make();
+  c.recv_timeout(Duration::from_millis(41));
+  let f = FakeClock;
+  f.clone().recv_timeout(Duration::from_millis(42));
+  let y = FakeClock;
+  match pair { Some((y, _)) => y.recv_timeout(Duration::from_millis(43)), None => {} }
+}
+""")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.count("unscaled"), 3, result.stderr)
+        for ms in (41, 42, 43):
+            self.assertIn(f"Duration::from_millis({ms})", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

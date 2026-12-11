@@ -156,11 +156,24 @@ def _invalidate(names: list[str], ctx: _BindCtx) -> None:
 
 
 def _unique_return(fns: list[LocalFn]) -> str | None:
-    types = {fn.return_type for fn in fns if fn.return_type}
+    if not fns or any(fn.return_type is None for fn in fns):
+        return None
+    types = {fn.return_type for fn in fns}
     return next(iter(types)) if len(types) == 1 else None
 
 
-def resolve_expr_type(expr: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers) -> str | None:
+def _innermost_fns(candidates: list[LocalFn], pos: int) -> list[LocalFn]:
+    in_scope = [c for c in candidates if c.scope[0] <= pos < c.scope[1]]
+    if not in_scope:
+        return []
+    min_width = min(c.scope[1] - c.scope[0] for c in in_scope)
+    return [c for c in in_scope if (c.scope[1] - c.scope[0]) == min_width]
+
+
+def resolve_expr_type(
+    expr: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers, pos: int | None = None,
+) -> str | None:
+    call_pos = fn.body[0] if pos is None else pos
     text = strip_parens(expr).rstrip("?").strip()
     text = strip_parens(re.sub(r"^(?:&\s*(?:mut\s+)?|\*+)", "", text).strip())
     if not text:
@@ -173,35 +186,37 @@ def resolve_expr_type(expr: str, bindings: dict[str, str], fn: LocalFn, helpers:
         brace = matching_open(text, "{", "}")
         return unwrap_type(text[:brace], fn.owner) if brace > 0 else None
     if text.endswith(")"):
-        return _resolve_call_expr_type(text, bindings, fn, helpers)
+        return _resolve_call_expr_type(text, bindings, fn, helpers, call_pos)
     dot = find_top_level(text, ".", reverse=True)
-    if dot > 0 and (recv_type := resolve_expr_type(text[:dot], bindings, fn, helpers)):
+    if dot > 0 and (recv_type := resolve_expr_type(text[:dot], bindings, fn, helpers, call_pos)):
         return helpers.struct_fields.get((fn.mod_span, recv_type, text[dot + 1:].strip()))
     return None
 
 
-def _resolve_call_expr_type(text: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers) -> str | None:
+def _resolve_call_expr_type(
+    text: str, bindings: dict[str, str], fn: LocalFn, helpers: FileHelpers, call_pos: int,
+) -> str | None:
     paren = matching_open(text, "(", ")")
     if paren <= 0:
         return None
     prefix = TURBOFISH_RE.sub("", text[:paren].rstrip()).strip()
     dot = find_top_level(prefix, ".", reverse=True)
     if dot > 0:
-        recv_type = resolve_expr_type(prefix[:dot], bindings, fn, helpers)
+        recv_type = resolve_expr_type(prefix[:dot], bindings, fn, helpers, call_pos)
         method = prefix[dot + 1:].strip()
-        if method in PASSTHROUGH_METHODS:
-            return recv_type
         key = (fn.mod_span, recv_type or "", method)
-        return _unique_return(helpers.methods[key]) if recv_type and key in helpers.methods else None
+        if recv_type and key in helpers.methods:
+            return _unique_return(helpers.methods[key])
+        return recv_type if method in PASSTHROUGH_METHODS else None
     if "::" in prefix:
         if prefix.endswith(("Arc::clone", "Rc::clone")):
-            return resolve_expr_type(text[paren + 1:-1].strip(), bindings, fn, helpers)
+            return resolve_expr_type(text[paren + 1:-1].strip(), bindings, fn, helpers, call_pos)
         owner_raw, func = prefix.rsplit("::", 1)
         owner = unwrap_type(owner_raw, fn.owner)
         key = (fn.mod_span, owner or "", func.strip())
         return _unique_return(helpers.methods[key]) if owner and key in helpers.methods else None
     if (fn.mod_span, prefix) in helpers.free_fns:
-        return _unique_return(helpers.free_fns[(fn.mod_span, prefix)])
+        return _unique_return(_innermost_fns(helpers.free_fns[(fn.mod_span, prefix)], call_pos))
     return prefix if (fn.mod_span, prefix) in helpers.known_types else None
 
 
@@ -241,7 +256,7 @@ def _handle_let(ctx: _BindCtx, cursor: int) -> int:
             return match.end()
         end_pos = find_at_depth(ctx.code, ctx.close, (match.end(), ctx.pos), ";")
         if end_pos >= 0:
-            if rhs_type := resolve_expr_type(ctx.code[match.end():end_pos], ctx.bindings, ctx.fn, ctx.helpers):
+            if rhs_type := resolve_expr_type(ctx.code[match.end():end_pos], ctx.bindings, ctx.fn, ctx.helpers, cursor):
                 ctx.bindings[var] = rhs_type
             else:
                 ctx.bindings.pop(var, None)
@@ -284,6 +299,21 @@ def _handle_closure(ctx: _BindCtx, cursor: int) -> int:
     return end_bar + 1
 
 
+def _find_arm_pattern_start(code: str, floor: int, cursor: int) -> int:
+    depth = 0
+    for idx in range(cursor - 1, floor - 1, -1):
+        ch = code[idx]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth == 0:
+                return idx + 1
+            depth -= 1
+        elif depth == 0 and ch in ",;":
+            return idx + 1
+    return floor
+
+
 def _handle_match_arm(ctx: _BindCtx, cursor: int) -> int:
     after = cursor + 2
     while after < ctx.pos and ctx.code[after].isspace():
@@ -294,12 +324,7 @@ def _handle_match_arm(ctx: _BindCtx, cursor: int) -> int:
     elif find_at_depth(ctx.code, ctx.close, (after, ctx.pos), ",;") < 0:
         in_arm = True
     if in_arm:
-        floor = ctx.fn.body[0]
-        pat_start = max(
-            ctx.code.rfind("{", floor, cursor),
-            ctx.code.rfind(",", floor, cursor),
-            ctx.code.rfind(";", floor, cursor),
-        ) + 1
+        pat_start = _find_arm_pattern_start(ctx.code, ctx.fn.body[0], cursor)
         pat = re.split(r"\bif\b", ctx.code[pat_start:cursor], maxsplit=1)[0]
         _invalidate(pattern_idents(pat), ctx)
     return cursor + 2

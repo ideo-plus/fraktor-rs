@@ -209,7 +209,7 @@ def _resolve_call_targets(
             return []
         recv = _extract_receiver(code, helpers.open_for_close, before)
         bindings, _ = collect_bindings(code, close, fn, call.start(), helpers)
-        recv_type = resolve_expr_type(recv, bindings, fn, helpers)
+        recv_type = resolve_expr_type(recv, bindings, fn, helpers, call.start())
         return helpers.methods.get((mod_span, recv_type, name), []) if recv_type else []
     if before >= 1 and code[before - 1:before + 1] == "::":
         segments = [seg for seg in _extract_path_prefix(code, before).split("::") if seg]
