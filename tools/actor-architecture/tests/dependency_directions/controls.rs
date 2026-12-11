@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf};
 
 use archunit::{enumerate_source_files, locate_project_from, ProjectLocator, SourceOptions};
 
-use super::{violations, BUNDLE, KERNEL, PORT, STD, TESTKIT_TYPED, TOKIO, TYPED};
+use super::{violations, BUNDLE, KERNEL, KERNEL_DOMAIN, PORT, STD, TESTKIT_TYPED, TOKIO, TYPED};
 
 use std::env;
 use std::io;
@@ -103,6 +103,44 @@ fn typed_crates_can_use_the_kernel_and_the_typed_layer() {
     "pub fn run() {\n  fraktor_actor_typed::start();\n  fraktor_actor_kernel::kernel::actor::actor_system::drive();\n  fraktor_actor::start();\n}\n",
   );
   assert_eq!(fixture.violations(), Vec::<String>::new());
+}
+
+#[test]
+fn typed_crates_can_use_public_kernel_domain_values() {
+  let fixture = Fixture::new("typed-kernel-domain");
+  fixture.manifest(KERNEL_DOMAIN, &[]);
+  fixture.write(KERNEL_DOMAIN, "src/lib.rs", "pub mod actor;\npub mod executor;\n");
+  fixture.write(KERNEL_DOMAIN, "src/actor.rs", "mod value;\npub use value::Value;\n");
+  fixture.write(
+    KERNEL_DOMAIN,
+    "src/actor/value.rs",
+    "pub struct Value;\nimpl Value { pub const fn new() -> Self { Self } }\n",
+  );
+  fixture.write(KERNEL_DOMAIN, "src/executor.rs", "pub struct Decision;\n");
+  let use_decision = "pub fn use_decision(_: fraktor_actor_kernel_domain::executor::Decision) {}\n";
+  fixture.manifest(KERNEL, &[PORT, KERNEL_DOMAIN]);
+  fixture.write(KERNEL, "src/lib.rs", use_decision);
+  let use_value = "pub fn use_value(_: fraktor_actor_kernel_domain::actor::Value) {}\n";
+  fixture.manifest(TYPED, &[KERNEL_DOMAIN]);
+  fixture.write(TYPED, "src/lib.rs", use_value);
+  fixture.manifest(TESTKIT_TYPED, &[KERNEL_DOMAIN]);
+  fixture.write(
+    TESTKIT_TYPED,
+    "src/lib.rs",
+    "use fraktor_actor_kernel_domain::actor::Value as PublicValue;\npub fn value() -> PublicValue { PublicValue::new() }\n",
+  );
+  assert!(fixture.violations().is_empty());
+
+  fixture.manifest(BUNDLE, &[KERNEL_DOMAIN]);
+  fixture.write(BUNDLE, "src/lib.rs", use_value);
+  for package in [TYPED, TESTKIT_TYPED] {
+    fixture.write(package, "src/lib.rs", use_decision);
+  }
+  assert_eq!(fixture.violations(), [
+    "crates/fraktor-actor-typed/src/lib.rs:1: fraktor_actor_kernel_domain::executor::Decision (typed crates may only use public kernel domain value objects)",
+    "crates/fraktor-actor/src/lib.rs:1: fraktor_actor_kernel_domain::actor::Value (forbidden actor crate dependency)",
+    "crates/fraktor-testkit-typed/src/lib.rs:1: fraktor_actor_kernel_domain::executor::Decision (typed crates may only use public kernel domain value objects)",
+  ]);
 }
 
 #[test]

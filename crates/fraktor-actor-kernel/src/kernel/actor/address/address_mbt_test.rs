@@ -16,18 +16,23 @@
 
 //! Replays the Address contract of actor_address.qnt through both crates.
 
+use alloc::{
+  borrow::ToOwned,
+  string::{String, ToString},
+  vec,
+  vec::Vec,
+};
 use std::{
   hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
   panic::catch_unwind,
 };
 
-use fraktor_actor_kernel::kernel::actor::{
-  actor_path::ActorPath,
-  address::{AddressDisplay, AddressFromUriString},
-};
 use fraktor_actor_kernel_domain::actor::Address;
 use itf::from_str;
 use serde::Deserialize;
+
+use super::{AddressDisplay, AddressFromUriString};
+use crate::kernel::actor::actor_path::ActorPath;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 struct Parts {

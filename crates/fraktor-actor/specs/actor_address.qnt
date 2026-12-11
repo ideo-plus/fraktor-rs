@@ -131,6 +131,8 @@ module actor_address {
     "invalidHost" -> malformed("pekko://sys@in_valid:2552"),
     "invalidIpv6" -> malformed("pekko://sys@[1::2::3]:2552"),
     "portOverflow" -> malformed("pekko://sys@host:65536"),
+    // Pekko v2.0.0 accepts both inputs (Address.scala:191-203).
+    // These cases preserve the current Rust lexer rejection tracked in #2542.
     "hostWithFinalDot" -> malformed("pekko://sys@host.:1234"),
     "encodedUser" -> malformed("pekko://my%5Fsys@host:1234")
   )

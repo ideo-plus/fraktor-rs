@@ -16,6 +16,9 @@
 
 //! Address value types.
 
+#[cfg(test)]
+mod address_mbt_test;
+
 mod actor_path_extractor;
 mod address_display;
 mod address_from_uri_string;

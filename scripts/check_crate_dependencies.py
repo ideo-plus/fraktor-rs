@@ -104,7 +104,7 @@ ALLOWED = {
 }
 KERNEL_TEST_ALLOWED = {KERNEL_TESTS: {PORT, KERNEL_DOMAIN}, KERNEL_TEST_HOST: {PORT}}
 DEV_ONLY = {
-    BUNDLE: {KERNEL_DOMAIN, "fraktor-testkit"},
+    BUNDLE: {"fraktor-testkit"},
     STREAM_KERNEL: {BUNDLE},
     STREAM_BUNDLE: {BUNDLE, STREAM_TESTKIT},
     # The codec-only port of CompressionWithoutZstdSpec runs the kernel stages on the deflate adaptor alone.
@@ -132,7 +132,7 @@ STREAM_PACKAGES = {
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
 FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, STREAM_PORT, REMOTE_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
 DEPENDENCY_FREE = {KERNEL_DOMAIN, STREAM_KERNEL_DOMAIN, STREAM_PORT, TYPED_DOMAIN, REMOTE_KERNEL_DOMAIN, REMOTE_PORT}
-# Keep the actor and remote kernel domains private even from packages without an allowlist.
+# Enforce the actor and remote domain boundaries for packages without an allowlist.
 DOMAIN_USERS = {KERNEL_DOMAIN: {KERNEL, KERNEL_TESTS}, REMOTE_KERNEL_DOMAIN: {REMOTE_KERNEL}}
 
 
