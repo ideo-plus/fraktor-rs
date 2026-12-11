@@ -43,6 +43,42 @@
     ],
     "scope": "呼び手がロックを既に保持するか、仕事が残るかを入力に取得・待機・終了を選ぶ。"
   },
+  "circuit-breaker": {
+    "mbt": [
+      "circuit-breaker"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker.qnt#invariant",
+      "crates/fraktor-actor/specs/circuit_breaker.qnt#step"
+    ],
+    "scope": "呼び出しの受付・本体とタイマーの決着の競り合い・未決着の呼び出しの破棄・リセットとバックオフ・リスナーの通知と再入を、Quint の不変条件と実 Rust の再生で照合する。負の対照 circuit-breaker-mutants を退ける。"
+  },
+  "circuit-breaker-backoff": {
+    "lean": [
+      "tools/lean/CircuitBreaker/Proofs.lean#advance_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#advance_bounded",
+      "tools/lean/CircuitBreaker/Proofs.lean#remaining_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#reset_returns_to_configured"
+    ],
+    "scope": "指数バックオフの上限での打ち止め、Open の残り時間、Closed に戻ったときの設定値への復帰を示す。"
+  },
+  "circuit-breaker-machine": {
+    "lean": [
+      "tools/lean/CircuitBreaker/Proofs.lean#transition_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#trips_at_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#call_succeeded_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#call_failed_refines",
+      "tools/lean/CircuitBreaker/Proofs.lean#reset_timeout_elapsed_refines"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/circuit_breaker.qnt#invariant"
+    ],
+    "scope": "Closed・Open・HalfOpen の遷移、maxFailures の一致での遮断、HalfOpen の単一プローブ、受け付けた状態での成功・失敗の適用を、.qnt の翻訳への精緻化と不変条件で示す。"
+  },
+  "circuit-breaker-weak-handle": {
+    "exclude": "pending-issue:#2460",
+    "reason": "判定を持たない弱い取っ手で、解放・upgrade・再入は circuit_breaker_value_test の単体試験だけが確かめる。検証軸の根拠は #2460 で決める。"
+  },
   "classic-cached-adapter": {
     "mbt": [
       "classic-actor-system-to-typed"
