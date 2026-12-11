@@ -1133,9 +1133,9 @@ class QuintNetReport(unittest.TestCase):
 
     actions_user = {"id": 41898282, "login": "github-actions[bot]"}
 
-    def report_run(self, run_id, jobs, annotations, *, issue=None, attempt=1, status=0):
+    def report_run(self, run_id, jobs, annotations, *, issues=None, attempt=1, status=0, sha="a" * 40):
         repo = "ideo-plus/fraktor-rs"
-        issue = {} if issue is None else issue
+        issues = {} if issues is None else issues
         responses = {
             f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs": [{"total_count": len(jobs), "jobs": jobs}],
             f"repos/{repo}/actions/workflows/ci.yml/runs": {"workflow_runs": []},
@@ -1150,24 +1150,24 @@ class QuintNetReport(unittest.TestCase):
                 ]]
 
         def fake_gh(*args, timeout=None):
-            if args[:2] == ("issue", "list"):
-                if "--jq" in args:
-                    return "1" if issue else ""
-                return json.dumps([{"number": 1, **issue}] if issue else [])
             if args[:2] == ("issue", "create"):
-                issue["body"] = args[args.index("--body") + 1]
-                issue["title"] = args[args.index("--title") + 1]
-                issue["user"] = self.actions_user
-                return f"https://github.com/{repo}/issues/1"
+                number = max(issues, default=0) + 1
+                issues[number] = {"body": args[args.index("--body") + 1],
+                                  "title": args[args.index("--title") + 1],
+                                  "state": "open", "user": self.actions_user, "comments": []}
+                return f"https://github.com/{repo}/issues/{number}"
             if args[:2] == ("issue", "comment"):
-                issue.setdefault("comments", []).append(args[args.index("--body") + 1])
-                return f"https://github.com/{repo}/issues/1#issuecomment-1"
+                number = int(args[2])
+                issues[number].setdefault("comments", []).append(args[args.index("--body") + 1])
+                return f"https://github.com/{repo}/issues/{number}#issuecomment-1"
             if args[-2:] == ("--jq", ".commit.message"):
                 return "Merge (#123)"
-            endpoint = args[-1].split("?", 1)[0]
-            if endpoint.endswith("/issues/1"):
-                return json.dumps({"number": 1, **issue})
-            if endpoint.endswith("/issues/1/comments"):
+            endpoint, _, query = args[-1].partition("?")
+            if endpoint == f"repos/{repo}/issues":
+                return json.dumps([[{"number": number, **issue} for number, issue in sorted(issues.items())
+                                    if "state=open" not in query or issue["state"] == "open"]])
+            if "/issues/" in endpoint and endpoint.endswith("/comments"):
+                issue = issues[int(endpoint.split("/")[-2])]
                 own = [{"body": comment, "user": self.actions_user} for comment in issue.get("comments", [])]
                 return json.dumps([own + issue.get("other_comments", [])])
             response = responses[endpoint]
@@ -1176,7 +1176,7 @@ class QuintNetReport(unittest.TestCase):
             return json.dumps(response)
 
         env = {"GITHUB_REPOSITORY": repo, "RUN_ID": str(run_id), "RUN_ATTEMPT": str(attempt),
-               "RUN_URL": f"https://github.com/{repo}/actions/runs/{run_id}", "HEAD_SHA": "a" * 40}
+               "RUN_URL": f"https://github.com/{repo}/actions/runs/{run_id}", "HEAD_SHA": sha}
         with (
             patch.dict(os.environ, env),
             patch.object(quint_net_report, "gh", side_effect=fake_gh) as gh,
@@ -1205,6 +1205,25 @@ class QuintNetReport(unittest.TestCase):
                 self.assertEqual(len(issues), 1)
                 self.assertIn("- quint (specs)（時間切れ）", issues[0])
 
+    def test_reuses_an_open_issue_for_the_same_timeout_across_commits(self):
+        issues = {}
+        first = self.cancelled_job("quint (specs)", 150270843445, 1000085701,
+                                   "2026-12-11T20:12:58Z", "2026-12-11T20:33:13Z")
+        second = self.cancelled_job("quint (specs)", 150309442091, 1000086086,
+                                    "2026-12-11T21:15:45Z", "2026-12-11T21:36:00Z")
+        messages = ["The job has exceeded the maximum execution time of 20m0s", "The operation was canceled."]
+        first_sha = "0f392666d84c4b05b0fbe92b47bc071de65468b7"
+        second_sha = "14f60d9aa9b2fd535c89429b6a1752091eb3801c"
+        created = self.report_run(48865076817, [first], {first["id"]: messages}, issues=issues, sha=first_sha)
+        created += self.report_run(48873353399, [second], {second["id"]: messages}, issues=issues, sha=second_sha)
+
+        self.assertEqual(len(created), 1, "one issue should cover both commits")
+        self.assertEqual(issues[1]["body"], created[0])
+        comment, = issues[1]["comments"]
+        self.assertIn(second_sha, comment)
+        self.assertIn("/actions/runs/48873353399/attempts/1", comment)
+        self.assertIn("- quint (specs)（時間切れ）", comment)
+
     def test_does_not_report_the_push_replaced_by_run_48727941304(self):
         # The attempt's Jobs API returned total_count=0 before any job was assigned.
         self.assertEqual(self.report_run(48727232529, [], {}), [])
@@ -1231,54 +1250,71 @@ class QuintNetReport(unittest.TestCase):
         messages = ["The job has exceeded the maximum execution time of 20m0s"]
         self.assertEqual(self.report_run(47487594773, [job], {job_id: messages}), [])
 
-    def test_adds_a_timeout_to_an_existing_failure_issue_once_per_attempt(self):
-        issue = {}
+    def test_replays_each_attempt_at_most_once(self):
+        issues = {}
         run_id, job_id = 48727941304, 149792383637
-        failure = {"name": "quint (specs)", "conclusion": "failure"}
         timeout = self.cancelled_job("quint (mbt)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
         annotations = {job_id: ["The job has exceeded the maximum execution time of 20m0s"]}
-        self.report_run(run_id, [failure], {}, issue=issue)
-        original_body = issue["body"]
+        self.report_run(run_id, [timeout], annotations, issues=issues)
         for _ in range(2):
-            self.assertEqual(self.report_run(run_id, [timeout], annotations, issue=issue, attempt=2), [])
-        comments = issue.get("comments", [])
-        self.assertEqual(len(comments), 1)
-        self.assertIn(f"/actions/runs/{run_id}/attempts/2", comments[0])
-        self.assertIn("- quint (mbt)（時間切れ）", comments[0])
-        self.assertEqual(issue["body"], original_body)
+            self.assertEqual(self.report_run(run_id, [timeout], annotations, issues=issues), [])
+            self.assertEqual(self.report_run(run_id, [timeout], annotations, issues=issues, attempt=2), [])
+        comment, = issues[1]["comments"]
+        self.assertIn(f"/actions/runs/{run_id}/attempts/2", comment)
+        self.assertIn("- quint (mbt)（時間切れ）", comment)
 
-    def test_adds_normal_failure_and_recovery_to_an_existing_timeout_issue(self):
-        issue = {}
-        run_id, job_id = 48733048763, 149806781668
-        timeout = self.cancelled_job("quint (specs)", job_id, 1000081042, "2026-12-11T07:02:35Z", "2026-12-11T07:22:51Z")
+    def test_reuses_the_existing_2541_receipt_even_if_the_title_was_edited(self):
+        issue = {"title": "specs の時間切れを調べる", "state": "open", "user": self.actions_user,
+                 "body": "<!-- quint-net https://github.com/ideo-plus/fraktor-rs/actions/"
+                         "runs/48865076817/attempts/1 timeout quint%20%28specs%29 -->"}
+        job_id = 150309442091
+        timeout = self.cancelled_job("quint (specs)", job_id, 1000086086, "2026-12-11T21:15:45Z", "2026-12-11T21:36:00Z")
         annotations = {job_id: ["The job has exceeded the maximum execution time of 20m0s"]}
-        self.report_run(run_id, [timeout], annotations, issue=issue)
-        failure = {"name": "quint (fixtures)", "conclusion": "failure"}
-        self.assertEqual(self.report_run(run_id, [failure], {}, issue=issue, attempt=2), [])
-        comments = issue.get("comments", [])
-        self.assertEqual(len(comments), 1)
-        self.assertIn(f"/actions/runs/{run_id}/attempts/2", comments[0])
-        self.assertIn("- quint (fixtures)", comments[0])
-        self.assertIn("MERGE_GROUP_SELECTIVE = False", comments[0])
+        created = self.report_run(48873353399, [timeout], annotations, issues={2541: issue})
+        self.assertEqual(created, [])
+        comment, = issue["comments"]
+        self.assertIn("/actions/runs/48873353399/attempts/1", comment)
+
+    def test_opens_separate_issues_for_different_parts_or_reasons(self):
+        issues = {}
+        timeout = self.cancelled_job("quint (specs)", 9, 1, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        annotations = {9: ["The job has exceeded the maximum execution time of 20m0s"]}
+        self.report_run(1, [timeout], annotations, issues=issues)
+        other_part = {**timeout, "name": "quint (fixtures)"}
+        failure = {"name": "quint (specs)", "conclusion": "failure"}
+        timeout_body, failure_body = self.report_run(2, [other_part, failure], annotations, issues=issues)
+
+        self.assertIn("- quint (fixtures)（時間切れ）", timeout_body)
+        self.assertIn("- quint (specs)\n", failure_body)
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", failure_body)
+        self.assertEqual(issues[1]["comments"], [])
+
+    def test_a_closed_issue_does_not_absorb_a_new_occurrence(self):
+        issues = {}
+        failure = {"name": "quint (specs)", "conclusion": "failure"}
+        self.report_run(1, [failure], {}, issues=issues)
+        issues[1]["state"] = "closed"
+        self.assertEqual(len(self.report_run(2, [failure], {}, issues=issues)), 1)
+        self.assertEqual(issues[1]["comments"], [])
 
     def test_annotation_error_reports_known_results_and_retries_the_missing_result(self):
-        issue = {}
+        issues = {}
         run_id, job_id = 48727941304, 149792383637
         failure = {"name": "quint (fixtures)", "conclusion": "failure"}
         timeout = self.cancelled_job("quint (specs)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
         jobs = [failure, timeout]
         created = self.report_run(run_id, jobs, {job_id: subprocess.CalledProcessError(1, "gh api")},
-                                  issue=issue, status=1)
+                                  issues=issues, status=1)
         self.assertEqual(len(created), 1)
         self.assertIn("- quint (fixtures)", created[0])
         self.assertNotIn("quint (specs)（時間切れ）", created[0])
         annotations = {job_id: ["The job has exceeded the maximum execution time of 20m0s"]}
-        for _ in range(2):
-            self.assertEqual(self.report_run(run_id, jobs, annotations, issue=issue), [])
-        comments = issue.get("comments", [])
-        self.assertEqual(len(comments), 1)
-        self.assertIn("- quint (specs)（時間切れ）", comments[0])
-        self.assertNotIn("- quint (fixtures)", comments[0])
+        timeout_body, = self.report_run(run_id, jobs, annotations, issues=issues)
+        self.assertIn("- quint (specs)（時間切れ）", timeout_body)
+        self.assertNotIn("- quint (fixtures)", timeout_body)
+        self.assertEqual(self.report_run(run_id, jobs, annotations, issues=issues), [])
+        self.assertEqual(issues[1]["comments"], [])
+        self.assertEqual(issues[2]["comments"], [])
 
     def test_unknown_cancellation_fails_without_creating_an_issue(self):
         job_id = 149792383637
@@ -1307,34 +1343,31 @@ class QuintNetReport(unittest.TestCase):
 
     def test_a_comment_from_another_author_cannot_suppress_a_normal_failure(self):
         run_id = 48727941304
-        issue = {}
-        prior = {"name": "quint (specs)", "conclusion": "failure"}
-        self.report_run(run_id, [prior], {}, issue=issue)
-        later = {"name": "quint (fixtures)", "conclusion": "failure"}
-        foreign_text, = self.report_run(run_id, [later], {}, attempt=2)
-        issue["other_comments"] = [{"body": foreign_text, "user": {"id": 123}}]
-        self.assertEqual(self.report_run(run_id, [later], {}, issue=issue, attempt=2), [])
-        comments = issue.get("comments", [])
-        self.assertEqual(len(comments), 1)
-        self.assertIn("- quint (fixtures)\n", comments[0])
-        self.assertIn("MERGE_GROUP_SELECTIVE = False", comments[0])
+        issues = {}
+        failure = {"name": "quint (fixtures)", "conclusion": "failure"}
+        self.report_run(run_id, [failure], {}, issues=issues)
+        foreign_text, = self.report_run(run_id, [failure], {}, attempt=2)
+        issues[1]["other_comments"] = [{"body": foreign_text, "user": {"id": 123}}]
+        self.assertEqual(self.report_run(run_id, [failure], {}, issues=issues, attempt=2), [])
+        comment, = issues[1]["comments"]
+        self.assertIn("- quint (fixtures)\n", comment)
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", comment)
 
     def test_a_non_actions_issue_cannot_suppress_a_normal_failure(self):
         run_id = 48727941304
-        issue = {}
+        issues = {}
         failure = {"name": "quint (fixtures)", "conclusion": "failure"}
-        self.report_run(run_id, [failure], {}, issue=issue)
-        issue["user"] = {"id": 123}
-        self.assertEqual(len(self.report_run(run_id, [failure], {}, issue=issue)), 1)
+        self.report_run(run_id, [failure], {}, issues=issues)
+        issues[1]["user"] = {"id": 123}
+        self.assertEqual(len(self.report_run(run_id, [failure], {}, issues=issues)), 1)
 
     def test_first_attempt_already_named_in_a_legacy_issue_is_not_reposted(self):
         run_id = 48727941304
-        issue = {"title": "ci：main への push で Quint の specs・fixtures が落ちた（aaaaaaaaa、#1786 の網）",
-                 "user": self.actions_user,
-                 "body": f"main への push の CI（https://github.com/ideo-plus/fraktor-rs/actions/runs/{run_id}）で、"
-                         f"次のジョブが落ちた。\n- quint (specs)\n\n1. コミット {'a' * 40} を取り出す。"}
+        issue = {"state": "open", "user": self.actions_user,
+                 "body": f"# 起票のきっかけ\nmain への push の CI（https://github.com/ideo-plus/fraktor-rs/actions/runs/{run_id}）で、"
+                         "次のジョブが落ちた。#1786 の網が拾った。\n- CI / quint (specs)\n\n# 再現手順"}
         failure = {"name": "quint (specs)", "conclusion": "failure"}
-        self.assertEqual(self.report_run(run_id, [failure], {}, issue=issue), [])
+        self.assertEqual(self.report_run(run_id, [failure], {}, issues={1: issue}), [])
         self.assertEqual(issue.get("comments", []), [])
 
     def test_only_failures_of_the_net_parts_are_reported(self):
@@ -1370,7 +1403,7 @@ class QuintNetReport(unittest.TestCase):
         self.assertRegex(text.splitlines()[line - 1], quint_net_report.SWITCH)
         self.assertEqual(quint_net_report.switch_line("x = 1\nMERGE_GROUP_SELECTIVE = False\n"), 2)
         commits = quint_net_report.commit_range("b" * 40, [("c" * 40, "x (#1789)"), ("a" * 40, "y (#1790)")])
-        issue = quint_net_report.body("a" * 40, "https://run", ["quint (specs)"], "1790", line, commits)
+        issue = quint_net_report.body("a" * 40, "https://run", ("quint (specs)", "failure"), "1790", line, commits)
         self.assertIn(f"{quint_net_report.SWITCH_FILE}` の {line} 行目", issue)
         self.assertIn("MERGE_GROUP_SELECTIVE = False", issue)
         self.assertIn("#1790", issue)
@@ -1380,7 +1413,7 @@ class QuintNetReport(unittest.TestCase):
 
     def test_the_issue_lists_the_commits_since_the_last_green_push(self):
         commits = [("c" * 40, "x (#1789)"), ("a" * 40, "y (#1790)")]
-        issue = quint_net_report.body("a" * 40, "https://run", ["quint (specs)"], "1790", 3,
+        issue = quint_net_report.body("a" * 40, "https://run", ("quint (specs)", "failure"), "1790", 3,
                                       quint_net_report.commit_range("b" * 40, commits))
         self.assertIn("最後に緑だった main は bbbbbbbbb。そこから落ちたコミットまでの 2 本", issue)
         self.assertIn("- ccccccccc x (#1789)", issue)
@@ -1428,12 +1461,10 @@ class QuintNetReport(unittest.TestCase):
                 context = {"github": {"event": {"workflow_run": run}}}
                 self.assertEqual(evaluate(job["if"], context), runs)
         self.assertEqual(workflow["permissions"], {})
-        self.assertEqual(job["permissions"].get("checks"), "read")
-        self.assertEqual(job["permissions"]["issues"], "write")
-        # A re-run must not hide the reported attempt, and reports of one commit take turns.
+        self.assertEqual(job["permissions"], {"actions": "read", "checks": "read", "contents": "read", "issues": "write"})
+        # Replays use the event's attempt and all reports take turns, including different commits.
         self.assertEqual(job["steps"][-1]["env"]["RUN_ATTEMPT"], "${{ github.event.workflow_run.run_attempt }}")
-        self.assertEqual(job["concurrency"], {"group": "quint-net-${{ github.event.workflow_run.head_sha }}",
-                                              "queue": "max"})
+        self.assertEqual(job["concurrency"], {"group": "quint-net", "queue": "max"})
         self.assertIn("/attempts/{attempt}/jobs", (ROOT / "scripts/quint_net_report.py").read_text(encoding="utf-8"))
         self.assertNotIn("issues", {k for k, v in load("ci.yml")["jobs"].get("quint", {}).get("permissions", {}).items()})
 
