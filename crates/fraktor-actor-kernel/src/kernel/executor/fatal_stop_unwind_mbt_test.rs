@@ -33,7 +33,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use serde::Deserialize;
 
 use super::*;
-use crate::kernel::{actor::actor_path::RootActorPath, actor::address::Address};
+use crate::kernel::actor::actor_path::RootActorPath;
+use fraktor_actor_kernel_domain::actor::Address;
 
 use crate::kernel::actor::supervision::ActorError;
 use crate::kernel::executor::ShardBoundary;

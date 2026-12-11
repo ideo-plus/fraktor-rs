@@ -19,7 +19,7 @@
 use std::{
   future::{ready, Future},
   pin::Pin,
-  sync::{Arc, Mutex, Weak},
+  sync::{Arc, Weak},
   task::{Context, Poll, Wake, Waker},
   thread::{self, Thread},
   time::{Duration, Instant},
@@ -27,15 +27,14 @@ use std::{
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_ref::ActorRef, actor_system::ActorSystem, logging::Warning, setup::ActorSystemSetup},
-  event::EventClass,
+  actor::{actor_system::ActorSystem, setup::ActorSystemSetup},
   message::Message,
   serialization::{
     AsyncDelegatingSerializer, AsyncSerializer, AsyncSerializerWithStringManifest, Serialization, SerializationError,
     SerializationErrorKind, SerializationExtension, SerializationSettings, SerializationSetup, SerializerId,
   },
 };
-use fraktor_testkit::{event_filter::EventFilter, test_kit_extension::TestKitSettings};
+use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec, test_kit_extension::TestKitSettings};
 
 const TEST_ASYNC_SERIALIZER: &str = "org.apache.pekko.serialization.AsyncSerializeSpec$TestAsyncSerializer";
 const MESSAGE1: &str = "org.apache.pekko.serialization.AsyncSerializeSpec$Message1";
@@ -153,27 +152,6 @@ fn future_value<T>(mut future: Pin<Box<dyn Future<Output = T> + Send>>, patience
   }
 }
 
-// `filter.intercept(body)` for a warning the serializer publishes on the event
-// stream: `FraktorSpec::intercept` counts the events of the system's sink only,
-// so a subscriber of the stream applies the filter to each warning, as
-// `marker_logging_spec.rs` does, and the count must be the filter's occurrences.
-fn intercept_warnings<R>(system: &mut ActorSystem, filter: &EventFilter, body: impl FnOnce() -> R) -> R {
-  let matched = Arc::new(Mutex::new(0_usize));
-  let counted = Arc::clone(&matched);
-  let applied = filter.clone();
-  let listener = system.function_ref("asyncSerializeWarnings", move |_: Option<&ActorRef>, message: Message| {
-    if message.downcast_ref::<Warning>().is_some_and(|warning| applied.apply(warning)) {
-      *counted.lock().unwrap() += 1;
-    }
-  });
-  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Warning>()));
-  system.run_until_idle();
-  let outcome = body();
-  system.run_until_idle();
-  assert_eq!(*matched.lock().unwrap(), filter.occurrences(), "{filter:?}");
-  outcome
-}
-
 // Original L114: "find async serializers".
 #[test]
 fn find_async_serializers() {
@@ -193,11 +171,12 @@ fn find_async_serializers() {
 // Original L124: "logs warning if sync methods called".
 #[test]
 fn logs_warning_if_sync_methods_called() {
-  let mut system = start();
-  let ser = extension(&system);
-  intercept_warnings(&mut system, &EventFilter::warning().start(SYNC_WARNING).with_occurrences(1), || {
+  let mut spec = FraktorSpec::with_setup("AsyncSerializeSpec", setup());
+  let ser = extension(spec.system());
+  spec.intercept(&EventFilter::warning().start(SYNC_WARNING).with_occurrences(1), |_| {
     ser.serialize(&Message::new(Message1(String::from("to async")))).unwrap();
   });
+  spec.terminate();
 }
 
 // The alternative to the not-built Java API case (original L130): the
@@ -205,16 +184,17 @@ fn logs_warning_if_sync_methods_called() {
 // and returns an equal message.
 #[test]
 fn sync_round_trip_through_the_async_operations_warns_once_per_call() {
-  let mut system = start();
-  let ser = extension(&system);
+  let mut spec = FraktorSpec::with_setup("AsyncSerializeSpec", setup());
+  let ser = extension(spec.system());
   let msg2 = Message::new(Message2(String::from("to async")));
   let serializer = ser.find_serializer_for(&msg2).unwrap();
   let manifest = serializer.as_string_manifest().expect("a string-manifest serializer").manifest(&msg2);
-  intercept_warnings(&mut system, &EventFilter::warning().start(SYNC_WARNING).with_occurrences(2), || {
+  spec.intercept(&EventFilter::warning().start(SYNC_WARNING).with_occurrences(2), |_| {
     let binary = ser.serialize(&msg2).unwrap();
     let back = ser.deserialize(&binary, serializer.identifier(), &manifest).unwrap();
     assert_eq!(back.downcast_ref::<Message2>(), msg2.downcast_ref::<Message2>());
   });
+  spec.terminate();
 }
 
 // The serializer holds the event stream weakly, so it keeps neither its

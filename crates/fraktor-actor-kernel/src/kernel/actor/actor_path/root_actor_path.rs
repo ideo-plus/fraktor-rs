@@ -16,6 +16,7 @@
 
 //! The root of the actor hierarchy, carrying the address and the leading name.
 
+use crate::kernel::actor::address::AddressDisplay;
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -23,7 +24,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::kernel::actor::actor_path::actor_path_value::ActorPath;
-use crate::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 
 #[cfg(test)]
 #[path = "root_actor_path_test.rs"]
@@ -91,13 +92,13 @@ impl RootActorPath {
     if self.address.host().is_some() {
       self.to_string()
     } else {
-      format!("{}{}", address, self.name)
+      format!("{}{}", AddressDisplay::new(address), self.name)
     }
   }
 }
 
 impl fmt::Display for RootActorPath {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(formatter, "{}{}", self.address, self.name)
+    write!(formatter, "{}{}", AddressDisplay::new(&self.address), self.name)
   }
 }

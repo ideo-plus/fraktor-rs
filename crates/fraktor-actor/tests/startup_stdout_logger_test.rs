@@ -22,6 +22,7 @@
 // `startDefaultLoggers` takes the logger off once the system has started, and
 // `stopDefaultLoggers` sets it up again while the system shuts down.
 
+use fraktor_actor_kernel::kernel::actor::address::AddressDisplay;
 use fraktor_testkit::test_kit_extension::TestTimeFactor;
 use std::process::Command;
 use std::sync::Arc;
@@ -182,7 +183,7 @@ fn start_default_loggers_must_publish_logger_started_and_default_loggers_started
   system.event_stream().start_default_loggers(&[logger], LogLevel::Debug).expect("the logger starts");
   system.run_until_idle();
 
-  let expected_source = format!("EventStream({})", system.dead_letters().path().root().address());
+  let expected_source = format!("EventStream({})", AddressDisplay::new(system.dead_letters().path().root().address()));
   let records = seen.lock().unwrap().clone();
   assert_eq!(
     records,

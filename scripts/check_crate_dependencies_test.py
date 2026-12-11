@@ -154,12 +154,25 @@ class CrateDependenciesTest(unittest.TestCase):
                         domain["dependencies"].append({"name": target, "kind": kind})
                         self.assertEqual(violations(metadata), [f"{name} depends on {target} ({kind or 'normal'})"])
 
-    def test_only_the_kernel_side_may_use_the_kernel_domain(self) -> None:
+    def test_an_adaptor_cannot_use_the_kernel_domain(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None), ("fraktor-actor-kernel-domain", None))
         self.assertEqual(
             violations(workspace(adaptor)),
             ["fraktor-actor-adaptor-std depends on fraktor-actor-kernel-domain (normal)"],
         )
+
+    def test_typed_crates_may_use_the_kernel_domain(self) -> None:
+        metadata = workspace(package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None)))
+        for entry in metadata["packages"]:
+            if entry["name"] in {"fraktor-actor-typed", "fraktor-testkit-typed"}:
+                entry["dependencies"].append({"name": "fraktor-actor-kernel-domain", "kind": None})
+        self.assertEqual(violations(metadata), [])
+
+    def test_the_bundle_cannot_use_the_kernel_domain_even_in_tests(self) -> None:
+        metadata = workspace(package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None)))
+        bundle = next(entry for entry in metadata["packages"] if entry["name"] == "fraktor-actor")
+        bundle["dependencies"].append({"name": "fraktor-actor-kernel-domain", "kind": "dev"})
+        self.assertEqual(violations(metadata), ["fraktor-actor depends on fraktor-actor-kernel-domain (dev)"])
 
     def test_a_package_the_tables_do_not_list_cannot_use_the_kernel_domain(self) -> None:
         adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))

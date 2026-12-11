@@ -37,7 +37,7 @@ use fraktor_actor_kernel::kernel::{
 
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
-  behavior::{Behavior, Behaviors, Signal},
+  behavior::{Behavior, Behaviors, Signal, SupervisorStrategy},
   context::ActorContext,
 };
 use fraktor_testkit_typed::{actor_test_kit::ActorTestKit, TestException, TestKitSettings};
@@ -225,29 +225,22 @@ fn a_restarted_actor_is_sent_pre_restart_instead_of_post_stop() {
   let probe = kit.create_test_probe::<String>();
   let on_message = probe.actor_ref().clone();
   let on_signal = probe.actor_ref().clone();
-  // A system actor is supervised by the system guardian, whose default
-  // strategy restarts it.
-  let actor = kit
-    .system()
-    .system_actor_of(
-      Behaviors::receive_with_signal(
-        move |_, message: String| {
-          assert!(message != "fail", "failing on purpose");
-          on_message.tell(String::from("pong"));
-          Behaviors::same()
-        },
-        move |_, signal| {
-          match signal {
-            | Signal::PreRestart => on_signal.tell(String::from("pre-restart")),
-            | Signal::PostStop => on_signal.tell(String::from("post-stop")),
-            | _ => {},
-          }
-          Behaviors::same()
-        },
-      ),
-      "restarting",
-    )
-    .expect("the system takes the actor");
+  let behavior = Behaviors::receive_with_signal(
+    move |_, message: String| {
+      assert!(message != "fail", "failing on purpose");
+      on_message.tell(String::from("pong"));
+      Behaviors::same()
+    },
+    move |_, signal| {
+      match signal {
+        | Signal::PreRestart => on_signal.tell(String::from("pre-restart")),
+        | Signal::PostStop => on_signal.tell(String::from("post-stop")),
+        | _ => {},
+      }
+      Behaviors::same()
+    },
+  );
+  let actor = kit.spawn(Behaviors::supervise(behavior).on_failure_any(SupervisorStrategy::restart()));
   actor.tell(String::from("fail"));
   probe.expect_message(String::from("pre-restart"));
   actor.tell(String::from("ping"));

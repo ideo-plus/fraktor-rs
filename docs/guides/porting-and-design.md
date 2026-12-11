@@ -80,7 +80,8 @@
   - 出どころ：オーナー（2026-12-04・2026-12-05、#1044・#1045）
 - **Port & Adaptor と crate 構成**：
   - actor 層は `fraktor-actor-port`（`no_std`）、`fraktor-actor-kernel-domain`（`no_std`、外部を含む一切の依存を持たない純粋ドメインモデル）、`fraktor-actor-kernel`（`no_std`、ワークスペース内依存は port と kernel-domain のみ）、`fraktor-actor-adaptor-std`・`fraktor-actor-adaptor-tokio`（ワークスペース内依存は port のみ）、および利用者向けバンドル `fraktor-actor` の構成を守る。adaptor は kernel を知らず駆動しない。
-  - typed 層は `fraktor-actor-typed`（`no_std`、ワークスペース内依存は kernel・port・`fraktor-actor-typed-domain`）と `fraktor-testkit-typed`（`std`）に分ける。classic の試験基盤は `fraktor-testkit`（`std`）に置く。`fraktor-testkit-typed` は `fraktor-testkit` に依存できる。
+  - typed 層は `fraktor-actor-typed`（`no_std`、ワークスペース内依存は port・kernel・typed-domain・kernel-domain）と `fraktor-testkit-typed`（`std`）に分かれる。classic 試験基盤は `fraktor-testkit`（`std`）が担う。`fraktor-testkit-typed` は `fraktor-testkit` に依存できる。
+  - typed と typed testkit は `fraktor_actor_kernel_domain::actor` の公開値オブジェクトを定義元から参照する（#2163、元帥裁定 `msg_d6819cc84ca4`）。kernel 内部の判定は kernel 側で使う。Cargo の依存方向に加え、`tools/actor-architecture` がソースの参照先を検査する。bundle は dev-dependency も含めて kernel-domain に直接依存しない。
   - 機械検査の `scripts/check_crate_dependencies.py` の許可リスト（`ALLOWED`）はワークスペース内部 crate（`fraktor-*` / path 依存）間の依存方向を対象とし、外部 crate は `fraktor-actor-kernel-domain` の全面禁止および `port` / `kernel` 系のロギングファサード禁止を除き対象外である。
   - OS や実行環境に依存する機能は port のトレイトで定義し、adaptor で実装する。たとえば乱数は kernel から port 経由で取得する。実装のない環境に合わせて固定値に置き換えない。
   - 出どころ：オーナー（2026-12-04・2026-12-05、#931、`docs/design/issue-931-crate-split.md`、`docs/design/actor-typed-plan.md`）

@@ -21,12 +21,90 @@ set_option maxHeartbeats 1000000
 set_option maxRecDepth 2048
 open fraktor_actor_kernel_domain
 
+/-- [core::fmt::{impl core::fmt::Display for &'_0 T}::fmt]:
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2873:12-2873:58; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/mod.rs', lines 2883:0-2883:83
+    Name pattern: [core::fmt::{core::fmt::Display<&'0 @T>}::fmt]
+    Visibility: public -/
+@[rust_fun "core::fmt::{core::fmt::Display<&'0 @T>}::fmt"]
+axiom Shared0T.Insts.CoreFmtDisplay.fmt
+  {T : Type _} (DisplayInst : core.fmt.Display T) :
+  T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error)
+    × core.fmt.Formatter)
+
+/-- [core::fmt::{impl core::fmt::Display for str}::fmt]:
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2966:4-2966:50
+    Name pattern: [core::fmt::{core::fmt::Display<str>}::fmt]
+    Visibility: public -/
+@[rust_fun "core::fmt::{core::fmt::Display<str>}::fmt"]
+axiom Str.Insts.CoreFmtDisplay.fmt
+  :
+  Str → core.fmt.Formatter → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
+
+/-- [core::hash::impls::{impl core::hash::Hash for u16}::hash]:
+    Source: '/rustc/library/core/src/hash/mod.rs', lines 813:16-813:56; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs', lines 831:4-844:5
+    Name pattern: [core::hash::impls::{core::hash::Hash<u16>}::hash]
+    Visibility: public -/
+@[rust_fun "core::hash::impls::{core::hash::Hash<u16>}::hash"]
+axiom U16.Insts.CoreHashHash.hash
+  {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U16 → H → Result H
+
 /-- [core::num::{i64}::unsigned_abs]:
     Source: '/rustc/library/core/src/num/int_macros.rs', lines 2625:8-2625:53; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs', lines 462:4-481:5
     Name pattern: [core::num::{i64}::unsigned_abs]
     Visibility: public -/
 @[rust_fun "core::num::{i64}::unsigned_abs"]
 axiom core.num.I64.unsigned_abs : Std.I64 → Result Std.U64
+
+/-- [core::option::{impl core::fmt::Debug for core::option::Option<T>}::fmt]:
+    Source: '/rustc/library/core/src/option.rs', lines 592:15-592:20
+    Name pattern: [core::option::{core::fmt::Debug<core::option::Option<@T>>}::fmt]
+    Visibility: public -/
+@[rust_fun "core::option::{core::fmt::Debug<core::option::Option<@T>>}::fmt"]
+axiom core.option.Option.Insts.CoreFmtDebug.fmt
+  {T : Type _} (fmtDebugInst : core.fmt.Debug T) :
+  Option T → core.fmt.Formatter → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
+
+/-- [core::option::{impl core::hash::Hash for core::option::Option<T>}::hash]:
+    Source: '/rustc/library/core/src/option.rs', lines 592:22-592:26
+    Name pattern: [core::option::{core::hash::Hash<core::option::Option<@T>>}::hash]
+    Visibility: public -/
+@[rust_fun "core::option::{core::hash::Hash<core::option::Option<@T>>}::hash"]
+axiom core.option.Option.Insts.CoreHashHash.hash
+  {T : Type _} {__H : Type _} (hashHashInst : core.hash.Hash T) (hashHasherInst
+  : core.hash.Hasher __H) :
+  Option T → __H → Result __H
+
+/-- [core::option::{core::option::Option<T>}::as_deref]:
+    Source: '/rustc/library/core/src/option.rs', lines 1388:4-1390:25
+    Name pattern: [core::option::{core::option::Option<@T>}::as_deref]
+    Visibility: public -/
+@[rust_fun "core::option::{core::option::Option<@T>}::as_deref"]
+axiom core.option.Option.as_deref
+  {T : Type _} {Clause0_Target : Type _} (opsderefDerefInst :
+  core.ops.deref.Deref T Clause0_Target) :
+  Option T → Result (Option Clause0_Target)
+
+/-- [core::option::{core::option::Option<T>}::filter]:
+    Source: '/rustc/library/core/src/option.rs', lines 1576:4-1579:28
+    Name pattern: [core::option::{core::option::Option<@T>}::filter]
+    Visibility: public -/
+@[rust_fun "core::option::{core::option::Option<@T>}::filter"]
+axiom core.option.Option.filter
+  {T : Type _} {P : Type _} (opsfunctionFnOncePTupleSharedTBoolInst :
+  core.ops.function.FnOnce P T Bool) :
+  Option T → P → Result (Option T)
+
+/-- [core::option::{impl core::clone::Clone for core::option::Option<T>}::clone]:
+    Source: '/rustc/library/core/src/option.rs', lines 2278:4-2278:27
+    Name pattern: [core::option::{core::clone::Clone<core::option::Option<@T>>}::clone]
+    Visibility: public -/
+@[rust_fun
+  "core::option::{core::clone::Clone<core::option::Option<@T>>}::clone"]
+axiom core.option.Option.Insts.CoreCloneClone.clone
+  {T : Type _} (cloneCloneInst : core.clone.Clone T) :
+  Option T → Result (Option T)
 
 /-- [core::option::{impl core::cmp::PartialEq<core::option::Option<T>> for core::option::Option<T>}::eq]:
     Source: '/rustc/library/core/src/option.rs', lines 2441:4-2441:38
@@ -37,6 +115,40 @@ axiom core.num.I64.unsigned_abs : Std.I64 → Result Std.U64
 axiom core.option.Option.Insts.CoreCmpPartialEqOption.eq
   {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq T T) :
   Option T → Option T → Result Bool
+
+/-- [core::option::{impl core::cmp::Ord for core::option::Option<T>}::cmp]:
+    Source: '/rustc/library/core/src/option.rs', lines 2476:4-2476:48
+    Name pattern: [core::option::{core::cmp::Ord<core::option::Option<@T>>}::cmp]
+    Visibility: public -/
+@[rust_fun "core::option::{core::cmp::Ord<core::option::Option<@T>>}::cmp"]
+axiom core.option.Option.Insts.CoreCmpOrd.cmp
+  {T : Type _} (cmpOrdInst : core.cmp.Ord T) :
+  Option T → Option T → Result Ordering
+
+/-- [core::str::iter::{impl core::iter::traits::iterator::Iterator<u16> for core::str::iter::EncodeUtf16<'a>}::next]:
+    Source: '/rustc/library/core/src/str/iter.rs', lines 1513:4-1513:37
+    Name pattern: [core::str::iter::{core::iter::traits::iterator::Iterator<core::str::iter::EncodeUtf16<'a>, u16>}::next]
+    Visibility: public -/
+@[rust_fun
+  "core::str::iter::{core::iter::traits::iterator::Iterator<core::str::iter::EncodeUtf16<'a>, u16>}::next"]
+axiom core.str.iter.EncodeUtf16.Insts.CoreIterTraitsIteratorIteratorU16.next
+  :
+  core.str.iter.EncodeUtf16 → Result ((Option Std.U16) ×
+    core.str.iter.EncodeUtf16)
+
+/-- [core::str::{str}::as_bytes]:
+    Source: '/rustc/library/core/src/str/mod.rs', lines 515:4-515:41
+    Name pattern: [core::str::{str}::as_bytes]
+    Visibility: public -/
+@[rust_fun "core::str::{str}::as_bytes"]
+axiom core.str.Str.as_bytes : Str → Result (Slice Std.U8)
+
+/-- [core::str::{str}::encode_utf16]:
+    Source: '/rustc/library/core/src/str/mod.rs', lines 1377:4-1377:49
+    Name pattern: [core::str::{str}::encode_utf16]
+    Visibility: public -/
+@[rust_fun "core::str::{str}::encode_utf16"]
+axiom core.str.Str.encode_utf16 : Str → Result core.str.iter.EncodeUtf16
 
 /-- [core::time::{impl core::cmp::PartialEq<core::time::Duration> for core::time::Duration}::eq]:
     Source: '/rustc/library/core/src/time.rs', lines 81:22-81:31
@@ -94,4 +206,64 @@ axiom core.time.Duration.Insts.CoreFmtDebug.fmt
   :
   core.time.Duration → core.fmt.Formatter → Result ((core.result.Result
     Unit core.fmt.Error) × core.fmt.Formatter)
+
+/-- [alloc::string::{impl core::cmp::PartialEq<alloc::string::String> for alloc::string::String}::eq]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 354:9-354:18
+    Name pattern: [alloc::string::{core::cmp::PartialEq<alloc::string::String, alloc::string::String>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "alloc::string::{core::cmp::PartialEq<alloc::string::String, alloc::string::String>}::eq"]
+axiom alloc.string.String.Insts.CoreCmpPartialEqString.eq
+  : String → String → Result Bool
+
+/-- [alloc::string::{alloc::string::String}::as_str]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 1081:4-1081:38
+    Name pattern: [alloc::string::{alloc::string::String}::as_str]
+    Visibility: public -/
+@[rust_fun "alloc::string::{alloc::string::String}::as_str"]
+axiom alloc.string.String.as_str : String → Result Str
+
+/-- [alloc::string::{impl core::clone::Clone for alloc::string::String}::clone]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 2433:4-2433:27
+    Name pattern: [alloc::string::{core::clone::Clone<alloc::string::String>}::clone]
+    Visibility: public -/
+@[rust_fun "alloc::string::{core::clone::Clone<alloc::string::String>}::clone"]
+axiom alloc.string.String.Insts.CoreCloneClone.clone : String → Result String
+
+/-- [alloc::string::{impl core::fmt::Debug for alloc::string::String}::fmt]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 2843:4-2843:60
+    Name pattern: [alloc::string::{core::fmt::Debug<alloc::string::String>}::fmt]
+    Visibility: public -/
+@[rust_fun "alloc::string::{core::fmt::Debug<alloc::string::String>}::fmt"]
+axiom alloc.string.String.Insts.CoreFmtDebug.fmt
+  :
+  String → core.fmt.Formatter → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
+
+/-- [alloc::string::{impl core::hash::Hash for alloc::string::String}::hash]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 2851:4-2851:51
+    Name pattern: [alloc::string::{core::hash::Hash<alloc::string::String>}::hash]
+    Visibility: public -/
+@[rust_fun "alloc::string::{core::hash::Hash<alloc::string::String>}::hash"]
+axiom alloc.string.String.Insts.CoreHashHash.hash
+  {H : Type _} (corehashHasherInst : core.hash.Hasher H) :
+  String → H → Result H
+
+/-- [alloc::string::{impl core::ops::deref::Deref<str> for alloc::string::String}::deref]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 2946:4-2946:27
+    Name pattern: [alloc::string::{core::ops::deref::Deref<alloc::string::String, str>}::deref]
+    Visibility: public -/
+@[rust_fun
+  "alloc::string::{core::ops::deref::Deref<alloc::string::String, str>}::deref"]
+axiom alloc.string.String.Insts.CoreOpsDerefDerefStr.deref
+  : String → Result Str
+
+/-- [alloc::string::{impl core::convert::From<&'_0 str> for alloc::string::String}::from]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 3355:4-3355:30
+    Name pattern: [alloc::string::{core::convert::From<alloc::string::String, &'0 str>}::from]
+    Visibility: public -/
+@[rust_fun
+  "alloc::string::{core::convert::From<alloc::string::String, &'0 str>}::from"]
+axiom alloc.string.String.Insts.CoreConvertFromShared0Str.from
+  : Str → Result String
 

@@ -16,7 +16,8 @@
 
 //! Object-safe view of a typed actor system.
 
-use fraktor_actor_kernel::kernel::actor::{actor_path::ActorPath, address::Address};
+use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
+use fraktor_actor_kernel_domain::actor::Address;
 
 /// Read-only view of a typed actor system exposed through
 /// [`ActorContext::system`](crate::context::ActorContext::system).

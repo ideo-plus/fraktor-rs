@@ -18,7 +18,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
-use fraktor_actor_kernel::kernel::actor::logging::{self, EventSink};
+use fraktor_actor_kernel::kernel::actor::logging;
 use fraktor_actor_kernel::kernel::actor::DeadLetter;
 use fraktor_actor_kernel::kernel::event::EventClass;
 use quint_connect::{Driver, Result, State, Step};
@@ -188,27 +188,28 @@ impl World {
   fn publish_log_event(&mut self, kind: EventKind) {
     let before = self.active_filter_id.map(|id| self.registry.matched(id)).unwrap_or(0);
     let source = FILTER_SOURCE.to_string();
+    let stream = self.spec.system().event_stream();
     match kind {
       | EventKind::NoEvent => return,
       | EventKind::ErrorNoCause => {
         let event = logging::Error::new(source, 3, "this is an error");
-        EventSink::publish(self.registry.as_ref(), &event);
+        stream.publish(event);
       },
       | EventKind::ErrorAnError => {
         let event = logging::Error::with_cause(AnError, source, 3, "this is an error");
-        EventSink::publish(self.registry.as_ref(), &event);
+        stream.publish(event);
       },
       | EventKind::ErrorAnotherError => {
         let event = logging::Error::with_cause(AnotherError, source, 3, "this is an error");
-        EventSink::publish(self.registry.as_ref(), &event);
+        stream.publish(event);
       },
       | EventKind::WarningNoCause => {
         let event = logging::Warning::new(source, 3, "this is a warning");
-        EventSink::publish(self.registry.as_ref(), &event);
+        stream.publish(event);
       },
       | EventKind::WarningAnError => {
         let event = logging::Warning::with_cause(AnError, source, 3, "this is a warning", logging::empty_mdc());
-        EventSink::publish(self.registry.as_ref(), &event);
+        stream.publish(event);
       },
     }
     let after = self.active_filter_id.map(|id| self.registry.matched(id)).unwrap_or(0);

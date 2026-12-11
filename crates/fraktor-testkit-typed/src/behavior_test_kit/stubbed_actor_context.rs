@@ -27,9 +27,9 @@ use std::{
 
 use fraktor_actor_kernel::kernel::actor::{
   actor_path::{ActorPath, RootActorPath},
-  address::Address,
   scheduler::Cancellable,
 };
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   actor_system::ActorSystemView,

@@ -25,10 +25,10 @@ use super::AllForOneChildren;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::{next_actor_ref, ActorRef},
-  actor::address::Address,
   dispatch::{RestartCause, SystemMessage},
   executor::NoOpBoundary,
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 fn child(name: &str) -> ActorRef {
   let parent = ActorPath::from_root(RootActorPath::new(Address::new("fraktor", "all-for-one"))).with_child("parent");

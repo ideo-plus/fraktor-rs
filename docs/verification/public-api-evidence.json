@@ -1,4 +1,22 @@
 {
+  "actor-address": {
+    "lean": [
+      "tools/lean/Address/Proofs.lean#with_optional_host_port_preserves_fields",
+      "tools/lean/Address/Proofs.lean#scope_matches_host_presence",
+      "tools/lean/Address/Proofs.lean#invalid_host_suffix_matches",
+      "tools/lean/Address/Proofs.lean#equality_is_fieldwise",
+      "tools/lean/Address/Proofs.lean#ordering_is_lexicographic",
+      "tools/lean/Address/Proofs.lean#compare_text_refines",
+      "tools/lean/Address/Proofs.lean#uri_authority_rejects_mismatched_user_and_port"
+    ],
+    "mbt": [
+      "actor-address"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/actor_address.qnt#invariant"
+    ],
+    "scope": "Construct, inspect, order, render and parse actor system addresses through the domain and kernel APIs."
+  },
   "actor-close": {
     "mbt": [
       "actor-system-close"
@@ -1403,6 +1421,15 @@
       "crates/fraktor-actor-typed/specs/typed_supervision.qnt#invariant"
     ],
     "scope": "Typed の監督（Behaviors.supervise と onFailure の連ね書き）が、起動と稼働中の失敗、型の違うメッセージの失敗、再起動中の stash のあふれで捨てた入力の Dropped、持ち主のいない監督の signal をどう扱うかを、監督の再生と起動の上限の定理で照合する。"
+  },
+  "typed-system-actor-supervision": {
+    "mbt": [
+      "system-actor-supervision"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/system_actor_supervision.qnt#invariant"
+    ],
+    "scope": "system_actor_of で生成した actor の失敗後に、PostStop、終了、停止監督のエラーログ1件、未処理と終了後のメッセージの dead letters を照合する。監督を付けない変異は失敗の段で退ける。"
   },
   "typed-system-test-harness": {
     "exclude": "test-harness",

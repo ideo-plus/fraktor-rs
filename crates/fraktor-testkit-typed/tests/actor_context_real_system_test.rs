@@ -23,11 +23,12 @@ use std::{
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_ref::ActorRef as ClassicActorRef, address::Address, UnhandledMessage},
+  actor::{actor_ref::ActorRef as ClassicActorRef, UnhandledMessage},
   dispatch::DEFAULT_DISPATCHER_ID,
   event::EventClass,
   message::Message,
 };
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::Behaviors,

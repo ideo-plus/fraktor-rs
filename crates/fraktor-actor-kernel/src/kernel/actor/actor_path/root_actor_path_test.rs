@@ -17,7 +17,7 @@
 //! Unit tests for the name check of [`RootActorPath`](super::RootActorPath).
 
 use super::RootActorPath;
-use crate::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 
 fn address() -> Address {
   Address::new("pekko", "mysys")

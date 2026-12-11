@@ -20,8 +20,8 @@ use crate::kernel::actor::actor_system::WeakActorSystem;
 use crate::kernel::actor::logging::{LogEvent, LogLevel};
 
 use crate::kernel::actor::actor_path::RootActorPath;
-use crate::kernel::actor::address::Address;
 use core::any::Any;
+use fraktor_actor_kernel_domain::actor::Address;
 #[derive(Default)]
 struct WarningSink {
   warnings: Mutex<Vec<String>>,

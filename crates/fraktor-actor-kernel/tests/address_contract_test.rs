@@ -18,9 +18,11 @@
 //! `actor/src/main/scala/org/apache/pekko/actor/Address.scala`.
 
 use core::cmp::Ordering;
+use fraktor_actor_kernel::kernel::actor::address::AddressDisplay;
 
 use fraktor_actor_kernel::kernel::actor::actor_path::ActorPath;
-use fraktor_actor_kernel::kernel::actor::address::{Address, AddressFromUriString};
+use fraktor_actor_kernel::kernel::actor::address::AddressFromUriString;
+use fraktor_actor_kernel_domain::actor::Address;
 
 // Pekko v2.0.0 Address.scala:39-44, 65-76
 // Local addresses have no host/port, hasLocalScope == true, hasGlobalScope == false.
@@ -61,8 +63,8 @@ fn null_host_represented_as_none_preserves_local_scope() {
   assert_eq!(addr.port(), Some(2552));
   assert!(addr.has_local_scope());
   assert!(!addr.has_global_scope());
-  assert_eq!(addr.to_string(), "pekko://MySystem:2552");
-  assert_eq!(addr.host_port(), "MySystem:2552");
+  assert_eq!(AddressDisplay::new(&addr).to_string(), "pekko://MySystem:2552");
+  assert_eq!(AddressDisplay::new(&addr).host_port(), "MySystem:2552");
 }
 
 // Pekko v2.0.0 Address.scala:82-102
@@ -70,12 +72,12 @@ fn null_host_represented_as_none_preserves_local_scope() {
 #[test]
 fn canonical_to_string_and_host_port_for_local_and_remote() {
   let local = Address::new("pekko", "sys");
-  assert_eq!(local.to_string(), "pekko://sys");
-  assert_eq!(local.host_port(), "sys");
+  assert_eq!(AddressDisplay::new(&local).to_string(), "pekko://sys");
+  assert_eq!(AddressDisplay::new(&local).host_port(), "sys");
 
   let remote = Address::with_host_port("pekko", "sys", "example.com", 25520);
-  assert_eq!(remote.to_string(), "pekko://sys@example.com:25520");
-  assert_eq!(remote.host_port(), "sys@example.com:25520");
+  assert_eq!(AddressDisplay::new(&remote).to_string(), "pekko://sys@example.com:25520");
+  assert_eq!(AddressDisplay::new(&remote).host_port(), "sys@example.com:25520");
 }
 
 // Pekko v2.0.0 Address.scala:110-116, 123
@@ -131,11 +133,11 @@ fn ordering_sorts_by_protocol_system_host_and_port() {
 fn address_from_uri_string_parses_local_remote_and_with_path() {
   let local = AddressFromUriString::apply("pekko://sys");
   assert_eq!(local, Address::new("pekko", "sys"));
-  assert_eq!(AddressFromUriString::apply(&local.to_string()), local);
+  assert_eq!(AddressFromUriString::apply(&AddressDisplay::new(&local).to_string()), local);
 
   let remote = AddressFromUriString::apply("pekko://sys@127.0.0.1:2552");
   assert_eq!(remote, Address::with_host_port("pekko", "sys", "127.0.0.1", 2552));
-  assert_eq!(AddressFromUriString::apply(&remote.to_string()), remote);
+  assert_eq!(AddressFromUriString::apply(&AddressDisplay::new(&remote).to_string()), remote);
 
   let with_path = AddressFromUriString::try_apply("pekko://sys@host:2552/user/foo#123");
   assert_eq!(with_path, Some(Address::with_host_port("pekko", "sys", "host", 2552)));

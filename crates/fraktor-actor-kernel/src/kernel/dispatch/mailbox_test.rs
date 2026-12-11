@@ -26,7 +26,6 @@ use super::Mailbox;
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::actor::actor_path::RootActorPath;
 use crate::kernel::actor::actor_ref::next_actor_ref;
-use crate::kernel::actor::address::Address;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualExecutor;
 use crate::kernel::dispatch::ManualTask;
@@ -42,6 +41,7 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
+use fraktor_actor_kernel_domain::actor::Address;
 
 // The wait of a sender on a full bounded queue, and the replay of
 // specs/bounded_push_wait.qnt (#1223).

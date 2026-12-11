@@ -60,7 +60,6 @@ mod user_guardian_watch_test;
 use crate::kernel::actor;
 use crate::kernel::actor::actor_path;
 use crate::kernel::actor::actor_system;
-use crate::kernel::actor::address;
 use crate::kernel::actor::dispatch_settings::PushTimeout;
 use crate::kernel::actor::logging;
 use crate::kernel::actor::logging::LoggersSetup;
@@ -79,6 +78,7 @@ use crate::kernel::sync::LockCell;
 use alloc::collections::VecDeque;
 use core::any::Any;
 use core::mem;
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_port::sync::LockFactory;
 use std::env;
 use std::eprintln;
@@ -502,7 +502,7 @@ impl ShardBoundary for ClockUntilClose {
 #[test]
 fn a_discarded_gather_timeout_is_cancelled_without_a_clock() {
   let boundary = Arc::new(ClockUntilClose { transport: ChannelBoundary::new(), closed: AtomicBool::new(false) });
-  let address = address::Address::new("pekko", "ClockUntilClose");
+  let address = Address::new("pekko", "ClockUntilClose");
   let root = actor_path::RootActorPath::new(address);
   let executor = Executor::new(ActorPath::from_root(root), boundary.clone());
   let key = executor.arm_scatter_gather_timeout(Duration::from_secs(5), Box::new(|| {})).expect("gather timer starts");
@@ -801,7 +801,7 @@ fn dropping_the_executor_releases_its_tables_despite_the_scheduler_log() {
 }
 
 fn death_watch_executor() -> Executor {
-  let address = address::Address::new("pekko", "DeathWatch");
+  let address = Address::new("pekko", "DeathWatch");
   let root = actor_path::RootActorPath::new(address);
   Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()))
 }
@@ -3246,7 +3246,6 @@ mod stage3 {
 mod stage4a {
   use super::{arm_observation, observed_run_one, observed_run_task, observed_run_until_idle, take_observation};
   use crate::kernel::actor::actor_path;
-  use crate::kernel::actor::address;
   use crate::kernel::actor::logging::LogLevel;
   use crate::kernel::actor::logging::LoggersSetup;
   use crate::kernel::actor::setup;
@@ -3258,6 +3257,7 @@ mod stage4a {
   use alloc::vec;
   use core::mem;
   use core::time::Duration;
+  use fraktor_actor_kernel_domain::actor::Address;
   use std::format;
   use std::panic as std_panic;
   use std::string::String;
@@ -4993,7 +4993,7 @@ mod stage4a {
     // place a `Resume` is sent). The runs are taken one at a time, and the
     // `Resume`s `k` sends are read from its children's mailboxes before
     // either child runs: `x` is given the cause, `y` is not.
-    let address = address::Address::new("pekko", "Stage4bResumeCause");
+    let address = Address::new("pekko", "Stage4bResumeCause");
     let root = actor_path::RootActorPath::new(address);
     let executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
@@ -6832,7 +6832,7 @@ mod stage4a {
   // The course of R3 on an executor of the test's own, whose mailboxes it can
   // read. Nothing has run since `c1` was made and `p` was told.
   fn stopping_parent_of_a_failed_start_on_an_executor(name: &str) -> (super::Executor, Log, ActorRef, ActorRef) {
-    let address = address::Address::new("pekko", name);
+    let address = Address::new("pekko", name);
     let root = actor_path::RootActorPath::new(address);
     let executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
@@ -6971,13 +6971,13 @@ mod stage4a {
 mod closed_mailbox_system_messages {
   use crate::kernel::actor;
   use crate::kernel::actor::actor_path;
-  use crate::kernel::actor::address;
   use crate::kernel::actor::dispatch_settings::PushTimeout;
   use crate::kernel::actor::supervision::ActorError;
   use alloc::boxed::Box;
   use alloc::format;
   use core::any;
   use core::time::Duration;
+  use fraktor_actor_kernel_domain::actor::Address;
   use std::sync::atomic::{AtomicUsize, Ordering};
   use std::sync::Mutex;
   use std::sync::OnceLock;
@@ -7053,7 +7053,7 @@ mod closed_mailbox_system_messages {
   type Reports = Arc<Mutex<Vec<Message>>>;
 
   fn executor_with_dead_letter_bus() -> (Executor, EventStreamBus) {
-    let address = address::Address::new("pekko", "ClosedSystemMessages");
+    let address = Address::new("pekko", "ClosedSystemMessages");
     let root = actor_path::RootActorPath::new(address);
     let executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     let bus = EventStreamBus::new();
@@ -7735,7 +7735,6 @@ mod full_bounded_mailbox {
   use crate::kernel::actor::actor_path::ActorPath;
   use crate::kernel::actor::actor_path::RootActorPath;
   use crate::kernel::actor::actor_ref::ActorRef;
-  use crate::kernel::actor::address::Address;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::dispatch::BoundedQueue;
@@ -7750,6 +7749,7 @@ mod full_bounded_mailbox {
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::SpinLockFactory;
   use crate::kernel::tests::ChannelBoundary;
+  use fraktor_actor_kernel_domain::actor::Address;
 
   // What a subscriber saw: the kind of event, the payload, the sender and
   // the recipient.
@@ -9054,10 +9054,10 @@ mod stage4c2_tests {
   use super::*;
   use crate::kernel::{
     actor::actor_path::RootActorPath,
-    actor::address::Address,
     executor::{ActorTree, SharedTables},
     sync::Weak,
   };
+  use fraktor_actor_kernel_domain::actor::Address;
 
   fn assert_send_sync<T: Send + Sync>() {}
 
@@ -10359,7 +10359,7 @@ mod parallel_isolation_c1_to_c4_tests {
   }
 
   fn new_executor(name: &str) -> Executor {
-    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(Address::new("pekko", name)));
     Executor::new(root, Arc::new(ChannelBoundary::new()))
   }
 
@@ -10504,7 +10504,7 @@ mod active_runs_termination_c7_tests {
   use std::panic::{catch_unwind, AssertUnwindSafe};
 
   fn new_executor(name: &str) -> Executor {
-    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", name)));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(Address::new("pekko", name)));
     Executor::new(root, Arc::new(ChannelBoundary::new()))
   }
 
@@ -10592,8 +10592,7 @@ mod active_runs_termination_c7_tests {
   /// system.
   #[test]
   fn the_drive_settles_again_for_a_settle_it_turned_away() {
-    let root =
-      ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "TurnedAwaySettleRedrive")));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(Address::new("pekko", "TurnedAwaySettleRedrive")));
     let boundary =
       Arc::new(HoldAtHooks { channel: ChannelBoundary::new(), hold: Mutex::new(None), executor: Mutex::new(None) });
     let executor = Executor::new(root, boundary.clone());
@@ -10774,7 +10773,7 @@ mod active_runs_termination_c7_tests {
     let setup = ActorSystemSetup::empty()
       .with_setup(DispatcherPrerequisites::new(Arc::new(NoOpSignalFactory)))
       .with_setup(dispatchers);
-    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "DelayedBoundary")));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(Address::new("pekko", "DelayedBoundary")));
     let executor = Executor::new_for_system(
       root,
       Arc::clone(&boundary) as Arc<dyn ShardBoundary>,
@@ -10934,7 +10933,7 @@ mod active_runs_termination_c7_tests {
     let setup = ActorSystemSetup::empty()
       .with_setup(DispatcherPrerequisites::new(Arc::new(NoOpSignalFactory)))
       .with_setup(dispatchers);
-    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "BoundedBatch")));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(Address::new("pekko", "BoundedBatch")));
     let executor = Executor::new_for_system(
       root,
       Arc::clone(&boundary) as Arc<dyn ShardBoundary>,
