@@ -745,18 +745,6 @@
   },
   {
     "code": "TRACE_NOT_LOADED",
-    "path": "mbt-replays/stream-io-compression-negative.json",
-    "issue": "#1900",
-    "reason": "stream 1:1 MBT replay not yet written; the spec is pre-registered"
-  },
-  {
-    "code": "TRACE_NOT_LOADED",
-    "path": "mbt-replays/stream-io-compression.json",
-    "issue": "#1900",
-    "reason": "stream 1:1 MBT replay not yet written; the spec is pre-registered"
-  },
-  {
-    "code": "TRACE_NOT_LOADED",
     "path": "mbt-replays/stream-io-stream-converters-negative.json",
     "issue": "#1900",
     "reason": "stream 1:1 MBT replay not yet written; the spec is pre-registered"

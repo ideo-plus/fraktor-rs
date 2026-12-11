@@ -3,10 +3,10 @@
 """Reports Quint failures and job timeouts on a push to main (#1786).
 
 A merge group whose change has no Quint input leaves those parts out
-(scripts/ci_quint_parts.py), and the push to main runs them all again. A
-spec or fixture failure there can expose an input the merge group missed.
-The issue names the commit, the PR in its squash
-title, the failed jobs, and the one-line switch that turns the merge group
+(scripts/ci_quint_parts.py), and the push to main runs them all again.
+Failures in specs, fixtures or mutants can expose an input the merge group
+missed. The issue names the commit, the PR in its squash title, the failed
+jobs, and the one-line switch that turns the merge group
 back to running every part. A push to main runs CI for its newest commit only
 (#1839), so the issue lists every commit from the last green push run up to
 the failed one. Run by .github/workflows/quint-net.yml with
@@ -28,15 +28,15 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 SWITCH_FILE = "scripts/ci_quint_parts.py"
 SWITCH = re.compile(r"^MERGE_GROUP_SELECTIVE = (True|False)$")
-NET_PARTS = ("quint (specs)", "quint (fixtures)")
+NET_PARTS = ("quint (specs)", "quint (fixtures)", "quint (mutants)")
 LABELS = ("bug", "severity:major", "ci")
 MILESTONE = "基盤：crate 構造・CI・検証の仕組み"
-QUINT_PARTS = ("quint (specs)", "quint (fixtures)", "quint (mbt)", "quint (mutants)")
+QUINT_PARTS = (*NET_PARTS, "quint (mbt)")
 TIMEOUT_ANNOTATION = re.compile(r"The job has exceeded the maximum execution time of (?:(\d+)h)?(\d+)m(\d+)s")
 
 
 def failed_parts(jobs: list[dict]) -> list[str]:
-    """The names of the failed spec and fixture jobs (a called job's name ends with the part)."""
+    """The failed jobs covered by the push net, matched by name suffix."""
     return sorted(job["name"] for job in jobs
                   if job.get("conclusion") == "failure" and job["name"].endswith(NET_PARTS))
 
@@ -100,7 +100,7 @@ def commit_range(last_green: str | None, commits: list[tuple[str, str]] | None) 
 
 
 def title(sha: str) -> str:
-    return f"ci：main への push で Quint の specs・fixtures が落ちた（{sha[:9]}、#1786 の網）"
+    return f"ci：main への push で Quint の specs・fixtures・mutants が落ちた（{sha[:9]}、#1786 の網）"
 
 
 def job_line(name: str, result: str) -> str:
@@ -128,7 +128,7 @@ def body(sha: str, run_url: str, parts: list[str], pr: str | None, line: int | N
                            (job_line(name, "timeout") for name in timeouts)))
     acceptance = recovery_steps(line, failures=bool(parts), timeouts=bool(timeouts))
     return f"""# 起票のきっかけ
-main への push の CI（{run_url}）で、次のジョブが落ちた。#1786 の網（merge group で Quint の入力が変わらないときに specs・fixtures を流さない代わりに、main への push で全部流す）が拾った。
+main への push の CI（{run_url}）で、次のジョブが落ちた。#1786 の網（merge group で Quint の入力が変わらないときに specs・fixtures・mutants を流さない代わりに、main への push で全部流す）が拾った。
 {jobs}
 
 # 再現手順
@@ -143,7 +143,7 @@ main の CI で Quint の各ジョブが通る。
 {commits}
 
 # 影響範囲
-merge group は今、Quint の入力が変わらないときに specs・fixtures を流さない。入力の範囲に漏れがあると、同じ形の壊れが merge group を素通りする。
+merge group は今、Quint の入力が変わらないときに specs・fixtures・mutants を流さない。入力の範囲に漏れがあると、同じ形の壊れが merge group を素通りする。
 
 # 受け入れ条件
 {acceptance}

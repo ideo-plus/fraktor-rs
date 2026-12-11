@@ -632,7 +632,7 @@ OTHER_PATHS = [
     "scripts/check_pr.sh",
     ".github/workflows/security.yml",
 ]
-ALL_PARTS = ["specs", "mbt", "fixtures"]
+ALL_PARTS = ["specs", "mbt", "fixtures", "mutants"]
 # Fraktor CI Gate's step on main before #1457, kept as the negative control.
 BEFORE_GATE = """if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
   exit 1
@@ -755,8 +755,9 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
 
     def test_each_spec_part_runs_its_checks(self):
         job = load("ci.yml")["jobs"]["quint"]
-        self.assertTrue({"quint typecheck, test, and a short run", "quint mutants of condition_one_clones.qnt"}
-                        <= set(steps_of_part(job, "specs")))
+        self.assertIn("quint typecheck, test, and a short run", steps_of_part(job, "specs"))
+        self.assertTrue({"quint mutants of condition_one_clones.qnt", "quint mutants of actor_termination.qnt"}
+                        <= set(steps_of_part(job, "mutants")))
         self.assertTrue({"execution permit traces are current", "condition_one_clones sections are current",
                          "quint run fixtures match the specs"} <= set(steps_of_part(job, "fixtures")))
 
@@ -1282,13 +1283,27 @@ class QuintNetReport(unittest.TestCase):
         self.assertEqual(self.report_run(run_id, [failure], {}, issue=issue), [])
         self.assertEqual(issue.get("comments", []), [])
 
-    def test_only_failed_spec_and_fixture_parts_are_reported(self):
+    def test_only_failures_of_the_net_parts_are_reported(self):
         jobs = [{"name": "quint (specs)", "conclusion": "failure"},
                 {"name": "quint (fixtures)", "conclusion": "success"},
                 {"name": "quint (mbt)", "conclusion": "failure"},
                 {"name": "check", "conclusion": "failure"}]
         self.assertEqual(quint_net_report.failed_parts(jobs), ["quint (specs)"])
         self.assertEqual(quint_net_report.failed_parts(jobs[1:]), [])
+
+    def test_reports_a_mutants_failure_with_the_merge_group_recovery(self):
+        jobs = [{"name": "quint (mutants)", "conclusion": "failure"}]
+        issues = self.report_run(2515, jobs, {})
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (mutants)\n", issues[0])
+        self.assertIn("MERGE_GROUP_SELECTIVE = False", issues[0])
+
+    def test_reports_a_mutants_job_that_reached_its_five_minute_limit(self):
+        job = self.cancelled_job("quint (mutants)", 9, 1, "2026-12-11T00:00:00Z", "2026-12-11T00:05:15Z")
+        annotations = {9: ["The job has exceeded the maximum execution time of 5m0s"]}
+        issues = self.report_run(2515, [job], annotations)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (mutants)（時間切れ）", issues[0])
 
     def test_the_pr_comes_from_the_squash_title(self):
         self.assertEqual(quint_net_report.pr_number("ci: x (#1786) (#1790)\n\nbody (#1)"), "1790")

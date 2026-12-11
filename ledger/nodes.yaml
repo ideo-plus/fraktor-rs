@@ -29488,10 +29488,10 @@ nodes:
     module: stream-tests
     class: CoderSpec
     test_cases_approx: 18
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で抽象 CoderSpec の 18 件を coder_spec_cases! にし、具象 7 Spec（gzip_spec.rs・deflate_spec.rs・zstd_spec.rs）で流す。17 件は通る。残り 1 件（not throw an error if a subsequent block is corrupt）は原典 v2.0.0 自身が pending（CoderSpec.scala:93-96、FIXME）で、原典どおり #[ignore] で写した（中将の判断、案 (a)。specs/requirements/stream_stage10_compression/links.yaml の GAP-SCO-003）"
   needs:
     testkit: []
     premise_flags: []
@@ -29499,13 +29499,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 17
+    passing: 17
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/support/coder_spec_cases.rs
   goal: null
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CollectionSinkSpec.scala
   name: stream-tests:CollectionSinkSpec
@@ -29540,10 +29540,10 @@ nodes:
     module: stream-tests
     class: CompressionSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で 3 件を移植・緑化"
   needs:
     testkit: ['extends-stream-spec']
     premise_flags: []
@@ -29551,14 +29551,22 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/compression_spec.rs
+    tests_not_counted:
+    - test: negative_decoder_chunk_limits_panic_at_materialization
+      kind: auxiliary
+      reason: "#1900 で Pekko v2.0.0 を実行して確認した、負の伸長上限が materialize 時に失敗する境界の回帰試験。"
+    - test: invalid_deflate_and_gzip_levels_fail_with_illegal_argument
+      kind: auxiliary
+      reason: "#1900 の deflate と gzip で無効な圧縮レベルの失敗型を確かめる回帰試験。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/CoupledTerminationFlowSpec.scala
   name: stream-tests:CoupledTerminationFlowSpec
   kind: test
@@ -29592,10 +29600,10 @@ nodes:
     module: stream-tests
     class: DeflateAutoFlushSpec
     test_cases_approx: 0
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））。ファイル内のケースは 0 件で、継承した CoderSpec と DeflateSpec のケースを deflate_spec.rs の deflate_auto_flush_spec で流す"
   needs:
     testkit: []
     premise_flags: []
@@ -29604,14 +29612,15 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 0
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
+    crate: fraktor-stream
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/DeflateSpec.scala
   name: stream-tests:DeflateSpec
   kind: test
@@ -29619,10 +29628,10 @@ nodes:
     module: stream-tests
     class: DeflateSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で移植・緑化"
   needs:
     testkit: []
     premise_flags: []
@@ -29630,14 +29639,25 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/deflate_spec.rs
+    tests_not_counted:
+    - test: drains_all_deflate_output_with_a_one_byte_chunk_limit
+      kind: auxiliary
+      reason: "#1900 で追加した、miniz_oxide の保留出力を上流完了後に出し切る回帰試験。"
+    - test: zero_deflate_chunk_limit_completes_without_output
+      kind: auxiliary
+      reason: "#1900 で Pekko v2.0.0 を実行して確認した、伸長上限が 0 のときの出力と完了の回帰試験。"
+    - test: zero_deflate_chunk_limit_defers_checksum_until_output_is_drained
+      kind: auxiliary
+      reason: "#1900 で Pekko v2.0.0 を実行して確認した、伸長上限が 0 のときに空のメンバーだけがチェックサムまで進むことの回帰試験。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/DeprecatedTlsSpec.scala
   name: stream-tests:DeprecatedTlsSpec
   kind: test
@@ -33754,10 +33774,10 @@ nodes:
     module: stream-tests
     class: GzipAutoFlushSpec
     test_cases_approx: 0
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））。ファイル内のケースは 0 件で、継承した CoderSpec と GzipSpec のケースを gzip_spec.rs の gzip_auto_flush_spec で流す"
   needs:
     testkit: []
     premise_flags: []
@@ -33766,14 +33786,15 @@ nodes:
     - actor
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 0
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
+    crate: fraktor-stream
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipSpec.scala
   name: stream-tests:GzipSpec
   kind: test
@@ -33781,10 +33802,10 @@ nodes:
     module: stream-tests
     class: GzipSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で移植・緑化。streamEncode は JDK の GZIPOutputStream の出力を試験の資材に置いた"
   needs:
     testkit: []
     premise_flags: []
@@ -33792,14 +33813,28 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/gzip_spec.rs
+    tests_not_counted:
+    - test: rejects_bad_first_gzip_magic_byte_without_waiting_for_the_rest
+      kind: auxiliary
+      reason: "#1900 で追加した、最初の magic バイトの不一致で後続の入力を待たず失敗する回帰試験。"
+    - test: rejects_bad_second_gzip_magic_byte_without_waiting_for_the_method
+      kind: auxiliary
+      reason: "#1900 で追加した、2 バイト目の magic の不一致で圧縮メソッドを待たず失敗する回帰試験。"
+    - test: rejects_bad_gzip_crc_without_waiting_for_isize
+      kind: auxiliary
+      reason: "#1900 で追加した、不正な CRC を ISIZE が届く前に報告する回帰試験。"
+    - test: zero_gzip_chunk_limit_completes_empty_members_and_fails_for_data
+      kind: auxiliary
+      reason: "#1900 で Pekko v2.0.0 を実行して確認した、伸長上限が 0 のときの gzip の終端判定の回帰試験。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/GzipWithCustomCompressionLevelSpec.scala
   name: stream-tests:GzipWithCustomCompressionLevelSpec
   kind: test
@@ -33807,10 +33842,10 @@ nodes:
     module: stream-tests
     class: GzipWithCustomCompressionLevelSpec
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で移植・緑化"
   needs:
     testkit: []
     premise_flags: []
@@ -33818,14 +33853,31 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 4
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/gzip_spec.rs
+    tests_not_counted:
+    - test: provide_a_better_compression_ratio_than_the_standard_gzip_gunzip_streams
+      kind: auxiliary
+      reason: "#1900 段 10B-2：GzipSpec.extraTests のケースで GzipSpec の行に数える。GzipWithCustomCompressionLevelSpec は extraTests を上書きしてこのケースを持たない（docs/design/stream-stage10-verification-design.md）。"
+    - test: rejects_bad_first_gzip_magic_byte_without_waiting_for_the_rest
+      kind: auxiliary
+      reason: "#1900 で追加した、最初の magic バイトの読み取り位置の回帰試験。"
+    - test: rejects_bad_second_gzip_magic_byte_without_waiting_for_the_method
+      kind: auxiliary
+      reason: "#1900 で追加した、2 バイト目の magic の読み取り位置の回帰試験。"
+    - test: rejects_bad_gzip_crc_without_waiting_for_isize
+      kind: auxiliary
+      reason: "#1900 で追加した、不正な CRC の報告順序の回帰試験。"
+    - test: zero_gzip_chunk_limit_completes_empty_members_and_fails_for_data
+      kind: auxiliary
+      reason: "#1900 で追加した、伸長上限が 0 のときの gzip の終端判定の回帰試験。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/HeadSinkSpec.scala
   name: stream-tests:HeadSinkSpec
   kind: test
@@ -36592,10 +36644,10 @@ nodes:
     module: stream-tests
     class: CompressionWithoutZstdSpec
     test_cases_approx: 1
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で移植・緑化。zstd を別 crate に分けたので、deflate の adaptor の試験の依存（Cargo.lock）に zstd が無いことと、gzip・deflate の往復を確かめる"
   needs:
     testkit: null
     premise_flags: null
@@ -36603,14 +36655,19 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 1
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-adaptor-deflate
+    test_file: crates/fraktor-stream-adaptor-deflate/tests/compression_without_zstd_spec.rs
+    tests_not_counted:
+    - test: deflater_rejects_nonempty_input_after_finishing
+      kind: auxiliary
+      reason: "#1900 の終了済み deflater が未消費の入力を成功として返さないことを確かめる回帰試験。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdAutoFlushSpec.scala
   name: stream-tests:ZstdAutoFlushSpec
   kind: test
@@ -36618,10 +36675,10 @@ nodes:
     module: stream-tests
     class: ZstdAutoFlushSpec
     test_cases_approx: 0
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））。ファイル内のケースは 0 件で、継承した CoderSpec と ZstdSpec のケースを zstd_spec.rs の zstd_auto_flush_spec で流す"
   needs:
     testkit: null
     premise_flags: null
@@ -36629,14 +36686,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 0
+    ported: 0
+    passing: 0
     excluded: []
   rust:
-    crate: null
+    crate: fraktor-stream
     test_file: null
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/io/compression/ZstdSpec.scala
   name: stream-tests:ZstdSpec
   kind: test
@@ -36644,10 +36702,10 @@ nodes:
     module: stream-tests
     class: ZstdSpec
     test_cases_approx: 24
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 10B-2（#1900、元帥項目 2991 e56743（オーナー承認の案 3A：圧縮は独立 crate に隔離、deflate・gzip は miniz_oxide と自前の gzip ヘッダ・CRC32、zstd は zstd crate））で移植・緑化"
   needs:
     testkit: null
     premise_flags: null
@@ -36655,14 +36713,25 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 24
+    ported: 24
+    passing: 24
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream
+    test_file: crates/fraktor-stream/tests/zstd_spec.rs
+    tests_not_counted:
+    - test: zstd_preconditions_fail_synchronously
+      kind: auxiliary
+      reason: "#1900 の DSL と設定で前提条件違反が構築時に失敗することを確かめる回帰試験。"
+    - test: closed_zstd_contexts_reject_window_parameters_as_illegal_state
+      kind: auxiliary
+      reason: "#1900 の閉鎖済み codec port が引数にかかわらず IllegalState を返すことを確かめる回帰試験。"
+    - test: reject_a_frame_that_references_bytes_outside_the_dictionary_slice
+      kind: auxiliary
+      reason: "#1900 の辞書スライスの外を参照するフレームでスライスが守られることを確かめる回帰試験。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowAlsoToSpec.scala
   name: stream-tests:FlowAlsoToSpec
   kind: test

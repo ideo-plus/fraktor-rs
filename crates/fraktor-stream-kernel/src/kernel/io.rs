@@ -35,6 +35,7 @@ mod parse_error;
 mod parse_result;
 mod parse_step;
 mod port_call;
+mod truncation;
 
 pub use byte_reader::ByteReader;
 pub use byte_string_parser_stage::ByteStringParserStage;
@@ -53,3 +54,4 @@ pub use parse_error::ParseError;
 pub use parse_result::ParseResult;
 pub use parse_step::ParseStep;
 use port_call::{close_port, port_call};
+pub use truncation::Truncation;

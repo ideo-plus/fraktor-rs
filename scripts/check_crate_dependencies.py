@@ -6,6 +6,11 @@ The kernel's domain crate declares no dependency at all, of any kind and on
 any crate (#1760): the whole crate is translated to Lean with Charon and Aeneas.
 The stream, typed actor, and reserved remote domain crates do the same.
 
+The stream kernel and its std adaptor take no new external crate, the compression codecs
+live in their own adaptor crates with only their approved codec crate (#1900, owner approval
+item 2991 e56743), and no stream crate uses `parking_lot`. The bundle's integration tests
+may declare the codecs as reference implementations.
+
 The port, the kernel and the kernel's test packages also declare no logging
 facade (#1219): the kernel only publishes log events, and the logger that
 hands them to `tracing` lives in the bundle.
@@ -48,6 +53,8 @@ REMOTE_BUNDLE = "fraktor-remote"
 REMOTE_TESTKIT = "fraktor-remote-testkit"
 STREAM_PORT = "fraktor-stream-port"
 STREAM_ADAPTOR_STD = "fraktor-stream-adaptor-std"
+STREAM_ADAPTOR_DEFLATE = "fraktor-stream-adaptor-deflate"
+STREAM_ADAPTOR_ZSTD = "fraktor-stream-adaptor-zstd"
 STREAM_BUNDLE = "fraktor-stream"
 TESTKIT_TYPED = "fraktor-testkit-typed"
 KERNEL_TESTS = "kernel-source-tests"
@@ -77,8 +84,19 @@ ALLOWED = {
     STREAM_PORT: set(),
     STREAM_KERNEL: {PORT, KERNEL, STREAM_KERNEL_DOMAIN, STREAM_PORT},
     STREAM_ADAPTOR_STD: {STREAM_PORT},
-    # The bundle wires the std adaptor into the kernel stages and names `ByteString` from the actor kernel (#1900).
-    STREAM_BUNDLE: {KERNEL, STREAM_KERNEL, STREAM_PORT, STREAM_ADAPTOR_STD},
+    STREAM_ADAPTOR_DEFLATE: {STREAM_PORT},
+    STREAM_ADAPTOR_ZSTD: {STREAM_PORT},
+    # The bundle wires the adaptors into the kernel stages and names `ByteString` from the actor kernel and the
+    # zstd limits from the stream kernel domain (#1900).
+    STREAM_BUNDLE: {
+        KERNEL,
+        STREAM_KERNEL,
+        STREAM_KERNEL_DOMAIN,
+        STREAM_PORT,
+        STREAM_ADAPTOR_STD,
+        STREAM_ADAPTOR_DEFLATE,
+        STREAM_ADAPTOR_ZSTD,
+    },
     STREAM_TESTKIT: {STREAM_KERNEL, BUNDLE},
     # As actor-testkit-typed depends on testkit in Pekko's build.sbt (owner, 2026-12-07, #1728).
     TESTKIT_TYPED: {PORT, KERNEL, TYPED, BUNDLE, "fraktor-testkit"},
@@ -89,7 +107,27 @@ DEV_ONLY = {
     BUNDLE: {"fraktor-testkit"},
     STREAM_KERNEL: {BUNDLE},
     STREAM_BUNDLE: {BUNDLE, STREAM_TESTKIT},
+    # The codec-only port of CompressionWithoutZstdSpec runs the kernel stages on the deflate adaptor alone.
+    STREAM_ADAPTOR_DEFLATE: {KERNEL, STREAM_KERNEL, BUNDLE, STREAM_TESTKIT},
     KERNEL_TESTS: {KERNEL_TEST_HOST},
+}
+# The only external crates these packages may take outside their tests (#1900).
+EXTERNAL_ALLOWED = {
+    STREAM_KERNEL: {"portable-atomic", "portable-atomic-util", "spin"},
+    STREAM_ADAPTOR_STD: set(),
+    STREAM_ADAPTOR_DEFLATE: {"miniz_oxide"},
+    STREAM_ADAPTOR_ZSTD: {"zstd"},
+}
+STREAM_CODECS = {"miniz_oxide", "zstd"}
+STREAM_PACKAGES = {
+    STREAM_KERNEL_DOMAIN,
+    STREAM_KERNEL,
+    STREAM_PORT,
+    STREAM_ADAPTOR_STD,
+    STREAM_ADAPTOR_DEFLATE,
+    STREAM_ADAPTOR_ZSTD,
+    STREAM_BUNDLE,
+    STREAM_TESTKIT,
 }
 LOGGING_FACADES = {"log", "tracing", "tracing-core", "tracing-log", "tracing-subscriber"}
 FACADE_FREE = {PORT, KERNEL, STREAM_KERNEL, STREAM_PORT, REMOTE_KERNEL, KERNEL_TESTS, KERNEL_TEST_HOST}
@@ -123,8 +161,18 @@ def violations(metadata: dict, allowed: dict[str, set[str]] = ALLOWED) -> list[s
                 found.append(f"{name} depends on {target} ({kind}){suffix}")
                 continue
             if not local:
+                restrict_external = name in EXTERNAL_ALLOWED and kind != "dev"
+                restrict_codec = (
+                    name in STREAM_PACKAGES
+                    and target in STREAM_CODECS
+                    and (name, kind) != (STREAM_BUNDLE, "dev")
+                )
                 if name in FACADE_FREE and target in LOGGING_FACADES:
                     found.append(f"{name} depends on the logging facade {target} ({kind}){suffix}")
+                elif name in STREAM_PACKAGES and target == "parking_lot":
+                    found.append(f"{name} depends on {target} ({kind}){suffix}")
+                elif (restrict_external or restrict_codec) and target not in EXTERNAL_ALLOWED.get(name, ()):
+                    found.append(f"{name} depends on the external crate {target} ({kind}){suffix}")
                 continue
             if target in allowed[name] or (kind == "dev" and target in DEV_ONLY.get(name, ())):
                 continue

@@ -474,8 +474,13 @@ jobs:
         run: bash scripts/quint-check-specs.sh
       # The bound of condition 1 (#985) rejects a clone added to a path.
       - name: quint mutants of condition_one_clones.qnt
-        if: ${{ matrix.part == 'specs' }}
+        if: ${{ matrix.part == 'mutants' }}
         run: python3 scripts/quint_condition_one_mutants.py
+      # Apalache does not check actor_termination.qnt (#1743); its broken
+      # copies must still break an invariant under quint run.
+      - name: quint mutants of actor_termination.qnt
+        if: ${{ matrix.part == 'mutants' }}
+        run: python3 scripts/quint_actor_termination_mutants.py
       # The fixture that tools/no-std-reentry-verify replays (#689) is the
       # output of execution_permit.qnt's runs.
       - name: execution permit traces are current
