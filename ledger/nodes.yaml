@@ -29196,10 +29196,10 @@ nodes:
     module: stream-tests
     class: ActorRefBackpressureSinkSpec
     test_cases_approx: 10
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 9B（#1898）で原典 10 件のうち 9 件を移植し通過。残り 1 件（fail to materialize with zero sized input buffer）は Attributes::input_buffer の前段型安全検証を維持する環境の違い・条件付き除外としてオーナー承認済み（元帥項目 3046 e57548・案 A。代替の補助試験 fail_to_materialize_with_zero_sized_input_buffer は tests_not_counted）。keep on sending even after the buffer has been full は alsoTo の代わりに上流の pull の数でバッファが満杯になったことを確かめる。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'stream-testkit']
     premise_flags: []
@@ -29207,14 +29207,24 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 10
+    ported: 9
+    passing: 9
+    excluded:
+    - name: "fail to materialize with zero sized input buffer"
+      reason: "v2.0.0 ActorRefBackpressureSinkSpec.scala:207-216。環境の違いによる条件付き除外（案 A・元帥項目 3046 e57548）。原典は inputBuffer(0, 0) の Sink 実体化時に IllegalArgumentException が送出されることを検証するが、fraktor は Attributes::input_buffer(0, 0) の生成時点で Err を返す前段型安全検証を維持するため Sink 実体化段に到達せず同一箇所では観測できない。代替として属性生成時の Err 拒否を補助試験 fail_to_materialize_with_zero_sized_input_buffer で検証する（#1898）。"
+      alternative: "crates/fraktor-stream-kernel/tests/actor_ref_backpressure_sink_spec.rs:275（fail_to_materialize_with_zero_sized_input_buffer：Attributes::input_buffer(0, 0).is_err() の補助試験）"
+      approved_by: "j5ik2o（オーナー。元帥項目 3046 e57548・案 A）"
+      approved_at: '2026-12-11'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-kernel
+    test_file: crates/fraktor-stream-kernel/tests/actor_ref_backpressure_sink_spec.rs
+    tests_not_counted:
+    - test: fail_to_materialize_with_zero_sized_input_buffer
+      kind: auxiliary
+      reason: "原典 ActorRefBackpressureSinkSpec.scala:207-216 は inputBuffer(0, 0) の Sink の実体化が IllegalArgumentException で落ちることを見る。fraktor の Attributes::input_buffer(0, 0) は属性を作る時点で拒むので、Sink を作れず原典と同じ場所を観測できない。条件付き除外（元帥項目 3046 e57548・案 A）の代替として属性生成時の Err 拒否を確かめる補助試験として置き、移植済みに数えない（#1898）。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSourceSpec.scala
   name: stream-tests:ActorRefBackpressureSourceSpec
   kind: test
@@ -29222,10 +29232,10 @@ nodes:
     module: stream-tests
     class: ActorRefBackpressureSourceSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 9B（#1898）で原典 5 件を移植し通過。"
   needs:
     testkit: ['extends-stream-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'stream-testkit']
     premise_flags: []
@@ -29233,14 +29243,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-kernel
+    test_file: crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSinkSpec.scala
   name: stream-tests:ActorRefSinkSpec
   kind: test
@@ -29248,10 +29259,10 @@ nodes:
     module: stream-tests
     class: ActorRefSinkSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 9B（#1898）で原典 3 件を移植し通過。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'expect-msg', 'test-probe', 'stream-testkit']
     premise_flags: []
@@ -29259,14 +29270,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-kernel
+    test_file: crates/fraktor-stream-kernel/tests/actor_ref_sink_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   name: stream-tests:ActorRefSourceSpec
   kind: test
@@ -29274,10 +29286,10 @@ nodes:
     module: stream-tests
     class: ActorRefSourceSpec
     test_cases_approx: 18
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 9B（#1898）で原典 18 件を ActorStreamProbe（監督アクターつきの GraphInterpreter をホストが駆動）で移植し通過。原典の Sink.asPublisher と Materializer の作り直しは probe の作成と shutdown に写した。"
   needs:
     testkit: ['extends-stream-spec', 'expect-no-message', 'expect-terminated', 'stream-testkit']
     premise_flags: []
@@ -29285,14 +29297,19 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 18
+    ported: 18
+    passing: 18
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-kernel
+    test_file: crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs
+    tests_not_counted:
+    - test: fail_when_the_buffer_overflows_with_the_fail_strategy
+      kind: auxiliary
+      reason: "原典 ActorRefSource.scala:157-163 の OverflowStrategy.fail の分岐を確かめる補助試験で、原典の Spec のケースではない（#1898）。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/AggregateWithBoundarySpec.scala
   name: stream-tests:AggregateWithBoundarySpec
   kind: test
@@ -35846,10 +35863,10 @@ nodes:
     module: stream-tests
     class: StageActorRefSpec
     test_cases_approx: 8
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: null
+    reason: "段 9B（#1898）で原典 v2.0.0 の 11 件（台帳の test_cases_approx 8 の数え直しは #1846）のうち 9 件を移植し通過。残り 2 件（run non-eager stage actor messages in the graph interpreter・keep eagerly materialized stage actors attached to the stream supervisor）は非アクター駆動 GraphInterpreter（GAP-SSA-002）を維持する環境の違い・条件付き除外としてオーナー承認済み（元帥項目 3046 e57548・案 A。代替の stageActorParent == supervisor 補助試験 2 件は tests_not_counted）。"
   needs:
     testkit: ['extends-stream-spec', 'test-actor', 'implicit-sender', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'last-sender', 'event-filter']
     premise_flags: []
@@ -35857,14 +35874,32 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 11
+    ported: 9
+    passing: 9
+    excluded:
+    - name: "run non-eager stage actor messages in the graph interpreter"
+      reason: "v2.0.0 StageActorRefSpec.scala:187-202。環境の違いによる条件付き除外（案 A・元帥項目 3046 e57548）。原典は stageActorParent == supervisor と interpreter != supervisor を検証するが、fraktor の GraphInterpreter は非アクター駆動（GAP-SSA-002）を維持するため interpreter の ActorPath を照合できない。代替として stageActorParent == supervisor を補助試験 run_non_eager_stage_actor_messages_in_the_graph_interpreter で検証する（#1898）。"
+      alternative: "crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs:377（run_non_eager_stage_actor_messages_in_the_graph_interpreter：stageActorParent == supervisor の補助試験）"
+      approved_by: "j5ik2o（オーナー。元帥項目 3046 e57548・案 A）"
+      approved_at: '2026-12-11'
+    - name: "keep eagerly materialized stage actors attached to the stream supervisor"
+      reason: "v2.0.0 StageActorRefSpec.scala:218-230。環境の違いによる条件付き除外（案 A・元帥項目 3046 e57548）。原典は stageActorParent == supervisor と stageActorParent != interpreter を検証するが、fraktor の GraphInterpreter は非アクター駆動（GAP-SSA-002）を維持するため interpreter の ActorPath を照合できない。代替として stageActorParent == supervisor を補助試験 keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor で検証する（#1898）。"
+      alternative: "crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs:410（keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor：stageActorParent == supervisor の補助試験）"
+      approved_by: "j5ik2o（オーナー。元帥項目 3046 e57548・案 A）"
+      approved_at: '2026-12-11'
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-stream-kernel
+    test_file: crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs
+    tests_not_counted:
+    - test: run_non_eager_stage_actor_messages_in_the_graph_interpreter
+      kind: auxiliary
+      reason: "原典は stageActorParent == supervisor と interpreter != supervisor を見る。fraktor のインタプリタはアクターではなくホストが駆動する（GAP-SSA-002）ので後者を照合できない。条件付き除外（元帥項目 3046 e57548・案 A）の代替として前者だけを確かめる補助試験として置き、移植済みに数えない（#1898）。"
+    - test: keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor
+      kind: auxiliary
+      reason: "原典は stageActorParent == supervisor と stageActorParent != interpreter を見る。インタプリタがアクターでない（GAP-SSA-002）ので後者を照合できない。条件付き除外（元帥項目 3046 e57548・案 A）の代替として前者だけを確かめる補助試験として置き、移植済みに数えない（#1898）。"
   goal: null
+  verified_against: v2.0.0
 - id: stream-tests/src/test/java/org/apache/pekko/stream/stage/StageTest.java
   name: stream-tests:StageTest
   kind: test

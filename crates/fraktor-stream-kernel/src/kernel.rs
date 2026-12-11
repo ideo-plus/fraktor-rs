@@ -17,6 +17,7 @@
 //! Stream kernel modules: sync, error, shape, attributes, stage, interpreter, boundary,
 //! materializer, dsl.
 
+pub mod actor_interop;
 pub mod attributes;
 pub mod boundary;
 pub mod buffer;
@@ -33,6 +34,7 @@ pub mod materializer;
 pub mod operators;
 pub mod shape;
 pub mod stage;
+pub mod stage_actor;
 pub mod supervision;
 pub mod sync;
 pub mod traversal;

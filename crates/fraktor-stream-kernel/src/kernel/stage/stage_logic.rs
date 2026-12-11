@@ -19,6 +19,7 @@
 use alloc::{boxed::Box, collections::VecDeque, string::String, vec::Vec};
 use core::any::Any;
 
+use fraktor_actor_kernel::kernel::actor::{actor_ref::ActorRef, FunctionRef};
 use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::lifecycle::{EmittingLifecycleState, ShutdownCounter};
 
@@ -26,7 +27,12 @@ use super::{
   deferred_cancel::DeferredCancel, AsyncBinding, AsyncCallback, CancellationStrategy, InHandler, OutHandler,
   StageAsync, StageContext,
 };
-use crate::kernel::{error::StreamError, shape::InletId, supervision::SupervisionDecider};
+use crate::kernel::{
+  error::StreamError,
+  shape::InletId,
+  stage_actor::{StageActor, StageActorReceive, StreamSupervisor},
+  supervision::SupervisionDecider,
+};
 
 type PreStartHook = Box<dyn FnOnce(&mut StageContext<'_>) -> Result<(), StreamError> + Send>;
 type PostStopHook = Box<dyn FnOnce() -> Result<(), StreamError> + Send>;
@@ -114,8 +120,40 @@ impl StageLogic {
     self.async_parts.callback(Box::new(handler))
   }
 
-  pub(crate) fn bind_async(&mut self, binding: AsyncBinding) {
-    self.async_parts.bind(binding);
+  /// Names the stage actor this stage creates (`stageActorName`); the empty default makes the
+  /// supervisor generate one.
+  pub fn set_stage_actor_name(&mut self, name: impl Into<String>) {
+    self.async_parts.set_stage_actor_name(name.into());
+  }
+
+  /// Creates the stage actor while the stage is materialized, before it starts
+  /// (`getEagerStageActor(eagerMaterializer)`); messages wait until the stage starts.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error when the stage actor cannot be registered.
+  pub fn eager_stage_actor(
+    &mut self,
+    supervisor: &StreamSupervisor,
+    receive: StageActorReceive,
+  ) -> Result<ActorRef, StreamError> {
+    self.async_parts.get_stage_actor(Some(supervisor), receive, true)
+  }
+
+  /// Keeps `function_ref`, registered on `supervisor`'s cell, until the stage stops or is dropped,
+  /// then removes it (`postStop` / `afterPostStop`).
+  pub(crate) fn own_function_ref(&mut self, supervisor: &StreamSupervisor, function_ref: FunctionRef) {
+    self.async_parts.own_function_ref(supervisor, function_ref);
+  }
+
+  /// Returns the stage actor, once created.
+  #[must_use]
+  pub(crate) fn stage_actor(&self) -> Option<&StageActor> {
+    self.async_parts.stage_actor()
+  }
+
+  pub(crate) fn bind_async(&mut self, binding: AsyncBinding, supervisor: Option<StreamSupervisor>) {
+    self.async_parts.bind(binding, supervisor);
   }
 
   /// Sets a diagnostic label for snapshots (`GraphInterpreter.scala:948`).

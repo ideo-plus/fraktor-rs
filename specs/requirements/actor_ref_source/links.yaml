@@ -33,7 +33,10 @@ scenarios:
     - reentrantPull
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::emit_received_messages_to_the_stream
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::push_directly_without_buffer_round_trip_when_buffer_is_empty_and_demand_exists
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:110-127
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:185-196
@@ -53,7 +56,9 @@ scenarios:
     - requestDemand
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::buffer_when_needed
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:128-163
   SCN-SAS-003:
@@ -69,7 +74,9 @@ scenarios:
     - requestDemand
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::not_fail_when_0_buffer_space_and_demand_is_signalled
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:164-177
   SCN-SAS-004:
@@ -86,7 +93,13 @@ scenarios:
     - requestDemand
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::signal_buffered_elements_and_complete_the_stream_after_receiving_status_success
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::signal_buffered_elements_and_complete_the_stream_after_receiving_a_status_success_companion
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::signal_buffered_elements_and_complete_the_stream_after_receiving_a_status_success_with_completion_strategy_draining
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::not_buffer_elements_after_receiving_status_success
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::complete_and_materialize_the_stream_after_receiving_completion_message
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:103-105
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:114-119
@@ -104,7 +117,10 @@ scenarios:
     - handleCurrent
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::not_signal_buffered_elements_but_complete_immediately_the_stream_after_receiving_a_status_success_with_completion_strategy_immediately
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::fail_the_stream_when_receiving_failure_message
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:98-108
   SCN-SAS-006:
@@ -121,7 +137,10 @@ scenarios:
     - requestDemand
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::ignore_poison_pill_and_not_emit_it_as_a_data_element
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::ignore_kill_and_not_emit_it_as_a_data_element
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:76-87
   SCN-SAS-007:
@@ -136,12 +155,19 @@ scenarios:
     - cancelDownstream
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::terminate_when_the_stream_is_cancelled
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::not_fail_when_0_buffer_space_and_demand_is_signalled
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::not_fail_when_messages_are_sent_after_stream_completion
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:92-96
   SCN-SAS-008:
     quint_excluded_reason: アクターのパス名と監督者セルの起動の競合は実行時の配線の性質で、ステージの状態遷移ではない。段 9B の Rust 試験で確かめる（GAP-SAS-002）
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::set_actor_name_equal_to_stage_name
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::be_possible_to_run_immediately_reproducer_of_26714
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::materialize_even_when_the_stream_supervisor_is_not_yet_started
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:67-75
 negative_control_runs:
@@ -201,122 +227,85 @@ source_cases:
   case: emit received messages to the stream
   scenarios:
   - SCN-SAS-001
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: buffer when needed
   scenarios:
   - SCN-SAS-002
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: terminate when the stream is cancelled
   scenarios:
   - SCN-SAS-007
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: not fail when 0 buffer space and demand is signalled
   scenarios:
   - SCN-SAS-003
   - SCN-SAS-007
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: signal buffered elements and complete the stream after receiving Status.Success
   scenarios:
   - SCN-SAS-004
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: signal buffered elements and complete the stream after receiving a Status.Success companion
   scenarios:
   - SCN-SAS-004
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: signal buffered elements and complete the stream after receiving a Status.Success with CompletionStrategy.Draining
   scenarios:
   - SCN-SAS-004
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: not signal buffered elements but complete immediately the stream after receiving a Status.Success with CompletionStrategy.Immediately
   scenarios:
   - SCN-SAS-005
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: not buffer elements after receiving Status.Success
   scenarios:
   - SCN-SAS-004
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: complete and materialize the stream after receiving completion message
   scenarios:
   - SCN-SAS-004
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: fail the stream when receiving failure message
   scenarios:
   - SCN-SAS-005
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: set actor name equal to stage name
   scenarios:
   - SCN-SAS-008
   gaps:
-  - GAP-SAS-001
   - GAP-SAS-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: 'be possible to run immediately, reproducer of #26714'
   scenarios:
   - SCN-SAS-008
   gaps:
-  - GAP-SAS-001
   - GAP-SAS-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: materialize even when the stream supervisor is not yet started
   scenarios:
   - SCN-SAS-008
   gaps:
-  - GAP-SAS-001
   - GAP-SAS-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: push directly without buffer round-trip when buffer is empty and demand exists
   scenarios:
   - SCN-SAS-001
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: ignore PoisonPill and not emit it as a data element
   scenarios:
   - SCN-SAS-006
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: ignore Kill and not emit it as a data element
   scenarios:
   - SCN-SAS-006
-  gaps:
-  - GAP-SAS-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSourceSpec.scala
   case: not fail when messages are sent after stream completion
   scenarios:
   - SCN-SAS-007
-  gaps:
-  - GAP-SAS-001
 gaps:
-- id: GAP-SAS-001
-  kind: unported-stage9
-  issue: '#1898'
-  note: 段 9A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 9B 以降で実施
 - id: GAP-SAS-002
   kind: runtime-wiring
   issue: '#1898'
   ears_ids:
   - EARS-SAS-010
-  note: ActorRef のパス名と監督者の起動競合（#26714 の再現を含む）は実行時の配線で、Quint の状態遷移に落とさない。段 9B の Rust 試験で確かめる
+  note: ActorRef のパス名と監督者の起動競合（#26714 の再現を含む）は実行時の配線で、Quint の状態遷移に落とさない。段 9B の Rust 試験（actor_ref_source_spec.rs の set_actor_name_equal_to_stage_name・be_possible_to_run_immediately_reproducer_of_26714・materialize_even_when_the_stream_supervisor_is_not_yet_started）で確かめる

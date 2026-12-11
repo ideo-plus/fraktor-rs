@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Fixture for `crates/fraktor-stream-kernel/specs/stage_actor_ref.qnt` (GraphStage.StageActor / LazyDispatch, #1898)."""
+
+from __future__ import annotations
+
+from quint_fixtures import Mutant, stream_fixture
+
+FIXTURE = stream_fixture(
+    "stage_actor_ref",
+    runs=(
+        "receiveMessagesInOrderTest",
+        "replyToSenderTest",
+        "reentrantGetStageActorReusesRefTest",
+        "becomeSwitchesBehaviorTest",
+        "watchedStageSendsTerminatedOnStopTest",
+        "watchAfterStopGetsTerminatedTest",
+        "unwatchedStageSendsNoTerminatedTest",
+        "poisonPillAndKillIgnoredWithWarningTest",
+        "stopDropsQueuedAndInFlightMessagesTest",
+        "selfTellIsQueuedNotNestedTest",
+        "watchedTargetTerminatedDeliveredOnceTest",
+        "watchedTargetTerminatedReachesCurrentBehaviorTest",
+        "unwatchedTargetTerminatedIsDroppedTest",
+    ),
+    fields=("s",),
+    mutants=(
+        Mutant(
+            name="deliver_unwatched_terminated",
+            edits=(('      if (counted.targetWatched)', '      if (true)'),),
+            runs=("unwatchedTargetTerminatedIsDroppedTest",),
+        ),
+    ),
+)

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Fixture for `crates/fraktor-stream-kernel/specs/actor_ref_source.qnt` (Source.actorRef, #1898)."""
+
+from __future__ import annotations
+
+from quint_fixtures import Mutant, stream_fixture
+
+FIXTURE = stream_fixture(
+    "actor_ref_source",
+    runs=(
+        "emitReceivedMessagesTest",
+        "dropHeadKeepsNewestTest",
+        "dropTailAndDropBufferTest",
+        "overflowFailTest",
+        "backpressureStrategyUnsupportedTest",
+        "drainingCompletionEmitsBufferedThenCompletesTest",
+        "immediateCompletionDiscardsBufferTest",
+        "failureMessageFailsStageTest",
+        "poisonPillIgnoredThenElementEmittedTest",
+        "zeroBufferDropsWithoutDemandTest",
+        "cancelDropsQueuedAndInFlightThenDeadLettersTest",
+        "sequentialPullsPushEachElementOnceTest",
+        "reentrantPullDuringPushPushesEachElementOnceTest",
+    ),
+    fields=("s",),
+    mutants=(
+        Mutant(
+            name="keep_head_after_push",
+            edits=(('      { ...pushOne(st, st.buffer.head()), buffer: st.buffer.tail() }', '      { ...pushOne(st, st.buffer.head()), buffer: st.buffer }'),),
+            runs=("sequentialPullsPushEachElementOnceTest",),
+        ),
+    ),
+)

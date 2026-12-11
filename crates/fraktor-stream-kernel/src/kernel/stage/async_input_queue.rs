@@ -34,7 +34,11 @@ impl AsyncInputQueue {
   }
 
   pub(crate) fn push(&self, stage: usize, action: InputAction) {
-    self.inputs.with(|inputs| inputs.push_back(AsyncInput { stage, action }));
+    self.inputs.with(|inputs| inputs.push_back(AsyncInput::Callback { stage, action }));
+  }
+
+  pub(crate) fn schedule_stage_actor_drain(&self, stage: usize) {
+    self.inputs.with(|inputs| inputs.push_back(AsyncInput::StageActorDrain { stage }));
   }
 
   pub(crate) fn pop(&self) -> Option<AsyncInput> {
@@ -46,7 +50,7 @@ impl AsyncInputQueue {
   pub(crate) fn discard_stage(&self, stage: usize) -> Vec<AsyncInput> {
     self.inputs.with(|inputs| {
       let (discarded, kept): (Vec<AsyncInput>, Vec<AsyncInput>) =
-        inputs.drain(..).partition(|input| input.stage == stage);
+        inputs.drain(..).partition(|input| input.stage() == stage);
       inputs.extend(kept);
       discarded
     })

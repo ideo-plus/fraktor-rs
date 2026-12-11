@@ -21,6 +21,7 @@
 
 #![no_std]
 
+pub mod actor_interop;
 pub mod async_slots;
 pub mod async_time;
 pub mod attributes;

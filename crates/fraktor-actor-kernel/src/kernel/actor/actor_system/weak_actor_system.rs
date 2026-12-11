@@ -33,6 +33,7 @@ use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::ActorCreationError;
+use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::Executor;
@@ -342,6 +343,61 @@ impl WeakActorSystem {
     H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
   {
     Executor::lend(&self.upgrade(), |executor| executor.function_ref(name, handler))
+  }
+
+  /// Registers a function on the cell of `parent` and returns its handle.
+  ///
+  /// Mirrors `ActorCell.addFunctionRef(f, name)` called on another actor's
+  /// cell, as Pekko's stream stages do on the stream supervisor's cell
+  /// (`GraphStage.scala:255-271`, `ActorRefSource.scala:73-88`): the
+  /// reference lives below `parent`, its path segment carries `-{name}` when
+  /// `name` is non-empty, and it ends when `parent` ends or removes it.
+  pub fn add_function_ref<H>(&self, parent: &ActorRef, name: &str, handler: H) -> FunctionRef
+  where
+    H: Fn(Option<&ActorRef>, Message) + Send + Sync + 'static,
+  {
+    Executor::lend(&self.upgrade(), |executor| executor.add_function_ref_with_name(parent, name, handler))
+  }
+
+  /// Removes the function reference `target` that was registered on the
+  /// cell of `parent`.
+  ///
+  /// Mirrors `ActorCell.removeFunctionRef`: the reference's watchers receive
+  /// `Terminated` and later messages to it go to dead letters. Removing it
+  /// again changes nothing, and neither does removing it once the system is
+  /// gone, as Pekko's stream stages ignore a failing removal in `postStop`
+  /// (`ActorRefSource.scala:92-96`).
+  ///
+  /// # Panics
+  ///
+  /// Panics when `target` is not a function reference of `parent`, as the
+  /// original's `require` fails.
+  pub fn remove_function_ref(&self, parent: &ActorRef, target: &FunctionRef) {
+    if let Some(executor) = self.executor.upgrade() {
+      Executor::lend(&executor, |executor| executor.remove_function_ref(parent, target));
+    }
+  }
+
+  /// Registers the function reference `watcher` to receive the `Terminated`
+  /// of `target` as a message to its function.
+  ///
+  /// Mirrors `FunctionRef.watch` reached through a non-owning handle.
+  pub fn function_ref_watch(&self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
+    Executor::lend(&self.upgrade(), |executor| executor.function_ref_watch(watcher, target))
+  }
+
+  /// Stops the function reference `watcher` from watching `target`.
+  ///
+  /// Mirrors `FunctionRef.unwatch`, which is idempotent.
+  pub fn function_ref_unwatch(&self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
+    Executor::lend(&self.upgrade(), |executor| executor.function_ref_unwatch(watcher, target))
+  }
+
+  /// Returns whether the function reference `watcher` watches `target`.
+  ///
+  /// Mirrors `FunctionRef.isWatching`.
+  pub fn function_ref_is_watching(&self, watcher: &FunctionRef, target: &ActorRef) -> bool {
+    Executor::lend(&self.upgrade(), |executor| executor.function_ref_is_watching(watcher, target))
   }
 
   /// Starts the unsubscriber of the event stream whose table is `bus`, a

@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! 1:1 MBT replay of `crates/fraktor-stream-kernel/specs/actor_ref_sink.qnt` against
+//! `ActorRefSink` and `ActorRefBackpressureSink` on `GraphInterpreter` (#1898).
+//!
+//! The stage actor drains one message per async input (drain batch 1): `popStageQueue` marks the
+//! head in flight and `handleCurrent` runs one drain. What the target receives is observed at the
+//! target, or among the dead letters once the target has stopped; the input buffer is private to
+//! the stage and checked through what it sends and when it pulls.
+
+use std::{
+  boxed::Box,
+  collections::{BTreeMap, VecDeque},
+  panic,
+  prelude::v1::*,
+  sync::{Arc, Mutex},
+  thread,
+  time::{Duration, Instant},
+  vec,
+};
+
+use crate::kernel::{
+  actor_interop::{ActorRefBackpressureSink, ActorRefSink},
+  attributes::Attributes,
+  error::StreamError,
+  interpreter::{Connection, GraphInterpreter},
+  operators::SinkStage,
+  shape::OutletId,
+  stage::{OutHandler, StageContext, StageLogic},
+  stage_actor::StreamSupervisor,
+};
+use fraktor_actor_kernel::kernel::{
+  actor::{actor_ref::ActorRef, actor_system::ActorSystem, DeadLetter},
+  event::EventClass,
+  message::Message,
+};
+use serde::Deserialize;
+
+use super::{actor_probe::ActorProbe, test_time::TestTime, QueueBoundary};
+
+const LIMIT: usize = 10_000;
+const NO_MSG: i64 = -9;
+const KIND_PLAIN: i64 = 0;
+const RUNNING: i64 = 0;
+const COMPLETED: i64 = 1;
+const FAILED: i64 = 2;
+const TARGET_TERMINATED: i64 = 3;
+const ABORTED: i64 = 4;
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct State {
+  kind: i64,
+  pushed_count: i64,
+  pulled: bool,
+  upstream_done: bool,
+  sent_data: Vec<i64>,
+  init_sent: bool,
+  stage_queue: Vec<i64>,
+  current: i64,
+  complete_sent: i64,
+  failure_sent: i64,
+  phase: i64,
+}
+
+#[derive(Deserialize)]
+struct Row {
+  action: String,
+  s: State,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Queued {
+  Ack,
+  Other,
+  Terminated,
+}
+
+struct Upstream(Arc<Mutex<bool>>);
+
+impl OutHandler for Upstream {
+  fn on_pull(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    *self.0.lock().expect("pulled") = true;
+    Ok(())
+  }
+}
+
+#[derive(Default)]
+struct Received {
+  data: Vec<i64>,
+  init: usize,
+  complete: usize,
+  failure: usize,
+}
+
+impl Received {
+  fn record(&mut self, message: &Message) {
+    if let Some(element) = message.downcast_ref::<i64>() {
+      self.data.push(*element);
+    } else if message == "start" {
+      self.init += 1;
+    } else if message == "done" {
+      self.complete += 1;
+    } else if message == "failed" {
+      self.failure += 1;
+    }
+  }
+}
+
+struct Harness {
+  system: ActorSystem,
+  interpreter: GraphInterpreter,
+  target: ActorProbe,
+  stage_ref: ActorRef,
+  pulled: Arc<Mutex<bool>>,
+  received: Received,
+  dead: Arc<Mutex<VecDeque<Message>>>,
+  queued: VecDeque<Queued>,
+  backpressure: bool,
+  next_element: i64,
+  pushed: i64,
+  upstream_done: bool,
+  ending: Option<i64>,
+  target_stopped: bool,
+}
+
+impl Harness {
+  fn new(kind: i64, max_buffer: u32, ack_configured: bool) -> Self {
+    let mut system = ActorSystem::new("ActorRefSinkMbt", Arc::new(QueueBoundary::new()));
+    let supervisor = StreamSupervisor::start(&system).expect("stream supervisor").with_drain_batch(1);
+    let target = ActorProbe::new(&mut system);
+    let dead: Arc<Mutex<VecDeque<Message>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let sink_dead = dead.clone();
+    let dead_ref = system.function_ref("deadLetterSpy", move |_sender, message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        sink_dead.lock().expect("dead").push_back(letter.message().clone());
+      }
+    });
+    system.event_stream().subscribe(Some(dead_ref), EventClass::of::<DeadLetter>());
+    let backpressure = kind != KIND_PLAIN;
+    let sink: Box<dyn SinkStage> = if backpressure {
+      let ack = ack_configured.then_some("ack");
+      Box::new(ActorRefBackpressureSink::<i64>::new(
+        target.reference(),
+        |_self_ref: &ActorRef, element: i64| Message::new(element),
+        |_self_ref: &ActorRef| Message::new("start"),
+        ack,
+        Message::new("done"),
+        |_error: StreamError| Message::new("failed"),
+      ))
+    } else {
+      Box::new(ActorRefSink::<i64>::new(target.reference(), Message::new("done"), |_error: StreamError| {
+        Message::new("failed")
+      }))
+    };
+    let attributes = Attributes::input_buffer(max_buffer, max_buffer).expect("valid input buffer");
+    let pulled = Arc::new(Mutex::new(false));
+    let mut upstream = StageLogic::new(vec![], vec![0]);
+    upstream.set_out_handler(0, Box::new(Upstream(pulled.clone())));
+    let logic = sink.create_logic(0, &attributes);
+    let mut interpreter =
+      GraphInterpreter::new(vec![upstream, logic], vec![Connection::new(Some((0, 0)), Some((1, 0)))])
+        .with_supervisor(supervisor);
+    interpreter.init();
+    interpreter.execute(LIMIT);
+    let stage_ref = interpreter.stage(1).stage_actor().expect("stage actor").actor_ref();
+    Self {
+      system,
+      interpreter,
+      target,
+      stage_ref,
+      pulled,
+      received: Received::default(),
+      dead,
+      queued: VecDeque::new(),
+      backpressure,
+      next_element: 1,
+      pushed: 0,
+      upstream_done: false,
+      ending: None,
+      target_stopped: false,
+    }
+  }
+
+  fn queued_in_stage(&self) -> i64 {
+    self
+      .interpreter
+      .stage(1)
+      .stage_actor()
+      .and_then(|actor| actor.mailbox())
+      .map_or(0, |mailbox| mailbox.state.with(|state| i64::try_from(state.queue.len()).expect("small")))
+  }
+
+  fn upstream_push(&mut self) {
+    assert!(std::mem::take(&mut *self.pulled.lock().expect("pulled")), "the sink pulled before the push");
+    let element = self.next_element;
+    self.next_element += 1;
+    self.pushed += 1;
+    self.interpreter.with_stage_context(0, |cx| cx.push(OutletId::new(0), element)).expect("upstream").expect("push");
+    self.interpreter.execute(LIMIT);
+    self.note_ending(None);
+  }
+
+  fn upstream_finish(&mut self) {
+    *self.pulled.lock().expect("pulled") = false;
+    self.interpreter.with_stage_context(0, |cx| cx.complete(OutletId::new(0)));
+    self.interpreter.execute(LIMIT);
+    // `upstreamDone` is the deferred completion: the sink did not finish because elements wait.
+    self.upstream_done = !self.interpreter.stage(1).is_finalized();
+    self.note_ending(Some(COMPLETED));
+  }
+
+  fn upstream_fail(&mut self) {
+    self
+      .interpreter
+      .with_stage_context(0, |cx| cx.fail(OutletId::new(0), StreamError::from_message("upstream failure")));
+    self.interpreter.execute(LIMIT);
+    self.note_ending(Some(FAILED));
+  }
+
+  fn tell_stage(&mut self, message: &'static str, kind: Queued) {
+    self.stage_ref.tell(message, self.target.reference());
+    self.queued.push_back(kind);
+  }
+
+  fn target_terminates(&mut self) {
+    let before = self.queued_in_stage();
+    self.system.stop(&self.target.reference());
+    self.target_stopped = true;
+    let deadline = Instant::now() + TestTime::dilated(Duration::from_secs(3));
+    while self.queued_in_stage() == before && Instant::now() < deadline {
+      self.system.downgrade().run_until_idle();
+      thread::sleep(TestTime::dilated(Duration::from_millis(1)));
+    }
+    self.queued.push_back(Queued::Terminated);
+  }
+
+  fn handle_current(&mut self) {
+    let head = self.queued.pop_front().expect("a queued stage message");
+    let finalized = self.interpreter.stage(1).is_finalized();
+    self.interpreter.run_async_inputs(1, LIMIT);
+    if finalized {
+      return;
+    }
+    match head {
+      | Queued::Terminated => self.note_ending(Some(TARGET_TERMINATED)),
+      | Queued::Ack | Queued::Other => self.note_ending(Some(COMPLETED)),
+    }
+  }
+
+  fn abrupt(&mut self) {
+    self.interpreter.finish();
+    self.note_ending(Some(ABORTED));
+  }
+
+  fn note_ending(&mut self, cause: Option<i64>) {
+    if self.ending.is_none() && self.interpreter.stage(1).is_finalized() {
+      self.ending = Some(cause.unwrap_or(COMPLETED));
+    }
+  }
+
+  fn collect(&mut self) {
+    while let Some(message) = self.target.receive(Duration::ZERO) {
+      self.received.record(&message);
+    }
+    self.system.downgrade().run_until_idle();
+    let letters: Vec<Message> = self.dead.lock().expect("dead").drain(..).collect();
+    for letter in &letters {
+      self.received.record(letter);
+    }
+  }
+
+  fn check(&mut self, at: &str, s: &State) {
+    self.collect();
+    assert!(s.kind == KIND_PLAIN || self.backpressure, "{at} kind");
+    assert_eq!(self.pushed, s.pushed_count, "{at} pushedCount");
+    let stopped = self.interpreter.stage(1).is_finalized();
+    let pulled = *self.pulled.lock().expect("pulled") && !stopped;
+    assert_eq!(pulled, s.pulled, "{at} pulled");
+    assert_eq!(self.upstream_done, s.upstream_done, "{at} upstreamDone");
+    assert_eq!(self.received.data, s.sent_data, "{at} sentData");
+    assert_eq!(self.received.init > 0, s.init_sent, "{at} initSent");
+    let model_queued = i64::try_from(s.stage_queue.len()).expect("small") + i64::from(s.current != NO_MSG);
+    let queued = if stopped { 0 } else { self.queued_in_stage() };
+    assert_eq!(queued, model_queued, "{at} stageQueue+current");
+    assert_eq!(i64::try_from(self.received.complete).expect("small"), s.complete_sent, "{at} completeSent");
+    assert_eq!(i64::try_from(self.received.failure).expect("small"), s.failure_sent, "{at} failureSent");
+    let phase = if stopped { self.ending.unwrap_or(COMPLETED) } else { RUNNING };
+    assert_eq!(phase, s.phase, "{at} phase");
+  }
+}
+
+fn init_args(action: &str) -> (i64, u32, bool) {
+  if let Some(inner) = action.strip_prefix("initWithAnyAck(") {
+    return (1, inner.trim_end_matches(')').trim().parse().expect("maxBuffer"), false);
+  }
+  let inner = action.trim_start_matches("initWith(").trim_end_matches(')');
+  let (kind, max) = inner.split_once(',').expect("initWith(kind, mb)");
+  let kind = if kind.trim() == "KIND_PLAIN" { KIND_PLAIN } else { 1 };
+  (kind, max.trim().parse().expect("maxBuffer"), true)
+}
+
+fn replay_steps(run: &str, rows: &[Row]) {
+  let mut harness: Option<Harness> = None;
+  for (index, row) in rows.iter().enumerate() {
+    let action = row.action.as_str();
+    if action.starts_with("initWith") {
+      let (kind, max, ack_configured) = init_args(action);
+      harness = Some(Harness::new(kind, max, ack_configured));
+    } else {
+      let h = harness.as_mut().expect("initWith comes first");
+      match action {
+        | "upstreamPush" => h.upstream_push(),
+        | "upstreamFinish" => h.upstream_finish(),
+        | "upstreamFail" => h.upstream_fail(),
+        | "targetAcks" => h.tell_stage("ack", Queued::Ack),
+        | "targetSendsOther" => h.tell_stage("other", Queued::Other),
+        | "targetTerminates" => h.target_terminates(),
+        | "popStageQueue" => {},
+        | "handleCurrent" => h.handle_current(),
+        | "abruptTermination" => h.abrupt(),
+        | other => panic!("{run} step {index}: unexpected Quint action: {other}"),
+      }
+    }
+    let h = harness.as_mut().expect("initialized");
+    h.check(&format!("{run} step {index} ({action})"), &row.s);
+  }
+}
+
+/// Replays `rows` and returns the first diverging step and field, as the failed check names it.
+fn replay_run(run: &str, rows: &[Row]) -> Result<(), String> {
+  panic::catch_unwind(panic::AssertUnwindSafe(|| replay_steps(run, rows))).map_err(|payload| {
+    let text = payload
+      .downcast_ref::<String>()
+      .cloned()
+      .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
+      .unwrap_or_default();
+    let detail = text.split_once("failed: ").map_or(text.as_str(), |(_, detail)| detail);
+    detail.lines().next().unwrap_or_default().to_string()
+  })
+}
+
+fn load(json: &str) -> BTreeMap<String, Vec<Row>> {
+  serde_json::from_str(json).expect("decode actor_ref_sink traces")
+}
+
+/// The step and field where each mutant run leaves the implementation.
+const EXPECTED_REJECTIONS: &[(&str, &str)] =
+  &[("otherMessagesIgnoredTest", "otherMessagesIgnoredTest step 4 (upstreamPush) pulled")];
+
+#[test]
+fn actor_ref_sink_runs_replay_on_interpreter() {
+  let traces = load(include_str!("../../../../../tests/actor_ref_sink_traces.json"));
+  assert_eq!(traces.len(), 9);
+  for (run, rows) in &traces {
+    if let Err(mismatch) = replay_run(run, rows) {
+      panic!("{mismatch}");
+    }
+  }
+}
+
+#[test]
+fn actor_ref_sink_rejects_other_counts_as_ack_mutant() {
+  // Negative control: the mutant takes a message other than the configured ack as an ack; the
+  // stage ignores it (`ackMessage.contains(ackMsg)`), so the replay must reject it.
+  let mutant = load(include_str!("../../../../../tests/actor_ref_sink_other_counts_as_ack_traces.json"));
+  assert!(!mutant.is_empty());
+  for (run, rows) in &mutant {
+    let expected =
+      EXPECTED_REJECTIONS.iter().find(|(name, _)| name == run).map(|(_, mismatch)| (*mismatch).to_string());
+    assert_eq!(replay_run(run, rows).err(), expected, "{run}: the mutant must fail on its own step and field");
+  }
+}
