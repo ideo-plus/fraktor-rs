@@ -73,6 +73,7 @@ use fraktor_actor_adaptor_tokio::TokioChannel;
 #[test]
 fn channel_replays_positive() {
   let _ = TokioChannel::new();
+  let _ = include_str!("channel_traces.json");
   for step in 0..2 {
     assert_eq!(step, step);
   }
@@ -339,7 +340,8 @@ class MbtGateTests(unittest.TestCase):
             self.root,
             "crates/fraktor-actor/tests/sample_mbt_test.rs",
             'use fraktor_actor::ActorSystem;\n'
-            '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
+            '#[test]\nfn sample_replays_positive() { let _ = ActorSystem::new(); let _ = include_str!("sample_traces.json");'
+            ' for _ in 0..1 { let _ = "}"; assert!(true); } }\n'
             + SAMPLE_NEGATIVE_TEST,
         )
         rc, err = run_cli(self.root)

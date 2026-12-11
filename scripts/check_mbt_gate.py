@@ -30,6 +30,7 @@ from check_mbt_gate_scan import (  # noqa: E402
     fail,
     qnt_has_run,
 )
+from check_mbt_gate_traces import check_trace_rules  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VALID_LAYERS = frozenset({"runtime", "io-adaptor", "domain"})
@@ -227,12 +228,16 @@ def check_quint_and_targets(root: Path, replays: dict[str, ReplayEntry], violati
     return quint_specs
 
 
+def load_replays(root: Path, violations: list[Violation]) -> dict[str, ReplayEntry]:
+    raw_replays = load_json_entries(root / "mbt-replays", root, violations)
+    return {rid: ReplayEntry(rid, rel, data) for rid, (rel, data) in raw_replays.items()}
+
+
 def check_repository(root: Path) -> list[Violation]:
-    """Run all MBT structural quality and Option-B layer checks against `root`."""
+    """Run all MBT structural quality, Option-B layer, and trace-loading checks against `root`."""
     violations: list[Violation] = []
     crates = discover_crates(root)
-    raw_replays = load_json_entries(root / "mbt-replays", root, violations)
-    replays = {rid: ReplayEntry(rid, rel, data) for rid, (rel, data) in raw_replays.items()}
+    replays = load_replays(root, violations)
     check_replays(replays, crates, root, violations)
     quint_specs = check_quint_and_targets(root, replays, violations)
     replay_specs = {
@@ -250,14 +255,32 @@ def check_repository(root: Path) -> list[Violation]:
     check_mbt_source_quality(root, replays, violations)
     check_negative_replays(root, replays, violations)
     check_io_adaptor_coverage(root, replays, violations)
+    violations.extend(check_trace_rules(root, replays)[0])
     return violations
+
+
+def run_trace_rules(root: Path) -> int:
+    """Run only the #2306 trace-loading and negative-control rules, reporting stale baseline rows."""
+    violations: list[Violation] = []
+    replays = load_replays(root, violations)
+    trace_violations, stale = check_trace_rules(root, replays)
+    violations.extend(trace_violations)
+    for violation in violations:
+        print(violation.format(), file=sys.stderr)
+    for key in stale:
+        print(f"[STALE_TRACE_BASELINE] {key}: no longer violated; remove the row from the baseline", file=sys.stderr)
+    print(f"mbt-gate trace rules: {len(violations)} violations, {len(stale)} stale baseline rows")
+    return 1 if violations else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check MBT Option-B schema, 1:1 registry, and structural quality.")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root directory")
     parser.add_argument("--summary", action="store_true", help="print violation count summary by code")
+    parser.add_argument("--trace-rules", action="store_true", help="run only the trace-loading and negative-control rules (#2306)")
     args = parser.parse_args(argv)
+    if args.trace_rules:
+        return run_trace_rules(args.root)
     violations = check_repository(args.root)
     if args.summary:
         counts = Counter(v.code for v in violations)

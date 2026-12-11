@@ -145,6 +145,19 @@ class FastGatesTest(unittest.TestCase):
                 self.assert_gates(*gates)
                 changed.unlink()
 
+    def test_registered_mbt_source_selects_the_python_gate(self) -> None:
+        source = "crates/a/tests/port_contract/tick_shutdown_replay.rs"
+        self.write(source, "fn replay() {}\n")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write(source, "fn changed() {}\n")
+        self.assert_gates("license", "hygiene", "aislop")
+        self.write("mbt-replays/tick.json", '{"source": "./%s"}\n' % source)
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write(source, "fn changed_again() {}\n")
+        self.assert_gates("python", "license", "hygiene", "aislop")
+
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
         self.assert_gates("python", "aislop")
