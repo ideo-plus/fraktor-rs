@@ -57,6 +57,7 @@ impl SplitMix64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Property {
+  BuildsLikeTheModel,
   RoutesLikeTheModel,
   IndependentOfInsertionOrder,
   MovesOnlyTheChangedNodesKeys,
@@ -141,13 +142,17 @@ fn routing<R: Ring>(ring: &R, keys: &[String]) -> Vec<Option<String>> {
   keys.iter().map(|key| ring.node_for(key)).collect()
 }
 
-fn check_order_independence<R: Ring>(case: &Case, members: &BTreeSet<String>, expected: &[Option<String>]) -> bool {
+fn model_routing(members: &BTreeSet<String>, factor: u32, keys: &[String]) -> Vec<Option<String>> {
+  keys.iter().map(|key| model_owner(members, factor, key)).collect()
+}
+
+/// Rings built from the same members in different orders route alike.
+fn check_order_independence<R: Ring>(case: &Case, members: &BTreeSet<String>) -> bool {
   let ascending: Vec<String> = members.iter().cloned().collect();
   let descending: Vec<String> = ascending.iter().rev().cloned().collect();
   let incremental = descending.iter().fold(R::build(&[], case.factor), |ring, node| ring.add(node));
-  [R::build(&ascending, case.factor), R::build(&descending, case.factor), incremental]
-    .iter()
-    .all(|ring| routing(ring, &case.keys) == expected)
+  let reference = routing(&R::build(&ascending, case.factor), &case.keys);
+  [R::build(&descending, case.factor), incremental].iter().all(|ring| routing(ring, &case.keys) == reference)
 }
 
 fn moved_only_changed_keys(op: &Op, before: &[Option<String>], after: &[Option<String>]) -> bool {
@@ -163,6 +168,9 @@ fn violations<R: Ring>(case: &Case) -> BTreeSet<Property> {
   let mut ring = R::build(&case.initial, case.factor);
   let mut members: BTreeSet<String> = case.initial.iter().cloned().collect();
   let mut before = routing(&ring, &case.keys);
+  if before != model_routing(&members, case.factor, &case.keys) {
+    broken.insert(Property::BuildsLikeTheModel);
+  }
   for op in &case.ops {
     ring = match op {
       | Op::Add(node) => {
@@ -175,14 +183,13 @@ fn violations<R: Ring>(case: &Case) -> BTreeSet<Property> {
       },
     };
     let after = routing(&ring, &case.keys);
-    let expected: Vec<Option<String>> = case.keys.iter().map(|key| model_owner(&members, case.factor, key)).collect();
-    if after != expected {
+    if after != model_routing(&members, case.factor, &case.keys) {
       broken.insert(Property::RoutesLikeTheModel);
     }
     if !moved_only_changed_keys(op, &before, &after) {
       broken.insert(Property::MovesOnlyTheChangedNodesKeys);
     }
-    if !check_order_independence::<R>(case, &members, &after) {
+    if !check_order_independence::<R>(case, &members) {
       broken.insert(Property::IndependentOfInsertionOrder);
     }
     before = after;
@@ -207,11 +214,13 @@ const LAST_ADDED_WINS: u8 = 0;
 const NO_WRAP_AROUND: u8 = 1;
 const MODULO_PLACEMENT: u8 = 2;
 const FORGETS_REMOVE: u8 = 3;
+const BUILD_DROPS_THE_LAST_NODE: u8 = 4;
 
 impl<const DEFECT: u8> Ring for BrokenRing<DEFECT> {
   fn build(nodes: &[String], factor: u32) -> Self {
     let empty = Self { factor, positions: BTreeMap::new(), members: BTreeSet::new() };
-    nodes.iter().fold(empty, |ring, node| ring.add(node))
+    let kept = if DEFECT == BUILD_DROPS_THE_LAST_NODE && nodes.len() > 1 { &nodes[..nodes.len() - 1] } else { nodes };
+    kept.iter().fold(empty, |ring, node| ring.add(node))
   }
 
   fn add(&self, node: &str) -> Self {
@@ -309,17 +318,41 @@ fn a_ring_where_the_last_added_claimant_wins_is_caught() {
 
 #[test]
 fn a_ring_without_wrap_around_is_caught() {
-  assert_eq!(broken_properties::<BrokenRing<NO_WRAP_AROUND>>(), BTreeSet::from([Property::RoutesLikeTheModel]));
+  let expected = BTreeSet::from([Property::BuildsLikeTheModel, Property::RoutesLikeTheModel]);
+  assert_eq!(broken_properties::<BrokenRing<NO_WRAP_AROUND>>(), expected);
 }
 
 #[test]
 fn modulo_placement_is_caught_as_not_consistent() {
-  let expected = BTreeSet::from([Property::RoutesLikeTheModel, Property::MovesOnlyTheChangedNodesKeys]);
+  let expected = BTreeSet::from([
+    Property::BuildsLikeTheModel,
+    Property::RoutesLikeTheModel,
+    Property::MovesOnlyTheChangedNodesKeys,
+  ]);
   assert_eq!(broken_properties::<BrokenRing<MODULO_PLACEMENT>>(), expected);
 }
 
 #[test]
 fn a_ring_that_forgets_removals_is_caught() {
-  let expected = BTreeSet::from([Property::RoutesLikeTheModel, Property::IndependentOfInsertionOrder]);
-  assert_eq!(broken_properties::<BrokenRing<FORGETS_REMOVE>>(), expected);
+  assert_eq!(broken_properties::<BrokenRing<FORGETS_REMOVE>>(), BTreeSet::from([Property::RoutesLikeTheModel]));
+}
+
+#[test]
+fn a_ring_whose_constructor_drops_a_node_is_caught() {
+  let expected =
+    BTreeSet::from([Property::BuildsLikeTheModel, Property::RoutesLikeTheModel, Property::IndependentOfInsertionOrder]);
+  assert_eq!(broken_properties::<BrokenRing<BUILD_DROPS_THE_LAST_NODE>>(), expected);
+}
+
+// No drawn key hashes exactly onto a ring position, so this fixed key covers
+// that branch: the owner of the position itself, not the next one clockwise.
+#[test]
+fn a_key_on_a_ring_position_goes_to_that_positions_owner() {
+  let key = "\u{929d}\u{320f}";
+  assert!(
+    virtual_nodes("node-2", 1).any(|hash| hash == MurmurHash::string_hash(key)),
+    "the key sits on node-2's position"
+  );
+  let ring = Real::build(&["node-1".to_string(), "node-2".to_string()], 1);
+  assert_eq!(ring.node_for(key).as_deref(), Some("node-2"));
 }

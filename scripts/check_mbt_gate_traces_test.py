@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -72,6 +73,36 @@ class TraceRulesOnSyntheticRepo(unittest.TestCase):
         )
         write_text(self.root, SAMPLE_SOURCE, text)
         self.assert_trace_failure("TRACE_NOT_LOADED", "mbt-replays/sample.json")
+
+    def positive_trace_codes(self, body: str, preamble: str = "") -> list[tuple[str, str]]:
+        """Trace violations when the positive replay alone reads through `body` (#2306 review)."""
+        positive = "crates/fraktor-actor/tests/sample_positive_mbt_test.rs"
+        write_text(self.root, positive, f"{preamble}\n#[test]\nfn sample_replays_positive() {{\n  {body}\n}}\n")
+        data = json.loads((self.root / "mbt-replays/sample.json").read_text(encoding="utf-8"))
+        write_json(self.root, "mbt-replays/sample.json", {**data, "source": positive})
+        violations, _ = check_trace_rules(self.root, gate.load_replays(self.root, []))
+        return [(v.code, v.path) for v in violations]
+
+    def test_fixture_counts_only_as_a_read_argument(self) -> None:
+        not_loaded = ("TRACE_NOT_LOADED", "mbt-replays/sample.json")
+        write_text(self.root, "crates/fraktor-actor/tests/other.json", "[]\n")
+        write_text(self.root, "crates/fraktor-actor/tests/elsewhere/sample_traces.json", "[]\n")
+        for preamble, body in (
+            ('const EXPECTED: &str = "sample_traces.json";', 'let _t = include_str!("other.json");'),
+            ("", 'let _t = include_str!("other.json"); assert_eq!("sample_traces.json", "sample_traces.json");'),
+            ("", 'let _t = include_str!("elsewhere/sample_traces.json");'),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(not_loaded, self.positive_trace_codes(body, preamble))
+        for preamble, body in (
+            ("", r'let _t = include_str!("sample\x5ftraces.json");'),
+            ("", 'let _t = include_str! { "sample_traces.json" };'),
+            ("", 'let _t = include_str!("./elsewhere/../sample_traces.json");'),
+            ('use std::fs::read_to_string as read_fixture;\nconst TRACE: &str = "crates/fraktor-actor/tests/sample_traces.json";',
+             "let _t = read_fixture(TRACE).unwrap();"),
+        ):
+            with self.subTest(body=body):
+                self.assertNotIn(not_loaded, self.positive_trace_codes(body, preamble))
 
     def test_replay_without_source_fails(self) -> None:
         data = json.loads((self.root / "mbt-replays/sample-mutants.json").read_text(encoding="utf-8"))
@@ -145,6 +176,19 @@ class TraceRulesOnSyntheticRepo(unittest.TestCase):
         rows = [{**row, "issue": "#2175", "path": f"x/{index}.rs"} for index in range(BASELINE_CEILING + 1)]
         write_text(self.root, BASELINE_REL, json.dumps(rows))
         self.assert_trace_failure("INVALID_TRACE_BASELINE", BASELINE_REL)
+
+    def test_baseline_cannot_swap_a_row_for_a_new_key(self) -> None:
+        old = {"code": "MBT_FILE_WITHOUT_TRACE", "path": "x/old.rs", "issue": "#2175", "reason": "r"}
+        write_text(self.root, BASELINE_REL, json.dumps([old]))
+        git = ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"]):
+            subprocess.run([*git, *args], check=True)
+        replays = gate.load_replays(self.root, [])
+        write_text(self.root, BASELINE_REL, json.dumps([{**old, "path": "x/new.rs"}]))
+        violations, _ = check_trace_rules(self.root, replays, base_ref="HEAD")
+        self.assertIn(("INVALID_TRACE_BASELINE", BASELINE_REL), [(v.code, v.path) for v in violations])
+        write_text(self.root, BASELINE_REL, json.dumps([]))
+        self.assertEqual(check_trace_rules(self.root, replays, base_ref="HEAD")[0], [])
 
     def test_stale_baseline_row_is_reported_without_failing(self) -> None:
         row = {"code": "MBT_FILE_WITHOUT_TRACE", "path": SAMPLE_SOURCE, "issue": "#2175", "reason": "fixed since"}

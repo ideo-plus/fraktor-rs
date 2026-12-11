@@ -58,8 +58,14 @@ enum Property {
   KeepsCreditWhileOpen,
   RequestedEqualsReceivedPlusInFlight,
   ReplenishesLikePekko,
+  // fraktor's contract, not Pekko's: an element nobody requested is refused
+  // (Pekko accepts it while the buffer has room; findings S1).
+  FraktorRefusesUnsolicitedElements,
   NoRequestAfterCompletion,
   CancelDiscardsTheBuffer,
+  // fraktor's contract, not Pekko's: cancelling after upstream completion still
+  // empties the buffer (Pekko clears it only before completion; findings S3).
+  FraktorCancelAfterCompletionDiscardsTheBuffer,
   DemandCountsLikePekko,
   NonPositiveRequestIsRejected,
 }
@@ -173,6 +179,7 @@ struct Run<B: Budget> {
   dequeued: u64,
   discarded: u64,
   ended: bool,
+  upstream_completed: bool,
 }
 
 impl<B: Budget> Run<B> {
@@ -187,7 +194,7 @@ impl<B: Budget> Run<B> {
       received: 0,
     };
     let broken = if prefetch == capacity { BTreeSet::new() } else { BTreeSet::from([Property::ReplenishesLikePekko]) };
-    (Self { budget, model, accepted: 0, dequeued: 0, discarded: 0, ended: false }, broken)
+    (Self { budget, model, accepted: 0, dequeued: 0, discarded: 0, ended: false, upstream_completed: false }, broken)
   }
 
   fn apply(&mut self, event: Event, broken: &mut BTreeSet<Property>) {
@@ -197,10 +204,15 @@ impl<B: Budget> Run<B> {
         if matches!(event, Event::Next) == unsolicited {
           return;
         }
+        let pekko_would_accept = !self.model.completed && self.model.buffered < self.model.capacity;
         let expected = self.model.next();
         let accepted = self.budget.on_next();
         if accepted.is_some() != expected {
-          broken.insert(Property::ReplenishesLikePekko);
+          broken.insert(if unsolicited && pekko_would_accept {
+            Property::FraktorRefusesUnsolicitedElements
+          } else {
+            Property::ReplenishesLikePekko
+          });
         }
         if let Some(next) = accepted {
           self.budget = next;
@@ -209,6 +221,7 @@ impl<B: Budget> Run<B> {
       },
       | Event::Dequeue => self.dequeue(broken),
       | Event::Complete => {
+        self.upstream_completed = true;
         self.model.completed = true;
         self.ended = true;
         self.budget = self.budget.on_complete();
@@ -220,7 +233,11 @@ impl<B: Budget> Run<B> {
         self.model.buffered = 0;
         self.budget = self.budget.on_cancel();
         if self.budget.real().buffered != 0 {
-          broken.insert(Property::CancelDiscardsTheBuffer);
+          broken.insert(if self.upstream_completed {
+            Property::FraktorCancelAfterCompletionDiscardsTheBuffer
+          } else {
+            Property::CancelDiscardsTheBuffer
+          });
         }
       },
     }
@@ -444,6 +461,20 @@ impl Demand for LenientDemand {
   }
 }
 
+// The drawn sequences never drain half of a 64-element buffer before ending,
+// so this fixed case reaches the first replenish at that capacity.
+#[test]
+fn a_64_element_buffer_replenishes_32_after_32_dequeues() {
+  let (mut budget, prefetch) = InputBufferBudget::new(64).on_subscribe();
+  assert_eq!(prefetch, 64);
+  for round in 1..=32 {
+    budget = budget.on_next().expect("a requested element is accepted");
+    let (next, replenish) = budget.on_dequeue().expect("the buffered element is dequeued");
+    budget = next;
+    assert_eq!(replenish, if round == 32 { 32 } else { 0 }, "dequeue {round}");
+  }
+}
+
 #[test]
 fn the_real_budgets_keep_every_property() {
   assert_eq!(input_violations::<InputBufferBudget>(), BTreeSet::new());
@@ -456,6 +487,7 @@ fn over_requesting_is_caught_as_a_buffer_overrun_risk() {
     Property::NeverMoreOutstandingThanCapacity,
     Property::RequestedEqualsReceivedPlusInFlight,
     Property::ReplenishesLikePekko,
+    Property::FraktorRefusesUnsolicitedElements,
   ]);
   assert_eq!(input_violations::<OverRequests>(), expected);
 }
@@ -486,6 +518,7 @@ fn accepting_unsolicited_elements_is_caught() {
     Property::NeverMoreOutstandingThanCapacity,
     Property::RequestedEqualsReceivedPlusInFlight,
     Property::ReplenishesLikePekko,
+    Property::FraktorRefusesUnsolicitedElements,
   ]);
   assert_eq!(input_violations::<AcceptsUnsolicitedElements>(), expected);
 }
@@ -496,6 +529,7 @@ fn keeping_the_buffer_on_cancel_is_caught() {
     Property::RequestedEqualsReceivedPlusInFlight,
     Property::ReplenishesLikePekko,
     Property::CancelDiscardsTheBuffer,
+    Property::FraktorCancelAfterCompletionDiscardsTheBuffer,
   ]);
   assert_eq!(input_violations::<CancelKeepsTheBuffer>(), expected);
 }

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -216,6 +217,19 @@ def changed_paths(base: str) -> set[str]:
     return tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
 
 
+def registered_mbt_sources() -> set[str]:
+    """MBT sources named by `mbt-replays/*.json`, which the python gate's MBT checks read whatever their name."""
+    sources: set[str] = set()
+    for registration in Path("mbt-replays").glob("*.json"):
+        try:
+            source = json.loads(registration.read_text(encoding="utf-8")).get("source")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(source, str):
+            sources.add(source)
+    return sources
+
+
 def gates_for_changes() -> set[str]:
     base = merge_base()
     paths = changed_paths(base)
@@ -225,6 +239,8 @@ def gates_for_changes() -> set[str]:
         gate for gate, patterns in GATE_INPUTS.items()
         if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
     }
+    if "python" not in gates and paths & registered_mbt_sources():
+        gates.add("python")
     if paths and "license" not in gates and license_inputs_changed(paths, base):
         gates.add("license")
     return gates

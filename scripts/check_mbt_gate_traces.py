@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Trace-loading and negative-control rules of scripts/check_mbt_gate.py (#2306).
 
-Every registered replay must read a Quint trace (its registered fixture through
-`include_str!`/file reads, or `quint_connect`), every MBT test file must read one,
-and every spec with a non-negative replay must have a negative-control replay.
+Every registered replay must read a Quint trace (its registered fixture as the
+argument of an `include_str!`/file read reachable from its test, or
+`quint_connect`), every MBT test file must read one, and every spec with a non-negative replay must have a negative-control replay.
 Known gaps live in `scripts/mbt-trace-gate-baseline.json`, one row per violation
 with the issue that removes it. A violation outside the baseline fails; a row
-that no longer matches a violation is reported so the baseline can shrink.
+that no longer matches a violation is reported so the baseline can shrink, and
+a row whose key the base commit's baseline lacks fails.
 Design: docs/design/mbt-definition-and-gate.md section 7.
 """
 
@@ -15,9 +16,10 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
 from pathlib import Path
 
+from check_direct_spin_mutex import _git_show_text, detect_base_ref
+from check_mbt_gate_negative import ReplaySource, RustPath, fixture_paths, fixture_references, read_paths
 from check_mbt_gate_scan import ReplayEntry, Violation, fail, iter_repo_files, strip_comments, TEST_ATTR_RE
 
 BASELINE_REL = "scripts/mbt-trace-gate-baseline.json"
@@ -25,48 +27,33 @@ TRACE_CODES = ("TRACE_NOT_LOADED", "MBT_FILE_WITHOUT_TRACE", "SPEC_WITHOUT_NEGAT
 # The baseline only shrinks: its size and issues when #2306 was last rebased onto main at dec18a4b4.
 BASELINE_CEILING = 151
 BASELINE_ISSUES = frozenset({"#1889", "#1891", "#1893", "#1895", "#1896", "#1898", "#1900", "#1901", "#2175"})
-JSON_LITERAL_RE = re.compile(r'"([^"\\\n]*\.json)"')
-TRACE_LOADER_RE = re.compile(r"\binclude_str!\s*\(|\bread_to_string\s*\(|\bfs::read\s*\(|\bFile::open\s*\(")
 QUINT_CONNECT_RE = re.compile(r"\bquint_connect\b|#\[\s*quint_(?:run|test)\b")
 ISSUE_RE = re.compile(r"^#[1-9][0-9]*$")
 
 
-@dataclass(frozen=True)
-class TraceEvidence:
-    """What a comment-stripped MBT source shows about reading Quint traces."""
+class TraceSource:
+    """An MBT source parsed with the negative-control reader, so a fixture counts only as a read argument."""
 
-    has_loader: bool
-    uses_quint_connect: bool
-    json_names: frozenset[str]
+    def __init__(self, text: str) -> None:
+        self.parsed = ReplaySource.parse(text)
+        self.uses_quint_connect = bool(QUINT_CONNECT_RE.search(strip_comments(text)))
 
-    @classmethod
-    def of(cls, text: str) -> TraceEvidence:
-        clean = strip_comments(text)
-        return cls(
-            has_loader=bool(TRACE_LOADER_RE.search(clean)),
-            uses_quint_connect=bool(QUINT_CONNECT_RE.search(clean)),
-            json_names=frozenset(Path(name).name for name in JSON_LITERAL_RE.findall(clean)),
-        )
+    def all_items(self) -> dict[RustPath, list[str]]:
+        return {**self.parsed.constants, **{path: function.body for path, function in self.parsed.functions.items()}}
 
     def reads_any_trace(self) -> bool:
-        return self.uses_quint_connect or (self.has_loader and bool(self.json_names))
+        reads = (value for path, body in self.all_items().items() for value, _ in read_paths(self.parsed, path[:-1], body))
+        return self.uses_quint_connect or any(value.suffix == ".json" for value in reads)
 
-    def missing_fixtures(self, fixtures: list[str]) -> list[str]:
-        if not self.has_loader:
-            return list(fixtures)
-        return [fixture for fixture in fixtures if Path(fixture).name not in self.json_names]
-
-
-def registered_fixtures(data: dict) -> list[str]:
-    fixture, fixtures = data.get("fixture"), data.get("fixtures")
-    if isinstance(fixture, str) and fixture:
-        return [fixture]
-    if isinstance(fixtures, list):
-        return [item for item in fixtures if isinstance(item, str) and item]
-    return []
+    def unread_fixtures(self, entry: ReplayEntry) -> list[str]:
+        """Registered fixtures that the registered test (or the whole file when it is unresolved) never reads."""
+        test = entry.data.get("test")
+        path = self.parsed.test_path(test) if isinstance(test, str) and test else None
+        bodies = self.parsed.reachable(path)[0] if path else self.all_items()
+        return sorted(str(missing) for missing in fixture_paths(entry) - fixture_references(entry, self.parsed, bodies))
 
 
-def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evidence: dict[str, TraceEvidence], violations: list[Violation]) -> None:
+def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evidence: dict[str, TraceSource], violations: list[Violation]) -> None:
     """A replay reads each registered fixture, or reads a trace through quint-connect when it has none."""
     for entry in replays.values():
         source = entry.data.get("source")
@@ -74,9 +61,8 @@ def check_replay_trace_loading(root: Path, replays: dict[str, ReplayEntry], evid
             fail(violations, "TRACE_NOT_LOADED", entry.path, "replay has no MBT source that reads a Quint trace")
             continue
         found = evidence[source]
-        fixtures = registered_fixtures(entry.data)
-        if fixtures:
-            missing = found.missing_fixtures(fixtures)
+        if fixture_paths(entry):
+            missing = found.unread_fixtures(entry)
             if missing:
                 fail(violations, "TRACE_NOT_LOADED", entry.path, f"`{source}` does not load registered fixture(s) {missing}")
         elif not found.reads_any_trace():
@@ -100,7 +86,7 @@ def mbt_test_files(root: Path) -> list[str]:
     return found
 
 
-def check_mbt_files_read_traces(evidence: dict[str, TraceEvidence], mbt_files: list[str], violations: list[Violation]) -> None:
+def check_mbt_files_read_traces(evidence: dict[str, TraceSource], mbt_files: list[str], violations: list[Violation]) -> None:
     for rel in mbt_files:
         if not evidence[rel].reads_any_trace():
             fail(violations, "MBT_FILE_WITHOUT_TRACE", rel, "MBT test file reads no Quint trace (fixture JSON or quint-connect)")
@@ -122,8 +108,20 @@ def check_specs_have_negative_controls(replays: dict[str, ReplayEntry], violatio
             fail(violations, "SPEC_WITHOUT_NEGATIVE_CONTROL", spec, f"no negative-control replay among {sorted(ids)}")
 
 
-def load_baseline(root: Path, violations: list[Violation]) -> set[tuple[str, str]]:
-    """Read `(code, path)` keys from the baseline; a row without a tracking issue is itself a violation."""
+def base_baseline_keys(root: Path, base_ref: str | None) -> set[tuple[str, str]] | None:
+    """Keys of the baseline at the base commit, or None when the base has no baseline yet."""
+    text = _git_show_text(root, base_ref, BASELINE_REL) if base_ref else None
+    try:
+        rows = json.loads(text) if text is not None else None
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    return {(row.get("code"), row.get("path")) for row in rows if isinstance(row, dict)}
+
+
+def load_baseline(root: Path, violations: list[Violation], base_keys: set[tuple[str, str]] | None) -> set[tuple[str, str]]:
+    """Read `(code, path)` keys from the baseline; a row without a tracking issue, or new since the base, is itself a violation."""
     path = root / BASELINE_REL
     if not path.is_file():
         return set()
@@ -140,19 +138,25 @@ def load_baseline(root: Path, violations: list[Violation]) -> set[tuple[str, str
             continue
         if row["issue"] not in BASELINE_ISSUES:
             fail(violations, "INVALID_TRACE_BASELINE", BASELINE_REL, f"issue {row['issue']} is not one the baseline was created with")
-        keys.add((row["code"], row["path"]))
+        key = (row["code"], row["path"])
+        if base_keys is not None and key not in base_keys:
+            fail(violations, "INVALID_TRACE_BASELINE", BASELINE_REL, f"row {row['code']} {row['path']} is not in the base baseline; fix the violation instead")
+            continue
+        keys.add(key)
     if isinstance(rows, list) and len(rows) > BASELINE_CEILING:
         fail(violations, "INVALID_TRACE_BASELINE", BASELINE_REL, f"{len(rows)} rows exceed the ceiling {BASELINE_CEILING}; fix the violation instead")
     return keys
 
 
-def check_trace_rules(root: Path, replays: dict[str, ReplayEntry]) -> tuple[list[Violation], list[str]]:
-    """Return `(violations outside the baseline, stale baseline keys)`."""
+def check_trace_rules(
+    root: Path, replays: dict[str, ReplayEntry], base_ref: str | None = None,
+) -> tuple[list[Violation], list[str]]:
+    """Return `(violations outside the baseline, stale baseline keys)`; the baseline may only lose keys against `base_ref`."""
     found: list[Violation] = []
     mbt_files = mbt_test_files(root)
     sources = {entry.data["source"] for entry in replays.values() if isinstance(entry.data.get("source"), str)}
     evidence = {
-        rel: TraceEvidence.of((root / rel).read_text(encoding="utf-8"))
+        rel: TraceSource((root / rel).read_text(encoding="utf-8"))
         for rel in sorted(sources | set(mbt_files))
         if rel and (root / rel).is_file()
     }
@@ -160,7 +164,7 @@ def check_trace_rules(root: Path, replays: dict[str, ReplayEntry]) -> tuple[list
     check_mbt_files_read_traces(evidence, mbt_files, found)
     check_specs_have_negative_controls(replays, found)
     baseline_problems: list[Violation] = []
-    baseline = load_baseline(root, baseline_problems)
+    baseline = load_baseline(root, baseline_problems, base_baseline_keys(root, base_ref or detect_base_ref(root, None)))
     current = {(v.code, v.path) for v in found}
     stale = sorted(f"{code} {path}" for code, path in baseline - current)
     return baseline_problems + [v for v in found if (v.code, v.path) not in baseline], stale
