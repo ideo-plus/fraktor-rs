@@ -101,6 +101,45 @@ class DomainLeanCoverageTest(unittest.TestCase):
         self.assertIn("contains `admit`", err)
         self.assertIn("contains `axiom`", err)
 
+    def test_sorry_ax_in_proofs_fails(self) -> None:
+        for body in ("exact sorryAx False", "exact Lean.sorryAx False true"):
+            with self.subTest(body=body):
+                self.write(PROOFS, f"theorem ok : True := trivial\ntheorem bad : False := by\n  {body}\n")
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorryAx`", err)
+
+    def test_comment_marker_inside_lean_string_or_char_does_not_hide_sorry(self) -> None:
+        for marker in ('def marker : String := "/-"', "def quote : Char := '\"'", 'def esc : String := "\\"/-"'):
+            with self.subTest(marker=marker):
+                self.write(PROOFS, f"theorem ok : True := trivial\n{marker}\ntheorem bad : False := by sorry\n")
+                code, err = self.run_main(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("contains `sorry`", err)
+
+    def test_forbidden_words_in_lean_strings_and_primed_names_pass(self) -> None:
+        self.write(PROOFS, 'theorem h\' : True := trivial\ndef msg : String := "no sorry here"\n')
+        self.assertEqual(self.run_main(self.root), (0, ""))
+
+    def test_comment_and_string_contents_do_not_hide_domain_items(self) -> None:
+        for text in (
+            "// /*\npub struct X;\n// */\n",
+            '#[path = "a//b.rs"] mod a; pub struct X;\n',
+            '#[doc = "Returns [0, capacity)."]\npub struct X;\n',
+            "#[doc = r#\"quote \" and [\"#]\npub struct X;\n",
+            "/* outer /* nested */ still comment */\npub struct X;\n",
+            "#[doc = '['] mod a;\npub struct X;\n",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(check_domain_lean_coverage.is_module_wiring(text))
+
+    def test_wiring_with_comment_markers_in_comments_and_strings_stays_wiring(self) -> None:
+        text = (
+            "/* outer /* nested */ */\n// it's a \"note\" with /* and [\n"
+            '#[path = "x//y.rs"]\nmod x;\n#[doc = "[["]\npub use x::X;\n'
+        )
+        self.assertTrue(check_domain_lean_coverage.is_module_wiring(text))
+
     def test_proofs_without_theorem_fail(self) -> None:
         self.write(PROOFS, "def drains_idle : Bool := true\n-- theorem in a comment\n")
         code, err = self.run_main(self.root)

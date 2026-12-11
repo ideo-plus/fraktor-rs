@@ -6,7 +6,7 @@ Each implementation file under `crates/fraktor-actor-kernel-domain/src` must be 
 its exact path in `rust_paths` of a target in `tools/lean/targets.json`. Globs there select
 Lean CI runs but do not count as registration here. The target's
 `tools/lean/<lake_target>/Proofs.lean` must exist, state at least one theorem, and contain
-no `sorry`, `admit` or `axiom`. A file whose only items are `mod x;` and `use ...;` is
+no `sorry`, `sorryAx`, `admit` or `axiom`. A file whose only items are `mod x;` and `use ...;` is
 module wiring and is not checked. Test files (`*_test.rs`, `tests/`) are not checked.
 """
 
@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DOMAIN_SRC = Path("crates/fraktor-actor-kernel-domain/src")
 TARGETS_JSON = Path("tools/lean/targets.json")
 
-RUST_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
-RUST_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_']")
+RAW_STRING_RE = re.compile(r'r(#*)"')
 RUST_WIRING_ITEM_RE = re.compile(
     r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:mod\s+[A-Za-z_][A-Za-z0-9_]*|use\s+[^;]+|extern\s+crate\s+[^;]+)\s*;"
 )
@@ -32,7 +32,9 @@ LEAN_THEOREM_RE = re.compile(
     r"^\s*(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec)\s+)*(?:theorem|lemma)\s",
     re.MULTILINE,
 )
-LEAN_FORBIDDEN_RE = re.compile(r"(?<![A-Za-z0-9_.'])(sorry|admit|axiom)(?![A-Za-z0-9_'])")
+LEAN_FORBIDDEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.'])(sorry|admit|axiom)(?![A-Za-z0-9_'])|(?<![A-Za-z0-9_'])(sorryAx)(?![A-Za-z0-9_'])"
+)
 
 
 @dataclass(frozen=True)
@@ -46,7 +48,71 @@ class Target:
         return Path("tools/lean") / self.lake_target / "Proofs.lean"
 
 
+def _skip_quoted(text: str, i: int) -> int:
+    """Index just past the `"`-string or `'`-char literal opening at `i`, honouring backslash escapes."""
+    quote = text[i]
+    i += 1
+    while i < len(text) and text[i] != quote:
+        i += 2 if text[i] == "\\" else 1
+    return i + 1
+
+
+def _char_literal_end(text: str, i: int) -> int | None:
+    """End of a char literal at `i`, or None when the `'` is a lifetime, label or primed name."""
+    if i > 0 and IDENT_CHAR_RE.match(text[i - 1]):
+        return None
+    if text.startswith("\\", i + 1):
+        return _skip_quoted(text, i)
+    if i + 2 < len(text) and text[i + 1] != "\n" and text[i + 2] == "'":
+        return i + 3
+    return None
+
+
+def strip_comments_and_literals(text: str, line: str, block_open: str, block_close: str) -> str:
+    """Drop comments (nested blocks included) and empty every string and char literal to `""`.
+
+    A comment marker inside a literal and a quote inside a comment are both inert, so later
+    passes only see code.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        raw = RAW_STRING_RE.match(text, i)
+        if raw and not (i > 0 and IDENT_CHAR_RE.match(text[i - 1]) and text[i - 1] not in "bc"):
+            end = text.find('"' + raw.group(1), raw.end())
+            i = len(text) if end < 0 else end + 1 + len(raw.group(1))
+            out.append('""')
+        elif text.startswith(line, i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif text.startswith(block_open, i):
+            depth = 0
+            while i < len(text):
+                if text.startswith(block_open, i):
+                    depth += 1
+                    i += len(block_open)
+                elif text.startswith(block_close, i):
+                    depth -= 1
+                    i += len(block_close)
+                    if depth == 0:
+                        break
+                else:
+                    i += 1
+            out.append(" ")
+        elif text[i] == '"':
+            i = _skip_quoted(text, i)
+            out.append('""')
+        elif text[i] == "'" and (end := _char_literal_end(text, i)) is not None:
+            i = end
+            out.append('""')
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def strip_rust_attributes(text: str) -> str:
+    """Remove `#[...]` and `#![...]`; call on text whose literals are already emptied."""
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -70,9 +136,7 @@ def strip_rust_attributes(text: str) -> str:
 
 def is_module_wiring(text: str) -> bool:
     """True when the file holds only `mod x;`, `use ...;` and attributes; anything else is a domain file."""
-    code = RUST_BLOCK_COMMENT_RE.sub(" ", text)
-    code = RUST_LINE_COMMENT_RE.sub(" ", code)
-    code = strip_rust_attributes(code)
+    code = strip_rust_attributes(strip_comments_and_literals(text, "//", "/*", "*/"))
     code = RUST_WIRING_ITEM_RE.sub(" ", code)
     return not code.strip()
 
@@ -94,28 +158,6 @@ def domain_files(root: Path) -> list[str]:
     return files
 
 
-def strip_lean_comments(text: str) -> str:
-    out: list[str] = []
-    i = 0
-    depth = 0
-    while i < len(text):
-        if text.startswith("/-", i):
-            depth += 1
-            i += 2
-        elif depth and text.startswith("-/", i):
-            depth -= 1
-            i += 2
-        elif depth:
-            i += 1
-        elif text.startswith("--", i):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-        else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
-
-
 def load_targets(root: Path) -> list[Target]:
     data = json.loads((root / TARGETS_JSON).read_text(encoding="utf-8"))
     return [
@@ -134,14 +176,14 @@ def proof_errors(root: Path, rust_path: str, target: Target) -> list[str]:
             f"  fix: write {proofs} with theorems about {rust_path} and import it from "
             f"tools/lean/{target.lake_target}.lean"
         ]
-    code = strip_lean_comments(path.read_text(encoding="utf-8"))
+    code = strip_comments_and_literals(path.read_text(encoding="utf-8"), "--", "/-", "-/")
     errors: list[str] = []
     if not LEAN_THEOREM_RE.search(code):
         errors.append(f"{where}: {proofs} states no theorem\n  fix: prove at least one theorem about {rust_path}")
-    for word in sorted({m.group(1) for m in LEAN_FORBIDDEN_RE.finditer(code)}):
+    for word in sorted({m.group(1) or m.group(2) for m in LEAN_FORBIDDEN_RE.finditer(code)}):
         errors.append(
             f"{where}: {proofs} contains `{word}`\n"
-            f"  fix: finish the proof; `sorry`, `admit` and `axiom` are not accepted without owner approval"
+            f"  fix: finish the proof; `sorry`, `sorryAx`, `admit` and `axiom` are not accepted without owner approval"
         )
     return errors
 
