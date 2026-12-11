@@ -27,6 +27,7 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::time::Duration;
 
 use super::actor_cell::ActorCell;
+use super::clock_generation::ClockGeneration;
 use super::executor_value::{ActorKey, ExecutorState, SharedTables, ILLEGAL_ARGUMENT_CAUSE};
 use crate::kernel::{
   actor::check_max_delay,
@@ -305,9 +306,14 @@ impl SharedTables {
     });
   }
 
-  /// Fires the earliest receive timeout when its deadline has come by `now`.
-  pub(super) fn fire_one_receive_timeout(&self, now: Duration) -> bool {
+  /// Fires the earliest receive timeout when its deadline has come by `now`, read
+  /// from the clock of `generation`. Nothing fires when the clock has been
+  /// replaced since, because the deadlines have moved with it.
+  pub(super) fn fire_one_receive_timeout(&self, now: Duration, generation: ClockGeneration) -> bool {
     let outcome = self.inner.with(|s| {
+      if s.clock_generation != generation {
+        return None;
+      }
       let (&(deadline, seq), &(key, version)) = s.receive_timeout_index.iter().next()?;
       if deadline > now {
         return None;

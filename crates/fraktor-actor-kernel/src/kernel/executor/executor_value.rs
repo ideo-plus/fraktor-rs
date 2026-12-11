@@ -957,7 +957,9 @@ pub(super) struct ExecutorState {
   /// Parents whose `child_terminated` hook attempted to spawn a child while
   /// terminating, keyed per parent actor so concurrent hooks never interfere (C1).
   hook_child_creation_refused: BTreeSet<ActorKey>,
-  pub(super) clock: Option<Arc<dyn Clock>>,
+  /// The generation of [`SharedTables::clock`], advanced with it in the
+  /// same section, so a deadline taken under this lock is compared with a
+  /// time read from the clock of the same generation.
   pub(super) clock_generation: ClockGeneration,
   pub(super) dispatch_settings: DispatchSettings,
   pub(super) deployer: Deployer,
@@ -1182,6 +1184,11 @@ pub(crate) struct SharedTables {
   internal_task_executor: Arc<InternalTaskExecutor>,
   pub(super) not_influence_receive_timeout: Arc<NotInfluenceRegistry>,
   timer_floor: Arc<TimerFloor>,
+  /// The installed monotonic clock and its generation, under a lock of its
+  /// own so that reading the time takes no executor lock. It is replaced
+  /// only inside the executor's lock, together with
+  /// [`ExecutorState::clock_generation`].
+  clock: LockCell<(Option<Arc<dyn Clock>>, ClockGeneration)>,
   /// The system's failure catcher, under a lock of its own so that a
   /// message delivery reads it without the executor's lock.
   catcher: LockCell<Option<Arc<dyn FailureCatcher>>>,
@@ -1349,7 +1356,6 @@ impl Executor {
       drained_system_callbacks: Vec::new(),
       dead_letter_listener: None,
       hook_child_creation_refused: BTreeSet::new(),
-      clock: None,
       clock_generation: ClockGeneration::initial(),
       dispatch_settings: DispatchSettings::default(),
       deployer: Deployer::default(),
@@ -1463,6 +1469,7 @@ impl Executor {
         internal_task_executor,
         not_influence_receive_timeout: Arc::new(NotInfluenceRegistry::new()),
         timer_floor,
+        clock: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::clock", (None, ClockGeneration::initial())),
         catcher: LockCell::new(SpinLockFactory.new_lock(), "SharedTables::catcher", failure_catcher),
         routes_closed,
         fatal: AtomicBool::new(false),
@@ -2349,9 +2356,9 @@ impl SharedTables {
   pub(crate) fn start_dead_letter_listener(&self, settings: DeadLetterSettings) -> ActorRef {
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.as_ref().clone();
-    let (clock, bus, strategy) = self.inner.with(|s| {
-      (s.clock.clone(), s.event_stream.as_ref().map(|stream| stream.downgrade()), s.guardian_strategy.clone())
-    });
+    let (clock, _) = self.clock_sample();
+    let (bus, strategy) =
+      self.inner.with(|s| (s.event_stream.as_ref().map(|stream| stream.downgrade()), s.guardian_strategy.clone()));
     let boundary = self.boundary.clone();
     let sink = self.event_sink.clone();
     let props = Props::new(move || DeadLetterListenerActor {
@@ -2461,8 +2468,12 @@ impl SharedTables {
     let retired = self.inner.with(|s| {
       let old_scheduler_clock =
         self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
-      let old_clock = s.clock.replace(clock);
       s.clock_generation.advance();
+      let generation = s.clock_generation;
+      let old_clock = self.clock.with(|slot| {
+        slot.1 = generation;
+        slot.0.replace(clock)
+      });
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
         let delta_nanos = (installed_now.as_nanos() as i128).saturating_sub(previous_now.as_nanos() as i128);
@@ -2486,8 +2497,20 @@ impl SharedTables {
   /// Returns the monotonic time of the installed clock, or of the
   /// boundary when no clock is installed, or `None` when neither exists.
   pub(super) fn now_opt(&self) -> Option<Duration> {
-    let clock = self.inner.with(|s| s.clock.clone());
-    self.clock_now(clock.as_deref())
+    self.now_with_generation().map(|(now, _)| now)
+  }
+
+  /// Returns the installed clock and its generation, taking no executor
+  /// lock.
+  pub(super) fn clock_sample(&self) -> (Option<Arc<dyn Clock>>, ClockGeneration) {
+    self.clock.with(|slot| slot.clone())
+  }
+
+  /// Returns [`now_opt`](Self::now_opt) with the generation of the clock it
+  /// was read from, taking no executor lock.
+  pub(super) fn now_with_generation(&self) -> Option<(Duration, ClockGeneration)> {
+    let (clock, generation) = self.clock_sample();
+    self.clock_now(clock.as_deref()).map(|now| (now, generation))
   }
 
   pub(super) fn clock_now(&self, clock: Option<&dyn Clock>) -> Option<Duration> {
@@ -2510,44 +2533,49 @@ impl SharedTables {
 
   /// Fires the actor and scatter-gather timers that are due.
   ///
-  /// The floor of the deadlines is read first, so that a look that finds
-  /// nothing due takes no lock.
+  /// The time is read without the executor's lock and compared with the
+  /// floor of the deadlines first, so that a look that finds nothing due
+  /// takes no executor lock. A deadline is compared only with a time read
+  /// from the clock of the generation it was taken under; when the clock
+  /// is replaced in between, which moves the deadlines, the time is read
+  /// again.
   pub(super) fn fire_due_timers(&self) {
     if self.timer_floor.is_empty() {
       return;
     }
-    let Some(now) = self.now_opt() else {
-      return;
-    };
-    if !self.timer_floor.may_be_due(now) {
-      return;
-    }
-    let Some(mut next) = self.inner.with(ExecutorState::next_timer_to_floor) else {
-      return;
-    };
-    loop {
-      let (deadline, kind) = next;
-      if deadline > now {
-        return;
-      }
-      match kind {
-        | ExecutorTimer::ReceiveTimeout => {
-          self.fire_one_receive_timeout(now);
-        },
-        | ExecutorTimer::Fsm => {
-          self.fire_one_fsm_timer(now);
-        },
-        | ExecutorTimer::ScatterGather(key) => {
-          let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
-          if let Some(expire) = expire {
-            expire();
-          }
-        },
-      }
-      let Some(timer) = self.inner.with(ExecutorState::next_timer_to_floor) else {
+    'sample: loop {
+      let Some((now, generation)) = self.now_with_generation() else {
         return;
       };
-      next = timer;
+      if !self.timer_floor.may_be_due(now) {
+        return;
+      }
+      loop {
+        let next = self.inner.with(|state| (state.clock_generation == generation).then(|| state.next_timer_to_floor()));
+        let Some(next) = next else {
+          continue 'sample;
+        };
+        let Some((deadline, kind)) = next else {
+          return;
+        };
+        if deadline > now {
+          return;
+        }
+        match kind {
+          | ExecutorTimer::ReceiveTimeout => {
+            self.fire_one_receive_timeout(now, generation);
+          },
+          | ExecutorTimer::Fsm => {
+            self.fire_one_fsm_timer(now, generation);
+          },
+          | ExecutorTimer::ScatterGather(key) => {
+            let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
+            if let Some(expire) = expire {
+              expire();
+            }
+          },
+        }
+      }
     }
   }
 
@@ -4362,7 +4390,7 @@ impl SharedTables {
     }
     let catcher = self.failure_catcher();
     let frame = self.enter_frame(target);
-    let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, _sender, death_pact, _) = cell.receive(self, message, sender, catcher.as_deref());
     let outcome = match (outcome, death_pact) {
       | (HookOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
         message: Some(String::from(exception.message())),
@@ -6836,10 +6864,11 @@ impl SharedTables {
     let timeout_begun = self.receive_timeout_begin(cell, Some(payload_type));
     let catcher = self.failure_catcher();
     let failed_type = message.payload_type_name();
-    let failed_payload = cell.retains_message_during_receive().then(|| message.clone());
-    let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
+    let (outcome, sender, death_pact, failed_payload) = if let Some(identify) = message.downcast_ref::<Identify>() {
       let _frame = CellFrame::enter(cell.activity());
-      Self::invoke_identify(cell, identify, sender, catcher.as_deref())
+      let failed_payload = cell.retains_message_during_receive().then(|| message.clone());
+      let (outcome, sender, death_pact) = Self::invoke_identify(cell, identify, sender, catcher.as_deref());
+      (outcome, sender, death_pact, failed_payload)
     } else {
       cell.receive(self, message, sender, catcher.as_deref())
     };

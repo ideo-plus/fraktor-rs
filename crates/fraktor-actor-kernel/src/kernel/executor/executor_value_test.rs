@@ -8044,7 +8044,7 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
   }
   let survivor = executor.inner.with(|s| *s.fsm_timer_index.keys().next_back().unwrap());
   assert_eq!(survivor.0, Duration::from_millis(200));
-  assert!(executor.fire_one_fsm_timer(Duration::from_millis(50)));
+  assert!(executor.fire_one_fsm_timer(Duration::from_millis(50), executor.clock_sample().1));
   executor.cancel_fsm_state_timer(target);
   assert_eq!(executor.inner.with(|s| s.fsm_timer_index.keys().copied().collect::<Vec<_>>()), [survivor]);
 }
@@ -11050,4 +11050,70 @@ mod active_runs_termination_c7_tests {
       "fatal shutdown request must be consumed when settled"
     );
   }
+}
+
+/// Regression (review of PR #2405): a time read before the clock is
+/// replaced is not compared with the deadlines the replacement moved, so a
+/// single FSM timer does not fire before its moved deadline.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_time_read_before_a_clock_switch_does_not_fire_a_moved_fsm_timer() {
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_millis(100)))));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+  executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(10), 1).unwrap();
+  let (stale_now, stale_generation) = executor.now_with_generation().unwrap();
+
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
+
+  let moved = executor.inner.with(|s| s.fsm_timer_index.keys().next().unwrap().0);
+  assert!(moved <= stale_now, "the switch moves the deadline below the stale time");
+  assert!(!executor.fire_one_fsm_timer(stale_now, stale_generation));
+  executor.fire_due_timers();
+  assert_eq!(executor.inner.with(|s| s.fsm_timer_index.len()), 1);
+}
+
+/// Regression (review of PR #2405): the actor reads as running while it
+/// answers `retains_message_during_receive`, before its `receive`.
+#[test]
+fn an_actor_reads_as_running_while_it_answers_whether_to_retain_the_message() {
+  struct AsksBeforeReceive {
+    executor: Weak<SharedTables>,
+    target: Arc<Mutex<Option<ActorRef>>>,
+    observed: Arc<Mutex<Vec<bool>>>,
+  }
+
+  impl Actor for AsksBeforeReceive {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+      Ok(())
+    }
+
+    fn retains_message_during_receive(&self) -> bool {
+      let target = self.target.lock().unwrap().clone();
+      if let (Some(executor), Some(target)) = (self.executor.upgrade(), target) {
+        self.observed.lock().unwrap().push(executor.is_actor_terminated(&target));
+      }
+      true
+    }
+  }
+
+  let executor = death_watch_executor();
+  let target = Arc::new(Mutex::new(None));
+  let observed = Arc::new(Mutex::new(Vec::new()));
+  let (weak, slot, trace) = (executor.self_shared(), target.clone(), observed.clone());
+  let actor = executor
+    .try_spawn_user(
+      Props::new(move || AsksBeforeReceive { executor: weak.clone(), target: slot.clone(), observed: trace.clone() }),
+      None,
+    )
+    .unwrap();
+  executor.run_until_idle();
+  *target.lock().unwrap() = Some(actor.clone());
+
+  actor.tell("ask", actor.clone());
+  executor.run_until_idle();
+
+  let observed = observed.lock().unwrap();
+  assert!(!observed.is_empty());
+  assert!(observed.iter().all(|terminated| !terminated), "{observed:?}");
 }

@@ -29,6 +29,7 @@ use alloc::{
 };
 use core::time::Duration;
 
+use super::clock_generation::ClockGeneration;
 use super::executor_value::{ActorKey, ExecutorState, SharedTables};
 use super::ShardBoundary;
 use crate::kernel::{
@@ -202,7 +203,7 @@ impl SharedTables {
   /// Returns the time source a handler reads to record when it asked
   /// for a timer.
   pub(crate) fn fsm_clock_source(&self) -> FsmClockSource {
-    let clock = self.inner.with(|s| s.clock.clone());
+    let (clock, _) = self.clock_sample();
     FsmClockSource { clock, boundary: self.boundary.clone() }
   }
 
@@ -365,9 +366,14 @@ impl SharedTables {
     drop(removed);
   }
 
-  /// Fires the earliest FSM timer when its deadline has come by `now`.
-  pub(super) fn fire_one_fsm_timer(&self, now: Duration) -> bool {
+  /// Fires the earliest FSM timer when its deadline has come by `now`, read
+  /// from the clock of `generation`. Nothing fires when the clock has been
+  /// replaced since, because the deadlines have moved with it.
+  pub(super) fn fire_one_fsm_timer(&self, now: Duration, generation: ClockGeneration) -> bool {
     let outcome = self.inner.with(|s| {
+      if s.clock_generation != generation {
+        return None;
+      }
       let (&(deadline, seq), _) = s.fsm_timer_index.iter().next()?;
       if deadline > now {
         return None;

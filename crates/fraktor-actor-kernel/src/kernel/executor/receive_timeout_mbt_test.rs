@@ -663,7 +663,7 @@ impl Driver for ReceiveTimeoutDriver {
           .ok_or_else(|| io::Error::other("deadlineComes requires a scheduled receive timeout"))?;
         let queued_before = self.queued_count();
         self.clock.set(deadline);
-        let fired = self.executor.fire_one_receive_timeout(self.clock.get());
+        let fired = self.executor.fire_one_receive_timeout(self.clock.get(), self.executor.clock_sample().1);
         if !fired {
           return Err(io::Error::other("fire_one_receive_timeout returned false at deadline").into());
         }
