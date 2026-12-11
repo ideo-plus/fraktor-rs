@@ -1,0 +1,988 @@
+{
+  "actor-close": {
+    "mbt": [
+      "actor-system-close"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/actor_system_close.qnt#invariant"
+    ],
+    "scope": "協調終了タスク、監視通知、境界の停止がそろうまで駆動する。待ち時間切れの経路も再生する。"
+  },
+  "actor-termination-state": {
+    "mbt": [
+      "actor-system-lifecycle-status"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/actor_system_lifecycle_status.qnt#invariant"
+    ],
+    "scope": "停止開始と停止完了を区別し、公開状態と終了 Future を各ステップで照合する。"
+  },
+  "backoff-supervisor": {
+    "mbt": [
+      "backoff-supervisor"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#childStops",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#childFailsRestart",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#fireStartChild",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#fireResetRestartCount",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#manualReset",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#sendFinalStop",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#sendUserMessage",
+      "crates/fraktor-actor/specs/backoff_supervisor.qnt#invariant"
+    ],
+    "scope": "子の停止・失敗からの遅延つき再起動、再起動回数の上限と手動リセット、停止中の返信、最終停止メッセージでの終了を、BackoffOpts で組んだ監督者の再生で照合する。"
+  },
+  "backoff-supervisor-unreplayed": {
+    "exclude": "pending-issue:#2450",
+    "reason": "自動リセット、停止中の転送先、監督戦略の差し替え、問い合わせメッセージの生成関数、乱数の種、ActorContext::parent は、BackoffSupervisor の再生が通らない。"
+  },
+  "calling-thread-lock": {
+    "lean": [
+      "tools/lean/CallingThreadLock/Proofs.lean#decide_refines"
+    ],
+    "scope": "呼び手がロックを既に保持するか、仕事が残るかを入力に取得・待機・終了を選ぶ。"
+  },
+  "classic-cached-adapter": {
+    "mbt": [
+      "classic-actor-system-to-typed"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/classic_actor_system_to_typed.qnt#adaptConcurrently"
+    ],
+    "scope": "型付きアダプタを再生成しないことを変換の公開経路で確認する。"
+  },
+  "classic-typed-adapter": {
+    "mbt": [
+      "classic-actor-system-to-typed"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/classic_actor_system_to_typed.qnt#adapt",
+      "crates/fraktor-actor-typed/specs/classic_actor_system_to_typed.qnt#adaptConcurrently",
+      "crates/fraktor-actor-typed/specs/classic_actor_system_to_typed.qnt#dropView",
+      "crates/fraktor-actor-typed/specs/classic_actor_system_to_typed.qnt#dropClassic"
+    ],
+    "scope": "並行呼び出しで同じ型付きアダプタを返し、アダプタの破棄とクラシック系の終了を区別する。"
+  },
+  "data-value": {
+    "exclude": "pure-dto-accessor",
+    "reason": "入力値を保持する型、値を組み立てるだけのコンストラクタ、定数、列挙値。値を使う判定や状態遷移は各操作の台帳行で扱う。"
+  },
+  "deployer-look-up": {
+    "pbt": [
+      "crates/fraktor-actor/tests/deployer_property_test.rs#deployer_lookup_agrees_with_a_wildcard_index_fed_the_same_keys",
+      "crates/fraktor-actor/tests/deployer_property_test.rs#deployer_lookup_by_path_agrees_with_lookup_by_split_elements"
+    ],
+    "scope": "生成した登録先に対して、ワイルドカード参照実装と文字列・要素列の検索結果を比較する。"
+  },
+  "event-sink-replacement": {
+    "mbt": [
+      "event-sink-replacement"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/event_sink_replacement.qnt#invariant"
+    ],
+    "scope": "イベント sink の置き換えと、古い sink の Drop からの読み戻し順を照合する。"
+  },
+  "explicit-ask-ref": {
+    "quint": [
+      "crates/fraktor-actor/specs/explicit_ask.qnt#askZero",
+      "crates/fraktor-actor/specs/explicit_ask.qnt#askPositive",
+      "crates/fraktor-actor/specs/explicit_ask.qnt#askReentrantAction",
+      "crates/fraktor-actor/specs/explicit_ask.qnt#askPanickingAction"
+    ],
+    "scope": "ActorRef の明示的な返信先を作り、期限条件で宛先を選ぶ。factory 内の再入と panic の経路もモデルに含む。"
+  },
+  "explicit-ask-selection": {
+    "quint": [
+      "crates/fraktor-actor/specs/explicit_ask.qnt#selectZero",
+      "crates/fraktor-actor/specs/explicit_ask.qnt#selectPositive"
+    ],
+    "scope": "ActorSelection への明示的な ask が、期限に応じて dead letters または一時返信先を factory に渡す。"
+  },
+  "fatal-begin-handling": {
+    "lean": [
+      "tools/lean/FatalDelivery/Proofs.lean#begin_handling_refines"
+    ],
+    "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
+  },
+  "fatal-begin-shutdown": {
+    "lean": [
+      "tools/lean/FatalDelivery/Proofs.lean#begin_shutdown_refines"
+    ],
+    "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
+  },
+  "fatal-finish": {
+    "lean": [
+      "tools/lean/FatalDelivery/Proofs.lean#finish_refines"
+    ],
+    "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
+  },
+  "fatal-is-shutdown-requested": {
+    "lean": [
+      "tools/lean/FatalDelivery/Proofs.lean#is_shutdown_requested_refines"
+    ],
+    "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
+  },
+  "fatal-record-escape": {
+    "lean": [
+      "tools/lean/FatalDelivery/Proofs.lean#record_escape_refines"
+    ],
+    "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
+  },
+  "fatal-request-shutdown": {
+    "lean": [
+      "tools/lean/FatalDelivery/Proofs.lean#request_shutdown_refines"
+    ],
+    "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
+  },
+  "fsm-transition": {
+    "lean": [
+      "tools/lean/FsmTransition/Proofs.lean#termination_decision_refines",
+      "tools/lean/FsmTransition/Proofs.lean#transition_decision_refines",
+      "tools/lean/FsmTransition/Proofs.lean#init_refines",
+      "tools/lean/FsmTransition/Proofs.lean#terminate_refines",
+      "tools/lean/FsmTransition/Proofs.lean#make_transition_refines",
+      "tools/lean/FsmTransition/Proofs.lean#transition_preserves_invariant",
+      "tools/lean/FsmTransition/Proofs.lean#terminate_preserves_invariant"
+    ],
+    "scope": "FSM の遷移と停止の判定、状態の更新が、仕様の遷移関係を満たし、不変条件を保つ。"
+  },
+  "gap-actor-config": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "設定、参照の解決と名前検証を、既定・上限・無効値を含めて照合する。"
+  },
+  "gap-actor-domain": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "Actor の純粋判定を既存の定理と照合し、対応が取れない判定に境界条件の証拠を足す。"
+  },
+  "gap-actor-event": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "イベント配信、購読・解除、ロガー起動と設定の伝播を公開経路から照合する。"
+  },
+  "gap-actor-executor": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "アクターセル、終了、監督、デスウォッチの順序と、実行中や Drop 時の再入を公開経路で追う。"
+  },
+  "gap-actor-mailbox": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "メールボックスの overflow、閉鎖、dispatcher 継承と wake の競合を公開経路で追う。"
+  },
+  "gap-actor-routing": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "経路選択、未設定、hash 境界と投機配送の選択を照合する。"
+  },
+  "gap-actor-time": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "ask、FSM、scheduler、タイマの取消と期限処理を、同じ時刻の競合を含めて追う。"
+  },
+  "gap-collections": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "コレクションと変換の値・境界・例外を独立した参照モデルで照合する。"
+  },
+  "gap-data-types": {
+    "exclude": "baseline-gap",
+    "priority": 3,
+    "reason": "値型、定数、イベント表現の意味と検証済み操作との対応を確認し、例外には型ごとの理由を付ける。"
+  },
+  "gap-host-sync": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "host の終了、同期と I/O アダプタの wake、再入、未実行値の Drop を実経路で追う。"
+  },
+  "gap-ports": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "port の型と契約について、その port を実際に使う host またはアダプタの証拠を対応付ける。"
+  },
+  "gap-stream-domain": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "Stream の純粋な判定ごとに定理・Quint の対応を確認し、残る境界を記述する。"
+  },
+  "gap-stream-dsl": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "各演算子の demand、cancel、完了、エラーが公開グラフを通って伝わるかを追う。"
+  },
+  "gap-stream-runtime": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "Stream の materialize、需要、失敗、終端と非同期境界を公開経路で追う。"
+  },
+  "gap-testkit-state": {
+    "exclude": "baseline-gap",
+    "priority": 2,
+    "reason": "テスト用 API 自体に状態がある。受信キュー、時刻、終了と記録の整合を検証する。"
+  },
+  "gap-typed-runtime": {
+    "exclude": "baseline-gap",
+    "priority": 1,
+    "reason": "Typed のライフサイクル、監督、メッセージ変換、タイマの公開経路を追う。"
+  },
+  "glob": {
+    "pbt": [
+      "crates/fraktor-actor/tests/glob_property_test.rs#glob_agrees_with_reference_on_random_short_inputs",
+      "crates/fraktor-actor/tests/glob_property_test.rs#glob_without_star_needs_equal_length_and_matching_characters"
+    ],
+    "scope": "生成した短いパターンと文字列について、ワイルドカードの一致を参照実装と比較する。"
+  },
+  "hook-failed": {
+    "lean": [
+      "tools/lean/HookOutcomeResolution/Proofs.lean#resolve_is_failed_iff"
+    ],
+    "scope": "失敗フラグとフック結果の対応を証明する。"
+  },
+  "hook-outcome": {
+    "lean": [
+      "tools/lean/HookOutcomeResolution/Proofs.lean#resolve_matches_quint_spec"
+    ],
+    "scope": "panic・ActorError・DeathPact の優先順位を証明する。"
+  },
+  "immutable-int-map": {
+    "pbt": [
+      "crates/fraktor-actor/tests/immutable_int_map_property_test.rs#random_operations_match_the_btree_model"
+    ],
+    "scope": "挿入・削除・検索後の値と要素数を BTreeMap と照合する。"
+  },
+  "kernel-watch-display": {
+    "quint": [
+      "crates/fraktor-testkit-typed/specs/watch_with_failure_text.qnt#watchWith",
+      "crates/fraktor-testkit-typed/specs/watch_with_failure_text.qnt#noEnvelope"
+    ],
+    "scope": "別の終了メッセージで登録したとき、失敗文に利用者が指定する表現を出す。"
+  },
+  "message-adaption-failure": {
+    "mbt": [
+      "message-adaption-failure"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#deliverFailure",
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#failAdapting",
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#failThenTell",
+      "crates/fraktor-actor-typed/specs/message_adaption_failure.qnt#failThroughDroppedRef"
+    ],
+    "scope": "メッセージ変換の失敗を MessageAdaptionFailure の signal として behavior の監督へ渡し、既定では停止、扱う behavior では動き続ける。"
+  },
+  "namespace": {
+    "exclude": "reexport-facade",
+    "reason": "モジュール名や再公開の宣言はパスを定める。配下で実行される公開操作は個別の台帳行で扱う。"
+  },
+  "namespace-type": {
+    "exclude": "pure-dto-accessor",
+    "reason": "DSL の関連関数をまとめる単位構造体。関数が組み立てるステージは各操作の台帳行で扱う。"
+  },
+  "optimal-resizer-action": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#select_action_prioritizes_downsize",
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#select_action_no_change_when_empty_or_streak"
+    ],
+    "scope": "低利用が続いた際の縮小を優先し、性能記録が空の間や低利用中の最適化を抑える。"
+  },
+  "optimal-resizer-clamp": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#clamp_size_within_bounds"
+    ],
+    "scope": "サイズ変更後の提案値を設定上の下限と上限の範囲に収める。"
+  },
+  "optimal-resizer-downsize": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#should_downsize_refines",
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#downsize_delta_never_grows"
+    ],
+    "scope": "低利用の経過時間を判定し、縮小でサイズが増えることを防ぐ。"
+  },
+  "optimal-resizer-explore": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#explore_delta_nonzero"
+    ],
+    "scope": "探索で選んだ増減の幅がゼロにならない条件を証明する。"
+  },
+  "optimal-resizer-message-count": {
+    "quint": [
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#reportFullyUtilized"
+    ],
+    "scope": "前回と現在のキュー長および受信件数を使い、処理が進んだときに性能を計測する。"
+  },
+  "optimal-resizer-optimize": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#optimize_movement_refines"
+    ],
+    "scope": "現在サイズを最適サイズに向けて半分だけ動かす。"
+  },
+  "optimal-resizer-runtime": {
+    "quint": [
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#reportUnderutilized",
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#reportFullyUtilized",
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#reportedBeforeResize",
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#handleResizeOptimize",
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#handleResizeUnderutilized",
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#withinBounds"
+    ],
+    "scope": "回数と routee の利用状況を判断前に記録し、低利用の縮小と性能に基づくサイズ変更を行う公開経路。"
+  },
+  "optimal-resizer-sampling": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#should_record_performance_refines"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#reportFullyUtilized",
+      "crates/fraktor-actor/specs/optimal_size_exploring_resizer.qnt#perfLogOnlyAfterConsecutiveFull"
+    ],
+    "scope": "連続して全 routee が利用中で、正の処理件数を測れた観測だけを性能ログの候補にする。"
+  },
+  "optimal-resizer-streak": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#next_underutilization_streak_clears_when_full",
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#next_underutilization_streak_preserves_start",
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#next_underutilization_streak_monotone_highest"
+    ],
+    "scope": "routee が十分に使われたときに連続区間を消し、区間が続く間は開始時刻と最大利用数を保つ。"
+  },
+  "optimal-resizer-test-inputs": {
+    "exclude": "pending-issue:#2306",
+    "reason": "公開コンストラクタの設定検査と、時計・計測ログ・記録・探索停止フラグの注入経路には、ルータの状態遷移とは別に境界値の検証が要る。"
+  },
+  "optimal-resizer-time": {
+    "lean": [
+      "tools/lean/OptimalSizeExploringResizer/Proofs.lean#is_time_for_resize_refines"
+    ],
+    "scope": "前回の判定時刻が空か、判定間隔が過ぎたかを調べる。"
+  },
+  "pool-drain": {
+    "lean": [
+      "tools/lean/PoolDrain/Proofs.lean#decide_refines"
+    ],
+    "scope": "未完了の実行・遅延コールバックが残ると idle へ移らない判定を証明する。"
+  },
+  "pretty-duration": {
+    "pbt": [
+      "crates/fraktor-actor/tests/pretty_duration_property_test.rs#pretty_duration_unit_never_goes_back_as_duration_grows",
+      "crates/fraktor-actor/tests/pretty_duration_property_test.rs#pretty_duration_displayed_value_round_trips_within_rounding"
+    ],
+    "scope": "生成した時間値の表示単位と、丸めを考慮した往復誤差を調べる。"
+  },
+  "push-timeout": {
+    "lean": [
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#negative_nanos_is_infinite",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#zero_nanos_is_immediate",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#positive_nanos_is_finite",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#bounded_capacity_id_always_immediate",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#explicit_setting_wins",
+      "tools/lean/BoundedPushWait/PushTimeoutProofs.lean#unset_falls_back_to_default"
+    ],
+    "scope": "負・零・正のナノ秒を無期限・即時・有限に写し、明示の設定・既定・有界容量の優先順で待ち時間を決める。"
+  },
+  "push-timeout-conversions": {
+    "exclude": "pending-issue:#2442",
+    "reason": "from_duration・is_immediate と定数 ZERO・INFINITE を縛る定理が無い。零と正の Duration の写し方、Immediate の判定、定数の値は、from_signed_nanos と resolve の定理では縛られない。"
+  },
+  "resizer-variant-view": {
+    "exclude": "pure-dto-accessor",
+    "reason": "既存の resizer の種別を調べ、保持する実体への参照か上下限を返す。ルータの状態更新は別の操作で扱う。"
+  },
+  "restart-permission": {
+    "lean": [
+      "tools/lean/RestartHistory/Proofs.lean#request_permission_refines"
+    ],
+    "scope": "再起動回数と再起動窓の関係を Rust 抽出結果で証明する。"
+  },
+  "sketch-fastgeneral": {
+    "pbt": [
+      "crates/fraktor-actor/tests/frequency_sketch_property_test.rs#random_runs_keep_the_sketch_invariants",
+      "crates/fraktor-actor/tests/frequency_sketch_property_test.rs#constructors_accept_exactly_the_valid_settings"
+    ],
+    "scope": "生成した頻度列と構成について、カウンタの上限、加算とリセット、構成の検証を調べる。"
+  },
+  "sketch-general": {
+    "pbt": [
+      "crates/fraktor-actor/tests/frequency_sketch_property_test.rs#random_runs_keep_the_sketch_invariants",
+      "crates/fraktor-actor/tests/frequency_sketch_property_test.rs#constructors_accept_exactly_the_valid_settings"
+    ],
+    "scope": "生成した頻度列と構成について、カウンタの上限、加算とリセット、構成の検証を調べる。"
+  },
+  "stored-value": {
+    "exclude": "pure-dto-accessor",
+    "reason": "保存した値をそのまま返す getter。委譲先の getter を含む。値を決めるコンストラクタと状態を更新する操作は個別の台帳行で扱う。"
+  },
+  "stream-buffer-selection": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#buffer_selection_rejects_zero",
+      "tools/lean/StreamDomain/Proofs.lean#buffer_selection_small_uses_fixed"
+    ],
+    "scope": "ゼロ容量の拒否と固定長バッファを選ぶ条件を証明する。"
+  },
+  "stream-byte-reader": {
+    "exclude": "pending-issue:#1900",
+    "reason": "部分入力時のカーソル移動、バイト順、バイト列の切り出しは Reader 固有の契約。既存の例示テストに加えて入力長と断片化の組み合わせを照合する。"
+  },
+  "stream-compression-port": {
+    "exclude": "pending-issue:#1900",
+    "reason": "圧縮・伸長のポート契約。チャンク境界での flush と finish の出力、および close 時の結果は段 10 の圧縮実装で照合する。"
+  },
+  "stream-consume-demand": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#consume_demand_decrements_positive",
+      "tools/lean/StreamDomain/Proofs.lean#consume_demand_zero_is_none"
+    ],
+    "scope": "需要が正のときだけ 1 減らせることを証明する。"
+  },
+  "stream-converter-flush": {
+    "exclude": "pending-issue:#1900",
+    "reason": "出力ストリームを明示的に flush したときの失敗と完了の順番を、クローズの契約に加えて照合する。"
+  },
+  "stream-converter-pull": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#sink_pull_gate_needs_two_free_slots",
+      "tools/lean/StreamDomain/Proofs.lean#sink_pull_gate_no_double_pull"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#queueWithinCapacity",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#atMostOnePullOutstanding"
+    ],
+    "scope": "終端印用の空きを確保し、pull が未完了の間は次を要求しない。"
+  },
+  "stream-converter-read-request": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#read_request_valid_iff"
+    ],
+    "scope": "読み取り範囲が空でない配列の中に入り、オフセットと長さが非負の場合に受け付ける。"
+  },
+  "stream-converter-sink": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#ossFails",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#ossPostStop",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#resourceStreamsClosedOnce",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#firstIoResultWins"
+    ],
+    "scope": "出力ストリームの失敗・停止で一度だけ閉じ、先に確定した I/O 結果を保つ。"
+  },
+  "stream-converter-source": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#issReadEnd",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#issReadFails",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#issCancel",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#resourceStreamsClosedOnce",
+      "crates/fraktor-stream-kernel/specs/io_stream_converters.qnt#firstIoResultWins"
+    ],
+    "scope": "入力ストリームの EOF・失敗・キャンセルで一度だけリソースを閉じ、先に確定した I/O 結果を保つ。"
+  },
+  "stream-delimiter-limit": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#frameWithinMaximum"
+    ],
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#delimiter_overflow_monotonic"
+    ],
+    "scope": "区切りを探している間はフレーム長を上限以下に保ち、超えた場合は失敗する。"
+  },
+  "stream-delimiter-runtime": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#pushDelimiter",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#selectAllowTruncation",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#completionLeavesNoTruncatedFrame",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#cancelDropsQueuedFrames"
+    ],
+    "scope": "区切りでフレームを切り出し、末尾の切り詰め許可と下流キャンセルを反映する。"
+  },
+  "stream-file-channel": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#srcReadAhead",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#srcReadFails",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkWrite",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkWriteFails",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#stoppedSourceClosedOnce",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#stoppedSinkClosedOnce"
+    ],
+    "scope": "ファイルポートの読み書きの成功・失敗と、終端での一回限りの close を扱う。"
+  },
+  "stream-file-dispatcher": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#dispatcher_override_wins"
+    ],
+    "scope": "属性に指定した dispatcher を優先し、指定が空の場合は blocking I/O の既定値を使う。"
+  },
+  "stream-file-force": {
+    "exclude": "pending-issue:#1900",
+    "reason": "ファイルポートの force により書き込みを同期する。永続化の失敗と終了順序は実 I/O で照合する。"
+  },
+  "stream-file-read": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#srcReadAhead",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#srcReadEof",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sourceCompletesAfterAllChunks",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#readAheadBounded"
+    ],
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#chunk_read_short_or_empty_is_eof"
+    ],
+    "scope": "短い読み取りや空の読み取りで EOF とし、先読みしたデータを下流へ渡してから完了する。"
+  },
+  "stream-file-sink": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkOpen",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkWrite",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkReportsWrittenBytes",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkSuccessOnlyWithoutPendingWrite",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#stoppedSinkClosedOnce"
+    ],
+    "scope": "ファイル sink は書き込み用に開き、書けたバイト数を報告し、未処理要素が残る間は成功を返さない。"
+  },
+  "stream-file-source": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#srcOpen",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#srcReadFails",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sourceCompletesAfterAllChunks",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#stoppedSourceClosedOnce"
+    ],
+    "scope": "ファイル source は読み取り用に開き、先読みしたデータを下流へ渡し、完了・失敗・キャンセル後に一度だけ閉じる。"
+  },
+  "stream-frame-prefix-encoder": {
+    "exclude": "pending-issue:#1900",
+    "reason": "長さプレフィックスを書き出すエンコーダ。フレームを受信するモデルに加え、実出力の長さ表現と最大長を送信側で照合する。"
+  },
+  "stream-io-result": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#ioResultCompletedOnce",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sinkReportsWrittenBytes",
+      "crates/fraktor-stream-kernel/specs/io_file.qnt#sourceCompletesAfterAllChunks"
+    ],
+    "scope": "読み書きで扱ったバイト数と終端結果を返し、I/O の結果は一度だけ確定する。"
+  },
+  "stream-io-std-boundary": {
+    "exclude": "pending-issue:#1900",
+    "reason": "std の Read・Write・File を受け取るアダプタ。カーネルのモデルはポート越しの動作を扱うため、OS のフラグや位置指定、エラー変換は std 経路で照合する。"
+  },
+  "stream-json-byte-classification": {
+    "exclude": "pending-issue:#1900",
+    "reason": "JSON の開始印と読み飛ばせる文字の集合を、生バイト全域と入力の境界で照合する。"
+  },
+  "stream-json-framing": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#jsonOpen",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#jsonClose",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#jsonDepthNonNegative",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#completionLeavesNoTruncatedFrame"
+    ],
+    "scope": "オブジェクトの開閉を数え、不完全なオブジェクトを残したまま完了しない。"
+  },
+  "stream-json-outer-class": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#outer_byte_class_closed"
+    ],
+    "scope": "開始印と読み飛ばし可否からオブジェクト開始・読み飛ばし・不正の三つに分類する。"
+  },
+  "stream-length-field-decision": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#length_field_too_large_precedes_negative",
+      "tools/lean/StreamDomain/Proofs.lean#length_field_negative_ignored_when_computed",
+      "tools/lean/StreamDomain/Proofs.lean#length_field_below_minimum_rejected",
+      "tools/lean/StreamDomain/Proofs.lean#length_field_accept_iff"
+    ],
+    "scope": "長さ欄の大きさで最大長と最小チャンクを判定する。計算関数がある場合の負の長さも扱う。"
+  },
+  "stream-parser-recursion": {
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#parseLoopBounded",
+      "crates/fraktor-stream-kernel/specs/io_framing.qnt#noNestedParse"
+    ],
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#parse_loop_fails_after_limit"
+    ],
+    "scope": "出力しない解析を設定上限で止め、再入の pull を現在の解析が戻るまで遅らせる。"
+  },
+  "stream-port-decode-event": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#decode_never_push_after_cancel",
+      "tools/lean/StreamDomain/Proofs.lean#decode_push_before_close"
+    ],
+    "scope": "ポート状態の遷移に対する準備完了、キャンセル、終端の条件を証明する。"
+  },
+  "stream-port-fail-out": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#fail_sets_out_closed"
+    ],
+    "scope": "ポート状態の遷移に対する準備完了、キャンセル、終端の条件を証明する。"
+  },
+  "stream-port-protocol": {
+    "mbt": [
+      "stream-port-protocol"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/port_protocol.qnt#invariant"
+    ],
+    "scope": "インタープリタ上で pull、push、終端、cancel と grab の到達条件を照合する。"
+  },
+  "stream-port-pull-in": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#pull_in_requires_open_in_ready"
+    ],
+    "scope": "ポート状態の遷移に対する準備完了、キャンセル、終端の条件を証明する。"
+  },
+  "stream-port-push-out": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#push_requires_out_ready"
+    ],
+    "scope": "ポート状態の遷移に対する準備完了、キャンセル、終端の条件を証明する。"
+  },
+  "stream-probe-test-harness": {
+    "exclude": "test-harness",
+    "reason": "試験用の線形グラフを組み立て、グラフが静止するまで駆動するテストキットの入口。実行した stage の公開経路は個別に記録する。"
+  },
+  "stream-request": {
+    "lean": [
+      "tools/lean/StreamDomain/Proofs.lean#non_positive_request_rejected",
+      "tools/lean/StreamDomain/Proofs.lean#saturating_demand_bounds"
+    ],
+    "scope": "正でない需要の拒否と加算の飽和を証明する。"
+  },
+  "stream-source-stage-contract": {
+    "exclude": "pending-issue:#1900",
+    "reason": "属性を継承して SourceStage のロジックを組み立てる契約。ファイル以外の source と属性の組み合わせも同じ入口で照合する。"
+  },
+  "stream-tcp-port": {
+    "exclude": "pending-issue:#1900",
+    "reason": "TCP のポート契約と通知。読み取り再開、書き込み完了、正常・異常切断の順序は段 10 の TCP 実装で照合する。"
+  },
+  "stream-tls-port": {
+    "exclude": "pending-issue:#1900",
+    "reason": "TLS のポート契約とエンジンの結果。handshake、wrap・unwrap、入出力の終了は段 10 の TLS 実装で照合する。"
+  },
+  "stream-virtual-publisher": {
+    "mbt": [
+      "stream-virtual-publisher"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/virtual_publisher.qnt#invariant"
+    ],
+    "scope": "登録順による引き渡しと後続購読者の拒否を照合する。"
+  },
+  "termination-settle": {
+    "lean": [
+      "tools/lean/TerminationSettle/Proofs.lean#decide_refines"
+    ],
+    "scope": "駆動中の終了待ち、致命的終了の優先と終了処理の選択を証明する。"
+  },
+  "timeout-cancel-task": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#cancel_task_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-check": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#check_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-check-zero-timeout": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#check_zero_timeout_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-clear-scheduled": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#clear_scheduled_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-mark-fired": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#mark_fired_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-move-deadline": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#move_deadline_preserves_state"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-needs-schedule": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#needs_schedule_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-new": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#new_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-scheduled": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#scheduled_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-set-receive-timeout": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#set_receive_timeout_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-setting": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#setting_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "timeout-version": {
+    "lean": [
+      "tools/lean/ReceiveTimeout/Proofs.lean#version_refines"
+    ],
+    "scope": "該当する Rust ドメイン操作が、受信タイムアウトの設定・世代・期限のモデルを具体化することを証明する。"
+  },
+  "token-bucket-init": {
+    "pbt": [
+      "crates/fraktor-actor/tests/token_bucket_property_test.rs#random_parameters_match_the_ideal_bucket"
+    ],
+    "scope": "生成した容量・補充周期で初期化してから、数値モデルと待機時間を比較する。"
+  },
+  "token-bucket-offer": {
+    "lean": [
+      "tools/lean/TokenBucket/Proofs.lean#offer_negative",
+      "tools/lean/TokenBucket/Proofs.lean#offer_qnt_invariants"
+    ],
+    "mbt": [
+      "token-bucket"
+    ],
+    "pbt": [
+      "crates/fraktor-actor/tests/token_bucket_property_test.rs#random_parameters_match_the_ideal_bucket"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/token_bucket.qnt#invariant"
+    ],
+    "scope": "容量上限と消費、次の token までの待機、負の cost の拒否を照合する。"
+  },
+  "tokio-channel": {
+    "mbt": [
+      "tokio-channel"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/tokio_channel.qnt#invariant"
+    ],
+    "scope": "チャネル初期化時の通知の共有と、投入・FIFO・close・poll の待機・未投入値の Drop を照合する。"
+  },
+  "tokio-signal": {
+    "mbt": [
+      "tokio-signal"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/tokio_signal.qnt#invariant"
+    ],
+    "scope": "初期化したシグナルの通知と消費を、登録前後の wake を含むトレースで照合する。"
+  },
+  "tokio-spawner": {
+    "mbt": [
+      "tokio-spawner"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/tokio_spawner.qnt#invariant"
+    ],
+    "scope": "指定された runtime handle で生成したタスクの完了、panic、待ち手のキャンセルを照合する。"
+  },
+  "tokio-tick-driver": {
+    "mbt": [
+      "tokio-tick-driver"
+    ],
+    "quint": [
+      "crates/fraktor-actor/specs/tokio_tick_driver.qnt#invariant"
+    ],
+    "scope": "tick の開始、close 中の tick、shutdown の待機・再呼び出しを照合する。"
+  },
+  "typed-adapter-terminate": {
+    "mbt": [
+      "classic-actor-system-to-typed"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/classic_actor_system_to_typed.qnt#terminateView"
+    ],
+    "scope": "型付きアダプタから停止を要求すると、接続先と同じクラシック系の終了が完了する。"
+  },
+  "typed-canonical-step": {
+    "lean": [
+      "tools/lean/TypedBehaviorStep/Proofs.lean#canonical_step_refines_spec"
+    ],
+    "scope": "入力の BehaviorTag から選ぶ正規化の手順が定義と一致することを証明する。"
+  },
+  "typed-log-from-classic-code": {
+    "lean": [
+      "tools/lean/TypedLogLevel/Proofs.lean#classic_code_round_trip",
+      "tools/lean/TypedLogLevel/Proofs.lean#from_classic_code_off_is_none"
+    ],
+    "scope": "Typed と Classic のログレベル間で、該当操作の順序、変換またはフィルタ条件を証明する。"
+  },
+  "typed-log-is-enabled-for-classic-level-code": {
+    "lean": [
+      "tools/lean/TypedLogLevel/Proofs.lean#off_disables_all_levels",
+      "tools/lean/TypedLogLevel/Proofs.lean#trace_enabled_iff_debug_stream"
+    ],
+    "scope": "Typed と Classic のログレベル間で、該当操作の順序、変換またはフィルタ条件を証明する。"
+  },
+  "typed-log-keeps-cause": {
+    "lean": [
+      "tools/lean/TypedLogLevel/Proofs.lean#keeps_cause_spec"
+    ],
+    "scope": "Typed と Classic のログレベル間で、該当操作の順序、変換またはフィルタ条件を証明する。"
+  },
+  "typed-log-matches-filter": {
+    "lean": [
+      "tools/lean/TypedLogLevel/Proofs.lean#matches_filter_none_accepts_all",
+      "tools/lean/TypedLogLevel/Proofs.lean#matches_filter_exact"
+    ],
+    "scope": "Typed と Classic のログレベル間で、該当操作の順序、変換またはフィルタ条件を証明する。"
+  },
+  "typed-log-rank": {
+    "lean": [
+      "tools/lean/TypedLogLevel/Proofs.lean#rank_strict_order"
+    ],
+    "scope": "Typed と Classic のログレベル間で、該当操作の順序、変換またはフィルタ条件を証明する。"
+  },
+  "typed-log-to-classic-code": {
+    "lean": [
+      "tools/lean/TypedLogLevel/Proofs.lean#classic_code_round_trip",
+      "tools/lean/TypedLogLevel/Proofs.lean#trace_has_no_classic_level"
+    ],
+    "scope": "Typed と Classic のログレベル間で、該当操作の順序、変換またはフィルタ条件を証明する。"
+  },
+  "typed-next-behavior-step": {
+    "lean": [
+      "tools/lean/TypedBehaviorStep/Proofs.lean#next_step_refines_spec"
+    ],
+    "scope": "現在の振る舞いを保つ場合と、置き換え・停止・失敗に進む場合の判定を証明する。"
+  },
+  "typed-props-all-dispatchers": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#empty_all_dispatchers_nil",
+      "tools/lean/TypedProps/Proofs.lean#first_dispatcher_matches_head_of_all_dispatchers"
+    ],
+    "scope": "列から得た dispatcher 一覧の先頭が、先頭検索で得た dispatcher と一致する。"
+  },
+  "typed-props-all-mailboxes": {
+    "exclude": "pending-issue:#2306",
+    "reason": "メールボックス列の抽出では、複数のメールボックスと dispatcher が混ざった順序を独立した入力列で検証する必要がある。"
+  },
+  "typed-props-count-kind": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#rust_count_of_empty"
+    ],
+    "scope": "入力の種類列が空なら個数をゼロとする。"
+  },
+  "typed-props-dispatcher-code": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#rust_resolve_dispatcher_code_matches_model",
+      "tools/lean/TypedProps/Proofs.lean#rust_resolve_dispatcher_code_skips_mailbox_head"
+    ],
+    "scope": "空や mailbox を含むコード列を読み、最初の dispatcher に対応するコードを返す。"
+  },
+  "typed-props-drop-dispatchers": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#without_dispatchers_removes_all_dispatchers",
+      "tools/lean/TypedProps/Proofs.lean#without_dispatchers_resolves_to_default",
+      "tools/lean/TypedProps/Proofs.lean#without_dispatchers_preserves_mailboxes"
+    ],
+    "scope": "dispatcher をすべて外した後は既定の dispatcher に戻り、mailbox を保つ。"
+  },
+  "typed-props-drop-mailboxes": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#only_dispatchers_preserves_resolution"
+    ],
+    "scope": "dispatcher だけを残しても dispatcher の解決結果を保つ。"
+  },
+  "typed-props-head-dispatcher": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#prepend_dispatcher_first_wins",
+      "tools/lean/TypedProps/Proofs.lean#prepend_dispatcher_overrides_previous",
+      "tools/lean/TypedProps/Proofs.lean#empty_resolves_to_default"
+    ],
+    "scope": "追加した dispatcher を探索の先頭に置き、先に見つかる設定を選ぶ。空の列では既定値を使う。"
+  },
+  "typed-props-head-mailbox": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#prepend_mailbox_first_wins",
+      "tools/lean/TypedProps/Proofs.lean#prepend_mailbox_preserves_resolved_dispatcher"
+    ],
+    "scope": "追加した mailbox が先に見つかり、既存の dispatcher の選択を保つ。"
+  },
+  "typed-props-scan-index": {
+    "lean": [
+      "tools/lean/TypedProps/Proofs.lean#rust_first_index_of_empty",
+      "tools/lean/TypedProps/Proofs.lean#rust_first_index_of_head_match"
+    ],
+    "scope": "空の列では該当位置がなく、先頭が指定した種類なら位置ゼロを返す。"
+  },
+  "typed-spawn-props": {
+    "quint": [
+      "crates/fraktor-actor-typed/specs/typed_props_spawn.qnt#spawnNamed",
+      "crates/fraktor-actor-typed/specs/typed_props_spawn.qnt#spawnAnonymous",
+      "crates/fraktor-actor-typed/specs/typed_props_spawn.qnt#effectsPreserveProps"
+    ],
+    "mbt": [
+      "typed-props-spawn"
+    ],
+    "scope": "名前付きと匿名の子を起動したとき、指定した Props が起動効果に残り、子の件数が増える。"
+  },
+  "typed-spawn-test-constructor": {
+    "exclude": "test-harness",
+    "reason": "試験で比較に使う期待効果を指定した Props で組み立てる。実行から採取する効果と Props の参照はモデルと再生で照合する。"
+  },
+  "typed-stub-system-lifecycle": {
+    "quint": [
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#init",
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#terminateSystem",
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#closeSystem",
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#invariant"
+    ],
+    "scope": "スタブ系のローカルアドレスを作り、終了要求と close 後もアドレスを保つ。"
+  },
+  "typed-system-test-harness": {
+    "exclude": "test-harness",
+    "reason": "BehaviorTestKit の内部コンテキスト参照と ActorSystemStub 専用の補助情報。コンテキストから見たアドレスと終了状態はモデルの対応行に記録する。"
+  },
+  "typed-system-view": {
+    "quint": [
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#readSystemFromContext",
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#spawnChildAndReadSystem",
+      "crates/fraktor-actor-typed/specs/actor_context_system_stub.qnt#invariant"
+    ],
+    "scope": "親と子のコンテキストから系のアドレスと終了状態を読み、終了が始まっても系のアドレスを保つ。"
+  },
+  "typed-transform-messages": {
+    "mbt": [
+      "typed-behavior-interceptor"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/typed_behavior_interceptor.qnt#invariant"
+    ],
+    "scope": "入力の型による変換と bypass、重複 interceptor の除去を照合する。"
+  },
+  "typed-watch-failure-text": {
+    "quint": [
+      "crates/fraktor-testkit-typed/specs/watch_with_failure_text.qnt#watchWith",
+      "crates/fraktor-testkit-typed/specs/watch_with_failure_text.qnt#noEnvelope",
+      "crates/fraktor-testkit-typed/specs/watch_with_failure_text.qnt#fromIsRegistered"
+    ],
+    "mbt": [
+      "watch-with-failure-text"
+    ],
+    "scope": "別の終了メッセージで二度登録したとき、利用者のメッセージの型名または Debug 表現を失敗文に出す。"
+  },
+  "utc-from-epoch": {
+    "lean": [
+      "tools/lean/UtcTimeOfDay/Proofs.lean#from_epoch_millis_refines",
+      "tools/lean/UtcTimeOfDay/Proofs.lean#from_epoch_millis_neg_bounds"
+    ],
+    "scope": "負の epoch millis を含め、日内時刻への分解と値域を証明する。"
+  }
+}

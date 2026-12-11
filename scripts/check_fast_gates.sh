@@ -40,6 +40,11 @@ if [ "$gates" != aislop ] && ! command -v uv >/dev/null 2>&1; then
   exit 2
 fi
 
+if selected public-api; then
+  echo "==> Public API verification coverage"
+  uv run python3 scripts/check_public_api_verif_coverage.py
+fi
+
 if selected aislop; then
   if ! command -v npm >/dev/null 2>&1; then
     echo "error: 'npm' (Node 22+) is required to run check:aislop. Install Node.js and run 'npm ci'." >&2
