@@ -3,7 +3,7 @@ name: CI
 # name, which GitHub uses when this is blank.
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host'
-    && format('Quint CLI phases on one Ubuntu VM, {0}', github.sha)
+    && format('Quint frontend reuse sample on one Ubuntu VM, {0}', github.sha)
     || github.event_name == 'workflow_dispatch'
     && format('CI branch run {0} {1} jobs={2} mbt-cache={3}', github.ref_name, github.sha, inputs.jobs, inputs.mbt-compile-cache)
     || '' }}
@@ -1057,35 +1057,37 @@ jobs:
     uses: ./.github/workflows/ignored-tests.yml
 
   mbt-same-host:
-    name: quint (cli phases)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host' && github.ref == 'refs/heads/bench/2585-quint-prephase' }}
+    name: quint (frontend reuse sample)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host' && github.ref == 'refs/heads/bench/2585-quint-frontend-reuse' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       MBT_SOURCE_SHA: d9bb2344446e099e9e213a7aefd911d973e86b95
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 8
+          fetch-depth: 16
           persist-credentials: false
-      - name: Prepare representative inputs
+      - name: Pin source and isolate the measurement tools
         shell: bash
         run: |
-          pair="$RUNNER_TEMP/quint-prephase"
-          mkdir -p "$pair/measure/bin" "$pair/capture" "$pair/quint" "$pair/npm"
-          cp -R .github/mbt-prephase "$pair/harness"
-          cp .github/mbt-phase/{node.cjs,process.py,setup-cli.py} "$pair/measure/"
-          chmod +x "$pair/measure/process.py"
-          ln -s ../process.py "$pair/measure/bin/quint"
+          pair="$RUNNER_TEMP/quint-frontend-reuse"
+          mkdir -p "$pair/evidence" "$pair/quint" "$pair/npm" "$RUNNER_TEMP/mbt-measure"
+          cp -R .github/mbt-reuse "$pair/harness"
+          cp -R .github/mbt-phase "$RUNNER_TEMP/mbt-measure/phase"
           git checkout --detach "$MBT_SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$MBT_SOURCE_SHA"
-          printf 'Measured source SHA: %s\n' "$(git rev-parse HEAD)"
           {
+            printf 'FRAKTOR_FRONTEND_ROOT=%s\n' "$pair"
             printf 'npm_config_cache=%s/npm\n' "$pair"
             printf 'QUINT_HOME=%s/quint\n' "$pair"
           } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+          shared-key: quint
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.5'
@@ -1097,40 +1099,16 @@ jobs:
       - uses: ./.github/actions/quint-evaluator
         with:
           token: ${{ github.token }}
-      - name: Measure the CLI stages and the probe overhead
+      - name: Build the representative Rust replay binary
         shell: bash
-        run: |
-          pair="$RUNNER_TEMP/quint-prephase"
-          measure="$pair/measure"
-          export FRAKTOR_PHASE_DIR="$measure"
-          export FRAKTOR_PHASE_WORKSPACE="$PWD"
-          export FRAKTOR_PHASE_NODE
-          FRAKTOR_PHASE_NODE=$(command -v node)
-          export FRAKTOR_PHASE_QUINT="$PWD/node_modules/.bin/quint"
-          export FRAKTOR_PHASE_EVAL="$measure/quint_evaluator.real"
-          evaluator="$QUINT_HOME/rust-evaluator-v0.8.0/quint_evaluator"
-          {
-            printf 'Runner: %s\n' "$RUNNER_NAME"
-            uname -srmo
-            cat /etc/os-release
-            lscpu
-            uptime
-            printf 'Measured source SHA: %s\n' "$(git rev-parse HEAD)"
-            node --version
-            node -p "require('@informalsystems/quint/package.json').version"
-            sha256sum "$FRAKTOR_PHASE_NODE" "$evaluator"
-            printf '2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd  %s\n' "$FRAKTOR_PHASE_NODE" | sha256sum -c -
-            printf 'e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0  %s\n' "$evaluator" | sha256sum -c -
-            python3 -c 'import os; assert sorted(os.sched_getaffinity(0)) == [0, 1, 2, 3]'
-          } | tee "$pair/capture/runner.txt"
-          python3 "$measure/setup-cli.py" "$PWD/node_modules/@informalsystems/quint/dist/src/cliReporting.js"
-          mv "$evaluator" "$FRAKTOR_PHASE_EVAL"
-          ln -s "$measure/process.py" "$evaluator"
-          taskset --cpu-list 0-3 python3 "$pair/harness/sample.py"
-      - name: Upload the representative measurements
+        run: taskset --cpu-list 0-3 bash "$FRAKTOR_FRONTEND_ROOT/harness/representative.sh" build
+      - name: Measure both orders with independent empty caches
+        shell: bash
+        run: taskset --cpu-list 0-3 bash "$FRAKTOR_FRONTEND_ROOT/harness/representative.sh" run
+      - name: Upload the logs and equivalence checks
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: quint-prephase
-          path: ${{ runner.temp }}/quint-prephase/capture
+          name: quint-frontend-reuse-sample
+          path: ${{ runner.temp }}/quint-frontend-reuse/evidence
           if-no-files-found: error
