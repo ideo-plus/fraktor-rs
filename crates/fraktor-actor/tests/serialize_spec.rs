@@ -34,6 +34,7 @@ use fraktor_actor_kernel::kernel::{
     SerializationSetup, SerializerId,
   },
 };
+use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
 use serialization_support::{serializer, start, startup_failure};
 
 const BYTE_ARRAY: &str = "org.apache.pekko.serialization.ByteArraySerializer";
@@ -41,6 +42,10 @@ const NOOP: &str = "org.apache.pekko.serialization.NoopSerializer";
 const NOOP_SAME_ID: &str = "org.apache.pekko.serialization.NoopSerializerSameId";
 const DEADLOCK: &str = "org.apache.pekko.serialization.DeadlockSerializer";
 const PLAIN_MESSAGE: &str = "org.apache.pekko.serialization.SerializationTests$PlainMessage";
+const LONG: &str = "org.apache.pekko.serialization.LongSerializer";
+const INT: &str = "org.apache.pekko.serialization.IntSerializer";
+const STRING: &str = "org.apache.pekko.serialization.StringSerializer";
+const BYTE_STRING: &str = "org.apache.pekko.serialization.ByteStringSerializer";
 
 fn extension(system: &ActorSystem) -> Arc<Serialization> {
   system.extension(&SerializationExtension).expect("the library extension is loaded at startup")
@@ -156,20 +161,47 @@ fn assert_unsupported_class(system: &ActorSystem) {
   assert_eq!(error.kind(), SerializationErrorKind::NotSerializable);
 }
 
-fn allow_java_fixture() -> ActorSystem {
+fn allow_java_setup() -> ActorSystemSetup {
   let setup = SerializationSetup::new(|cx| {
     cx.types().register::<PlainMessage>(PLAIN_MESSAGE);
     Vec::new()
   })
   .with_named_factory(NOOP, |_| serializer(9999, NOOP));
   let config = SerializationSettings::default().with_serializer("test", NOOP).with_binding(PLAIN_MESSAGE, "test");
-  start("AllowJavaSerializationSpec", ActorSystemSetup::empty().with_setup(config).with_setup(setup))
+  ActorSystemSetup::empty().with_setup(config).with_setup(setup)
+}
+
+fn allow_java_fixture() -> ActorSystem {
+  start("AllowJavaSerializationSpec", allow_java_setup())
+}
+
+// `serializerMustBe(classOf[...], ...)` for the classes of the primitive bindings.
+fn assert_primitive_bindings(system: &ActorSystem) {
+  let serialization = extension(system);
+  for (class, expected) in [
+    ("java.lang.Long", LONG),
+    ("java.lang.Integer", INT),
+    ("java.lang.String", STRING),
+    ("org.apache.pekko.util.ByteString$ByteString1", BYTE_STRING),
+    ("org.apache.pekko.util.ByteString$ByteString1C", BYTE_STRING),
+    ("org.apache.pekko.util.ByteString$ByteString2", BYTE_STRING),
+    ("org.apache.pekko.util.ByteString$ByteStrings", BYTE_STRING),
+  ] {
+    let ty = serialization.types().by_name(class).expect("reference.conf names the class");
+    assert_eq!(serialization.serializer_for(ty).unwrap().class_name(), expected, "{class}");
+  }
 }
 
 // Serialization settings from reference.conf: declare Array[Byte] to use ByteArraySerializer
 #[test]
 fn reference_configuration_binds_byte_arrays() {
   assert_default_byte_array_binding(&start("ReferenceSerializationSpec", ActorSystemSetup::empty()));
+}
+
+// Serialization settings from reference.conf: declare Long, Int, String, ByteString to use primitive serializers
+#[test]
+fn reference_configuration_binds_primitives() {
+  assert_primitive_bindings(&start("ReferenceSerializationSpec", ActorSystemSetup::empty()));
 }
 
 // Serialization settings from reference.conf: not support serialization for other classes
@@ -182,6 +214,27 @@ fn reference_configuration_rejects_other_classes() {
 #[test]
 fn byte_array_binding_is_independent_of_java_serialization() {
   assert_default_byte_array_binding(&allow_java_fixture());
+}
+
+// Serialization settings with allow-java-serialization = on: declare Long, Int, String, ByteString to use primitive
+// serializers
+#[test]
+fn primitive_bindings_are_independent_of_java_serialization() {
+  assert_primitive_bindings(&allow_java_fixture());
+}
+
+// Serialization settings with allow-java-serialization = on: not log warning when serializing classes from java.lang
+// package
+#[test]
+fn resolving_a_java_lang_class_logs_no_java_serializer_warning() {
+  let mut spec = FraktorSpec::with_setup("AllowJavaSerializationSpec", allow_java_setup());
+  let filter = EventFilter::warning().start("Using the Java serializer for class").with_occurrences(0);
+  spec.intercept(&filter, |spec| {
+    let serialization = extension(spec.system());
+    let string = serialization.types().by_name("java.lang.String").expect("reference.conf names java.lang.String");
+    assert_eq!(serialization.serializer_for(string).unwrap().class_name(), STRING);
+  });
+  spec.terminate();
 }
 
 // Serialization settings with allow-java-serialization = on: not support serialization for other classes

@@ -49,9 +49,7 @@ fn error_with_cause(cause_name: &str) -> logging::Error {
 }
 
 fn publish_error(spec: &FraktorSpec, cause_name: &str) {
-  let sink = spec.system().event_sink().expect("FraktorSpec installs an event sink");
-  let event = error_with_cause(cause_name);
-  sink.publish(&event);
+  spec.system().event_stream().publish(error_with_cause(cause_name));
 }
 
 #[test]

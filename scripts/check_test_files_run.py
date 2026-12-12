@@ -6,7 +6,7 @@ A `*_test.py` that no gate runs rots unseen: `report_qnt_gaps_test.py` was
 run by ci.yml only as `report_qnt_gaps_test.py EvidencePolicyTests`, so its
 `ReportTests` broke with the kernel crate split (#1122) and stayed red on
 main (#1383, #1500). A test file counts as run when it is in `PYTHON_TESTS` of
-`scripts/select_fast_gates.py`, whose every test the fast gates run in full on
+`scripts/select_fast_gates_inputs.py`, whose every test the fast gates run in full on
 GitHub Actions, or when a tracked shell script or a workflow invokes it with
 `python3`, outside a
 comment, with no unittest selector after the path (options such as `-v` that
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUNNERS = ("*.sh", ".github/workflows/*.yml", ".github/workflows/*.yaml")
 TEST_FILES = "*_test.py"
-REGISTRY = "scripts/select_fast_gates.py"
+REGISTRY = "scripts/select_fast_gates_inputs.py"
 REGISTERED = re.compile(r'PythonTest\(\s*"([^"]+)"')
 FIX = (f"{REGISTRY} の PYTHON_TESTS に `PythonTest(\"{{path}}\", ...)` を足す"
        "（OS ごとの job で流すなら、その job の run に引数なしで足す）")

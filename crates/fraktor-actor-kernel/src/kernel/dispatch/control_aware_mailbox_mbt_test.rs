@@ -46,11 +46,11 @@ use serde::Deserialize;
 
 use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor::actor_ref::{next_actor_ref, ActorRef};
-use crate::kernel::actor::address::Address;
 use crate::kernel::dispatch::{BoundedControlAwareQueue, ControlAwareQueue, MessageQueue};
 use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::sync::{Arc, SpinLockFactory};
+use fraktor_actor_kernel_domain::actor::Address;
 
 /// The capacity of the spec's bounded queue (`CAP`).
 const CAPACITY: usize = 3;

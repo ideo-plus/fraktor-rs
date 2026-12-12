@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 fraktor-actor = { path = "../fraktor-actor" }
 fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
+fraktor-actor-kernel-domain = { path = "../fraktor-actor-kernel-domain" }
 fraktor-actor-typed = { path = "../fraktor-actor-typed" }
 fraktor-testkit = { path = "../fraktor-testkit" }
 regex-lite = "=0.1.9"

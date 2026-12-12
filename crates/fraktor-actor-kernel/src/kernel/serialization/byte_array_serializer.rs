@@ -26,10 +26,20 @@ use super::{
 };
 
 /// The built-in serializer for `Vec<u8>`.
-pub struct ByteArraySerializer;
+///
+/// Its identifier comes from the `serialization-identifiers` entry named by
+/// its class name, as for Pekko's `BaseSerializer`.
+pub struct ByteArraySerializer {
+  id: SerializerId,
+}
 
 impl ByteArraySerializer {
   pub(super) const NAME: &'static str = "org.apache.pekko.serialization.ByteArraySerializer";
+
+  /// Creates the serializer with the given wire identifier.
+  pub const fn new(id: SerializerId) -> Self {
+    Self { id }
+  }
 
   fn payload(message: &Message) -> Result<&Vec<u8>, SerializationError> {
     message.downcast_ref::<Vec<u8>>().ok_or_else(|| {
@@ -45,7 +55,7 @@ impl ByteArraySerializer {
 
 impl Serializer for ByteArraySerializer {
   fn identifier(&self) -> SerializerId {
-    SerializerId::BYTES
+    self.id
   }
 
   fn class_name(&self) -> &str {

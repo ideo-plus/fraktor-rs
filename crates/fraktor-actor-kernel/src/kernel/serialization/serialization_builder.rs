@@ -20,17 +20,22 @@ use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec::Vec}
 
 use crate::kernel::{
   actor::{actor_system::ActorSystem, extension::ExtensionError},
+  bytes::byte_string::ByteString,
   sync::Arc,
 };
 
 use super::{
-  serializer_registry::SerializerRegistry, ByteArraySerializer, SerializableType, SerializableTypes, Serialization,
-  SerializationExtension, SerializationSettings, SerializationSetup, Serializer, SerializerDetails,
-  SerializerFactoryContext,
+  boolean_serializer::BooleanSerializer, byte_string_serializer::ByteStringSerializer, int_serializer::IntSerializer,
+  long_serializer::LongSerializer, serializer_registry::SerializerRegistry, string_serializer::StringSerializer,
+  ByteArraySerializer, SerializableType, SerializableTypes, Serialization, SerializationExtension,
+  SerializationSettings, SerializationSetup, Serializer, SerializerDetails, SerializerFactoryContext, SerializerId,
 };
 
 type SerializersByAlias = BTreeMap<String, Arc<dyn Serializer>>;
 pub(super) type Bindings = Vec<(SerializableType, Arc<dyn Serializer>)>;
+// The class name of a built-in serializer, its key in `serialization-identifiers`,
+// and how to create it with the configured identifier.
+type BuiltIn = (&'static str, &'static str, fn(SerializerId) -> Box<dyn Serializer>);
 
 pub(super) struct SerializationBuilder;
 
@@ -39,8 +44,8 @@ impl SerializationBuilder {
     let config = system.setup().get::<SerializationSettings>().cloned().unwrap_or_default();
     let setup = system.setup().get::<SerializationSetup>().cloned();
     let mut types = SerializableTypes::default();
-    types.register::<Vec<u8>>("[B");
-    let mut cx = SerializerFactoryContext { system, types: &mut types };
+    Self::register_reference_types(&mut types);
+    let mut cx = SerializerFactoryContext { system, types: &mut types, settings: &config };
 
     let details = setup.as_ref().map_or_else(Vec::new, |setup| (setup.create)(&mut cx));
     Self::check_creation(&cx)?;
@@ -66,7 +71,7 @@ impl SerializationBuilder {
   ) -> Result<SerializersByAlias, ExtensionError> {
     let mut serializers = BTreeMap::new();
     for (alias, name) in &config.serializers {
-      let serializer = Self::serializer(setup, cx, name)?;
+      let serializer = Self::serializer(config, setup, cx, name)?;
       Self::check_creation(cx)?;
       serializers.insert(alias.clone(), serializer);
     }
@@ -75,17 +80,59 @@ impl SerializationBuilder {
   }
 
   fn serializer(
+    config: &SerializationSettings,
     setup: Option<&SerializationSetup>,
     cx: &mut SerializerFactoryContext<'_>,
     name: &str,
   ) -> Result<Arc<dyn Serializer>, ExtensionError> {
-    if name == ByteArraySerializer::NAME {
-      return Ok(Arc::from(Box::new(ByteArraySerializer) as Box<dyn Serializer>));
+    if let Some(serializer) = Self::built_in(config, name)? {
+      return Ok(serializer);
     }
     setup
       .and_then(|setup| setup.factories.get(name))
       .map(|factory| factory(cx))
       .ok_or_else(|| ExtensionError::new("ClassNotFoundException", format!("No serializer factory named [{name}]")))
+  }
+
+  // The names that Pekko's `reference.conf` binds, given to the Rust types of
+  // the built-in serializers. A type's first name is its canonical name.
+  fn register_reference_types(types: &mut SerializableTypes) {
+    types.register::<Vec<u8>>("[B");
+    types.register::<String>("java.lang.String");
+    for name in ["ByteString1C", "ByteString1", "ByteString2", "ByteStrings"] {
+      types.register::<ByteString>(&format!("org.apache.pekko.util.ByteString${name}"));
+    }
+    // The abstract class of the four representations, which a binding can name.
+    types.register::<ByteString>("org.apache.pekko.util.ByteString");
+    types.register::<i64>("java.lang.Long");
+    types.register::<i64>("scala.Long");
+    types.register::<i32>("java.lang.Integer");
+    types.register::<i32>("scala.Int");
+    types.register::<bool>("java.lang.Boolean");
+    types.register::<bool>("scala.Boolean");
+  }
+
+  // A built-in serializer, with its identifier read from
+  // `serialization-identifiers` by the key it uses in Pekko.
+  fn built_in(config: &SerializationSettings, name: &str) -> Result<Option<Arc<dyn Serializer>>, ExtensionError> {
+    let built_ins: [BuiltIn; 6] = [
+      (ByteArraySerializer::NAME, ByteArraySerializer::NAME, |id| Box::new(ByteArraySerializer::new(id))),
+      (LongSerializer::NAME, LongSerializer::IDENTIFIER_KEY, |id| Box::new(LongSerializer::new(id))),
+      (IntSerializer::NAME, IntSerializer::IDENTIFIER_KEY, |id| Box::new(IntSerializer::new(id))),
+      (StringSerializer::NAME, StringSerializer::IDENTIFIER_KEY, |id| Box::new(StringSerializer::new(id))),
+      (ByteStringSerializer::NAME, ByteStringSerializer::IDENTIFIER_KEY, |id| Box::new(ByteStringSerializer::new(id))),
+      (BooleanSerializer::NAME, BooleanSerializer::IDENTIFIER_KEY, |id| Box::new(BooleanSerializer::new(id))),
+    ];
+    let Some((_, key, create)) = built_ins.into_iter().find(|(class, _, _)| *class == name) else {
+      return Ok(None);
+    };
+    let id = config.identifier(key).ok_or_else(|| {
+      ExtensionError::new(
+        "ConfigException$Missing",
+        format!("No configuration setting found for key 'pekko.actor.serialization-identifiers.\"{key}\"'"),
+      )
+    })?;
+    Ok(Some(Arc::from(create(id))))
   }
 
   fn bindings(

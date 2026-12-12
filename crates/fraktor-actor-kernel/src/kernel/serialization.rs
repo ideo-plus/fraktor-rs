@@ -21,9 +21,14 @@
 mod async_delegating_serializer;
 mod async_serializer;
 mod async_serializer_with_string_manifest;
+mod boolean_serializer;
 mod byte_array_serializer;
 mod byte_buffer_serializer;
+mod byte_string_serializer;
 mod deserialize_context;
+mod int_serializer;
+mod java_utf8_decoder;
+mod long_serializer;
 mod null_serializer;
 mod serializable_type;
 mod serializable_types;
@@ -41,6 +46,7 @@ mod serializer_id;
 mod serializer_registry;
 mod serializer_with_string_manifest;
 mod serializers;
+mod string_serializer;
 
 pub use async_delegating_serializer::AsyncDelegatingSerializer;
 pub use async_serializer::AsyncSerializer;

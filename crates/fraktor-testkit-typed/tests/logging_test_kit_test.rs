@@ -26,14 +26,18 @@ use std::{
   panic::{self, panic_any, AssertUnwindSafe},
   sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    mpsc, Arc,
   },
   time::Duration,
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::logging::{Error, Info, LogLevel as KernelLogLevel, Warning},
-  event::EventStream,
+  actor::{
+    actor_ref::ActorRef as ClassicActorRef,
+    logging::{Error, Info, LogEvent, LogLevel as KernelLogLevel, MdcValue, Warning},
+  },
+  event::{EventClass, EventStream},
+  message::Message,
 };
 use fraktor_actor_typed::{
   behavior::{Behavior, Behaviors},
@@ -307,6 +311,39 @@ fn dead_letters_match_the_logging_of_dead_letters() {
   kit.create_test_probe::<()>().expect_terminated(&actor);
   LoggingTestKit::dead_letters().expect(kit.system(), || actor.tell(String::from("late")));
   kit.shutdown_test_kit();
+}
+
+#[test]
+fn dead_letter_info_names_the_typed_command() {
+  enum Command {
+    Ping,
+  }
+
+  let mut kit = ActorTestKit::new("TypedDeadLetterCommand");
+  let actor = kit.spawn(Behaviors::ignore::<Command>());
+  kit.stop(&actor);
+
+  let classic = kit.system().classic().downgrade();
+  let stream = kit.system().classic().event_stream();
+  let source = actor.path().to_string();
+  let (send, receive) = mpsc::channel();
+  let subscriber = classic.function_ref("dead-letter-info", move |_: Option<&ClassicActorRef>, message: Message| {
+    if let Some(info) = message.downcast_ref::<Info>().filter(|info| info.log_source() == source) {
+      send.send(info.clone()).expect("dead letter log receiver is alive");
+    }
+  });
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Info>()));
+
+  actor.tell(Command::Ping);
+  classic.run_until_idle();
+  let info = receive.try_recv().expect("dead letter listener must publish an Info for the stopped actor");
+  stream.unsubscribe_all(Some(subscriber));
+  kit.shutdown_test_kit();
+
+  let message_class = any::type_name::<Command>();
+  assert!(info.message().starts_with(&format!("Message [{message_class}]")), "{}", info.message());
+  assert_eq!(info.marker_name(), Some("pekkoDeadLetter"));
+  assert_eq!(info.marker_property("pekkoMessageClass"), Some(&MdcValue::from(message_class)));
 }
 
 #[derive(Debug)]

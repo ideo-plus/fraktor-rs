@@ -20,6 +20,7 @@
 
 //! The stream that delivers events to their subscribers.
 
+use crate::kernel::actor::address::AddressDisplay;
 use alloc::{
   boxed::Box,
   format,
@@ -739,7 +740,7 @@ impl EventStream {
   /// loggers: `simpleName(this) + "(" + system + ")"`
   /// (`event/Logging.scala:124`).
   fn log_name(&self) -> String {
-    format!("{LOG_SOURCE}({})", self.system.dead_letters().path().root().address())
+    format!("{LOG_SOURCE}({})", AddressDisplay::new(self.system.dead_letters().path().root().address()))
   }
 
   /// Sets how long [`EventStream::start_default_loggers`] waits for each

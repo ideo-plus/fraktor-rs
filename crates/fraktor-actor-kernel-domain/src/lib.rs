@@ -19,12 +19,14 @@
 //! The kernel keeps the locks, the state that changes over time, the
 //! concurrency and the I/O, and calls the judgments here to decide. This crate
 //! holds only plain values and functions on them, depends on no other crate,
-//! and builds without std, so the whole crate can be translated to Lean with
-//! Charon and Aeneas and its judgments proved there (#1760). It is internal:
-//! users never name it, and the kernel names its items by their path here.
+//! and builds without std. It uses `alloc` for owned domain values. Charon and
+//! Aeneas translate its judgments to Lean for verification (#1760).
 
 #![no_std]
 
+extern crate alloc;
+
+pub mod actor;
 pub mod dispatch;
 pub mod event;
 pub mod executor;

@@ -76,3 +76,77 @@ requirements:
     status: reverse-draft
     sources:
       - actor/src/main/scala/org/apache/pekko/serialization/Serializer.scala:432-442
+  - id: SRS-SER-009
+    parent: SRS-SER-000
+    title: Pekko v2.0.0 のプリミティブの直列化器との互換性
+    description: 既定の設定で、Long・Int・String・ByteString・Boolean を Pekko v2.0.0 と同じ識別子と書式で直列化する。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:27-214
+      - actor/src/main/resources/reference.conf:847-879
+  - id: SRS-SER-010
+    parent: SRS-SER-009
+    title: 既定の割り当て
+    description: reference.conf の割り当ての名前で、5 つの型を識別子 18・19・20・21・35 の直列化器に割り当てる。Java の直列化の設定によらない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/resources/reference.conf:847-879
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala:405-414
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala:452-460
+  - id: SRS-SER-011
+    parent: SRS-SER-009
+    title: 整数の書式
+    description: Long と Int のバイト配列は固定長の little-endian で書き、先頭から読む。バッファではバッファのバイト順で読み書きする。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:27-102
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/PrimitivesSerializationSpec.scala:71-115
+  - id: SRS-SER-012
+    parent: SRS-SER-009
+    title: 真偽値のフラグ
+    description: Boolean を 1 と 0 の 1 バイトで書き、それ以外のフラグのバイトを読むと失敗する。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:166-214
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/PrimitivesSerializationSpec.scala:117-137
+  - id: SRS-SER-013
+    parent: SRS-SER-009
+    title: 文字列の書式
+    description: String を UTF-8 のバイト列で書き、読むときは不正な列を Java の new String(bytes, UTF_8) と同じ単位で置換文字にして失敗しない。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:107-127
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/PrimitivesSerializationSpec.scala:139-161
+  - id: SRS-SER-014
+    parent: SRS-SER-009
+    title: バイト列の書式
+    description: ByteString をどの表現でも連続したバイト列で書き、等しい ByteString として読む。バッファに入りきらないときは入る分を書いてから溢れを返す。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:132-161
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/PrimitivesSerializationSpec.scala:164-218
+  - id: SRS-SER-015
+    parent: SRS-SER-009
+    title: java.lang の型に Java の直列化器の警告を出さない
+    description: java.lang.String の直列化器を引いても、Java の直列化器の警告を出さない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/serialization/SerializeSpec.scala:481-485
+  - id: SRS-SER-016
+    parent: SRS-SER-009
+    title: 型の違う値の拒否
+    description: プリミティブの直列化器は、受け持つ型でない値を書かずに失敗する。値の欠如は、Long と Int では原典の unbox と同じく 0 として書き、String と ByteString では NullPointer、Boolean では IllegalArgument で拒む。原典の ClassCastException は ClassCast、IllegalArgumentException は IllegalArgument の失敗の種類で表し、利用者は種類で分けられる。
+    status: reverse-draft
+    sources:
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:34-36
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:179-186
+  - id: SRS-SER-017
+    parent: SRS-SER-009
+    title: 識別子の設定
+    description: 組み込みの直列化器は serialization-identifiers の設定から識別子を読む。バイト配列はクラスの名前、プリミティブは primitive-long などの名前を鍵にする。直列化器のファクトリも同じ設定を読める。
+    status: reverse-draft
+    sources:
+      - actor/src/main/resources/reference.conf:881-896
+      - actor/src/main/scala/org/apache/pekko/serialization/Serializer.scala:275-296
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:32-32
+      - actor/src/main/scala/org/apache/pekko/serialization/PrimitiveSerializers.scala:177-177

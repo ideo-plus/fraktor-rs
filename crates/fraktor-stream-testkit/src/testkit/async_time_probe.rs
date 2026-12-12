@@ -347,7 +347,22 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> AsyncTimePro
 
   fn fire_due(&mut self) {
     self.registry.fire_due(&mut self.interpreter, EVENT_LIMIT);
+    self.settle();
+  }
+
+  /// Runs the pending events, then delivers the events the async callbacks sent until none is
+  /// left, as the actor running the interpreter handles its `AsyncInput` messages.
+  pub fn settle(&mut self) -> &mut Self {
     self.interpreter.execute(EVENT_LIMIT);
+    for _ in 0..EVENT_LIMIT {
+      // One batch per round, as many as were queued: an input a handler queues waits for the next.
+      let queued = self.interpreter.async_inputs().len();
+      if queued == 0 {
+        break;
+      }
+      self.interpreter.run_async_inputs(queued, EVENT_LIMIT);
+    }
+    self
   }
 
   /// Runs `action` inside the stage at `stage_id`, as an async callback does
@@ -358,8 +373,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> AsyncTimePro
     action: impl FnOnce(&mut StageContext<'_>) -> Result<(), StreamError>,
   ) -> &mut Self {
     self.interpreter.invoke_stage_callback(stage_id, action);
-    self.interpreter.execute(EVENT_LIMIT);
-    self
+    self.settle()
   }
 
   /// Requests `n` more elements downstream (`TestSubscriber.request`).
@@ -375,15 +389,13 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> AsyncTimePro
     if let Some(Err(error)) = outcome {
       panic!("downstream pull failed: {error:?}");
     }
-    self.interpreter.execute(EVENT_LIMIT);
-    self
+    self.settle()
   }
 
   /// Cancels downstream (`TestSubscriber.cancel`).
   pub fn cancel(&mut self) -> &mut Self {
     self.interpreter.with_stage_context(self.downstream_stage, |cx| cx.cancel(InletId::new(0), None));
-    self.interpreter.execute(EVENT_LIMIT);
-    self
+    self.settle()
   }
 
   /// Sends `element` from the upstream probe (`sendNext`): it is pushed when the first
@@ -405,7 +417,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> AsyncTimePro
       if let Some(Err(error)) = outcome {
         panic!("upstream push failed: {error:?}");
       }
-      self.interpreter.execute(EVENT_LIMIT);
+      self.settle();
     }
     self
   }
@@ -436,7 +448,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> AsyncTimePro
       if let Some(Err(error)) = outcome {
         panic!("upstream termination failed: {error:?}");
       }
-      self.interpreter.execute(EVENT_LIMIT);
+      self.settle();
     }
     self
   }
@@ -478,6 +490,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> AsyncTimePro
   pub fn next_signal_within(&mut self, timeout: Duration) -> Option<AsyncTimeSignal<T>> {
     let mut waited = Duration::ZERO;
     loop {
+      self.settle();
       if let Some(signal) = lock(&self.signals).pop_front() {
         return Some(signal);
       }

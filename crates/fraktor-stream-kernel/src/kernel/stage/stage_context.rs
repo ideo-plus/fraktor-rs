@@ -28,7 +28,7 @@ use fraktor_stream_kernel_domain::{
 use super::{
   deferred_cancel::DeferredCancel,
   stage_logic::{EmitIter, StagePartsMut},
-  CancellationStrategy,
+  AsyncCallback, CancellationStrategy, StageAsync,
 };
 use crate::kernel::{
   error::{NoMoreElementsNeededError, StreamError},
@@ -52,6 +52,7 @@ pub struct StageContext<'a> {
   emit_iters: &'a mut [VecDeque<EmitIter>],
   cancellation_strategy: CancellationStrategy,
   deferred_cancels: &'a mut Vec<DeferredCancel>,
+  async_parts: &'a mut StageAsync,
   pending_finalizations: &'a mut usize,
 }
 
@@ -75,6 +76,7 @@ impl<'a> StageContext<'a> {
       emit_iters,
       cancellation_strategy,
       deferred_cancels,
+      async_parts,
     ) = parts;
     Self {
       connections,
@@ -91,7 +93,17 @@ impl<'a> StageContext<'a> {
       cancellation_strategy,
       deferred_cancels,
       pending_finalizations,
+      async_parts,
     }
+  }
+
+  /// Creates an async callback of this stage while it runs (`getAsyncCallback`,
+  /// `GraphStage.scala:1433-1438`); it starts at once, as the stage has started.
+  pub fn async_callback<T: Send + 'static>(
+    &mut self,
+    handler: impl FnMut(&mut StageContext<'_>, T) -> Result<(), StreamError> + Send + 'static,
+  ) -> AsyncCallback<T> {
+    self.async_parts.callback(Box::new(handler))
   }
 
   /// Requests an element on `inlet` (`GraphStage.scala:735-752`, `GraphInterpreter.scala:877-882`).

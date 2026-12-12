@@ -57,7 +57,11 @@ class FastGatesTest(unittest.TestCase):
         (self.repo / "node_modules").mkdir()
         self.write(".gitignore", "/node_modules/\n/pekko/\n")
         self.write("tools/pekko-source/prepare_pekko_source.sh", RECORDER)
-        for name in ("check_fast_gates.sh", "local_rust_pause_guard.py", "select_fast_gates.py"):
+        for name in (
+            "check_fast_gates.sh", "local_rust_pause_guard.py",
+            "select_fast_gates.py", "select_fast_gates_inputs.py",
+            "select_fast_gates_git.py", "select_fast_gates_ledger.py",
+        ):
             self.write(f"scripts/{name}", (SCRIPTS / name).read_text(encoding="utf-8"))
         self.write("crates/a/src/lib.rs")
         self.write("docs/pekko-differences/219.yaml")

@@ -43,12 +43,12 @@
 use alloc::{boxed::Box, format, string::String};
 use core::time::Duration;
 
-use fraktor_actor_kernel_domain::executor::PoolDrainDecision;
+use fraktor_actor_kernel_domain::{actor::Address, executor::PoolDrainDecision};
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use super::{actor_path, address, ChannelBoundary};
-use crate::kernel::actor::actor_path::ActorPath;
+use super::ChannelBoundary;
+use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::executor::executor_value::{Executor, InRunGuard};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::{assert_rejects_mutants, dilated, run_mbt, TraceMutant};
@@ -149,7 +149,7 @@ struct PoolDrainIdleDriver {
 
 impl Default for PoolDrainIdleDriver {
   fn default() -> Self {
-    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "PoolDrainIdle")));
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "PoolDrainIdle")));
     let executor = Arc::new(Executor::new(root, Arc::new(ChannelBoundary::new())));
     let observed = executor.pool_drain_epoch();
     Self {

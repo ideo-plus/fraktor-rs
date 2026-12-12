@@ -16,8 +16,8 @@
 
 //! Parses addresses from their `protocol://system@host:port` string form.
 
-use crate::kernel::actor::address::address_value::Address;
 use crate::kernel::actor::address::uri_parts::UriParts;
+use fraktor_actor_kernel_domain::actor::Address;
 
 /// Entry point for parsing an [`Address`] from a URI string.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,7 +26,7 @@ pub struct AddressFromUriString;
 impl AddressFromUriString {
   /// Parses an address, returning `None` when the string is not a valid address URI.
   pub fn try_apply(addr: &str) -> Option<Address> {
-    UriParts::parse(addr).and_then(|parts| Address::from_uri_parts(&parts))
+    UriParts::parse(addr).and_then(|parts| parts.address())
   }
 
   /// Parses an optional address string, returning `None` for `None` (Pekko `null`).

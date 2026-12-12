@@ -80,6 +80,8 @@ kernel-domain の `lib.rs` は「利用者はこの crate を名指ししない�
 
 核の切り出しは、同じ形の型が2つできる。公開型を domain へ丸ごと移し、利用者向けの再エクスポートで出す道もあるが、再エクスポートの定義はオーナーが後で決めることになっている。どちらにするかは 7 節の判断 A に挙げた。判断が出るまでは、核の切り出しで進める。
 
+Address の段では、元帥裁定 `msg_d6819cc84ca4` に従い、値と判定を kernel-domain へ移し、URI の分解と整形を kernel に置く。移設が承認された公開値オブジェクトは `fraktor_actor_kernel_domain::actor` が定義し、typed と typed testkit はそれを直接参照する。
+
 判定を持たない VO（列挙だけ、包みだけ）は単独では移さない。それを使う判定を切り出す Wave で一緒に移す。
 
 ## 3. 今の kernel-domain と Lean のターゲット

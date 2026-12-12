@@ -40,7 +40,6 @@ use crate::kernel::{
       weak_actor_system::WeakActorSystem,
       FatalErrorSettings, InvalidActorSystemNameException, RejectedExecutionException, SystemPlatform,
     },
-    address::Address,
     extension::{ExtensionCreationTimeout, LibraryExtension},
     logging::LoggersSetup,
     scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
@@ -53,6 +52,7 @@ use crate::kernel::{
   executor::{Executor, ShardBoundary},
   sync::{Arc, Weak},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]

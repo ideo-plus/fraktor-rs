@@ -50,7 +50,15 @@ impl PropsAdapter {
   /// Panics when `behavior` is `same` or `unhandled`, which cannot be
   /// supervised.
   pub fn props<T: Clone + Send + Sync + 'static>(behavior: Behavior<T>, deploy: &Props) -> ClassicProps {
-    let supervised = Behaviors::supervise(behavior).on_failure_any(SupervisorStrategy::stop());
-    ActorAdapter::adapted_props(supervised, deploy)
+    ActorAdapter::adapted_props(Self::stop_on_failure(behavior), deploy)
+  }
+
+  /// Returns the recipe for a typed system actor with the default deployment.
+  pub(crate) fn system_actor_props<T: Send + 'static>(behavior: Behavior<T>) -> ClassicProps {
+    ActorAdapter::system_actor_props(move || Self::stop_on_failure(behavior.clone()))
+  }
+
+  fn stop_on_failure<T: Send + 'static>(behavior: Behavior<T>) -> Behavior<T> {
+    Behaviors::supervise(behavior).on_failure_any(SupervisorStrategy::stop())
   }
 }

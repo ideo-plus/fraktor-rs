@@ -32,6 +32,7 @@ use crate::test_kit::ReceiveWhile;
 use crate::test_kit::TestKit;
 
 mod dead_letter_warning_subscription_mbt_test;
+mod event_filter_intercept_mbt_test;
 
 use core::fmt;
 use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
