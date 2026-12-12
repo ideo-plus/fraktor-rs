@@ -1,0 +1,26 @@
+{
+  "spec": "crates/fraktor-actor-adaptor-std/specs/std_fork_join_executor.qnt",
+  "source": "crates/fraktor-actor-adaptor-std/tests/std_fork_join_executor_mbt_test.rs",
+  "layer": "io-adaptor",
+  "target_crate": "fraktor-actor-adaptor-std",
+  "mode": "fixture",
+  "target_files": [
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor.rs",
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor/idle_workers.rs",
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor/pool.rs",
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor/scheduling_policy.rs",
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor/worker.rs",
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor_factory.rs"
+  ],
+  "package": "fraktor-actor-adaptor-std",
+  "target": "std_fork_join_executor_mbt_test",
+  "job": "check",
+  "step": "cargo test",
+  "fixture": "crates/fraktor-actor-adaptor-std/tests/std_fork_join_executor_traces.json",
+  "generator": "scripts/quint_run_fixtures.py",
+  "role": "positive",
+  "negative_controls": [
+    "std-fork-join-executor-controls"
+  ],
+  "test": "std_fork_join_executor_replays_the_full_chain"
+}

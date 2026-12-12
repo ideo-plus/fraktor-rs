@@ -1,0 +1,26 @@
+{
+  "rust_paths": [
+    "crates/fraktor-actor-adaptor-std/src/fork_join_executor/scheduling_policy.rs"
+  ],
+  "lean_paths": [
+    "tools/lean/ForkJoinScheduling.lean",
+    "tools/lean/ForkJoinScheduling/*"
+  ],
+  "axioms_file": "ForkJoinScheduling/Axioms.lean",
+  "extract": {
+    "crate_dir": "crates/fraktor-actor-adaptor-std",
+    "start_from": "crate::fork_join_executor::scheduling_policy::should_wake,crate::fork_join_executor::scheduling_policy::poll_shared_first",
+    "rustc_cap_lints": true,
+    "cargo_args": [
+      "--lib"
+    ],
+    "llbc_name": "Generated.llbc",
+    "aeneas_flags": [],
+    "generated_files": [
+      {
+        "generated": "Generated.lean",
+        "committed": "tools/lean/ForkJoinScheduling/Generated.lean"
+      }
+    ]
+  }
+}

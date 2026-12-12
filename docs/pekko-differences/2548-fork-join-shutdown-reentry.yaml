@@ -1,0 +1,11 @@
+category: 環境の違い（Rust の受理境界）
+topic: shutdown 後に同じ fork-join ワーカーが投入するラン
+pekko_source: 'Pekko v2.0.0 ForkJoinExecutorConfigurator.scala:61–70、JDK 17 ForkJoinPool.java:2170–2198、JDK 21 ForkJoinPool.java:2341–2372'
+current_behavior: >-
+  JDK 17/21 では、同じプールのワーカーの execute は外部投入の shutdown 判定を通らず、
+  手元のキューに積む経路がある。fraktor の DispatcherExecutor は shutdown の受理境界以降、
+  呼び手がワーカーの内外のどちらであっても RejectedExecution としてランを返す。
+  受理済みの手元と共有のランは処理を続ける。
+issue: '#2548'
+resolution_plan: 環境の違いとして確定（オーナー承認 元帥項目 3155 e59577）
+status: —

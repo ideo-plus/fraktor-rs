@@ -1,0 +1,11 @@
+category: 環境の違い（JDK の ForkJoinPool.ManagedBlocker）
+topic: fork-join のブロック時の補償スレッド
+pekko_source: 'Pekko v2.0.0 reference.conf:492–526、ForkJoinExecutorConfigurator.scala:26–58、JDK 17 ForkJoinPool.java:78–96'
+current_behavior: >-
+  Pekko は JVM の ForkJoinPool に maximum-pool-size と minimum-runnable を渡す。
+  JDK は把握できる join や ManagedBlocker による待機に補償スレッドを追加しうる。
+  fraktor の std の既定・内部の fork-join 実行器はノンブロッキング処理向けの固定ワーカー数で動く。
+  ブロックする処理は別のプールを持つ default-blocking-io-dispatcher に置く。
+issue: '#2548'
+resolution_plan: 環境の違いとして確定（オーナー承認 元帥項目 3155 e59577）
+status: —

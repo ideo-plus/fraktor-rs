@@ -1,0 +1,10 @@
+import HeavyQueueGuard
+import ForkJoinScheduling.Proofs
+
+#print axioms ForkJoinScheduling.Proofs.shouldWake_refines
+#print axioms ForkJoinScheduling.Proofs.shouldWake_iff
+#print axioms ForkJoinScheduling.Proofs.reservation_suppresses_wake
+#print axioms ForkJoinScheduling.Proofs.lastSearcherRecheck_wakes
+#print axioms ForkJoinScheduling.Proofs.pollSharedFirst_refines
+#print axioms ForkJoinScheduling.Proofs.sharedSelectedAtLimit
+#print axioms ForkJoinScheduling.Proofs.sharedHeadBypassesBounded

@@ -43,7 +43,7 @@ ACTOR_COMPARE_THREADS=1,2,4,8 scripts/bench_actor_compare.sh --locked -- '_threa
 
 | 実装 | スレッドの数 N に当てた設定 | 根拠 |
 | --- | --- | --- |
-| `fraktor_classic_std`・`fraktor_typed_std` | 既定ディスパッチャの `ThreadPoolExecutorFactory::new(N)` | ディスパッチャのプールのスレッドの数そのもの。 |
+| `fraktor_classic_std`・`fraktor_typed_std` | 既定ディスパッチャの `ForkJoinExecutorFactory::new(N)` | ディスパッチャの fork-join プールのスレッドの数そのもの。 |
 | `fraktor_classic_tokio` | ワーカー N 本の Tokio ランタイムに `TokioSpawner` をつなぐ | 同じ fraktor を、Tokio のスケジューラで動かす。ワーカーのスレッドからの `spawn` は、そのワーカーの LIFO の枠に入る。 |
 | `actix` | Arbiter を N 本（1 本目はシステムのもの）作り、アクターを生成順に順番に配る | Arbiter は 1 スレッドのイベントループで、アクターは生成した Arbiter から動かない。Actix で N 本のスレッドを使う手はこれになる。`ping_pong` の 2 アクターは、N が 2 以上なら別のスレッドに載る。`mpsc_contention` の受け手は 1 つなので、N を変えても 1 本で動く。 |
 | `ractor` | ワーカー N 本の Tokio ランタイム | Ractor のアクターは Tokio のタスクで、ランタイムのワーカーで動く。 |

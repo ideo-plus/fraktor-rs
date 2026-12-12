@@ -6,7 +6,8 @@ use std::process;
 use std::sync::{Arc, Once};
 
 use fraktor_actor_adaptor_std::{
-  user_name, ChannelBoundary as StdChannelBoundary, StdThreadFactory, ThreadPoolExecutorFactory, UnwindCatcher,
+  user_name, ChannelBoundary as StdChannelBoundary, ForkJoinExecutorFactory, StdThreadFactory,
+  ThreadPoolExecutorFactory, UnwindCatcher,
 };
 use fraktor_actor_kernel::kernel::executor::ShardBoundary;
 use fraktor_actor_kernel::kernel::message::Envelope;
@@ -60,11 +61,11 @@ impl ShardBoundary for ChannelBoundary {
   }
 
   fn default_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
-    Some(Arc::new(ThreadPoolExecutorFactory::default_dispatcher()))
+    Some(Arc::new(ForkJoinExecutorFactory::default_dispatcher()))
   }
 
   fn internal_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
-    Some(Arc::new(ThreadPoolExecutorFactory::internal_dispatcher()))
+    Some(Arc::new(ForkJoinExecutorFactory::internal_dispatcher()))
   }
 
   fn blocking_io_dispatcher_executor_factory(&self) -> Option<Arc<dyn DispatcherExecutorFactory>> {
