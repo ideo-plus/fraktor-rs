@@ -65,6 +65,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 SUMMARY_MARK = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"
 PR = 42
+PR_HEAD = "a" * 40
+REPOSITORY = "ideo-plus/fraktor-rs"
 BOT_AND = re.compile(r"'Bot'\s*&&")
 SKIP_NO_BODY = re.compile(r" \|\| github\.event\.action == 'submitted' && !github\.event\.review\.body")
 PR_GROUP = f"review-thread-event-pr-{PR}"
@@ -103,7 +105,8 @@ def sender(login: str) -> dict:
 
 
 def pr_event(action: str, login: str) -> tuple[str, dict]:
-    return "pull_request", {"action": action, "sender": sender(login), "pull_request": {"number": PR}}
+    pr = {"number": PR, "head": {"sha": PR_HEAD, "repo": {"full_name": REPOSITORY}}}
+    return "pull_request", {"action": action, "sender": sender(login), "pull_request": pr}
 
 
 def review(action: str, login: str, body: str | None) -> tuple[str, dict]:
@@ -140,7 +143,8 @@ EVENTS = [
 
 
 def context(event_name: str, payload: dict, run_id: int) -> dict:
-    github = {"event_name": event_name, "event": payload, "run_id": str(run_id), "run_attempt": "1"}
+    github = {"event_name": event_name, "event": payload, "run_id": str(run_id), "run_attempt": "1",
+              "repository": REPOSITORY}
     return {"github": github, "inputs": {}}
 
 
@@ -152,7 +156,10 @@ def replay(group: str, job_if: str, triggers: set[str]) -> dict[str, tuple[bool,
             outcome[name] = (False, False, False)
             continue
         ctx = context(event_name, payload, run_id)
-        outcome[name] = (True, bool(evaluate(job_if, ctx)), evaluate(group, ctx) == PR_GROUP)
+        groups = [PR_GROUP]
+        if event_name == "pull_request":
+            groups.append(f"review-thread-push-pr-{PR}-{PR_HEAD}")
+        outcome[name] = (True, bool(evaluate(job_if, ctx)), evaluate(group, ctx) in groups)
     return outcome
 
 
@@ -340,6 +347,140 @@ class ReviewThreadResolutionQueues(unittest.TestCase):
         broken["concurrency"]["cancel-in-progress"] = True
         broken["jobs"]["refresh"]["concurrency"]["cancel-in-progress"] = True
         self.assertEqual(cancelling_groups(broken), ["workflow", "refresh"])
+
+
+class ReviewBotDeadlineWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load("review-thread-resolution.yml")
+
+    def test_a_held_push_arms_a_timer_without_another_event(self):
+        event, payload = pr_event("synchronize", "j5ik2o")
+        ctx = context(event, payload, 1000)
+        ctx["needs"] = {"review-bots": {"outputs": {"pr": str(PR), "evaluate": "false"}}}
+        timer = self.workflow["jobs"].get("review-bot-deadline", {})
+        self.assertTrue(evaluate(timer.get("if", "false"), ctx),
+                        "A held push must start its own timer or the last pending status stays on the head")
+        ctx["needs"]["review-bots"]["outputs"]["evaluate"] = "true"
+        self.assertFalse(evaluate(timer["if"], ctx))
+        ctx["needs"]["review-bots"]["outputs"]["evaluate"] = "false"
+        ctx["github"]["event_name"] = "pull_request_review"
+        self.assertFalse(evaluate(timer["if"], ctx))
+
+    def test_a_timed_push_does_not_block_a_review_or_the_next_head(self):
+        group = self.workflow["concurrency"]["group"]
+        event, payload = pr_event("synchronize", "j5ik2o")
+        held = evaluate(group, context(event, payload, 1000))
+        payload["pull_request"]["head"]["sha"] = "b" * 40
+        self.assertNotEqual(held, evaluate(group, context(event, payload, 1001)))
+        event, payload = review("submitted", "coderabbitai[bot]", "Actionable comments posted: 1")
+        self.assertNotEqual(held, evaluate(group, context(event, payload, 1002)))
+
+    def test_a_same_head_reopen_is_not_queued_behind_the_previous_timer(self):
+        group = self.workflow["concurrency"]["group"]
+        event, payload = pr_event("synchronize", "j5ik2o")
+        held = evaluate(group, context(event, payload, 1000))
+        event, payload = pr_event("reopened", "j5ik2o")
+        self.assertNotEqual(held, evaluate(group, context(event, payload, 1001)))
+        self.assertNotEqual(evaluate(group, context(event, payload, 1001)),
+                            evaluate(group, context(event, payload, 1002)))
+
+    def test_a_locked_recheck_that_publishes_nothing_retries_at_the_hard_limit(self):
+        retry = self.workflow["jobs"].get("review-bot-hard-deadline", {})
+        ctx = {"needs": {"review-bot-deadline": {"outputs": {"evaluate": "true"}},
+                         "refresh-after-bot-deadline": {"outputs": {"published": ""}}}}
+        condition = retry.get("if", "false").replace("!cancelled()", "true")
+        self.assertTrue(evaluate(condition, ctx), "The locked writer can see a new bot and leave the hold in place")
+        ctx["needs"]["refresh-after-bot-deadline"]["outputs"]["published"] = "failure"
+        self.assertFalse(evaluate(condition, ctx))
+        self.assertEqual(retry["env"]["WAIT_MODE"], "--wait-until-limit")
+
+    def test_only_a_published_deadline_success_can_resume_ci(self):
+        sync = self.workflow["jobs"].get("sync-after-bot-deadline", {})
+        condition = sync.get("if", "false").replace("!cancelled()", "true")
+        for writer in ("refresh-after-bot-deadline", "refresh-after-bot-hard-deadline"):
+            with self.subTest(writer=writer):
+                ctx = {"needs": {name: {"outputs": {"published": ""}} for name in
+                                 ("refresh-after-bot-deadline", "refresh-after-bot-hard-deadline")}}
+                for state in ("", "failure", "success"):
+                    ctx["needs"][writer]["outputs"]["published"] = state
+                    self.assertEqual(bool(evaluate(condition, ctx)), state == "success")
+        self.assertIn('--head "$HEAD_SHA" --allow-rerun', sync["steps"][-1]["run"])
+
+    def test_a_failed_review_stays_failed_after_the_deadline(self):
+        writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
+        steps = {step.get("id"): step for step in writer["steps"]}
+        held, review, publish = (steps[name] for name in ("held", "review", "publish"))
+        self.assertRegex(review["uses"], r"^j5ik2o/ci/actions/review-thread-resolution@[0-9a-f]{40}$")
+        self.assertEqual(review["with"]["wait_for_other_checks"], "false")
+        self.assertEqual(review["with"]["publish_status"], "false")
+        self.assertEqual(review["with"]["extra_ignored_auto_report_author_patterns"], held["env"]["DECLINED_MARKS"])
+
+    def test_deadline_evaluation_retries_a_read_failure_without_an_event(self):
+        for job in ("refresh-after-bot-deadline", "refresh-after-bot-hard-deadline"):
+            steps = {step.get("id"): step for step in self.workflow["jobs"][job]["steps"]}
+            retry = steps.get("retry-ready", {})
+            condition = retry.get("if", "false").replace("!cancelled()", "true")
+            ctx = {"steps": {"held": {"outputs": {"evaluate": "true"}},
+                             "review": {"outputs": {"evaluation": "unavailable"}}}}
+            self.assertTrue(evaluate(condition, ctx), job)
+            self.assertIn("sleep 15", retry["run"])
+            self.assertEqual(steps["retry"]["uses"], steps["review"]["uses"])
+            self.assertTrue(evaluate(steps["retry"]["if"], {"steps": {"retry-ready": {"outputs": {"evaluate": "true"}}}}))
+            ctx["steps"]["review"]["outputs"]["evaluation"] = "blocked"
+            self.assertFalse(evaluate(condition, ctx), job)
+
+    def test_periodic_bot_holds_use_the_same_writer_before_ci_sync(self):
+        jobs = self.workflow["jobs"]
+        scheduled = jobs.get("refresh-expired-bot-hold", {})
+        timer_writer = jobs["refresh-after-bot-deadline"]
+        self.assertEqual(scheduled.get("steps"), timer_writer["steps"])
+        self.assertIn("held_heads", scheduled["if"])
+        self.assertEqual(scheduled["env"]["HEAD_SHA"], "${{ matrix.head.sha }}")
+        self.assertIn("refresh-expired-bot-hold", jobs["sync-selected-pr-ci"]["needs"])
+
+    def test_deadline_publication_and_ci_resume_stay_on_the_evaluated_head(self):
+        writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
+        publish = next(step for step in writer["steps"] if step.get("id") == "publish")
+        fake_gh = """
+gh() {
+  if [[ "$2" == "repos/o/r/pulls/42" ]]; then
+    printf '%s\n' "$CURRENT_HEAD"
+  else
+    printf '%s\n' "$*" >> "$POSTS"
+  fi
+}
+"""
+        cases = [
+            ("clear", "", PR_HEAD, PR_HEAD, "success"),
+            ("blocked", "", PR_HEAD, PR_HEAD, "failure"),
+            ("unavailable", "clear", PR_HEAD, PR_HEAD, "success"),
+            ("unavailable", "blocked", PR_HEAD, PR_HEAD, "failure"),
+            ("unavailable", "unavailable", "", PR_HEAD, ""),
+            ("unavailable", "", "", PR_HEAD, ""),
+            ("unavailable", "clear", PR_HEAD, "b" * 40, ""),
+            ("unavailable", "clear", "b" * 40, PR_HEAD, ""),
+        ]
+        for review, retry, evaluated, current, state in cases:
+            with self.subTest(review=review, retry=retry, evaluated=evaluated, current=current), \
+                    tempfile.TemporaryDirectory() as tmp:
+                output, posts = Path(tmp) / "output", Path(tmp) / "posts"
+                ctx = {"steps": {
+                    "review": {"outputs": {"evaluation": review, "evaluated-head": evaluated if not retry else ""}},
+                    "retry": {"outputs": {"evaluation": retry, "evaluated-head": evaluated if retry else ""}},
+                }}
+                step_env = {name: evaluate(expr, ctx) for name, expr in publish["env"].items()
+                            if name in ("EVALUATION", "EVALUATED_HEAD")}
+                env = {**os.environ, **step_env, "PR_NUMBER": str(PR), "HEAD_SHA": PR_HEAD,
+                       "CURRENT_HEAD": current, "POSTS": str(posts), "GITHUB_OUTPUT": str(output),
+                       "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com",
+                       "GITHUB_RUN_ID": "1000"}
+                subprocess.run(["bash", "-eu", "-c", fake_gh + publish["run"]], env=env, check=True)
+                if state:
+                    self.assertIn(f"statuses/{PR_HEAD} -f state={state}", posts.read_text())
+                    self.assertEqual(output.read_text().strip(), f"published={state}")
+                else:
+                    self.assertFalse(posts.exists())
+                    self.assertFalse(output.exists())
 
 
 class BugPrMbtTriggers(unittest.TestCase):
@@ -2068,12 +2209,12 @@ class ReviewCiSyncWorkflow(unittest.TestCase):
 
     def test_minimal_actions_write_permissions_are_scoped_to_sync_jobs_only(self):
         expected = {"actions": "write", "contents": "read", "pull-requests": "read"}
-        self.assertEqual(self.workflow["jobs"]["sync-pr-ci"]["permissions"], expected)
-        self.assertEqual(self.workflow["jobs"]["sync-selected-pr-ci"]["permissions"], expected)
+        sync_jobs = {"sync-pr-ci", "sync-selected-pr-ci", "sync-after-bot-deadline"}
         for name, job in self.workflow["jobs"].items():
-            if name in ("sync-pr-ci", "sync-selected-pr-ci"):
-                continue
-            self.assertNotIn("actions", job.get("permissions") or {}, name)
+            if name in sync_jobs:
+                self.assertEqual(job["permissions"], expected, name)
+            else:
+                self.assertNotIn("actions", job.get("permissions") or {}, name)
 
     def test_sync_jobs_never_run_on_merge_group(self):
         for job_id in ("sync-pr-ci", "sync-selected-pr-ci"):

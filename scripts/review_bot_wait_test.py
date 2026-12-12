@@ -167,7 +167,7 @@ class RepostedHold(unittest.TestCase):
 class Select(unittest.TestCase):
     """CodeRabbit on #1965: every open PR is read, and the matrix limit counts the selected ones."""
 
-    def run_select(self, count, held):
+    def run_select(self, count, held, bot_held=(), which="held"):
         def fake_gh(*args):
             path = args[-1]
             if "/pulls?" in path:
@@ -176,14 +176,16 @@ class Select(unittest.TestCase):
             if "/statuses" in path:
                 n = int(path.split("/commits/")[1].split("/")[0], 16)
                 state = "pending" if n in held else "success"
-                return json.dumps([{"context": review_bot_wait.CONTEXT, "state": state, "created_at": "2026-12-07T12:00:00Z"}])
+                description = "Waiting for the review bots until 13:00 UTC" if n in bot_held else ""
+                return json.dumps([{"context": review_bot_wait.CONTEXT, "state": state,
+                                   "description": description, "created_at": "2026-12-07T12:00:00Z"}])
             return json.dumps([{"check_runs": []}])
 
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "out"
             with mock.patch.object(review_bot_wait, "gh", fake_gh), \
                     mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
-                args = review_bot_wait.main.__globals__["argparse"].Namespace(repo="o/r", limit_minutes=60, which="held")
+                args = review_bot_wait.main.__globals__["argparse"].Namespace(repo="o/r", limit_minutes=60, which=which)
                 code = review_bot_wait.select(args, at("14:00:00"))
             return code, (output.read_text(encoding="utf-8") if output.exists() else "")
 
@@ -191,6 +193,17 @@ class Select(unittest.TestCase):
         code, written = self.run_select(300, {299})
         self.assertEqual(code, 0)
         self.assertIn('numbers=["299"]', written)
+
+    def test_expired_bot_hold_keeps_its_head_for_the_periodic_deadline_writer(self):
+        code, written = self.run_select(2, {1, 2}, bot_held={1})
+        self.assertEqual(code, 0)
+        self.assertIn('numbers=["2"]', written)
+        self.assertIn(f'held_heads=[{{"number":"1","sha":"{1:040x}"}}]', written)
+
+    def test_daily_refresh_leaves_expired_bot_holds_for_the_deadline_writer(self):
+        code, written = self.run_select(2, {1, 2}, bot_held={1}, which="unheld")
+        self.assertEqual(code, 0)
+        self.assertIn('numbers=["2"]', written)
 
 
 class Fallback(unittest.TestCase):
@@ -282,6 +295,138 @@ class Decide(unittest.TestCase):
         self.assertEqual(evaluate, "evaluate=true")
 
 
+class HeldHeadDeadline(unittest.TestCase):
+    head = "48d3b3b9e31e3028788c2c01883a95dd653a8862"
+
+    def setUp(self):
+        self.current_head = self.head
+        self.status = {
+            "context": review_bot_wait.CONTEXT, "state": "pending",
+            "created_at": "2026-12-11T06:31:31Z",
+            "description": "Waiting for the review bots until 07:31 UTC (waiting for cursor)",
+        }
+        self.runs = [
+            {"app": {"slug": "github-actions"}, "status": "in_progress", "started_at": "2026-12-11T06:31:25Z"},
+            {"app": {"slug": "coderabbitai"}, "status": "completed", "conclusion": "skipped",
+             "started_at": "2026-12-11T06:31:29Z"},
+        ]
+        self.comments = []
+        self.previous_statuses = []
+        self.after_sleep = None
+
+    def github(self, *args):
+        path = args[-1]
+        if path == "repos/o/r/pulls/2396":
+            return json.dumps({"number": 2396, "state": "open", "base": {"ref": "main"},
+                               "head": {"sha": self.current_head}})
+        if path == f"repos/o/r/commits/{self.head}/statuses?per_page=100":
+            return json.dumps([self.status, *self.previous_statuses])
+        if path == f"repos/o/r/commits/{self.head}/check-runs?per_page=100":
+            return json.dumps([{"check_runs": self.runs}])
+        if path == "repos/o/r/issues/2396/comments?per_page=100":
+            return json.dumps([self.comments])
+        raise AssertionError(f"Unexpected GitHub call: {args}")
+
+    def recheck(self, time, *options):
+        now = datetime.fromisoformat(f"2026-12-11T{time}+00:00")
+        sleeps = []
+
+        def sleep(seconds):
+            nonlocal now
+            sleeps.append(seconds)
+            now += timedelta(seconds=seconds)
+            if self.after_sleep:
+                self.after_sleep()
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out"
+            with mock.patch.object(review_bot_wait, "gh", self.github), \
+                    mock.patch.object(review_bot_wait, "datetime", wraps=datetime) as clock, \
+                    mock.patch.object(review_bot_wait, "sleep", sleep), \
+                    mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
+                clock.now.side_effect = lambda _: now
+                result = review_bot_wait.main([
+                    "--repo", "o/r", "--bots", "coderabbitai=60", "cursor=5", "--limit-minutes", "60",
+                    "--declined-marks", "coderabbitai\tpaused automatic reviews", "recheck",
+                    "--pr", "2396", "--sha", self.head, *options,
+                ])
+            self.assertEqual(result, 0)
+            return output.read_text(encoding="utf-8").strip(), sleeps
+
+    def test_2396_wakes_when_the_cursor_start_window_ends_without_an_event(self):
+        self.assertEqual(self.recheck("06:31:40", "--wait"), ("evaluate=true", [285.0]))
+
+    def test_check_during_the_start_window_keeps_waiting(self):
+        self.assertEqual(self.recheck("06:36:24"), ("evaluate=false", []))
+
+    def test_coderabbit_pause_notice_alone_ends_its_wait(self):
+        self.runs.pop()
+        self.comments = [coderabbit("CodeRabbit paused automatic reviews for this PR after reaching the reviewed commit limit.")]
+        self.comments[0]["created_at"] = "2026-12-11T06:31:28Z"
+        self.assertEqual(self.recheck("06:36:25"), ("evaluate=true", []))
+
+    def test_a_push_while_waiting_cannot_release_the_new_head(self):
+        self.after_sleep = lambda: setattr(self, "current_head", "b" * 40)
+        self.assertEqual(self.recheck("06:31:40", "--wait"), ("evaluate=false", [285.0]))
+
+    def test_a_temporarily_overwritten_hold_is_evaluated_when_restored(self):
+        original_hold = self.status.copy()
+        self.previous_statuses = [original_hold]
+        self.status = {**self.status, "state": "success", "created_at": "2026-12-11T06:32:00Z"}
+        self.after_sleep = lambda: setattr(self, "status", original_hold)
+        self.assertEqual(self.recheck("06:32:01", "--wait"), ("evaluate=true", [264.0]))
+
+    def test_a_late_cursor_run_defers_the_locked_recheck_to_the_original_limit(self):
+        self.assertEqual(self.recheck("06:36:25", "--wait"), ("evaluate=true", []))
+        self.runs.append({"app": {"slug": "cursor"}, "status": "in_progress",
+                          "started_at": "2026-12-11T06:36:26Z"})
+        self.assertEqual(self.recheck("06:36:27"), ("evaluate=false", []))
+        self.runs[-1]["status"] = "completed"
+        self.assertEqual(self.recheck("07:31:24", "--wait-until-limit"), ("evaluate=true", [1.0]))
+
+    def test_restored_hold_and_late_check_run_keep_the_first_holds_limit(self):
+        self.previous_statuses = [
+            {**self.status, "state": "success", "created_at": "2026-12-11T06:32:00Z"}, self.status,
+        ]
+        self.status = {**self.status, "created_at": "2026-12-11T06:33:00Z"}
+        self.runs = [{"app": {"slug": "coderabbitai"}, "status": "in_progress",
+                      "started_at": "2026-12-11T06:32:30Z"}]
+        self.assertEqual(self.recheck("07:31:30", "--wait"), ("evaluate=true", [1.0]))
+
+    def test_a_failed_timed_evaluation_is_not_repeated(self):
+        self.status["state"] = "failure"
+        self.assertEqual(self.recheck("07:31:25"), ("evaluate=false", []))
+
+    def test_a_missing_check_run_does_not_keep_moving_the_limit(self):
+        self.runs.clear()
+        self.assertEqual(self.recheck("07:31:30", "--wait"), ("evaluate=true", [1.0]))
+
+    def test_a_still_running_bot_reaches_the_hard_deadline(self):
+        self.runs[-1]["status"] = "in_progress"
+        self.assertEqual(self.recheck("07:31:24", "--wait"), ("evaluate=true", [1.0]))
+
+    def test_a_failed_read_before_the_deadline_can_recover(self):
+        github = self.github
+        failed = False
+
+        def read(*args):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise subprocess.CalledProcessError(1, ["gh", *args])
+            return github(*args)
+
+        self.github = read
+        self.assertEqual(self.recheck("06:36:10", "--wait"), ("evaluate=true", [15.0]))
+
+    def test_persistent_read_errors_are_bounded_and_do_not_publish(self):
+        def unavailable(*args):
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+
+        self.github = unavailable
+        self.assertEqual(self.recheck("06:36:10", "--wait"), ("evaluate=false", [15.0, 15.0]))
+
+
 def workflow_marks() -> list[tuple[str, str]]:
     """The marks of the workflow, shared by this script and the gate's ignored report patterns."""
     lines = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8").splitlines()
@@ -331,7 +476,11 @@ class Workflow(unittest.TestCase):
     def test_the_bots_of_the_job_and_of_the_script_agree(self):
         text = (ROOT / ".github/workflows/review-thread-resolution.yml").read_text(encoding="utf-8")
         self.assertIn("""contains(fromJSON('["coderabbitai", "cursor"]'), github.event.check_run.app.slug)""", text)
-        self.assertEqual(text.count("review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60"), 6)
+        prefix = "python3 scripts/review_bot_wait.py "
+        commands = [line.partition(prefix)[2] for line in text.splitlines() if prefix in line]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertTrue(command.startswith("--bots coderabbitai=60 cursor=5 --limit-minutes 60 "), command)
         self.assertIn("needs: [review-bots, refresh]", text)
         self.assertIn("select held", text)
         self.assertIn("select unheld", text)

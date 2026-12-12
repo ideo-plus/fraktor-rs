@@ -70,6 +70,7 @@ query($owner: String!, $name: String!, $base: String!, $cursor: String) {
           nodes {
             commit {
               statusCheckRollup { state }
+              status { context(name: "Check unresolved comments") { state description } }
             }
           }
         }
@@ -179,10 +180,12 @@ def runs_to_rerun(pr: PrState, runs: list[WorkflowRun]) -> list[WorkflowRun]:
     return sorted(selected, key=lambda run: run.id)
 
 
-def sync_pr(github: GitHubClient, pr_number: int, allow_rerun: bool) -> SyncOutcome:
+def sync_pr(github: GitHubClient, pr_number: int, allow_rerun: bool, expected_head: str = "") -> SyncOutcome:
     pr = github.pr_state(pr_number)
     if pr.state != "OPEN":
         return SyncOutcome(pr_number, pr.head_sha, (), (), f"PR state is {pr.state}")
+    if expected_head and pr.head_sha != expected_head:
+        return SyncOutcome(pr_number, pr.head_sha, (), (), "head changed after evaluation")
     runs = github.pr_workflow_runs(pr.head_sha)
 
     cancel_candidates = runs_to_cancel(pr, runs)
@@ -326,7 +329,12 @@ class GhApiClient:
                 if any(not t.get("isResolved") for t in threads.get("nodes") or []):
                     continue
                 commit_nodes = (node.get("commits") or {}).get("nodes") or []
-                rollup = (commit_nodes[0].get("commit") or {}).get("statusCheckRollup") if commit_nodes else None
+                commit = (commit_nodes[0].get("commit") or {}) if commit_nodes else {}
+                gate = (commit.get("status") or {}).get("context") or {}
+                description = gate.get("description") or ""
+                if gate.get("state") == "PENDING" and description.startswith("Waiting for the review bots until "):
+                    continue
+                rollup = commit.get("statusCheckRollup")
                 if rollup and rollup.get("state") == "SUCCESS":
                     continue
                 selected.append(int(node["number"]))
@@ -358,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--pr", default="", help="Single PR number to sync")
+    parser.add_argument("--head", default="", help="Sync only if this SHA is still the PR head")
     parser.add_argument("--prs-json", default="", help="JSON array of PR numbers to sync")
     parser.add_argument("--allow-rerun", action="store_true",
                         help="Allow rerunning cancelled attempt-1 runs when all threads are resolved")
@@ -394,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
 
     for number in pr_numbers:
         try:
-            outcome = sync_pr(client, number, allow_rerun=args.allow_rerun)
+            outcome = sync_pr(client, number, allow_rerun=args.allow_rerun, expected_head=args.head)
         except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
             print(f"::warning::PR #{number} CI sync skipped due to API read error: {error}")
             continue

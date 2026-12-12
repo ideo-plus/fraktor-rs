@@ -184,6 +184,14 @@ class CancelSafetyBoundaryTests(unittest.TestCase):
 
 
 class NoChangeResolutionRerunTests(unittest.TestCase):
+    def test_a_passing_deadline_cannot_rerun_ci_for_the_next_head(self):
+        pr = make_pr(head_sha=OTHER_HEAD, unresolved_threads=0)
+        cancelled = make_run(head_sha=OTHER_HEAD, status="completed", conclusion="cancelled")
+        github = FakeGitHub([pr], [cancelled])
+        outcome = sync_pr(github, 42, allow_rerun=True, expected_head=HEAD)
+        self.assertEqual(outcome.skipped_reason, "head changed after evaluation")
+        self.assertEqual(github.reran, [])
+
     def test_reruns_latest_cancelled_attempt_one_per_target_workflow(self):
         pr = make_pr(unresolved_threads=0, total_threads=2)
         runs = [
@@ -408,6 +416,14 @@ class CliAndApiTests(unittest.TestCase):
                         "number": 14, "isInMergeQueue": False,
                         "reviewThreads": {"totalCount": 0, "nodes": []},
                         "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                    },
+                    {
+                        "number": 15, "isInMergeQueue": False,
+                        "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": True}]},
+                        "commits": {"nodes": [{"commit": {
+                            "statusCheckRollup": {"state": "FAILURE"},
+                            "status": {"context": {"state": "PENDING", "description": "Waiting for the review bots until 13:00 UTC"}},
+                        }}]},
                     },
                 ],
             }}}
