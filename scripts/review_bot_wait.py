@@ -239,13 +239,17 @@ def is_bot_hold(status: dict) -> bool:
     return status.get("state") == "pending" and (status.get("description") or "").startswith(HOLD_DESCRIPTION)
 
 
+def bot_hold_since(gate_statuses: list[dict]) -> datetime | None:
+    return min((datetime.fromisoformat(status["created_at"].replace("Z", "+00:00"))
+                for status in gate_statuses if is_bot_hold(status)), default=None)
+
+
 def held_head(args: argparse.Namespace, now: datetime) -> tuple[bool, Verdict] | None:
     if pr_of_head(args.repo, args.pr, args.sha) is None:
         return None
     statuses = json.loads(gh("api", f"repos/{args.repo}/commits/{args.sha}/statuses?per_page=100"))
     gate_statuses = [status for status in statuses if status.get("context") == CONTEXT]
-    since = min((datetime.fromisoformat(status["created_at"].replace("Z", "+00:00"))
-                 for status in gate_statuses if is_bot_hold(status)), default=None)
+    since = bot_hold_since(gate_statuses)
     if since is None:
         return None
     return is_bot_hold(gate_statuses[0]), head_verdict(args, now, pending_since=since)
@@ -297,22 +301,31 @@ def held_within_limit(statuses: list[dict], runs: list[CheckRun], limit: timedel
 
 
 def select(args: argparse.Namespace, now: datetime) -> int:
-    """The PRs a schedule refreshes: those held past the limit (`held`), or all but those still held (`unheld`)."""
+    """Route expired bot holds to a writer pinned to the selected head SHA."""
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{args.repo}/pulls?state=open&base=main&per_page=100"))
     prs = [{"number": pr["number"], "headRefOid": pr["head"]["sha"]} for page in pages for pr in page]
     limit = timedelta(minutes=args.limit_minutes)
     keep = held_too_long if args.which == "held" else (lambda *a: not held_within_limit(*a))
     numbers = []
+    held_heads = []
     for pr in prs:
         sha = pr["headRefOid"]
         statuses = json.loads(gh("api", f"repos/{args.repo}/commits/{sha}/statuses?per_page=100"))
-        if keep(statuses, check_runs(args.repo, sha), limit, now):
+        runs = check_runs(args.repo, sha)
+        gate = [status for status in statuses if status.get("context") == CONTEXT]
+        if gate and is_bot_hold(gate[0]):
+            since = head_started_at(runs, bot_hold_since(gate))
+            if args.which == "held" and now >= since + limit:
+                held_heads.append({"number": str(pr["number"]), "sha": sha})
+        elif keep(statuses, runs, limit, now):
             numbers.append(str(pr["number"]))
-    print(f"PRs to refresh ({args.which}): {', '.join(numbers) or 'none'}")
-    if len(numbers) > 256:
+    selected = numbers + [head["number"] for head in held_heads]
+    print(f"PRs to refresh ({args.which}): {', '.join(selected) or 'none'}")
+    if len(selected) > 256:
         print("::error::More than 256 PRs to refresh exceed the Actions matrix limit.")
         return 1
     write_output("numbers", json.dumps(numbers, separators=(",", ":")))
+    write_output("held_heads", json.dumps(held_heads, separators=(",", ":")))
     return 0
 
 

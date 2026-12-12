@@ -213,6 +213,9 @@ jobs:
       statuses: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env: &deadline_write_env
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     outputs: &deadline_write_outputs
       published: ${{ steps.publish.outputs.published }}
     steps: &deadline_write_steps
@@ -223,7 +226,9 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Recheck the held head under the writer lock
         id: held
-        env: *deadline_env
+        env: &deadline_recheck_env
+          GH_TOKEN: ${{ github.token }}
+          DECLINED_MARKS: *ignored_report_authors
         run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 recheck --pr "$PR_NUMBER" --sha "$HEAD_SHA"
       - name: Read current review threads and summaries
         id: review
@@ -231,7 +236,7 @@ jobs:
         continue-on-error: true
         uses: &deadline_review_action j5ik2o/ci/actions/review-thread-resolution@d070413187721bdf81d87a4a911f3d53073cc634
         with: &deadline_review_inputs
-          pr_number: ${{ github.event.pull_request.number }}
+          pr_number: ${{ env.PR_NUMBER }}
           wait_for_other_checks: "false"
           publish_status: "false"
           extra_ignored_auto_report_author_patterns: *ignored_report_authors
@@ -242,7 +247,7 @@ jobs:
         if: >-
           ${{ !cancelled() && steps.held.outputs.evaluate == 'true'
             && steps.review.outputs.evaluation != 'clear' && steps.review.outputs.evaluation != 'blocked' }}
-        env: *deadline_env
+        env: *deadline_recheck_env
         run: |
           sleep 15
           python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 recheck --pr "$PR_NUMBER" --sha "$HEAD_SHA"
@@ -258,8 +263,6 @@ jobs:
         if: ${{ !cancelled() && steps.held.outputs.evaluate == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVALUATION: ${{ steps.retry.outputs.evaluation || steps.review.outputs.evaluation }}
           EVALUATED_HEAD: ${{ steps.retry.outputs.evaluated-head || steps.review.outputs.evaluated-head }}
         run: |
@@ -271,7 +274,8 @@ jobs:
           if [[ "$EVALUATED_HEAD" != "$HEAD_SHA" ]]; then
             exit 0
           fi
-          current_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'select(.state == "open" and .base.ref == "main") | .head.sha')
+          current_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq \
+            'select(.state == "open" and .base.ref == "main" and .head.repo != null and .head.repo.full_name == .base.repo.full_name) | .head.sha')
           if [[ "$current_head" == "$HEAD_SHA" ]]; then
             gh api --silent -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
               -f state="$state" -f context='Check unresolved comments' \
@@ -304,6 +308,7 @@ jobs:
     permissions: *deadline_write_permissions
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env: *deadline_write_env
     outputs: *deadline_write_outputs
     steps: *deadline_write_steps
 
@@ -464,6 +469,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       numbers: ${{ steps.list.outputs.numbers }}
+      held_heads: ${{ steps.list.outputs.held_heads }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -523,9 +529,29 @@ jobs:
       extra_ignored_auto_report_author_patterns: *ignored_report_authors
       ci_ref: v1
 
+  refresh-expired-bot-hold:
+    name: Retry expired bot holds
+    needs: select-prs
+    if: ${{ needs.select-prs.outputs.held_heads != '' && needs.select-prs.outputs.held_heads != '[]' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        head: ${{ fromJSON(needs.select-prs.outputs.held_heads) }}
+    concurrency:
+      group: review-thread-writer-pr-${{ matrix.head.number }}
+      queue: max
+    permissions: *deadline_write_permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PR_NUMBER: ${{ matrix.head.number }}
+      HEAD_SHA: ${{ matrix.head.sha }}
+    steps: *deadline_write_steps
+
   sync-selected-pr-ci:
     name: Sync selected PR CI with review threads
-    needs: [select-prs, refresh-selected-pr]
+    needs: [select-prs, refresh-selected-pr, refresh-expired-bot-hold]
     if: >-
       ${{ !cancelled() && needs.select-prs.result == 'success'
         && (needs.select-prs.outputs.numbers != '' && needs.select-prs.outputs.numbers != '[]'

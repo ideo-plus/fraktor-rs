@@ -70,6 +70,7 @@ query($owner: String!, $name: String!, $base: String!, $cursor: String) {
           nodes {
             commit {
               statusCheckRollup { state }
+              status { context(name: "Check unresolved comments") { state description } }
             }
           }
         }
@@ -328,7 +329,12 @@ class GhApiClient:
                 if any(not t.get("isResolved") for t in threads.get("nodes") or []):
                     continue
                 commit_nodes = (node.get("commits") or {}).get("nodes") or []
-                rollup = (commit_nodes[0].get("commit") or {}).get("statusCheckRollup") if commit_nodes else None
+                commit = (commit_nodes[0].get("commit") or {}) if commit_nodes else {}
+                gate = (commit.get("status") or {}).get("context") or {}
+                description = gate.get("description") or ""
+                if gate.get("state") == "PENDING" and description.startswith("Waiting for the review bots until "):
+                    continue
+                rollup = commit.get("statusCheckRollup")
                 if rollup and rollup.get("state") == "SUCCESS":
                     continue
                 selected.append(int(node["number"]))
