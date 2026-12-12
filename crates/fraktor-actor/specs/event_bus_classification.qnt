@@ -100,12 +100,16 @@ module event_bus_classification {
 
   // Event 2 exercises two matching ScanningClassification predicates. Each
   // matching pair delivers once, including two deliveries to the same subscriber.
-  action publish(event: int): bool = all {
-    bus.kind != "managed" or CHANNELS.contains(event),
+  def publication(event: int): Outcome = {
     val matchesAll = bus.kind == "scanning" and event == 2
     val routed = bus.members.filter(p => matchesAll or p._1 == event)
     val dead = routed.filter(p => bus.stoppedSubscribers.contains(p._2))
-    complete(bus, "publish", 0, event, { ...noOutcome, deliveries: routed.exclude(dead), deadLetters: dead }),
+    { ...noOutcome, deliveries: routed.exclude(dead), deadLetters: dead }
+  }
+
+  action publish(event: int): bool = all {
+    bus.kind != "managed" or CHANNELS.contains(event),
+    complete(bus, "publish", 0, event, publication(event)),
   }
 
   action step = {
@@ -242,4 +246,29 @@ module event_bus_classification {
       .then(publish(1)).expect(outcome.deadLetters == Set((1, 0)) and invariant)
       .then(subscribe(0, 1)).expect(not(outcome.changed) and invariant)
       .then(unsubscribe(0, 1)).expect(outcome.changed and invariant)
+
+  action bugDuplicateSubscribeSucceeds(s: int, c: int): bool = all {
+    bus.members.contains((c, s)),
+    complete(bus, "subscribe", s, c, { ...noOutcome, changed: true }),
+  }
+
+  action bugPublishDropsMatchingPair(event: int, c: int, s: int): bool = {
+    val result = publication(event)
+    all {
+      result.deliveries.contains((c, s)),
+      complete(bus, "publish", 0, event, { ...result, deliveries: result.deliveries.exclude(Set((c, s))) }),
+    }
+  }
+
+  run bugDuplicateSubscribeSucceedsBreaksInvariantTest =
+    initLookup
+      .then(subscribe(0, 0)).expect(invariant)
+      .then(bugDuplicateSubscribeSucceeds(0, 0)).expect(not(replyMatchesPreviousPair) and not(invariant))
+
+  run bugPublishDropsMatchingPairBreaksInvariantTest =
+    initScanning
+      .then(subscribe(0, 0))
+      .then(subscribe(0, 1))
+      .then(subscribe(1, 1)).expect(invariant)
+      .then(bugPublishDropsMatchingPair(2, 1, 0)).expect(not(deliveryMatchesPairs) and not(invariant))
 }
