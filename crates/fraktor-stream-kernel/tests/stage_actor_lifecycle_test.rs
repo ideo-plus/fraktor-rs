@@ -29,6 +29,7 @@ mod support {
 
 use std::{
   future::Future,
+  panic::{catch_unwind, AssertUnwindSafe},
   pin::Pin,
   sync::{
     atomic::{AtomicUsize, Ordering},
@@ -330,7 +331,7 @@ fn a_panicking_lazy_message_drop_cannot_leave_the_function_ref_registered() {
   let (system, supervisor) = TestSystem::start("StageActorLifecycle-drop-panic");
   let (mut interpreter, reference) = interpreter(&supervisor, Arc::new(()));
   reference.tell(PanicOnDrop, reference.no_sender());
-  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpreter.finish()));
+  let result = catch_unwind(AssertUnwindSafe(|| interpreter.finish()));
   assert!(result.is_err());
   assert!(system.is_actor_terminated(&reference), "function ref survived its stage");
 }
@@ -358,7 +359,7 @@ fn a_panicking_stage_actor_behaviour_drop_cannot_leave_feedback_pending() {
     .expect("active stage");
   let waker = Waker::from(wake.clone());
   assert!(Pin::new(&mut feedback).poll(&mut Context::from_waker(&waker)).is_pending());
-  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpreter.finish()));
+  let result = catch_unwind(AssertUnwindSafe(|| interpreter.finish()));
   assert!(result.is_err());
   let error = feedback.value().expect("feedback was settled").expect_err("stage stopped");
   assert!(error.downcast_ref::<StreamDetachedError>().is_some());

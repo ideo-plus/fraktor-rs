@@ -18,13 +18,11 @@
 
 use alloc::format;
 
-use self::shared_core_guard::SharedCoreGuard;
+use super::shared_core_guard::SharedCoreGuard;
 use crate::kernel::{
   error::StreamError,
   sync::{Arc, LockCell},
 };
-
-mod shared_core_guard;
 
 /// Hands the operator state to one handler call at a time.
 ///

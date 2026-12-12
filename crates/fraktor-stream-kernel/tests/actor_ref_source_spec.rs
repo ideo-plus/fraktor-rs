@@ -31,7 +31,7 @@ mod support {
   pub(super) use test_time::TestTime;
 }
 
-use std::{fmt, time::Duration};
+use std::{fmt, panic::catch_unwind, time::Duration};
 
 use fraktor_actor_kernel::kernel::{
   actor::{actor_ref::ActorRef, Kill, PoisonPill, Status},
@@ -320,8 +320,7 @@ fn fail_when_the_buffer_overflows_with_the_fail_strategy() {
 #[test]
 fn rejects_backpressure_before_materialization() {
   for size in [0, 1] {
-    let result =
-      std::panic::catch_unwind(|| int_source(CompletionMatcher::empty(), size, OverflowStrategy::Backpressure));
+    let result = catch_unwind(|| int_source(CompletionMatcher::empty(), size, OverflowStrategy::Backpressure));
     assert!(result.is_err(), "actorRef accepted Backpressure with buffer size {size}");
   }
 }
