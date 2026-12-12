@@ -26,7 +26,11 @@ import subprocess
 import sys
 
 # mutants runs the quint run mutant checks apart from specs, whose time is near its bound (#1743).
-PARTS = (("specs", 20), ("mbt", 15), ("fixtures", 25), ("mutants", 5))
+# Each part is (name, timeout in minutes, shards). specs and fixtures run as two
+# shards each, since one specs job took 18.7 of its 20 minutes on ubuntu-latest
+# (#2541); scripts/quint-check-specs.sh and scripts/quint_fixture_checks.py
+# split the work by QUINT_SHARD and QUINT_SHARDS.
+PARTS = (("specs", 20, 2), ("mbt", 15, 1), ("fixtures", 25, 2), ("mutants", 5, 1))
 SPEC_PARTS = {"specs", "fixtures", "mutants"}
 SPEC_INPUTS = re.compile(
     r"\.qnt$"
@@ -58,9 +62,21 @@ def selective(event: str, base_ref: str) -> bool:
     return event == "merge_group" and MERGE_GROUP_SELECTIVE or event == "pull_request" and base_ref == "main"
 
 
+def entries(part: str, timeout: int, shards: int) -> list[dict]:
+    """The matrix entries of one part: every shard of it, so a part never runs in part."""
+    if shards == 1:
+        return [{"part": part, "label": part, "shard": 1, "shards": 1, "timeout": timeout}]
+    return [{"part": part, "label": f"{part} {shard}/{shards}", "shard": shard, "shards": shards, "timeout": timeout}
+            for shard in range(1, shards + 1)]
+
+
+def matrix_of(chosen: list[str]) -> list[dict]:
+    return [entry for part, timeout, shards in PARTS if part in chosen for entry in entries(part, timeout, shards)]
+
+
 def choose(event: str, base_ref: str, paths: list[str]) -> list[dict]:
     run_specs = not selective(event, base_ref) or touches_spec_inputs(paths)
-    return [{"part": part, "timeout": timeout} for part, timeout in PARTS if run_specs or part not in SPEC_PARTS]
+    return matrix_of([part for part, _, _ in PARTS if run_specs or part not in SPEC_PARTS])
 
 
 def git_diff(base: str) -> list[str]:
@@ -112,7 +128,7 @@ def main(argv: list[str]) -> int:
     else:
         paths = changed_paths(args.merge_group_base) if selective(args.event, args.base_ref) else []
     if paths is None:
-        matrix = [{"part": part, "timeout": timeout} for part, timeout in PARTS]
+        matrix = matrix_of([part for part, _, _ in PARTS])
     else:
         matrix = choose(args.event, args.base_ref, paths)
     specs = specs_output(args.event, matrix)
