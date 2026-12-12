@@ -417,6 +417,14 @@ class CliAndApiTests(unittest.TestCase):
                         "reviewThreads": {"totalCount": 0, "nodes": []},
                         "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
                     },
+                    {
+                        "number": 15, "isInMergeQueue": False,
+                        "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": True}]},
+                        "commits": {"nodes": [{"commit": {
+                            "statusCheckRollup": {"state": "FAILURE"},
+                            "status": {"context": {"state": "PENDING", "description": "Waiting for the review bots until 13:00 UTC"}},
+                        }}]},
+                    },
                 ],
             }}}
         }

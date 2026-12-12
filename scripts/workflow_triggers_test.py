@@ -429,6 +429,15 @@ class ReviewBotDeadlineWorkflow(unittest.TestCase):
             ctx["steps"]["review"]["outputs"]["evaluation"] = "blocked"
             self.assertFalse(evaluate(condition, ctx), job)
 
+    def test_periodic_bot_holds_use_the_same_writer_before_ci_sync(self):
+        jobs = self.workflow["jobs"]
+        scheduled = jobs.get("refresh-expired-bot-hold", {})
+        timer_writer = jobs["refresh-after-bot-deadline"]
+        self.assertEqual(scheduled.get("steps"), timer_writer["steps"])
+        self.assertIn("held_heads", scheduled["if"])
+        self.assertEqual(scheduled["env"]["HEAD_SHA"], "${{ matrix.head.sha }}")
+        self.assertIn("refresh-expired-bot-hold", jobs["sync-selected-pr-ci"]["needs"])
+
     def test_deadline_publication_and_ci_resume_stay_on_the_evaluated_head(self):
         writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
         publish = next(step for step in writer["steps"] if step.get("id") == "publish")

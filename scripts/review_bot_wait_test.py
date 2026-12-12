@@ -167,7 +167,7 @@ class RepostedHold(unittest.TestCase):
 class Select(unittest.TestCase):
     """CodeRabbit on #1965: every open PR is read, and the matrix limit counts the selected ones."""
 
-    def run_select(self, count, held):
+    def run_select(self, count, held, bot_held=(), which="held"):
         def fake_gh(*args):
             path = args[-1]
             if "/pulls?" in path:
@@ -176,14 +176,16 @@ class Select(unittest.TestCase):
             if "/statuses" in path:
                 n = int(path.split("/commits/")[1].split("/")[0], 16)
                 state = "pending" if n in held else "success"
-                return json.dumps([{"context": review_bot_wait.CONTEXT, "state": state, "created_at": "2026-12-07T12:00:00Z"}])
+                description = "Waiting for the review bots until 13:00 UTC" if n in bot_held else ""
+                return json.dumps([{"context": review_bot_wait.CONTEXT, "state": state,
+                                   "description": description, "created_at": "2026-12-07T12:00:00Z"}])
             return json.dumps([{"check_runs": []}])
 
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "out"
             with mock.patch.object(review_bot_wait, "gh", fake_gh), \
                     mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), redirect_stdout(io.StringIO()):
-                args = review_bot_wait.main.__globals__["argparse"].Namespace(repo="o/r", limit_minutes=60, which="held")
+                args = review_bot_wait.main.__globals__["argparse"].Namespace(repo="o/r", limit_minutes=60, which=which)
                 code = review_bot_wait.select(args, at("14:00:00"))
             return code, (output.read_text(encoding="utf-8") if output.exists() else "")
 
@@ -191,6 +193,17 @@ class Select(unittest.TestCase):
         code, written = self.run_select(300, {299})
         self.assertEqual(code, 0)
         self.assertIn('numbers=["299"]', written)
+
+    def test_expired_bot_hold_keeps_its_head_for_the_periodic_deadline_writer(self):
+        code, written = self.run_select(2, {1, 2}, bot_held={1})
+        self.assertEqual(code, 0)
+        self.assertIn('numbers=["2"]', written)
+        self.assertIn(f'held_heads=[{{"number":"1","sha":"{1:040x}"}}]', written)
+
+    def test_daily_refresh_leaves_expired_bot_holds_for_the_deadline_writer(self):
+        code, written = self.run_select(2, {1, 2}, bot_held={1}, which="unheld")
+        self.assertEqual(code, 0)
+        self.assertIn('numbers=["2"]', written)
 
 
 class Fallback(unittest.TestCase):
