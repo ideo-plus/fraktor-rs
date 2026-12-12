@@ -65,6 +65,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 SUMMARY_MARK = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"
 PR = 42
+PR_HEAD = "a" * 40
+REPOSITORY = "ideo-plus/fraktor-rs"
 BOT_AND = re.compile(r"'Bot'\s*&&")
 SKIP_NO_BODY = re.compile(r" \|\| github\.event\.action == 'submitted' && !github\.event\.review\.body")
 PR_GROUP = f"review-thread-event-pr-{PR}"
@@ -103,7 +105,8 @@ def sender(login: str) -> dict:
 
 
 def pr_event(action: str, login: str) -> tuple[str, dict]:
-    return "pull_request", {"action": action, "sender": sender(login), "pull_request": {"number": PR}}
+    pr = {"number": PR, "head": {"sha": PR_HEAD, "repo": {"full_name": REPOSITORY}}}
+    return "pull_request", {"action": action, "sender": sender(login), "pull_request": pr}
 
 
 def review(action: str, login: str, body: str | None) -> tuple[str, dict]:
@@ -140,7 +143,8 @@ EVENTS = [
 
 
 def context(event_name: str, payload: dict, run_id: int) -> dict:
-    github = {"event_name": event_name, "event": payload, "run_id": str(run_id), "run_attempt": "1"}
+    github = {"event_name": event_name, "event": payload, "run_id": str(run_id), "run_attempt": "1",
+              "repository": REPOSITORY}
     return {"github": github, "inputs": {}}
 
 
@@ -152,7 +156,10 @@ def replay(group: str, job_if: str, triggers: set[str]) -> dict[str, tuple[bool,
             outcome[name] = (False, False, False)
             continue
         ctx = context(event_name, payload, run_id)
-        outcome[name] = (True, bool(evaluate(job_if, ctx)), evaluate(group, ctx) == PR_GROUP)
+        groups = [PR_GROUP]
+        if event_name == "pull_request":
+            groups.append(f"review-thread-push-pr-{PR}-{PR_HEAD}")
+        outcome[name] = (True, bool(evaluate(job_if, ctx)), evaluate(group, ctx) in groups)
     return outcome
 
 
@@ -340,6 +347,48 @@ class ReviewThreadResolutionQueues(unittest.TestCase):
         broken["concurrency"]["cancel-in-progress"] = True
         broken["jobs"]["refresh"]["concurrency"]["cancel-in-progress"] = True
         self.assertEqual(cancelling_groups(broken), ["workflow", "refresh"])
+
+
+class ReviewBotDeadlineWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.workflow = load("review-thread-resolution.yml")
+
+    def test_a_held_push_arms_a_timer_without_another_event(self):
+        event, payload = pr_event("synchronize", "j5ik2o")
+        ctx = context(event, payload, 1000)
+        ctx["needs"] = {"review-bots": {"outputs": {"pr": str(PR), "evaluate": "false"}}}
+        timer = self.workflow["jobs"].get("review-bot-deadline", {})
+        self.assertTrue(evaluate(timer.get("if", "false"), ctx),
+                        "A held push must start its own timer or the last pending status stays on the head")
+        ctx["needs"]["review-bots"]["outputs"]["evaluate"] = "true"
+        self.assertFalse(evaluate(timer["if"], ctx))
+        ctx["needs"]["review-bots"]["outputs"]["evaluate"] = "false"
+        ctx["github"]["event_name"] = "pull_request_review"
+        self.assertFalse(evaluate(timer["if"], ctx))
+
+    def test_a_timed_push_does_not_block_a_review_or_the_next_head(self):
+        group = self.workflow["concurrency"]["group"]
+        event, payload = pr_event("synchronize", "j5ik2o")
+        held = evaluate(group, context(event, payload, 1000))
+        payload["pull_request"]["head"]["sha"] = "b" * 40
+        self.assertNotEqual(held, evaluate(group, context(event, payload, 1001)))
+        event, payload = review("submitted", "coderabbitai[bot]", "Actionable comments posted: 1")
+        self.assertNotEqual(held, evaluate(group, context(event, payload, 1002)))
+
+    def test_a_failed_review_stays_failed_after_the_deadline(self):
+        writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
+        _, held, review, publish = writer["steps"]
+        self.assertEqual(review["uses"], "j5ik2o/ci/actions/review-thread-resolution@v1")
+        self.assertEqual(review["with"]["wait_for_other_checks"], "false")
+        self.assertEqual(review["with"]["publish_status"], "false")
+        self.assertEqual(review["with"]["extra_ignored_auto_report_author_patterns"], held["env"]["DECLINED_MARKS"])
+        for outcome in ("success", "failure", "skipped"):
+            with self.subTest(outcome=outcome):
+                ctx = {"steps": {"review": {"outcome": outcome}}}
+                if evaluate(publish["if"].replace("!cancelled()", "true"), ctx):
+                    self.assertEqual(evaluate(publish["env"]["STATE"], ctx), outcome)
+                else:
+                    self.assertEqual(outcome, "skipped")
 
 
 class BugPrMbtTriggers(unittest.TestCase):
