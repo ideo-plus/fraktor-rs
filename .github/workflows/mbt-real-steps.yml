@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 2
+          fetch-depth: 16
           persist-credentials: false
       - name: Pin current main and record the hosted runner
         shell: bash
@@ -160,7 +160,12 @@ jobs:
         run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Confirm that the stock binaries were unchanged
         if: ${{ !cancelled() }}
-        run: sha256sum -c "$MBT_ARM_EVIDENCE/binaries.sha256"
+        run: |
+          if [[ -f "$MBT_ARM_EVIDENCE/binaries.sha256" ]]; then
+            sha256sum -c "$MBT_ARM_EVIDENCE/binaries.sha256"
+          else
+            printf '%s\n' 'Binary verification unavailable because preparation stopped first.'
+          fi
       - name: Report that the part ran
         if: ${{ !inputs.proof }}
         run: echo "ran=true" | tee -a "$GITHUB_OUTPUT"

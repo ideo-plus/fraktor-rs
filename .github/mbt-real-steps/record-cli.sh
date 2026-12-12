@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
+npm --version
 cli=$(realpath node_modules/.bin/quint)
 test "$(node -p 'require("@informalsystems/quint/package.json").version')" = 0.35.0
 printf 'MBT_CLI_REAL=%s\n' "$cli" >> "$GITHUB_ENV"
