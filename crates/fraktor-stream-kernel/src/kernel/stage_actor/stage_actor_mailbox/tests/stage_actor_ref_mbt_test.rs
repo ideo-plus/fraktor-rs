@@ -46,7 +46,7 @@ use crate::kernel::{
 };
 use fraktor_actor_kernel::kernel::{
   actor::{
-    actor_ref::ActorRef, actor_system::ActorSystem, supervision::ActorError, Actor, ActorContext, DeadLetter,
+    actor_ref::ActorRef, actor_system::ActorSystem, supervision::ActorError, Actor, ActorContext, DeadLetter, Kill,
     PoisonPill, Props, Terminated,
   },
   event::EventClass,
@@ -269,6 +269,7 @@ impl Harness {
     let sender = self.test_actor.reference();
     match code {
       | "MSG_POISON" => self.stage_ref.tell(PoisonPill, sender),
+      | "MSG_KILL" => self.stage_ref.tell(Kill, sender),
       | "MSG_ADD" => self.stage_ref.tell(Add, sender),
       | "MSG_ADD_AND_TELL" => self.stage_ref.tell(AddAndTell, sender),
       | "MSG_BECOME_ECHO" => self.stage_ref.tell(BecomeEcho, sender),
@@ -400,7 +401,8 @@ impl Harness {
     };
     assert_eq!(done_by, s.done_by, "{at} doneBy");
     assert_eq!(i64::try_from(self.events.dead_letters()).expect("small"), s.dead_letters, "{at} deadLetters");
-    assert_eq!(i64::try_from(self.events.warnings()).expect("small"), s.warnings, "{at} warnings");
+    let warnings = i64::try_from(self.events.warnings()).expect("small");
+    assert!(warnings == s.warnings, "{at} warnings: got {warnings}, expected {}", s.warnings);
     assert_eq!(self.watcher_state, s.watcher, "{at} watcher");
     assert_eq!(self.watcher_terminated, s.terminated_sent, "{at} terminatedSent");
     let watching = self
@@ -485,5 +487,16 @@ fn stage_actor_ref_rejects_deliver_unwatched_terminated_mutant() {
     Some(
       "unwatchedTargetTerminatedIsDroppedTest step 6 (drainHandle) replies/targetTerminatedDelivered: got (0, 0), expected (1, 1)",
     ),
+  );
+}
+
+#[test]
+fn stage_actor_ref_rejects_kill_without_warning() {
+  let run = "poisonPillAndKillIgnoredWithWarningTest";
+  let mutant = load(include_str!("../../../../../tests/stage_actor_ref_skip_kill_warning_traces.json"));
+  assert_eq!(mutant.len(), 1);
+  assert_eq!(
+    replay_run(run, &mutant[run]).err().as_deref(),
+    Some("poisonPillAndKillIgnoredWithWarningTest step 2 (tell(MSG_KILL)) warnings: got 2, expected 1"),
   );
 }

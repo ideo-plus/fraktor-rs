@@ -36,7 +36,7 @@ use std::{
 use crate::kernel::{
   actor_interop::{ActorRefBackpressureSink, ActorRefSink},
   attributes::Attributes,
-  error::StreamError,
+  error::{AbruptStageTerminationError, StreamError},
   interpreter::{Connection, GraphInterpreter},
   operators::SinkStage,
   shape::OutletId,
@@ -142,6 +142,7 @@ struct Harness {
   pulled: Arc<Mutex<bool>>,
   cancellations: Arc<Mutex<Vec<Option<StreamError>>>>,
   received: Received,
+  failures: Arc<Mutex<Vec<StreamError>>>,
   dead: Arc<Mutex<VecDeque<Message>>>,
   queued: VecDeque<Queued>,
   backpressure: bool,
@@ -167,6 +168,12 @@ impl Harness {
     });
     system.event_stream().subscribe(Some(dead_ref), EventClass::of::<DeadLetter>());
     let backpressure = kind != KIND_PLAIN;
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let recording = failures.clone();
+    let failure_message = move |error: StreamError| {
+      recording.lock().expect("failure causes").push(error);
+      Message::new("failed")
+    };
     let sink: Box<dyn SinkStage> = if backpressure {
       let ack = ack_configured.then_some("ack");
       Box::new(ActorRefBackpressureSink::<i64>::new(
@@ -175,12 +182,10 @@ impl Harness {
         |_self_ref: &ActorRef| Message::new("start"),
         ack,
         Message::new("done"),
-        |_error: StreamError| Message::new("failed"),
+        failure_message,
       ))
     } else {
-      Box::new(ActorRefSink::<i64>::new(target.reference(), Message::new("done"), |_error: StreamError| {
-        Message::new("failed")
-      }))
+      Box::new(ActorRefSink::<i64>::new(target.reference(), Message::new("done"), failure_message))
     };
     let attributes = Attributes::input_buffer(max_buffer, max_buffer).expect("valid input buffer");
     let pulled = Arc::new(Mutex::new(false));
@@ -202,6 +207,7 @@ impl Harness {
       pulled,
       cancellations,
       received: Received::default(),
+      failures,
       dead,
       queued: VecDeque::new(),
       backpressure,
@@ -319,9 +325,25 @@ impl Harness {
     assert_eq!(i64::try_from(self.received.failure).expect("small"), s.failure_sent, "{at} failureSent");
     let phase = if stopped { self.ending.unwrap_or(COMPLETED) } else { RUNNING };
     assert_eq!(phase, s.phase, "{at} phase");
+    self.check_failure_cause(at, s.phase);
     if s.phase == TARGET_TERMINATED {
       let result = self.cancellations.lock().expect("cancellations");
       assert!(matches!(result.as_slice(), [None]), "{at} expected one cancellation without an error, got {result:?}");
+    }
+  }
+
+  fn check_failure_cause(&self, at: &str, phase: i64) {
+    let failures = self.failures.lock().expect("failure causes");
+    match phase {
+      | ABORTED | TARGET_TERMINATED => {
+        assert_eq!(failures.len(), 1, "{at} failure adapter calls");
+        assert!(failures[0].downcast_ref::<AbruptStageTerminationError>().is_some(), "{at} abrupt failure cause");
+      },
+      | FAILED => {
+        assert_eq!(failures.len(), 1, "{at} failure adapter calls");
+        assert_eq!(failures[0].to_string(), "upstream failure", "{at} upstream failure cause");
+      },
+      | _ => assert!(failures.is_empty(), "{at} unexpected failure adapter call"),
     }
   }
 }

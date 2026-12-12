@@ -8,7 +8,8 @@
   "fixture": "crates/fraktor-stream-kernel/tests/stage_actor_ref_traces.json",
   "generator": "scripts/quint_run_fixtures.py",
   "negative_controls": [
-    "stream-stage-actor-ref-mutants"
+    "stream-stage-actor-ref-mutants",
+    "stream-stage-actor-ref-skip-kill-warning"
   ],
   "package": "fraktor-stream-kernel",
   "target": "fraktor_stream_kernel",

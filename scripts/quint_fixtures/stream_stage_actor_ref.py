@@ -30,5 +30,10 @@ FIXTURE = stream_fixture(
             edits=(('      if (counted.targetWatched)', '      if (true)'),),
             runs=("unwatchedTargetTerminatedIsDroppedTest",),
         ),
+        Mutant(
+            name="skip_kill_warning",
+            edits=(("warnings: s.warnings + 1", "warnings: s.warnings + (if (m == MSG_KILL) 0 else 1)"),),
+            runs=("poisonPillAndKillIgnoredWithWarningTest",),
+        ),
     ),
 )
