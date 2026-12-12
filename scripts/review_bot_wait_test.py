@@ -368,7 +368,8 @@ class HeldHeadDeadline(unittest.TestCase):
         self.runs.append({"app": {"slug": "cursor"}, "status": "in_progress",
                           "started_at": "2026-12-11T06:36:26Z"})
         self.assertEqual(self.recheck("06:36:27"), ("evaluate=false", []))
-        self.assertEqual(self.recheck("07:31:24", "--wait"), ("evaluate=true", [1.0]))
+        self.runs[-1]["status"] = "completed"
+        self.assertEqual(self.recheck("07:31:24", "--wait-until-limit"), ("evaluate=true", [1.0]))
 
     def test_restored_hold_and_late_check_run_keep_the_first_holds_limit(self):
         self.previous_statuses = [
@@ -390,6 +391,27 @@ class HeldHeadDeadline(unittest.TestCase):
     def test_a_still_running_bot_reaches_the_hard_deadline(self):
         self.runs[-1]["status"] = "in_progress"
         self.assertEqual(self.recheck("07:31:24", "--wait"), ("evaluate=true", [1.0]))
+
+    def test_a_failed_read_before_the_deadline_can_recover(self):
+        github = self.github
+        failed = False
+
+        def read(*args):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise subprocess.CalledProcessError(1, ["gh", *args])
+            return github(*args)
+
+        self.github = read
+        self.assertEqual(self.recheck("06:36:10", "--wait"), ("evaluate=true", [15.0]))
+
+    def test_persistent_read_errors_are_bounded_and_do_not_publish(self):
+        def unavailable(*args):
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+
+        self.github = unavailable
+        self.assertEqual(self.recheck("06:36:10", "--wait"), ("evaluate=false", [15.0, 15.0]))
 
 
 def workflow_marks() -> list[tuple[str, str]]:

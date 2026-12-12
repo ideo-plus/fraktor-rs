@@ -49,7 +49,8 @@ on:
         type: string
 
 # Each PR head has its own push group so its timer cannot block a newer head
-# or a review. Review events of one PR share one running and one pending slot
+# or a review. Each reopen has its own group even if the head is unchanged.
+# Review events of one PR share one running and one pending slot
 # (#1249). A newer review replaces the pending run before any job starts.
 # The run that stays reads the current review state, including the replaced
 # review. Manual runs of one PR share a separate group with the same limits.
@@ -73,7 +74,9 @@ on:
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request'
-      && format('review-thread-push-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha)
+      && (github.event.action == 'reopened'
+        && format('review-thread-reopen-pr-{0}-{1}', github.event.pull_request.number, github.run_id)
+        || format('review-thread-push-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha))
       || github.event.pull_request.number
       && !(github.event.sender.type == 'Bot' && github.event_name == 'pull_request_review'
         && (github.event.action == 'edited' || github.event.action == 'submitted' && !github.event.review.body))
@@ -169,16 +172,18 @@ jobs:
       ${{ github.event_name == 'pull_request'
         && github.event.pull_request.head.repo.full_name == github.repository
         && needs.review-bots.outputs.pr != '' && needs.review-bots.outputs.evaluate == 'false' }}
-    permissions:
+    permissions: &deadline_read_permissions
       checks: read
       contents: read
       pull-requests: read
       statuses: read
     runs-on: ubuntu-latest
     timeout-minutes: 80
-    outputs:
+    env:
+      WAIT_MODE: --wait
+    outputs: &deadline_read_outputs
       evaluate: ${{ steps.deadline.outputs.evaluate }}
-    steps:
+    steps: &deadline_read_steps
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -191,16 +196,16 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DECLINED_MARKS: *ignored_report_authors
-        run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 recheck --pr "$PR_NUMBER" --sha "$HEAD_SHA" --wait
+        run: python3 scripts/review_bot_wait.py --bots coderabbitai=60 cursor=5 --limit-minutes 60 recheck --pr "$PR_NUMBER" --sha "$HEAD_SHA" "$WAIT_MODE"
 
   refresh-after-bot-deadline:
     name: Evaluate reviews after the bot wait
     needs: review-bot-deadline
     if: ${{ needs.review-bot-deadline.outputs.evaluate == 'true' }}
-    concurrency:
+    concurrency: &deadline_write_concurrency
       group: review-thread-writer-pr-${{ github.event.pull_request.number }}
       queue: max
-    permissions:
+    permissions: &deadline_write_permissions
       checks: read
       contents: read
       issues: read
@@ -208,7 +213,9 @@ jobs:
       statuses: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    steps:
+    outputs: &deadline_write_outputs
+      published: ${{ steps.publish.outputs.published }}
+    steps: &deadline_write_steps
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -231,6 +238,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Publish the review result on the held SHA
+        id: publish
         if: ${{ !cancelled() && (steps.review.outcome == 'success' || steps.review.outcome == 'failure') }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -244,7 +252,60 @@ jobs:
               -f state="$STATE" -f context='Check unresolved comments' \
               -f description="Review-thread gate $STATE after bot wait." \
               -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            printf 'published=%s\n' "$STATE" >> "$GITHUB_OUTPUT"
           fi
+
+  # A late check run or a temporarily overwritten hold can make the locked
+  # writer skip. Wait outside the lock for the same head's hard deadline.
+  review-bot-hard-deadline:
+    name: Wait for the original hard deadline if no result was published
+    needs: [review-bot-deadline, refresh-after-bot-deadline]
+    if: >-
+      ${{ !cancelled() && needs.review-bot-deadline.outputs.evaluate == 'true'
+        && needs.refresh-after-bot-deadline.outputs.published == '' }}
+    permissions: *deadline_read_permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      WAIT_MODE: --wait-until-limit
+    outputs: *deadline_read_outputs
+    steps: *deadline_read_steps
+
+  refresh-after-bot-hard-deadline:
+    name: Evaluate reviews at the hard deadline
+    needs: review-bot-hard-deadline
+    if: ${{ !cancelled() && needs.review-bot-hard-deadline.outputs.evaluate == 'true' }}
+    concurrency: *deadline_write_concurrency
+    permissions: *deadline_write_permissions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs: *deadline_write_outputs
+    steps: *deadline_write_steps
+
+  sync-after-bot-deadline:
+    name: Resume CI after a passing deadline evaluation
+    needs: [refresh-after-bot-deadline, refresh-after-bot-hard-deadline]
+    if: >-
+      ${{ !cancelled() && (needs.refresh-after-bot-deadline.outputs.published == 'success'
+        || needs.refresh-after-bot-hard-deadline.outputs.published == 'success') }}
+    concurrency:
+      group: review-thread-ci-sync-pr-${{ github.event.pull_request.number }}
+      queue: max
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/review_ci_sync.py
+          sparse-checkout-cone-mode: false
+      - name: Rerun cancelled PR CI for the evaluated head
+        env: *deadline_env
+        run: python3 scripts/review_ci_sync.py --pr "$PR_NUMBER" --head "$HEAD_SHA" --allow-rerun
 
   # The evaluation publishes on the PR's head as it reads it then, so a push
   # after review-bots let an older head through can get that verdict over its

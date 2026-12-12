@@ -421,6 +421,34 @@ class ReviewBotDeadlineWorkflow(unittest.TestCase):
                 else:
                     self.assertEqual(outcome, "skipped")
 
+    def test_deadline_publication_and_ci_resume_stay_on_the_evaluated_head(self):
+        writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
+        publish = writer["steps"][-1]["run"]
+        fake_gh = """
+gh() {
+  if [[ "$2" == "repos/o/r/pulls/42" ]]; then
+    printf '%s\n' "$CURRENT_HEAD"
+  else
+    printf '%s\n' "$*" >> "$POSTS"
+  fi
+}
+"""
+        for head in (PR_HEAD, "b" * 40):
+            for state in ("success", "failure"):
+                with self.subTest(head=head, state=state), tempfile.TemporaryDirectory() as tmp:
+                    output, posts = Path(tmp) / "output", Path(tmp) / "posts"
+                    env = {**os.environ, "PR_NUMBER": str(PR), "HEAD_SHA": PR_HEAD, "STATE": state,
+                           "CURRENT_HEAD": head, "POSTS": str(posts), "GITHUB_OUTPUT": str(output),
+                           "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com",
+                           "GITHUB_RUN_ID": "1000"}
+                    subprocess.run(["bash", "-eu", "-c", fake_gh + publish], env=env, check=True)
+                    if head == PR_HEAD:
+                        self.assertIn(f"statuses/{head} -f state={state}", posts.read_text())
+                        self.assertEqual(output.read_text().strip(), f"published={state}")
+                    else:
+                        self.assertFalse(posts.exists())
+                        self.assertFalse(output.exists())
+
 
 class BugPrMbtTriggers(unittest.TestCase):
     def setUp(self):
@@ -2148,12 +2176,12 @@ class ReviewCiSyncWorkflow(unittest.TestCase):
 
     def test_minimal_actions_write_permissions_are_scoped_to_sync_jobs_only(self):
         expected = {"actions": "write", "contents": "read", "pull-requests": "read"}
-        self.assertEqual(self.workflow["jobs"]["sync-pr-ci"]["permissions"], expected)
-        self.assertEqual(self.workflow["jobs"]["sync-selected-pr-ci"]["permissions"], expected)
+        sync_jobs = {"sync-pr-ci", "sync-selected-pr-ci", "sync-after-bot-deadline"}
         for name, job in self.workflow["jobs"].items():
-            if name in ("sync-pr-ci", "sync-selected-pr-ci"):
-                continue
-            self.assertNotIn("actions", job.get("permissions") or {}, name)
+            if name in sync_jobs:
+                self.assertEqual(job["permissions"], expected, name)
+            else:
+                self.assertNotIn("actions", job.get("permissions") or {}, name)
 
     def test_sync_jobs_never_run_on_merge_group(self):
         for job_id in ("sync-pr-ci", "sync-selected-pr-ci"):
