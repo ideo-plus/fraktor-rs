@@ -36,6 +36,7 @@ use fraktor_stream_kernel::kernel::{
 use super::{ProbeSignal, UpstreamSignal};
 
 const EVENT_LIMIT: usize = 100_000;
+const ASYNC_INPUT_LIMIT: usize = 100_000;
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -309,10 +310,10 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
     lock(&self.signals).pop_front()
   }
 
-  /// Runs the async inputs queued for the stages, as the island actor does with its
-  /// `AsyncInput` messages before the probe observes the stream, and returns how many handlers ran.
+  /// Runs a bounded batch of queued async inputs and returns how many handlers ran.
+  /// Inputs beyond the limit stay queued for the next call or probe observation.
   pub fn run_async_inputs(&mut self) -> usize {
-    self.interpreter.run_async_inputs(usize::MAX, EVENT_LIMIT)
+    self.interpreter.run_async_inputs(ASYNC_INPUT_LIMIT, EVENT_LIMIT)
   }
 
   /// `TestSubscriber.expectNext(element)`.

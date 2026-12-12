@@ -270,21 +270,19 @@ fn shared_kill_switch_must_should_not_cause_problems_if_switch_is_shutdown_after
 }
 
 #[test]
-fn shared_kill_switch_must_provide_flows_that_materialize_to_its_owner_kill_switch() {
+fn a_cloned_shared_kill_switch_stops_its_flow() {
   let switch = KillSwitches::shared("switch");
   let outcome: Outcome = Arc::new(Mutex::new(None));
   let slot = outcome.clone();
   let sink = OnCompleteSink::<i32>::new(move |result| {
     *slot.lock().unwrap() = Some(result.map_err(|error| error.to_string()));
   });
-  // `viaMat(switch.flow)(Keep.right)`: the materialized value of the flow is its owner.
   let flow = switch.flow::<i32>();
-  let switch2 = switch.clone();
+  let shutdown_switch = switch.clone();
   let mut probe =
     LinearStreamProbe::<i32, i32>::manual_to_sink(vec![Box::new(flow)], Box::new(sink), &Attributes::none());
 
-  assert_eq!(switch2, switch);
-  switch2.shutdown();
+  shutdown_switch.shutdown();
   probe.run_async_inputs();
   assert_eq!(*outcome.lock().unwrap(), Some(Ok(())));
 }

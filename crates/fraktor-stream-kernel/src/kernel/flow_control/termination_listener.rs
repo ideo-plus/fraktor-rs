@@ -20,10 +20,7 @@
 use super::TerminationSignal;
 use crate::kernel::sync::Arc;
 
-/// Removes a stage's callback from its signal when the stage stops (`unregister`).
-///
-/// The registration is removed when this value is dropped: by the stage's `postStop`, or with the
-/// stage logic when it is dropped without stopping, so no dead entry stays on the switch.
+/// Removes a stage's callback from its signal when the registration is dropped.
 pub(crate) struct TerminationListener {
   signal: Arc<TerminationSignal>,
   id: u64,
