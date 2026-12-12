@@ -32,6 +32,7 @@ FIXTURE = Fixture(
         "lateMaterializationTerminatesImmediatelyTest",
         "finishedFlowIgnoresSignalTest",
         "queuedNotificationDroppedOnStopTest",
+        "unstartedFlowUnregistersOnDropTest",
         "reentrantSignalInCallbackIgnoredTest",
     ),
     fields=("st",),
@@ -54,7 +55,10 @@ FIXTURE = Fixture(
         ),
         Mutant(
             name="snapshot_misses_listener",
-            edits=(("      pend0: st.reg0, pend1: st.reg1, reg0: false, reg1: false,", "      pend0: st.reg0, pend1: false, reg0: false, reg1: false,"),),
+            edits=((
+                "      pend0: st.reg0 and st.f0 == 1, pend1: st.reg1, reg0: false, reg1: false,",
+                "      pend0: st.reg0 and st.f0 == 1, pend1: false, reg0: false, reg1: false,",
+            ),),
             runs=("finishedFlowIgnoresSignalTest",),
             skips=(("finishedFlowIgnoresSignalTest", ("deliver1", "exitCallback")),),
         ),
@@ -62,6 +66,12 @@ FIXTURE = Fixture(
             name="keep_dropped_notification",
             edits=(("    st' = { ...st, f0: 4, reg0: false, pend0: false, term0: st.term0 + 1 },", "    st' = { ...st, f0: 4, reg0: false, term0: st.term0 + 1 },"),),
             runs=("queuedNotificationDroppedOnStopTest",),
+        ),
+        Mutant(
+            name="keep_unstarted_listener",
+            edits=(("    st' = { ...st, f0: 0, reg0: false },", "    st' = { ...st, f0: 0 },"),),
+            runs=("unstartedFlowUnregistersOnDropTest",),
+            violates=("registeredListenerHasStage", "dropUnstarted0"),
         ),
     ),
 )

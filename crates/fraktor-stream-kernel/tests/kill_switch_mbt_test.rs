@@ -56,6 +56,8 @@ enum Action {
   Init,
   Materialize0,
   Materialize1,
+  CreateUnstarted0,
+  DropUnstarted0,
   PassElement,
   TriggerShutdown,
   TriggerAbort,
@@ -177,13 +179,20 @@ impl Materialized {
 struct Harness {
   switch: SharedKillSwitch,
   flows: [Option<Materialized>; 2],
+  unstarted0: Option<StageLogic>,
   signal_sets: usize,
   ignored_signals: usize,
 }
 
 impl Harness {
   fn new() -> Self {
-    Self { switch: KillSwitches::shared("switch"), flows: [None, None], signal_sets: 0, ignored_signals: 0 }
+    Self {
+      switch: KillSwitches::shared("switch"),
+      flows: [None, None],
+      unstarted0: None,
+      signal_sets: 0,
+      ignored_signals: 0,
+    }
   }
 
   fn flow(&mut self, index: usize) -> &mut Materialized {
@@ -196,6 +205,11 @@ impl Harness {
       | Action::Init => *self = Self::new(),
       | Action::Materialize0 => self.flows[0] = Some(Materialized::new(&self.switch)),
       | Action::Materialize1 => self.flows[1] = Some(Materialized::new(&self.switch)),
+      | Action::CreateUnstarted0 => {
+        let flow = Box::new(self.switch.flow::<i32>());
+        self.unstarted0 = Some(flow.create_logic(0, 1, &Attributes::none()));
+      },
+      | Action::DropUnstarted0 => drop(self.unstarted0.take().expect("stage logic has been created")),
       | Action::PassElement => {
         let running = (0..2).find(|&index| self.flows[index].as_ref().is_some_and(|flow| flow.phase() == 1));
         let flow = self.flow(running.expect("a flow is running"));
@@ -242,7 +256,7 @@ impl Harness {
         },
         signal_sets: self.signal_sets,
         ignored_signals: self.ignored_signals,
-        f0: phase(0),
+        f0: if self.unstarted0.is_some() { 5 } else { phase(0) },
         f1: phase(1),
         registered: signal.listener_count(),
         pend0: pending(0),
@@ -297,4 +311,11 @@ fn kill_switch_rejects_broken_modes() {
   );
   assert_eq!((step, action, actual.pend0), (4, Action::FinishNormally0, false));
   assert_eq!(expected, State { pend0: true, ..actual });
+
+  let (step, action, actual, expected) = first_divergence(
+    include_str!("kill_switch_keep_unstarted_listener_traces.json"),
+    "unstartedFlowUnregistersOnDropTest",
+  );
+  assert_eq!((step, action, actual.signal, actual.registered), (2, Action::DropUnstarted0, 0, 0));
+  assert_eq!(expected, State { registered: 1, ..actual });
 }

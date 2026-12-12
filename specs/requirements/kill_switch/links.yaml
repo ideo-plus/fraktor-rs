@@ -117,14 +117,18 @@ scenarios:
     quint_runs:
     - finishedFlowIgnoresSignalTest
     - queuedNotificationDroppedOnStopTest
+    - unstartedFlowUnregistersOnDropTest
     quint_invariants:
     - signaledRunningFlowIsNotified
     - terminalTransitionAtMostOnce
+    - registeredListenerHasStage
     quint_actions:
     - materialize0
     - materialize1
     - finishNormally0
     - finishNormally1
+    - createUnstarted0
+    - dropUnstarted0
     - triggerShutdown
     - releaseLock
     - deliver1
@@ -171,7 +175,7 @@ negative_control_runs:
     - EARS-SKS-002
     breaks:
     - signalFirstWins
-    mbt_excluded_reason: 壊れたモード。Rust の負の対照は kill_switch_rejects_broken_modes の 4 種で、bugSecondSignalOverridesTest
+    mbt_excluded_reason: 壊れたモード。bugSecondSignalOverridesTest
       の上書きは TerminationState::try_complete の Lean 定理と termination_signal_test.rs::later_signals_change_nothing
       が受け持つ（#1896 段 8B）
   bugShutdownFailsTest:
@@ -179,7 +183,7 @@ negative_control_runs:
     - EARS-SKS-001
     breaks:
     - terminationMatchesSignal
-    mbt_excluded_reason: 壊れたモード。Rust の負の対照は kill_switch_rejects_broken_modes の 4 種で、bugShutdownFailsTest
+    mbt_excluded_reason: 壊れたモード。bugShutdownFailsTest
       の取り違えは正の再生の deliver 段の f0 と flow_kill_switch_spec.rs の shutdown の試験が受け持つ（#1896 段 8B）
   bugAbortCompletesTest:
     ears_ids:
@@ -218,6 +222,13 @@ negative_control_runs:
     - noCallbackUnderLock
     mbt_excluded_reason: 壊れたモード。ロックを持つ区間は Rust の呼び出しの外から観察できないため、bugDeliverUnderLockTest
       は kill_switch_leak_test.rs の再入の試験と syn-check の lock-callback が受け持つ（#1896 段 8B）
+  bugDropUnstartedKeepsListenerTest:
+    ears_ids:
+    - EARS-SKS-004
+    breaks:
+    - registeredListenerHasStage
+    mbt_replays:
+    - mbt-replays/stream-kill-switch-mutants.json
 source_cases:
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/FlowKillSwitchSpec.scala
   case: stop a stream if requested
