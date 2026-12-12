@@ -33,7 +33,6 @@ extern crate fraktor_actor;
 
 use std::{
   collections::BTreeMap,
-  panic::{catch_unwind, AssertUnwindSafe},
   sync::{Arc, Mutex},
 };
 
@@ -55,7 +54,7 @@ const LIMIT: usize = 10_000;
 const MAX_FRAME: i32 = 2;
 const RECURSION_LIMIT: u32 = 2;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Observed {
   emitted: usize,
   completed: bool,
@@ -194,7 +193,7 @@ impl ParseStep<i32> for NoProgress {
   }
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct FramingState {
   tail: usize,
@@ -207,13 +206,20 @@ struct FramingState {
   cancelled: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, PartialEq, Eq)]
 struct TraceRow {
   action: String,
   st: FramingState,
 }
 
 type Traces = BTreeMap<String, Vec<TraceRow>>;
+
+#[derive(Debug)]
+struct Divergence<'a> {
+  step: usize,
+  actual: Observed,
+  expected: &'a TraceRow,
+}
 
 fn traces(json: &str) -> Traces {
   serde_json::from_str(json).expect("decode the io_framing traces")
@@ -241,12 +247,24 @@ fn held(state: &FramingState) -> usize {
   state.ready + state.in_flight + usize::from(state.allow_truncation && state.tail > 0)
 }
 
-fn replay(run: &str, rows: &[TraceRow]) {
+fn matches_model(actual: Observed, model: &FramingState, held: usize, is_last: bool) -> bool {
+  let terminal_matches =
+    !(actual.completed && (model.failed || model.cancelled) || actual.failed && (model.completed || model.cancelled));
+  let cancellation_matches = (!model.cancelled || actual.upstream_cancelled)
+    && (!actual.upstream_cancelled || model.cancelled || actual.completed || actual.failed);
+  let count_matches = (model.emitted..=model.emitted + held).contains(&actual.emitted);
+  let final_state_matches = actual.completed == model.completed
+    && actual.failed == model.failed
+    && (model.cancelled || actual.emitted == model.emitted);
+  terminal_matches && cancellation_matches && count_matches && (!is_last || final_state_matches)
+}
+
+fn replay<'a>(run: &str, rows: &'a [TraceRow]) -> Result<(), Divergence<'a>> {
+  assert!(!rows.is_empty(), "{run}: a run has steps");
   let (stage, auto_demand) = stage_for(rows);
   let mut pipeline = Pipeline::new(stage, auto_demand);
   let mut held_before = 0;
   for (index, row) in rows.iter().enumerate() {
-    let at = format!("{run} step {index} ({})", row.action);
     match row.action.as_str() {
       | "init"
       | "idle"
@@ -265,34 +283,17 @@ fn replay(run: &str, rows: &[TraceRow]) {
       | "onUpstreamFinish" => pipeline.complete(),
       | "onPullAfterFinish" => pipeline.request(),
       | "downstreamCancel" => pipeline.cancel(),
-      | other => panic!("{at}: unexpected Quint action {other}"),
+      | other => panic!("{run} step {index}: unexpected Quint action {other}"),
     }
     let st = &row.st;
-    let observed = pipeline.observed.lock().unwrap();
-    assert!(!(observed.completed && (st.failed || st.cancelled)), "{at}: completed where the model does not");
-    assert!(!(observed.failed && (st.completed || st.cancelled)), "{at}: failed where the model does not");
-    assert!(!st.cancelled || observed.upstream_cancelled, "{at}: the downstream cancel reaches upstream");
-    assert!(
-      !observed.upstream_cancelled || st.cancelled || observed.completed || observed.failed,
-      "{at}: upstream cancelled without a cancel or a terminal state"
-    );
+    let actual = *pipeline.observed.lock().unwrap();
     let held_now = if row.action == "downstreamCancel" { held_before } else { held(st) };
-    assert!(observed.emitted >= st.emitted, "{at}: emitted {} < {}", observed.emitted, st.emitted);
-    assert!(
-      observed.emitted <= st.emitted + held_now,
-      "{at}: emitted {} beyond {} + {held_now}",
-      observed.emitted,
-      st.emitted
-    );
+    if !matches_model(actual, st, held_now, index + 1 == rows.len()) {
+      return Err(Divergence { step: index, actual, expected: row });
+    }
     held_before = held(st);
   }
-  let last = &rows.last().expect("a run has steps").st;
-  let observed = pipeline.observed.lock().unwrap();
-  assert_eq!(observed.completed, last.completed, "{run}: completed");
-  assert_eq!(observed.failed, last.failed, "{run}: failed");
-  if !last.cancelled {
-    assert_eq!(observed.emitted, last.emitted, "{run}: emitted");
-  }
+  Ok(())
 }
 
 #[test]
@@ -300,22 +301,46 @@ fn io_framing_runs_replay_on_interpreter() {
   let runs = traces(include_str!("io_framing_traces.json"));
   assert_eq!(runs.len(), 8);
   for (run, rows) in &runs {
-    replay(run, rows);
+    if let Err(divergence) = replay(run, rows) {
+      panic!("{run}: {divergence:?}");
+    }
   }
 }
 
 #[test]
 fn io_framing_rejects_negative_controls() {
-  // Mutant traces of `io_framing.qnt` (scripts/quint_fixtures/stream_io_framing.py): the emit
-  // callback counting one frame too many, and a truncated final frame that fails although allowed.
-  for json in [
-    include_str!("io_framing_double_count_emit_traces.json"),
-    include_str!("io_framing_fail_allowed_truncation_traces.json"),
+  let original = traces(include_str!("io_framing_traces.json"));
+  for (json, action, run_count) in [
+    (include_str!("io_framing_double_count_emit_traces.json"), "finishEmit", 2),
+    (include_str!("io_framing_fail_allowed_truncation_traces.json"), "onPullAfterFinish", 1),
   ] {
-    for (run, rows) in &traces(json) {
-      assert!(
-        catch_unwind(AssertUnwindSafe(|| replay(run, rows))).is_err(),
-        "{run}: the replay must reject the mutant trace"
+    let mutant = traces(json);
+    assert_eq!(mutant.len(), run_count);
+    for (run, rows) in &mutant {
+      let model = &original[run];
+      assert_eq!(model.len(), rows.len(), "{run}: trace length");
+      let step = model
+        .iter()
+        .zip(rows)
+        .position(|(original, mutant)| original != mutant)
+        .expect("the mutant model diverges from the original");
+      assert_eq!((model[step].action.as_str(), rows[step].action.as_str()), (action, action), "{run}");
+
+      let divergence = replay(run, rows).expect_err("the stage follows the mutant model");
+      assert_eq!(divergence.step, step, "{run}: first divergent step");
+      assert_eq!(divergence.expected, &rows[step], "{run}: mutant model state");
+      let actual = divergence.actual;
+      let expected = &model[step].st;
+      let mutant = &divergence.expected.st;
+      assert_eq!(
+        (actual.emitted, actual.completed, actual.failed),
+        (expected.emitted, expected.completed, expected.failed),
+        "{run}: original model outcome"
+      );
+      assert_ne!(
+        (actual.emitted, actual.completed, actual.failed),
+        (mutant.emitted, mutant.completed, mutant.failed),
+        "{run}: mutant model outcome"
       );
     }
   }

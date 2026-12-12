@@ -34,7 +34,6 @@ extern crate fraktor_actor;
 
 use std::{
   collections::BTreeMap,
-  panic::{catch_unwind, AssertUnwindSafe},
   sync::{Arc, Mutex},
 };
 
@@ -263,7 +262,7 @@ fn file_of(len: usize) -> FakeFile {
   FakeFile { data: (0..len as u8).collect(), ..FakeFile::default() }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct FileState {
   sink_written: usize,
@@ -281,13 +280,25 @@ struct FileState {
   src_closes: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct TraceRow {
   action: String,
   st: FileState,
 }
 
 type Traces = BTreeMap<String, Vec<TraceRow>>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Difference {
+  SinkMaterialization { actual: u8, expected: u8 },
+  SourceCompletion { actual: bool, expected: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Divergence {
+  step: usize,
+  difference: Difference,
+}
 
 fn traces(json: &str) -> Traces {
   serde_json::from_str(json).expect("decode the io_file traces")
@@ -318,7 +329,7 @@ fn source_count(result: &IoResultFuture) -> Option<u64> {
 /// chunks the model holds and pushes the first, which the model counts at `srcFinishEmit`. The
 /// delivered chunks are therefore checked against the window from the model's delivered chunks to
 /// those plus the chunks it holds.
-fn replay(run: &str, rows: &[TraceRow]) {
+fn replay(run: &str, rows: &[TraceRow]) -> Result<(), Divergence> {
   let fails_mid_read = rows.iter().any(|row| row.action == "srcReadFails");
   let read_ahead = rows.iter().map(|row| row.st.src_buffered).max().unwrap_or(1).max(1) + usize::from(fails_mid_read);
   let mut held_before = 0;
@@ -393,7 +404,11 @@ fn replay(run: &str, rows: &[TraceRow]) {
       let file = file.lock().unwrap();
       assert_eq!(file.written.len(), row.st.sink_written, "{at}: sinkWritten");
       assert_eq!(file.closes, row.st.sink_closes, "{at}: sinkCloses");
-      assert_eq!(mat_code(&run.result), row.st.sink_mat, "{at}: sinkMat");
+      let actual = mat_code(&run.result);
+      let expected = row.st.sink_mat;
+      if actual != expected {
+        return Err(Divergence { step: index, difference: Difference::SinkMaterialization { actual, expected } });
+      }
       if row.st.sink_mat == 1 {
         assert_eq!(run.result.value().unwrap().unwrap().count(), row.st.sink_reported_bytes, "{at}: reported bytes");
       }
@@ -407,9 +422,10 @@ fn replay(run: &str, rows: &[TraceRow]) {
     }
     if let Some((file, run)) = &source {
       let st = &row.st;
+      let completed = run.completed();
       // A stage that read to the end completes, closes and succeeds when the last chunk is pushed,
       // which may be a step before the model's `srcFinishEmit`.
-      let completed_early = run.completed() && !st.src_completed;
+      let completed_early = completed && !st.src_completed;
       let (closes, mat) = if completed_early { (1, 1) } else { (st.src_closes, st.src_mat) };
       assert_eq!(file.lock().unwrap().closes, closes, "{at}: srcCloses");
       assert_eq!(mat_code(&run.result), mat, "{at}: srcMat");
@@ -422,20 +438,21 @@ fn replay(run: &str, rows: &[TraceRow]) {
       assert!(delivered >= st.src_delivered, "{at}: delivered {delivered} < {}", st.src_delivered);
       assert!(delivered <= st.src_delivered + held, "{at}: delivered {delivered} beyond {} + {held}", st.src_delivered);
       if st.src_completed {
-        assert!(run.completed(), "{at}: srcCompleted");
         assert_eq!(delivered, st.src_delivered, "{at}: srcDelivered at completion");
-      } else if run.completed() {
+      } else if completed {
         assert!(
           st.src_eof && delivered == st.src_delivered + held_now,
           "{at}: completed before the model read to the end"
         );
       }
+      if (st.src_completed || index + 1 == rows.len()) && completed != st.src_completed {
+        let difference = Difference::SourceCompletion { actual: completed, expected: st.src_completed };
+        return Err(Divergence { step: index, difference });
+      }
       held_before = held_now;
     }
   }
-  if let (Some((_, stage)), Some(last)) = (&source, rows.last()) {
-    assert_eq!(stage.completed(), last.st.src_completed, "{run}: srcCompleted at the end of the run");
-  }
+  Ok(())
 }
 
 #[test]
@@ -443,7 +460,9 @@ fn io_file_runs_replay_on_interpreter() {
   let runs = traces(include_str!("io_file_traces.json"));
   assert_eq!(runs.len(), 10);
   for (run, rows) in &runs {
-    replay(run, rows);
+    if let Err(divergence) = replay(run, rows) {
+      panic!("{run} ({}): {divergence:?}", rows[divergence.step].action);
+    }
   }
   assert!(ChunkRead::new(2, 4).is_end_of_file());
   assert!(ChunkRead::new(-1, 4).is_end_of_file());
@@ -452,20 +471,45 @@ fn io_file_runs_replay_on_interpreter() {
   assert_eq!(DispatcherSelection::select(true), DispatcherSelection::Attribute);
 }
 
+fn assert_rejects_mutant(
+  original: &Traces,
+  json: &str,
+  action: &str,
+  difference: impl Fn(&FileState, &FileState) -> Difference,
+) {
+  let mutant = traces(json);
+  assert_eq!(mutant.len(), 1);
+  for (run, rows) in &mutant {
+    let model = &original[run];
+    assert_eq!(model.len(), rows.len(), "{run}: trace length");
+    let step = model
+      .iter()
+      .zip(rows)
+      .position(|(original, mutant)| original != mutant)
+      .expect("the mutant model diverges from the original");
+    assert_eq!((model[step].action.as_str(), rows[step].action.as_str()), (action, action), "{run}");
+
+    let divergence = replay(run, rows).expect_err("the stage follows the mutant model");
+    assert_eq!(divergence.step, step, "{run}: first divergent step");
+    assert_eq!(divergence.difference, difference(&model[step].st, &rows[step].st), "{run}: materialized outcome");
+  }
+}
+
 #[test]
 fn io_file_rejects_negative_controls() {
-  // Mutant traces of `io_file.qnt` (scripts/quint_fixtures/stream_io_file.py): a sink that reports
-  // failure after a clean finish, and a source whose model never completes.
-  for json in
-    [include_str!("io_file_sink_finish_fails_traces.json"), include_str!("io_file_source_never_completes_traces.json")]
-  {
-    for (run, rows) in &traces(json) {
-      assert!(
-        catch_unwind(AssertUnwindSafe(|| replay(run, rows))).is_err(),
-        "{run}: the replay must reject the mutant trace"
-      );
-    }
-  }
+  let original = traces(include_str!("io_file_traces.json"));
+  assert_rejects_mutant(
+    &original,
+    include_str!("io_file_sink_finish_fails_traces.json"),
+    "sinkUpstreamFinish",
+    |model, mutant| Difference::SinkMaterialization { actual: model.sink_mat, expected: mutant.sink_mat },
+  );
+  assert_rejects_mutant(
+    &original,
+    include_str!("io_file_source_never_completes_traces.json"),
+    "srcFinishEmit",
+    |model, mutant| Difference::SourceCompletion { actual: model.src_completed, expected: mutant.src_completed },
+  );
 }
 
 #[test]
