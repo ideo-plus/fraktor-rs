@@ -2,7 +2,9 @@ name: CI
 # A manual run names its branch and commit; other events keep the default
 # name, which GitHub uses when this is blank.
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch'
+  ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host'
+    && format('MBT on one Ubuntu VM, {0}, {1}', github.sha, inputs.order)
+    || github.event_name == 'workflow_dispatch'
     && format('CI branch run {0} {1} jobs={2} mbt-cache={3}', github.ref_name, github.sha, inputs.jobs, inputs.mbt-compile-cache)
     || '' }}
 
@@ -39,7 +41,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, docs-check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, bug-pr-mbt, ignored-tests]
+        options: [all, check, docs-check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, bug-pr-mbt, ignored-tests, mbt-same-host]
         default: all
       pr_numbers:
         description: PRs that jobs=bug-pr-mbt judges, separated by spaces
@@ -60,6 +62,12 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
+
+      order:
+        description: Order of the two independent MBT trials
+        type: choice
+        options: [off-on, on-off]
+        default: off-on
 
 # A push to main runs one CI at a time, and a newer push replaces the one
 # waiting, so only the newest commit waits (#1839). The running one is not
@@ -1053,3 +1061,51 @@ jobs:
       issues: read
       pull-requests: read
     uses: ./.github/workflows/ignored-tests.yml
+
+  mbt-same-host:
+    name: quint (mbt same host)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host' && github.ref == 'refs/heads/bench/2585-mbt-same-host' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MBT_SOURCE_SHA: d9bb2344446e099e9e213a7aefd911d973e86b95
+    timeout-minutes: 37
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Pin source and copy the measurement tools
+        shell: bash
+        run: |
+          pair="$RUNNER_TEMP/mbt-same-host"
+          mkdir -p "$pair/tools" "$pair/evidence"
+          cp -R .github/mbt-same-host/. "$pair/tools/"
+          cp -R .github/mbt-phase "$pair/tools/phase"
+          install -m 755 .github/mbt-measure.py "$pair/tools/measure"
+          git checkout --detach "$MBT_SOURCE_SHA"
+          printf 'Measurement workflow SHA: %s\nMBT source SHA: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD)"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: "false"
+          shared-key: quint
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - name: Freeze the initial Rust cache and runner identity
+        shell: bash
+        run: bash "$RUNNER_TEMP/mbt-same-host/tools/freeze.sh"
+      - name: Run two cold MBT trials on the same four CPUs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MBT_PAIR_ORDER: ${{ inputs.order }}
+        run: bash "$RUNNER_TEMP/mbt-same-host/tools/pair.sh"
+      - name: Save the result and partial logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbt-same-host
+          path: ${{ runner.temp }}/mbt-same-host/evidence
+          if-no-files-found: error
