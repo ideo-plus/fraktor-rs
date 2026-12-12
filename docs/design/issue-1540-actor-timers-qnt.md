@@ -43,22 +43,24 @@
 
 ## 2. 不変条件（`invariant`）
 
-`val invariant` は以下 8 つの安全性の連言である。
+`val invariant` は以下 10 個の安全性条件の連言である。
 
 1. `noActiveTimersInPreRestart`：`preRestartLog` の全記録で `timerActive == false`（`Timers.scala:42`）。
 2. `preRestartReceivesUnwrappedMessage`：`preRestartLog` の全記録で `unwrapped == true`（`Timers.scala:60`）。
 3. `noActiveTimersInPostStop`：`postStopLog` の全記録で `timerActive == false`（`Timers.scala:47`）。
 4. `stoppedActorHasNoTimers`：`not(w.alive)` ならば `w.timers` は空（`Timers.scala:47`）。
 5. `noStaleDelivery`：`owner` 不一致・`gen` 不一致・キャンセル済みの `TimerEnv` が一度も受理されない（`TimerSchedulerImpl.scala:134-158`）。
-6. `singleTimerRemovedOnDelivery`：単発タイマー（`repeat == false`）は受理後に `timers` に残留しない（`TimerSchedulerImpl.scala:146-147`）。
-7. `stashedTimerNotWrapped`：`stash` に積まれる要素は常にアンラップ済みの `PlainEnv` であり、生の `TimerEnv` が入らない（`Timers.scala:60`）。
-8. `poisonPillNeverDeliveredToUserReceive`：`PoisonPill`（`AutoReceivedMessage`）はユーザの `delivered` に現れない（`Timers.scala:55-56`）。
+6. `singleTimerRemovedOnDelivery`：単発タイマーは受理後に `timers` に残留しない（`TimerSchedulerImpl.scala:146-147`）。
+7. `singleTaskEnqueuedAtMostOnce`：単発タイマーの包みは同じ登録から 1 回だけ投入できる（`TimerSchedulerImpl.scala:98-105`）。
+8. `timerEnvelopePreservesTimeoutMarker`：投入する包みはペイロードの `NotInfluenceReceiveTimeout` 属性を引き継ぐ（`TimerSchedulerImpl.scala:92-96`）。
+9. `stashedTimerNotWrapped`：`stash` に積まれる要素はアンラップ済みの `PlainEnv` である（`Timers.scala:60`）。
+10. `poisonPillNeverDeliveredToUserReceive`：`PoisonPill`（`AutoReceivedMessage`）はユーザの `delivered` に現れない（`Timers.scala:55-56`）。
 
 ---
 
-## 3. わざと壊した版（負の対照・7 種）
+## 3. わざと壊した版（負の対照・9 種）
 
-各 `Mode` は Pekko の重要な分岐を 1 か所だけ壊した版であり、それぞれ対応する `run` が `.expect(not(invariant) and not(<対象不変条件>))` で違反を返すことを `quint test` で検証する。
+表の各 `Mode` は Pekko の振る舞いを 1 か所だけ壊す。`quint test` で、対応する `run` の `.expect(...)` が対象の不変条件への違反を検出することを確かめる。
 
 | 壊した版（`Mode`） | 壊した仕様 | 破れる不変条件 | 検証 `run` |
 |---|---|---|---|
@@ -69,6 +71,8 @@
 | `BugSkipCancelOnStop` | `aroundPostStop` で `timers.cancelAll()` を省く | `noActiveTimersInPostStop`, `stoppedActorHasNoTimers` | `bugSkipCancelOnStopViolatesInvariantTest` |
 | `BugPassWrappedOnFail` | 例外時に `currentMessage` をアンラップせず渡す | `preRestartReceivesUnwrappedMessage` | `bugPassWrappedOnFailViolatesInvariantTest` |
 | `BugStashWrappedTimer` | `stash()` 前に `currentMessage` をアンラップしない | `stashedTimerNotWrapped` | `bugStashWrappedTimerViolatesInvariantTest` |
+| `BugRefireSingleTask` | 投入済みの単発を同じ登録から再び投入する | `singleTaskEnqueuedAtMostOnce` | `bugRefireSingleTaskViolatesInvariantTest` |
+| `BugLoseTimeoutMarker` | 非影響ペイロードを影響する包みに入れる | `timerEnvelopePreservesTimeoutMarker` | `bugLoseTimeoutMarkerViolatesInvariantTest` |
 
 ---
 
@@ -80,12 +84,12 @@
 |---|---|
 | `startSingle` | `singleTimerFiresOnceAndStopsTest`, `autoReceivedPoisonPillStopsActorTest`, `supervisionPassesUnwrappedTimerMsgToPreRestartTest`, `stashUnstashesUnwrappedTimerMessageTest` |
 | `startRepeating` | `repeatingTimerFiresMultipleTimesTest`, `replaceTimerDiscardsEnqueuedOldGenTest`, `cancelTimerDiscardsEnqueuedTimerTest`, `restartCancelsActiveTimersTest`, `restartDiscardsOldIncarnationSameKeySameGenAlt1Test`, `restartDiscardsOldIncarnationAfterBumpAlt2Test`, `stopCancelsActiveTimersTest` |
-| `fireTimer` | `singleTimerFiresOnceAndStopsTest` ほか 9 run |
+| `fireTimer` | `singleTimerFiresOnceAndStopsTest`、`singleTaskCannotFireAgainWhileQueuedTest`、`repeatingTaskCanFireAgainWhileQueuedTest` など |
 | `cancelTimer` | `cancelTimerDiscardsEnqueuedTimerTest` |
-| `deliverNext` | `singleTimerFiresOnceAndStopsTest` ほか 8 run（通常配信・キャンセル破棄・旧世代破棄・旧 owner 破棄・PoisonPill 自動停止・Stash 退避・unstash 後配信の全分岐） |
+| `deliverNext` | `singleTimerFiresOnceAndStopsTest` など。通常配送・取消破棄・旧世代破棄・旧 owner 破棄・PoisonPill 自動停止・Stash 退避・unstash 後の配送を検証する |
 | `deliverTimerAndFail` | `supervisionPassesUnwrappedTimerMsgToPreRestartTest` |
 | `triggerRestart` | `restartCancelsActiveTimersTest`, `restartDiscardsOldIncarnationSameKeySameGenAlt1Test`, `restartDiscardsOldIncarnationAfterBumpAlt2Test` |
-| `stopActor` | `singleTimerFiresOnceAndStopsTest` ほか 9 run |
+| `stopActor` | `stopCancelsActiveTimersTest`、`singleTimerFiresOnceAndStopsTest` など |
 | `enterStashing` | `stashUnstashesUnwrappedTimerMessageTest` |
 | `stopStashingAndUnstashAll` | `stashUnstashesUnwrappedTimerMessageTest` |
 
@@ -96,16 +100,15 @@
 ### 検査の大きさ
 
 - キー集合：`KEYS = Set("T", "A")`（2 キー）
-- ペイロード集合：`Tick(1)`, `Tick(2)`, `Scheduled`, `PoisonPill`（4 値）
+- `step` が登録するペイロードは、単発なら `Tick(1)`、`Tick(2)`、`TickWithoutTimeout`、`Scheduled`、`PoisonPill`、反復なら `Tick(1)` と `Tick(2)`。
 - メールボックス上限：`MAX_MAILBOX = 4`
-- `quint typecheck`・`quint test --main=actor_timers`（全 18 run：正 11＋負 7）・`quint run --main=actor_timers --invariant=invariant --max-samples=2000 --max-steps=20` を `heavy-queue` で実行して検証。
-  - 実行結果：`quint typecheck` 通過、`quint test` 18 passing (426ms)、`quint run` `[ok] No violation found (47ms at 42553 traces/second)`（Trace length: max=21, min=2, average=7.65、再現シード `--seed=0x5a30990dba754950 --backend=rust`）。
-- `quint-verify/actor_timers.json`：`max_steps = 6`（CI 通常、上限 60 秒）、`full_max_steps = 7`（CI full、上限 120 秒）。Apalache 0.62.4 の手元の実測は 6 手 14 秒・7 手 23 秒・8 手 58 秒（CI の PR 枠の 6 手は 16.9 秒）。最初の登録の 10 手は CI の full 枠で 120 秒を超えたので、#1593 の考え方（上限の半分を超えない）で 7 手にした。witness の run の手数は 2〜9 手で、7 手では 12 本のうち 10 本に最後まで届く。alt 1（8 手）と alt 2（9 手）は、旧インカーネーションのタイマーのメッセージを捨てる手までは 7 手以内で届き（alt 1 は 6 手目、alt 2 は 7 手目）、そのあとの新しい Tick の配信と停止に届かない。深さを戻すのは #1678 で行う。
+- `quint typecheck`、`quint test --main=actor_timers`（正例 19 本と負の対照 9 本）、`quint run --main=actor_timers --invariant=invariant --max-samples=10000 --max-steps=20` を `heavy-queue` で実行する。
+- `quint-verify/actor_timers.json` の `max_steps = 6` は通常の CI（上限 60 秒）、`full_max_steps = 7` は Full（上限 120 秒）で使う。最初の登録の 10 手は Full で 120 秒を超えた。#1593 の目安に従い 7 手に設定した。旧インカーネーションのメッセージを破棄する手は、alt 1 では 6 手目、alt 2 では 7 手目にある。両方の `run` は後続の Tick の配信と停止まで個別に検証する。探索を深くする作業は #1678 で扱う。
 
 ### このモデルで見られないもの（抽象化による限界）
 
 1. **実時間・遅延間隔の算術（`FixedDelay` と `FixedRate` のドリフト差・初期遅延・負／ゼロ期間拒否）**：発火タイミングは非決定的な `fireTimer` に抽象化しており、ホイールタイマーの期限算術は既存の `executor_timer_deadline.qnt` / `repeating_message_scheduler.qnt` の担当範囲とする。
-2. **`NotInfluenceReceiveTimeout` の伝播**：`TimerSchedulerImpl.scala:92-96` の `NotInfluenceReceiveTimeoutTimerMsg` と `ReceiveTimeout` の相互作用は `receive_timeout.qnt` 側でモデル化されており、本モデルでは扱わない。
+2. **受信タイムアウトの設定と時刻**：本モデルは有限の期限がすでに予約され、処理中に設定が変わらない状態で、タイマー由来の包みによる張り直しを数える。設定変更・期限到来・次の予約は `receive_timeout.qnt` が扱う。
 3. **有界 Stash / 有界メールボックスの容量超過（`StashOverflowException`・DeadLetters）**：`bounded_stash.qnt`・`mailbox_dead_letter_routing.qnt` の担当範囲とし、本モデルでは `Stash` / `UnboundedStash` / `UnrestrictedStash` に共通する「アンラップ済み `currentMessage` の退避と `unstashAll` 後の再配信」に絞っている。
 4. **スレッド間のメモリ可視性・ロック再入**：スケジューラスレッドからの `Cancellable.cancel()` とアクター実行スレッドの物理競合は、メールボックスへの先行投入（`fireTimer`→`cancel`/`replace`/`restart`→`deliverNext`）として逐次インターリーブに抽象化している。
 
@@ -116,7 +119,15 @@
 - 試験：`crates/fraktor-actor/tests/actor_timers_mbt_test.rs`。fixture は `scripts/quint_fixtures/actor_timers.py` から `scripts/quint_run_fixtures.py actor_timers` で書き出す（`crates/fraktor-actor/tests/actor_timers_traces.json` と、壊した版ごとの `actor_timers_<Mode>_traces.json`）。
 - 再生は本物の `ActorSystem` と、試験が動かす時計で行う。`fireTimer` と `deliverNext` 以外の action は、アクターがメッセージを処理する間に起きる。そこで命令を制御メッセージにし、制御を先に渡すメールボックスで、すでに積まれたタイマーのメッセージより先に処理させる。再起動は、もう1つの制御メッセージで、積まれたタイマーのメッセージより先に終わらせる。Stash を使う run は、Pekko の `Stash` と同じく deque のメールボックスを使う（この run の命令は、積まれたメッセージを追い越す必要がない）。
 - 毎手のあとに、受け取ったペイロード、生きているか、有効なタイマーのキー、`preRestart` と `postStop` が見た値を比べる。
-- 負の対照：壊した版7つそれぞれで `init` を `initWith(<Mode>)` に替えた .qnt の run を再生し、その版が振る舞いを変える手で系が退けることを確かめる。
+- 9 種の負の対照では `init` を `initWith(<Mode>)` に替えた .qnt の `run` を再生し、振る舞いが変わる手で実際の系と食い違うことを確かめる。
 - 再起動で Stash が戻ることは、witness の run `restartUnstashesStashedTimerMessageTest`（Stash.scala:88-90）で見る。負の対照は、再起動で stash を捨てる写し（`RestartDropsStash`）で、再起動のあとの配信を除いた run を再生し、系が退けることを確かめる。
 - Stash を使う run の deque のメールボックスでは、制御メッセージも、再起動がメールボックスの先頭に戻した stash を追い越せない。そこで、Stash 中に再起動する run では、アクターがタイマーのメッセージより先に、観測に入らない印のメッセージを stash する。再起動を終わらせる drive は、その印を渡す。
 - 登録：`mbt-replays/actor-timers.json`・`mbt-replays/actor-timers-mutants.json`・`quint-verify/actor_timers.json`。`ledger/mbt-targets/` は bug ごとの行なので、bug が出ていない #1540 では足さない。
+
+## 7. 単発のキュー投入と受信タイムアウト
+
+- `Timers.scala:338-347` と `TimerSchedulerImpl.scala:98-105,144-148` に従い、単発は世代ごとに 1 回だけ投入し、受理までは登録が残る。同じキーの再登録で新しい単発を予約でき、反復は受信前に再び投入できる。Rust の `TimerSchedulerImpl::start_timer` は `schedule_once_message` に予約し、`intercept_timer_msg` まで登録を保持する。
+- Pekko の `TimerSchedulerImpl` は、ペイロードの `NotInfluenceReceiveTimeout` 属性を包みに引き継ぐ（`TimerSchedulerImpl.scala:92-96`）。`ActorCell.invoke` は通常配送でも取消破棄でも包みの型を見て、受信期限を張り直すか決める（`ActorCell.scala:568-584`、`ReceiveTimeout.scala:49-67,88-92`）。
+- Rust の `receive_timeout_begin` と `receive_timeout_end` は、通常配送ではアンラップ後のペイロードの型を使い、取消済みの包みを捨てる際は包みの型を使う。再生では公開契約に従い、非影響の型を最初の配送前に登録する。通常配送の再生は受信期限の振る舞いを確かめる。取消破棄の再生は、包みが属性を保持することを期限の振る舞いから確かめる。
+- 単発の負の対照 `BugRefireSingleTask` は、同じ登録の 2 回目の `fireTimer` で不変条件を破る。Rust 再生では、その行の後にメールボックスをドライブし、変異版の 2 件に対して 1 件だけ進むことを照合する。先行する `fireTimer` は時計を進めるだけで、まだ受信しない。
+- `BugLoseTimeoutMarker` は、非影響ペイロードの `fireTimer` で包みを誤分類する。Rust の再生では通常配送と取消破棄の各 `deliverNext` の後に元の期限を通過させ、変異版なら延期される `ReceiveTimeout` が元の期限で届くことを確かめる。期限に影響するケースでは、新しい期限の 1 tick 前に通知がなく、期限に達すると通知が届くことを確かめる。

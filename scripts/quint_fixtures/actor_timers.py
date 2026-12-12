@@ -11,7 +11,14 @@ from quint_fixtures import Mutant, actor_fixture
 
 RUNS = (
     "singleTimerFiresOnceAndStopsTest",
+    "singleTaskCannotFireAgainWhileQueuedTest",
+    "singleTaskCanFireAfterReplacingQueuedGenerationTest",
+    "nonInfluencingTimerKeepsDeadlineTest",
+    "influencingTimerRearmsDeadlineTest",
+    "discardedNonInfluencingTimerKeepsDeadlineTest",
+    "discardedInfluencingTimerRearmsDeadlineTest",
     "repeatingTimerFiresMultipleTimesTest",
+    "repeatingTaskCanFireAgainWhileQueuedTest",
     "replaceTimerDiscardsEnqueuedOldGenTest",
     "cancelTimerDiscardsEnqueuedTimerTest",
     "restartCancelsActiveTimersTest",
@@ -26,7 +33,7 @@ RUNS = (
 
 
 def payload(value: dict) -> str:
-    """`Tick(1)`, `Scheduled` or `PoisonPill`."""
+    """The payload seen by the actor's receive."""
     if value["tag"] == "Tick":
         return f"Tick({int(value['value']['#bigint'])})"
     return value["tag"]
@@ -42,12 +49,15 @@ def project(_field: str, world: dict) -> dict:
         "timers": sorted(key for key, _ in world["timers"]["#map"]),
         "preRestart": [[entry["timerActive"], entry["unwrapped"]] for entry in world["preRestartLog"]],
         "postStop": [entry["timerActive"] for entry in world["postStopLog"]],
+        "queued": len(world["mailbox"]),
+        "timerDeadlineRearms": int(world["timerDeadlineRearms"]["#bigint"]),
     }
 
 
-def broken(mode: str, runs: tuple[str, ...]) -> Mutant:
+def broken(mode: str, runs: tuple[str, ...], violates: tuple[str, str] | None = None) -> Mutant:
     """The spec started in `mode` instead of `Fixed`."""
-    return Mutant(mode, (("action init: bool = initWith(Fixed)", f"action init: bool = initWith({mode})"),), runs)
+    return Mutant(mode, (("action init: bool = initWith(Fixed)", f"action init: bool = initWith({mode})"),),
+                  runs, violates=violates)
 
 
 FIXTURE = actor_fixture("actor_timers",
@@ -64,6 +74,13 @@ FIXTURE = actor_fixture("actor_timers",
         broken("BugSkipCancelOnStop", ("stopCancelsActiveTimersTest",)),
         broken("BugPassWrappedOnFail", ("supervisionPassesUnwrappedTimerMsgToPreRestartTest",)),
         broken("BugStashWrappedTimer", ("stashUnstashesUnwrappedTimerMessageTest",)),
+        Mutant("BugRefireSingleTask", (
+            ("action init: bool = initWith(Fixed)", "action init: bool = initWith(BugRefireSingleTask)"),
+            ('.then(fireTimer("T"))\n      .then(fireTimer("T"))\n      .fail()',
+             '.then(fireTimer("T"))\n      .then(fireTimer("T"))'),
+        ), ("singleTaskCannotFireAgainWhileQueuedTest",), violates=("singleTaskEnqueuedAtMostOnce", "fireTimer")),
+        broken("BugLoseTimeoutMarker", ("nonInfluencingTimerKeepsDeadlineTest", "discardedNonInfluencingTimerKeepsDeadlineTest"),
+               ("timerEnvelopePreservesTimeoutMarker", "fireTimer")),
         # A restart that drops the stash instead of putting it back
         # (Stash.scala:88-90). The new incarnation has nothing to receive, so
         # the copy leaves out the delivery after the restart.
