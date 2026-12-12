@@ -12,6 +12,7 @@ FIXTURE = Fixture(
         "concurrentLookupTest",
         "concurrentMembershipTest",
         "anonymousRegistrationTest",
+        "anonymousWaiterWithNamedOwnerTest",
         "unwoundRegistrationTest",
         "timedOutRegistrationTest",
         "reenteredRegistrationTest",
@@ -69,6 +70,14 @@ FIXTURE = Fixture(
               'val waits = mayWait(state.registry.entry, caller) and caller != "anonymous"'),),
             ("anonymousRegistrationTest",),
             (("anonymousRegistrationTest", ("resolve",)),),
+            ("distinctCallersWait", "queue"),
+        ),
+        Mutant(
+            "ignore_context_id",
+            (("| KnownWeak(id) => owner == KnownWeak(id)",
+              "| KnownWeak(_) => owner != Classic and owner != AnonymousWeak"),),
+            ("concurrentRegistrationTest",),
+            (("concurrentRegistrationTest", ("resolve",)),),
             ("distinctCallersWait", "queue"),
         ),
         Mutant(

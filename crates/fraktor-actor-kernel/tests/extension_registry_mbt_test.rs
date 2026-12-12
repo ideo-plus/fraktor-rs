@@ -101,6 +101,7 @@ struct Traces {
   concurrent_lookup_test: Vec<Step>,
   concurrent_membership_test: Vec<Step>,
   anonymous_registration_test: Vec<Step>,
+  anonymous_waiter_with_named_owner_test: Vec<Step>,
   unwound_registration_test: Vec<Step>,
   timed_out_registration_test: Vec<Step>,
   reentered_registration_test: Vec<Step>,
@@ -119,13 +120,14 @@ struct Traces {
 }
 
 impl Traces {
-  fn runs(self) -> [(&'static str, Vec<Step>); 20] {
+  fn runs(self) -> [(&'static str, Vec<Step>); 21] {
     [
       ("concurrentRegistrationTest", self.concurrent_registration_test),
       ("failedRegistrationTest", self.failed_registration_test),
       ("concurrentLookupTest", self.concurrent_lookup_test),
       ("concurrentMembershipTest", self.concurrent_membership_test),
       ("anonymousRegistrationTest", self.anonymous_registration_test),
+      ("anonymousWaiterWithNamedOwnerTest", self.anonymous_waiter_with_named_owner_test),
       ("unwoundRegistrationTest", self.unwound_registration_test),
       ("timedOutRegistrationTest", self.timed_out_registration_test),
       ("reenteredRegistrationTest", self.reentered_registration_test),
@@ -413,14 +415,16 @@ fn reject_skipped_termination(steps: Vec<Step>, action: &str) {
 }
 
 fn reject_broken_waiters() {
-  let steps =
-    single_run(include_str!("extension_registry_reject_anonymous_waiter_traces.json"), "anonymousRegistrationTest");
-  let mut diff = reject(steps, "queue(\"anonymous\")");
-  assert_eq!(diff.runtime.registry.queued, Wait::Waiting);
-  assert_eq!(diff.runtime.registry.contender, Reply::None);
-  diff.runtime.registry.queued = Wait::None;
-  diff.runtime.registry.contender = Reply::InProgress;
-  assert_eq!(diff.model, diff.runtime, "the anonymous waiter was refused");
+  reject_waiter(
+    include_str!("extension_registry_reject_anonymous_waiter_traces.json"),
+    "anonymousRegistrationTest",
+    "queue(\"anonymous\")",
+  );
+  reject_waiter(
+    include_str!("extension_registry_ignore_context_id_traces.json"),
+    "concurrentRegistrationTest",
+    "queue(\"other\")",
+  );
 
   let steps =
     single_run(include_str!("extension_registry_keep_unwound_reservation_traces.json"), "unwoundRegistrationTest");
@@ -435,6 +439,15 @@ fn reject_broken_waiters() {
   assert_eq!(diff.runtime.registry.queued, Wait::Notified);
   diff.runtime.registry.queued = Wait::Waiting;
   assert_eq!(diff.model, diff.runtime, "the waiter missed the unwind notification");
+}
+
+fn reject_waiter(fixture: &str, run: &str, action: &str) {
+  let mut diff = reject(single_run(fixture, run), action);
+  assert_eq!(diff.runtime.registry.queued, Wait::Waiting);
+  assert_eq!(diff.runtime.registry.contender, Reply::None);
+  diff.runtime.registry.queued = Wait::None;
+  diff.runtime.registry.contender = Reply::InProgress;
+  assert_eq!(diff.model, diff.runtime, "the model refused the waiter");
 }
 
 fn reject_broken_reentry() {

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pekko v2.0.0 sources: ActorSystem.scala:722-741,1090-1112,1199-1290
 // and ExtensionSpec.scala:71-110,123-162. Typed ExtensionsImpl.scala:88-137
-// describes the same publication and wake protocol. Rust uses the classic
-// CreationTimeout for a waiting weak caller. Only a known equal context can
-// identify re-entry. Classic and weak factories cannot overlap on one ID.
+// describes the same publication and wake protocol. The classic latch and
+// CreationTimeout come from ActorSystem.scala:1208-1222. Fraktor's separate
+// re-entry check follows crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs:28-39.
 module extension_registry {
   type Entry = Empty | Creating(str) | Ready(int) | Failed(int)
+  type Caller = Classic | KnownWeak(int) | AnonymousWeak
   type Reply = NoReply | Instance(int) | InitError(int) | Unwound | InProgress | TimedOut | Unregistered | Present | Absent
   type Registry = {
     entry: Entry,
@@ -59,8 +60,29 @@ module extension_registry {
     | _ => false
   }
 
+  pure def reenters(caller: Caller, owner: Caller): bool = match caller {
+    | Classic => owner == Classic
+    | KnownWeak(id) => owner == KnownWeak(id)
+    | AnonymousWeak => false
+  }
+
+  // The model only needs two distinct known IDs. The factory and its nested
+  // registration use 1, while an independent named waiter uses 2.
+  pure def ownerCaller(creator: str): Caller =
+    if (creator == "classic") Classic
+    else if (creator == "anonymous") AnonymousWeak
+    else KnownWeak(1)
+
+  pure def joiningCaller(caller: str): Caller =
+    if (caller == "classic") Classic
+    else if (caller == "anonymous") AnonymousWeak
+    else KnownWeak(2)
+
   pure def mayWait(entry: Entry, caller: str): bool = match entry {
-    | Creating(creator) => creator != "classic" and caller != "classic" and caller != "noSignal"
+    | Creating(creator) => and {
+        creator != "classic", caller != "classic", caller != "noSignal",
+        not(reenters(joiningCaller(caller), ownerCaller(creator))),
+      }
     | _ => false
   }
 
@@ -79,7 +101,10 @@ module extension_registry {
   pure def notified(queued: str): str = if (queued == "waiting") "notified" else queued
 
   action reenter = all {
-    state.registry.entry == Creating("named") or state.registry.entry == Creating("namedWithReentry"),
+    match state.registry.entry {
+      | Creating(creator) => reenters(KnownWeak(1), ownerCaller(creator))
+      | _ => false
+    },
     state.registry.reentry == NoReply,
     val fails = state.registry.entry == Creating("namedWithReentry")
     val queued = if (fails) notified(state.registry.queued) else state.registry.queued
@@ -217,9 +242,11 @@ module extension_registry {
     state.registry.owner == NoReply,
     Set(NoReply, InProgress, TimedOut).contains(state.registry.contender),
   }
-  val distinctCallersWait =
-    state.registry.joiner != "none" and mayWait(state.registry.entry, state.registry.joiner)
-      implies state.registry.contender != InProgress
+  val distinctCallersWait = match state.registry.entry {
+    | Creating(creator) => (creator != "classic" and Set("other", "anonymous").contains(state.registry.joiner))
+        implies state.registry.contender != InProgress
+    | _ => true
+  }
   val completionNotifiesWaiter =
     state.registry.queued == "waiting" implies creating(state.registry.entry)
   val reentryFailureIsRetained = state.registry.reentry == InitError(reentryError)
@@ -291,6 +318,10 @@ module extension_registry {
     .then(open).then(begin("anonymous")).then(queue("anonymous")).expect(state.registry.queued == "waiting")
     .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
 
+  run anonymousWaiterWithNamedOwnerTest = init
+    .then(open).then(begin("named")).then(queue("anonymous")).expect(state.registry.queued == "waiting")
+    .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
+
   run unwoundRegistrationTest = init
     .then(open).then(begin("anonymous")).then(queue("other")).then(unwind)
     .expect(state.registry.owner == Unwound and state.registry.queued == "notified")
@@ -306,6 +337,17 @@ module extension_registry {
   run reenteredRegistrationTest = init
     .then(open).then(begin("named")).then(reenter).expect(state.registry.reentry == InProgress)
     .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run reentryCallerTest = all {
+    reenters(Classic, Classic),
+    reenters(KnownWeak(1), KnownWeak(1)),
+    not(reenters(KnownWeak(2), KnownWeak(1))),
+    not(reenters(AnonymousWeak, KnownWeak(1))),
+    not(reenters(KnownWeak(1), AnonymousWeak)),
+    not(reenters(AnonymousWeak, AnonymousWeak)),
+    not(reenters(KnownWeak(1), Classic)),
+    not(reenters(Classic, KnownWeak(1))),
+  }
 
   run reentryFailureWakesWaiterTest = init
     .then(open).then(begin("namedWithReentry")).then(queue("other")).then(reenter)
