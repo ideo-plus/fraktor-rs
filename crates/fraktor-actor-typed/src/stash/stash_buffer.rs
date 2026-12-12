@@ -250,9 +250,17 @@ impl<T: 'static> StashBuffer<T> {
   /// is later sent `PreRestart` or `PostStop`, the kept behavior gets it, as
   /// Pekko's `UnstashException` carries it. A failure outside that span, such
   /// as one in the start of a behavior, keeps nothing new.
-  /// Panics when the head is lent out to a read of the buffer, such as a
-  /// `for_each` that this call runs in; the head then stays in the buffer, as
-  /// [`Self::exists`] says.
+  ///
+  /// Panics before delivering a head that is lent to a reader. For example,
+  /// suppose the buffer holds `[1, 2]` and an [`exists`](Self::exists)
+  /// predicate is reading `1`. In Pekko 2.0.0, unstashing one message inside
+  /// that predicate delivers `1` before the inner call returns and leaves
+  /// `[2]`. In Rust the predicate still borrows the head, so this call cannot
+  /// transfer ownership of it. If the caller catches the panic and the
+  /// predicate finishes, the buffer still holds `[1, 2]`. The next ordinary
+  /// one-message unstash delivers `1` once and leaves `[2]`.
+  /// With `panic = "abort"`, execution stops at the panic and cannot resume
+  /// the predicate or perform that next unstash.
   pub fn unstash(
     &self,
     ctx: &mut dyn ActorContext<T>,
