@@ -20,8 +20,18 @@ for manifest in Cargo.toml tools/kernel-source-tests/Cargo.toml; do
   fi
 done
 
+case "$FRAKTOR_MBT_CACHE_MODE" in
+  on|off) ;;
+  *) exit 2 ;;
+esac
+cache_dir=$(mktemp -d "$RUNNER_TEMP/mbt-node-cache.XXXXXX")
+printf 'MBT module compile cache %s, initial files 0\n' "$FRAKTOR_MBT_CACHE_MODE"
+
 {
   echo "FRAKTOR_PHASE_DIR=$phase_dir"
+  echo "FRAKTOR_PHASE_WORKSPACE=$PWD"
+  echo "FRAKTOR_MBT_CACHE_MODE=$FRAKTOR_MBT_CACHE_MODE"
+  echo "FRAKTOR_MBT_CACHE_DIR=$cache_dir"
   echo "FRAKTOR_PHASE_NODE=$(command -v node)"
   echo "FRAKTOR_PHASE_QUINT=$PWD/node_modules/.bin/quint"
   echo "FRAKTOR_PHASE_EVAL=$real_evaluator"

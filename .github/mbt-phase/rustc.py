@@ -49,6 +49,13 @@ def overlay(source):
              '    span.end(Default::default(), output.is_ok());\n'
              '    let output = output.context("Failed to execute Quint command")?;'),
         ])
+        edit(target, "src/trace/iter.rs", [
+            ("            Some(Ok(entry)) => Some(trace_from_file(&entry.path())),",
+             "            Some(Ok(entry)) => {\n"
+             "                crate::runner::profile::note_trace(&entry.file_name());\n"
+             "                Some(trace_from_file(&entry.path()))\n"
+             "            },"),
+        ])
         shutil.copyfile(base / "replay.rs", target / "src/runner/profile.rs")
         (target / ".ready").touch()
     return target / "src/lib.rs"

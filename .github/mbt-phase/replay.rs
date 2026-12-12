@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::{
+    cell::RefCell,
+    ffi::OsStr,
+    hash::{DefaultHasher, Hash, Hasher},
     fs::OpenOptions,
     io::Write,
     sync::atomic::{AtomicU64, Ordering},
@@ -38,6 +41,28 @@ pub(crate) struct Work {
     pub states: usize,
 }
 
+#[derive(Default)]
+struct TraceOrder {
+    checksum: DefaultHasher,
+    count: usize,
+    last: String,
+}
+
+std::thread_local! {
+    static TRACE_ORDER: RefCell<Option<TraceOrder>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn note_trace(file: &OsStr) {
+    TRACE_ORDER.with_borrow_mut(|order| {
+        if let Some(order) = order {
+            let name = file.to_string_lossy();
+            name.hash(&mut order.checksum);
+            order.count += 1;
+            order.last = name.into_owned();
+        }
+    });
+}
+
 pub(crate) struct Span<'a> {
     case: u64,
     name: &'a str,
@@ -61,10 +86,14 @@ impl<'a> Span<'a> {
     pub(crate) fn end(self, work: Work, ok: bool) {
         let cpu_ns = thread_cpu_ns() - self.cpu_ns;
         let wall_ns = self.start.elapsed().as_nanos() as u64;
+        let order = (self.kind == "replay").then(|| TRACE_ORDER.take()).flatten();
         emit(serde_json::json!({
             "event": "end", "kind": self.kind, "case": self.case, "name": self.name,
             "start_ns": self.start_ns, "wall_ns": wall_ns, "cpu_ns": cpu_ns,
             "ok": ok, "traces": work.traces, "states": work.states,
+            "visited_order": order.as_ref().map(|o| format!("{:016x}", o.checksum.finish())),
+            "visited_last": order.as_ref().map(|o| o.last.as_str()),
+            "files_opened": order.as_ref().map(|o| o.count),
         }));
     }
 }
@@ -84,6 +113,7 @@ pub(crate) fn replay(
     name: &str,
     run: impl FnOnce(&mut Work) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    TRACE_ORDER.set(Some(TraceOrder::default()));
     let span = Span::start(case, name, "replay");
     let mut work = Work::default();
     let result = run(&mut work);

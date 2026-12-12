@@ -3,7 +3,7 @@ name: CI
 # name, which GitHub uses when this is blank.
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch'
-    && format('CI branch run {0} {1} jobs={2}', github.ref_name, github.sha, inputs.jobs)
+    && format('CI branch run {0} {1} jobs={2} mbt-cache={3}', github.ref_name, github.sha, inputs.jobs, inputs.mbt-compile-cache)
     || '' }}
 
 on:
@@ -54,6 +54,12 @@ on:
         type: choice
         options: [ubuntu-latest, fraktor]
         default: ubuntu-latest
+
+      mbt-compile-cache:
+        description: Setting for the MBT Node module compile cache measurement
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
 
 # A push to main runs one CI at a time, and a newer push replaces the one
 # waiting, so only the newest commit waits (#1839). The running one is not
@@ -470,7 +476,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: ${{ matrix.part == 'mbt' && 3 || 1 }}
+          fetch-depth: ${{ matrix.part == 'mbt' && 4 || 1 }}
       - name: Pin the MBT source SHA
         if: ${{ matrix.part == 'mbt' }}
         shell: bash
@@ -481,6 +487,7 @@ jobs:
           cp -R .github/mbt-phase "$RUNNER_TEMP/mbt-measure/phase"
           git checkout --detach "$MBT_SOURCE_SHA"
           printf 'Measurement workflow SHA: %s\nMBT source SHA: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD)"
+          "$RUNNER_TEMP/mbt-measure/measure" snapshot setup-start
       # Only the MBT part builds Rust; the others would save an empty cache.
       - uses: Swatinem/rust-cache@v2
         if: ${{ matrix.part == 'mbt' }}
@@ -498,7 +505,7 @@ jobs:
           printf 'Measurement runner: %s %s %s, %s available CPUs\n' "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH" "$(nproc)"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: npm ci
         shell: bash
         run: |
@@ -513,6 +520,8 @@ jobs:
       - name: Prepare MBT timers
         if: ${{ matrix.part == 'mbt' }}
         shell: bash
+        env:
+          FRAKTOR_MBT_CACHE_MODE: ${{ inputs.mbt-compile-cache }}
         run: |
           measure_dir="$RUNNER_TEMP/mbt-measure"
           ln -s "$measure_dir/measure" "$measure_dir/cargo"
@@ -556,7 +565,9 @@ jobs:
           MBT_MEASURE_GROUP=actor-selection PATH="$RUNNER_TEMP/mbt-measure/phase/bin:$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "ActorSelection ask and resolve_one MBT" -- cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
       - name: MBT replays are selected
         if: ${{ !cancelled() && matrix.part == 'mbt' }}
-        run: MBT_MEASURE_GROUP=selection "$RUNNER_TEMP/mbt-measure/measure" python3 scripts/mbt_test_selection.py --job quint check
+        run: |
+          MBT_MEASURE_GROUP=selection "$RUNNER_TEMP/mbt-measure/measure" python3 scripts/mbt_test_selection.py --job quint check
+          "$RUNNER_TEMP/mbt-measure/measure" snapshot selection-end
       - name: Report candidate MBT replay selection
         if: ${{ !cancelled() && matrix.part == 'mbt' && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true

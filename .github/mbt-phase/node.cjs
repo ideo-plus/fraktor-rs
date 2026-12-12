@@ -8,15 +8,39 @@ const bootCpu = process.cpuUsage()
 const childProcess = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { createHash } = require('node:crypto')
+const { getCompileCacheDir } = require('node:module')
+
+function digest(value) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+const workspace = process.env.FRAKTOR_PHASE_WORKSPACE
+const modelDirectory = path.dirname(path.resolve(process.argv[3] ?? '.'))
+const sources = new Map()
+const readFile = fs.readFileSync
+fs.readFileSync = function (file, ...args) {
+  const data = readFile.call(this, file, ...args)
+  if (typeof file === 'string' && file.endsWith('.qnt')) {
+    const absolute = path.resolve(file)
+    const name = absolute.startsWith(workspace + path.sep)
+      ? 'checkout/' + path.relative(workspace, absolute)
+      : 'entry/' + path.relative(modelDirectory, absolute)
+    sources.set(name, digest(data))
+  }
+  return data
+}
 
 let firstEvaluator
 let files = 0
 let states = 0
 const windows = []
 
-globalThis.__fraktorMbtItfEmitted = n => {
+const itf = new Map()
+globalThis.__fraktorMbtItfEmitted = (filename, n, status, serializedBody) => {
   files += 1
   states += n
+  itf.set(path.basename(filename), digest(JSON.stringify(status) + serializedBody))
 }
 
 const spawn = childProcess.spawn
@@ -52,6 +76,10 @@ process.on('exit', (code) => {
     windows,
     files,
     states,
+    qntSources: [...sources].sort(),
+    itfContent: digest([...itf.values()].sort().join('')),
+    itfByFilename: digest(JSON.stringify([...itf].sort())),
+    compileCacheDir: getCompileCacheDir() ?? null,
     cpu,
     code,
   }

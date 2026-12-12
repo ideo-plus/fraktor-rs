@@ -28,6 +28,13 @@ def flag(args, name):
     return None
 
 
+def cache_entries_exist(base):
+    for root_entry in base.iterdir():
+        if root_entry.is_dir() and any(root_entry.iterdir()):
+            return True
+    return False
+
+
 def count_itf(template):
     if template is None:
         return None, None
@@ -47,6 +54,16 @@ def main():
     if kind == "quint":
         call = f"{os.getpid()}-{time.time_ns()}"
         env["FRAKTOR_PHASE_CALL"] = call
+        env.pop("NODE_COMPILE_CACHE", None)
+        env.pop("NODE_DISABLE_COMPILE_CACHE", None)
+        mode = env["FRAKTOR_MBT_CACHE_MODE"]
+        cache_dir = Path(env["FRAKTOR_MBT_CACHE_DIR"])
+        if mode == "on":
+            env["NODE_COMPILE_CACHE"] = str(cache_dir)
+            cache_present = cache_entries_exist(cache_dir)
+        else:
+            env["NODE_DISABLE_COMPILE_CACHE"] = "1"
+            cache_present = None
         command = [env["FRAKTOR_PHASE_NODE"], "--require", str(Path(env["FRAKTOR_PHASE_DIR"]) / "node.cjs"),
                    env["FRAKTOR_PHASE_QUINT"], *args]
     elif kind == "quint_evaluator":
@@ -61,6 +78,8 @@ def main():
         "kind": kind, "pid": pid, "case": case, "call": call,
         "start_ns": started_epoch, "args": args,
     }
+    if kind == "quint":
+        common.update(compile_cache=mode, cache_present_at_start=cache_present)
     write_event(folder, {**common, "event": "begin"})
 
     def forward(signum, _):

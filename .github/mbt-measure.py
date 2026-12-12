@@ -101,13 +101,42 @@ class PhaseLog:
         sys.stderr.flush()
 
 
-def measure(stage, command, profile=False):
+def checkpoint(kind, **data):
+    print("MBT_CHECKPOINT " + json.dumps({"kind": kind, **data, "counters": counters(cgroup_dir())}),
+          file=sys.stderr, flush=True)
+
+
+def pre_replay(group):
+    raw = read_proc(Path("/proc") / str(os.getppid()) / "stat")
+    started = os.environ.get("FRAKTOR_MBT_CARGO_MONO_NS")
+    if raw and started:
+        command, fields = raw.rsplit(")", 1)
+        values = fields.split()
+        cpu_s = sum(map(int, values[11:15])) / os.sysconf("SC_CLK_TCK")
+        checkpoint("pre-replay", group=group, cargo_task=command.split("(", 1)[1],
+                   wall_s=(time.monotonic_ns()-int(started))/1e9, approximate_cargo_cpu_s=cpu_s)
+
+
+def cache_snapshot(group):
+    if base := os.environ.get("FRAKTOR_MBT_CACHE_DIR"):
+        files = [p for p in Path(base).rglob("*") if p.is_file()]
+        print("MBT_CHECKPOINT " + json.dumps({"kind": "compile-cache", "group": group,
+              "mode": os.environ["FRAKTOR_MBT_CACHE_MODE"], "files": len(files),
+              "bytes": sum(p.stat().st_size for p in files)}), file=sys.stderr, flush=True)
+
+
+def measure(stage, command, profile=False, cargo_test=False):
     cgroup = cgroup_dir()
     emit("begin", stage, counters=counters(cgroup))
     usage_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
     phase = PhaseLog(stage) if profile else None
-    env = dict(os.environ, FRAKTOR_PHASE_LOG=str(phase.directory)) if phase else None
+    if phase:
+        env = dict(os.environ, FRAKTOR_PHASE_LOG=str(phase.directory))
+    elif cargo_test:
+        env = dict(os.environ, FRAKTOR_MBT_CARGO_MONO_NS=str(time.monotonic_ns()))
+    else:
+        env = None
     process = subprocess.Popen(command, env=env)
     while True:
         try:
@@ -126,18 +155,26 @@ def measure(stage, command, profile=False):
          cpu_s=user + system, exit_code=status, counters=counters(cgroup))
     if phase:
         phase.forward()
+        cache_snapshot(stage)
     return status if status >= 0 else 128 - status
 
 
 def main():
     tool = Path(sys.argv[0]).name
     args = sys.argv[1:]
+    if tool == "measure" and args[:1] == ["snapshot"]:
+        checkpoint(args[1])
+        return 0
     group = os.environ["MBT_MEASURE_GROUP"]
     if tool == "cargo":
         command = [os.environ["MBT_MEASURE_REAL_CARGO"], *args]
-        if args[:1] == ["test"] and "--no-run" in args:
-            return measure(f"{group}:build", command)
+        if args[:1] == ["test"]:
+            if "--no-run" in args:
+                return measure(f"{group}:build", command)
+            return measure(f"{group}:cargo-test", command, cargo_test=True)
         os.execv(command[0], command)
+    if tool == "replay":
+        pre_replay(group)
     stage = f"{group}:replay" if tool == "replay" else group
     return measure(stage, args, profile=tool == "replay")
 
