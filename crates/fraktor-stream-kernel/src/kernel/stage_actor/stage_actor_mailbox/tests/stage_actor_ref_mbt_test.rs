@@ -105,6 +105,7 @@ struct CallGetStageActor;
 struct StopNow;
 #[derive(Clone, Debug)]
 struct SelfTell;
+struct ObservedTermination(ActorRef);
 
 struct Idle;
 
@@ -129,10 +130,13 @@ fn self_ref(cx: &StageContext<'_>) -> ActorRef {
 
 fn echo(c: Counters) -> StageActorReceive {
   StageActorReceive::new(move |cx, sender, message| {
-    if message.is::<Terminated>() {
+    if let Some(notice) = message.downcast_ref::<Terminated>() {
       c.terminated_delivered.fetch_add(1, Ordering::SeqCst);
+      // An ordinary reply's DeadLetter retains the stopped recipient.
+      sender.tell(ObservedTermination(notice.target().clone()), self_ref(cx));
+    } else {
+      sender.tell(message, self_ref(cx));
     }
-    sender.tell(message, self_ref(cx));
     Ok(())
   })
 }
@@ -359,7 +363,8 @@ impl Harness {
       if letter.sender() == &self.stage_ref && letter.recipient() == &self.target {
         assert!(self.target_stopped, "{at} dead letter to live watchee");
         assert_eq!(previous.map(|state| state.current), Some(MSG_TARGET_TERMINATED));
-        assert_eq!(letter.message().downcast_ref::<Terminated>().map(Terminated::target), Some(&self.target));
+        let reply = letter.message().downcast_ref::<ObservedTermination>().expect("terminal reply");
+        assert_eq!(reply.0, self.target);
         self.replies += 1;
       }
     }
