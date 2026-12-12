@@ -34,8 +34,11 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from time import sleep
 
 CONTEXT = "Check unresolved comments"
+HOLD_DESCRIPTION = "Waiting for the review bots until "
+POLL_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,7 @@ class Verdict:
     wait: bool
     reason: str
     until: datetime | None = None
+    recheck_at: datetime | None = None
 
 
 def has_not_come(bot: Bot, runs: list[CheckRun], pushed: datetime, now: datetime) -> bool:
@@ -78,19 +82,21 @@ def has_not_come(bot: Bot, runs: list[CheckRun], pushed: datetime, now: datetime
 
 
 def verdict(runs: list[CheckRun], bots: list[Bot], limit: timedelta, now: datetime,
-            declined: frozenset[str] = frozenset()) -> Verdict:
-    started = [run.started_at for run in runs if run.started_at is not None]
-    if not started:
+            declined: frozenset[str] = frozenset(), pending_since: datetime | None = None) -> Verdict:
+    pushed = min((run.started_at for run in runs if run.started_at is not None), default=pending_since)
+    if pushed is None:
         # Right after a push no check run may have started yet; the hold's own
         # status then dates the push for the fallback schedule.
         return Verdict(True, "no check run has started on the head yet", now + limit)
-    pushed = min(started)
     until = pushed + limit
     if now >= until:
         return Verdict(False, f"{limit.total_seconds() / 60:.0f} minutes have passed since the push")
-    waiting = [bot.slug for bot in bots if bot.slug not in declined and has_not_come(bot, runs, pushed, now)]
+    waiting = [bot for bot in bots if bot.slug not in declined and has_not_come(bot, runs, pushed, now)]
     if waiting:
-        return Verdict(True, "waiting for " + ", ".join(waiting), until)
+        next_start_limit = min((pushed + bot.start_window for bot in waiting
+                                if not any(run.app == bot.slug for run in runs)), default=until)
+        return Verdict(True, "waiting for " + ", ".join(bot.slug for bot in waiting), until,
+                       min(until, next_start_limit))
     return Verdict(False, "every review bot has completed its check run")
 
 
@@ -130,7 +136,7 @@ def comments(repo: str, pr: str) -> list[dict]:
 
 
 def post_pending(repo: str, sha: str, result: Verdict) -> None:
-    description = f"Waiting for the review bots until {result.until:%H:%M} UTC ({result.reason})"[:140]
+    description = f"{HOLD_DESCRIPTION}{result.until:%H:%M} UTC ({result.reason})"[:140]
     gh("api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", "state=pending",
        "-f", f"context={CONTEXT}", "-f", f"description={description}")
 
@@ -178,12 +184,7 @@ def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
         return 0
     args.pr, args.sha = found
     write_output("pr", args.pr)
-    runs = check_runs(args.repo, args.sha)
-    started = [run.started_at for run in runs if run.started_at is not None]
-    declined = declined_bots(comments(args.repo, args.pr), parse_marks(args.declined_marks), min(started)) \
-        if started and args.declined_marks else frozenset()
-    limit = timedelta(minutes=args.limit_minutes)
-    result = verdict(runs, [Bot.parse(text, limit) for text in args.bots], limit, now, declined)
+    result = head_verdict(args, now)
     print(f"#{args.pr} {args.sha[:9]}: {'wait' if result.wait else 'evaluate'} ({result.reason})")
     if result.wait:
         try:
@@ -194,6 +195,15 @@ def hold_or_evaluate(args: argparse.Namespace, now: datetime) -> int:
             result = Verdict(False, "the pending status could not be posted")
     write_output("evaluate", "false" if result.wait else "true")
     return 0
+
+
+def head_verdict(args: argparse.Namespace, now: datetime, pending_since: datetime | None = None) -> Verdict:
+    runs = check_runs(args.repo, args.sha)
+    pushed = min((run.started_at for run in runs if run.started_at is not None), default=pending_since)
+    marks = parse_marks(args.declined_marks)
+    declined = declined_bots(comments(args.repo, args.pr), marks, pushed) if pushed and marks else frozenset()
+    limit = timedelta(minutes=args.limit_minutes)
+    return verdict(runs, [Bot.parse(text, limit) for text in args.bots], limit, now, declined, pending_since)
 
 
 def held_since(statuses: list[dict], runs: list[CheckRun]) -> datetime | None:
@@ -214,6 +224,33 @@ def held_since(statuses: list[dict], runs: list[CheckRun]) -> datetime | None:
         return None
     started = [run.started_at for run in runs if run.started_at is not None]
     return min(started) if started else min(holds)
+
+
+def pending_head_verdict(args: argparse.Namespace, now: datetime) -> Verdict | None:
+    if pr_of_head(args.repo, args.pr, args.sha) is None:
+        return None
+    statuses = json.loads(gh("api", f"repos/{args.repo}/commits/{args.sha}/statuses?per_page=100"))
+    latest = next((status for status in statuses if status.get("context") == CONTEXT), None)
+    if latest is None or latest.get("state") != "pending" \
+            or not (latest.get("description") or "").startswith(HOLD_DESCRIPTION):
+        return None
+    return head_verdict(args, now, pending_since=held_since(statuses, []))
+
+
+def recheck(args: argparse.Namespace) -> int:
+    while True:
+        result = pending_head_verdict(args, datetime.now(timezone.utc))
+        if result is None:
+            print(f"#{args.pr} {args.sha[:9]}: head no longer held for review bots")
+            write_output("evaluate", "false")
+            return 0
+        if not result.wait or not args.wait:
+            print(f"#{args.pr} {args.sha[:9]}: {'wait' if result.wait else 'evaluate'} ({result.reason})")
+            write_output("evaluate", "false" if result.wait else "true")
+            return 0
+        wake_at = result.recheck_at or result.until
+        seconds = (wake_at - datetime.now(timezone.utc)).total_seconds()
+        sleep(max(0, min(POLL_SECONDS, seconds)))
 
 
 def held_too_long(statuses: list[dict], runs: list[CheckRun], limit: timedelta, now: datetime) -> bool:
@@ -258,12 +295,20 @@ def main(argv: list[str] | None = None) -> int:
     decide_parser = commands.add_parser("decide")
     decide_parser.add_argument("--pr", default="", help="the PR; looked up from --sha when empty")
     decide_parser.add_argument("--sha", default="", help="the head; the PR's current head when empty")
+    recheck_parser = commands.add_parser("recheck", help="verify that a specific held head is ready for evaluation")
+    recheck_parser.add_argument("--pr", required=True)
+    recheck_parser.add_argument("--sha", required=True)
+    recheck_parser.add_argument("--wait", action="store_true", help="wait until the head is ready or no longer held")
     select_parser = commands.add_parser("select")
     select_parser.add_argument("which", choices=("held", "unheld"),
                                help="held: held past the limit; unheld: every open PR to main not still held")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
-    return decide(args, now) if args.command == "decide" else select(args, now)
+    if args.command == "decide":
+        return decide(args, now)
+    if args.command == "recheck":
+        return recheck(args)
+    return select(args, now)
 
 
 if __name__ == "__main__":
