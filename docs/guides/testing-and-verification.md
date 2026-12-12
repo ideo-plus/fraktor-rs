@@ -18,6 +18,14 @@
 
 時間に依存する試験を変更した場合や試験を高速化した場合は、`FRAKTOR_TEST_TIME_FACTOR=2.0` でも変更した試験が安定して通ることを確認する。fast gates の [時間倍率の検査](../../scripts/check_test_time_factor.py) は、倍率が適用されない待機に生の `Duration` を渡す箇所を検出する。
 
+### スケジューラを手動で駆動する試験
+
+`LightArrayRevolverScheduler` は、正の遅延を指定した単発の仕事をタイマーホイールに取り込んだ tick から遅延を数える。実システムの配送を調べるときは、試験で進められる `fraktor_actor_port::Clock` を `ActorSystem::set_clock` で設定し、`ActorSystem::scheduler()` に仕事を登録する。登録後すぐに `run_one` または `run_until_idle` を呼び、仕事をタイマーホイールに取り込ませる。その時計を期限より先に進めてから、再び系を駆動する。
+
+たとえば tick が 10 ms の系では、時刻 0 ms に `schedule_once_message` で 50 ms 後の配送を登録し、0 ms のまま一度駆動する。設定した時計を 70 ms に進めて `run_until_idle` を呼ぶとメッセージが届く。登録後の初回駆動が 70 ms なら、そこで仕事を取り込み、配送には期限以降の駆動が要る。時計の設定、登録、駆動のコードは `ControlledClock` と `World` を参照。[実システムを使った試験](../../crates/fraktor-actor/tests/system_scheduler_drive_mbt_test.rs)
+
+コールバックを単独で試すときは、テストキットの `ManualScheduler::new()` で独立したスケジューラを作る。そのインスタンスの `schedule_once` にコールバックを登録すると、その時計の登録時刻から遅延を数える。同じインスタンスの `time_passes` は、自分の時計を進め、その間に期限を迎えた登録済みのコールバックを呼び出し中に実行する。
+
 ## 2. 台帳の数え方
 
 - **2 段の数え方**：
