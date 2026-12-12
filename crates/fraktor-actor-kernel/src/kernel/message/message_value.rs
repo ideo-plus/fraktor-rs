@@ -315,6 +315,11 @@ impl Message {
     Arc::try_unwrap(self.payload).map(|payload| payload.into_erased()).map_err(|payload| Self { payload })
   }
 
+  /// Calls `inspect` with a borrow of the concrete payload as `dyn Any`.
+  pub fn inspect_payload<R>(&self, inspect: impl FnOnce(&dyn Any) -> R) -> R {
+    inspect(self.payload.as_any().expect("message has a payload"))
+  }
+
   /// Moves the payload out as `T` when this message is its sole owner.
   ///
   /// Returns `Err(self)` unchanged when another clone shares the payload or

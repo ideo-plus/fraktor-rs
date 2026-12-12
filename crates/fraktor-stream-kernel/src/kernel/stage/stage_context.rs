@@ -29,7 +29,7 @@ use fraktor_stream_kernel_domain::{
 use super::{
   deferred_cancel::DeferredCancel,
   stage_logic::{EmitIter, StagePartsMut},
-  AsyncCallback, CancellationStrategy, StageAsync,
+  AsyncCallback, CancellationStrategy, SharedSourceMessage, StageAsync,
 };
 use crate::kernel::{
   error::{NoMoreElementsNeededError, StreamError},
@@ -510,6 +510,18 @@ impl<'a> StageContext<'a> {
 
   pub(crate) fn is_inlet_cancel_deferred(&self, inlet: InletId) -> bool {
     self.deferred_cancels.iter().any(|cancellation| cancellation.inlet() == inlet.index() && cancellation.is_pending())
+  }
+
+  /// Consumes the delivered element and calls `inspect` with a borrow of the original value.
+  ///
+  /// Use this when a source may carry a shared actor message whose payload cannot be moved out.
+  /// Returns `None` when no element is available on the inlet.
+  pub fn grab_with<R>(&mut self, inlet: InletId, inspect: impl FnOnce(&dyn Any) -> R) -> Option<R> {
+    let slot = self.grab_any(inlet)?;
+    match slot.downcast_ref::<SharedSourceMessage>() {
+      | Some(shared) => Some(shared.0.inspect_payload(inspect)),
+      | None => Some(inspect(slot.as_ref())),
+    }
   }
 
   /// Grabs the type-erased delivered element from `inlet`.

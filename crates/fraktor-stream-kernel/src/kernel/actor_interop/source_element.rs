@@ -17,10 +17,21 @@
 use alloc::boxed::Box;
 use core::any::Any;
 
+use fraktor_actor_kernel::kernel::message::Message;
+
+use crate::kernel::stage::SharedSourceMessage;
+
 /// Data the source can move into a downstream port.
 pub(crate) enum SourceElement<T> {
   Typed(T),
   Erased(Box<dyn Any + Send>),
+}
+
+impl<T> SourceElement<T> {
+  pub(crate) fn erase_message(message: Message) -> Self {
+    let element = message.try_into_erased_payload().unwrap_or_else(|shared| Box::new(SharedSourceMessage(shared)));
+    Self::Erased(element)
+  }
 }
 
 impl<T: Clone> SourceElement<&T> {

@@ -82,10 +82,7 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
       | ActorRefMessageClass::Element => {
         let element = match message.downcast_ref::<T>() {
           | Some(element) => SourceElement::Typed(element),
-          | None => match message.try_into_erased_payload() {
-            | Ok(element) => SourceElement::Erased(element),
-            | Err(_) => return Ok(()),
-          },
+          | None => SourceElement::erase_message(message),
         };
         let admission = self.gate.admit();
         self.gate = self.gate.after_admission(admission);

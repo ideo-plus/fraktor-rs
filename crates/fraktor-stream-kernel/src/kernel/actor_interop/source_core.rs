@@ -90,17 +90,7 @@ impl<T: Any + Send + Sync + Clone> SourceCore<T> {
       },
       | ActorRefMessageClass::Element => match message.downcast_ref::<T>() {
         | Some(element) => self.on_element(cx, SourceElement::Typed(element.clone())),
-        | None => match message.try_into_erased_payload() {
-          | Ok(element) => self.on_element(cx, SourceElement::Erased(element)),
-          | Err(shared) => {
-            self.log.log(
-              LogLevel::Debug,
-              "Dropping unexpected non-data message [{}] in stream [{}]",
-              &[shared.payload_type_name(), self.name.as_str()],
-            );
-            Ok(())
-          },
-        },
+        | None => self.on_element(cx, SourceElement::erase_message(message)),
       },
     }
   }
