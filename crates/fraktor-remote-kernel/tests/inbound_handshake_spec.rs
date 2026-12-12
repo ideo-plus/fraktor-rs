@@ -19,13 +19,15 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use fraktor_actor_kernel::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_remote_kernel::kernel::{
   control::{HandshakeReq, HandshakeRsp, UniqueAddress},
   handshake::{
-    ArteryAssociation, AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeSettings, OutboundItem,
+    ArteryAssociation, AssociationState, ControlSender, HandshakeMessage, HandshakeOutlet, HandshakeReply,
+    HandshakeTransportSettings, OutboundItem,
   },
 };
+use fraktor_remote_kernel_domain::framing::StreamId;
 use fraktor_remote_port::{RemoteClockPort, RemoteTimerPort, TimerKey};
 
 #[derive(Clone, Default)]
@@ -33,9 +35,11 @@ struct ReplyProbe(Rc<RefCell<Vec<HandshakeRsp>>>);
 
 impl HandshakeOutlet<&'static str> for ReplyProbe {
   fn push(&mut self, _item: OutboundItem<&'static str>) {}
+}
 
-  fn reply(&mut self, response: HandshakeRsp) {
-    self.0.borrow_mut().push(response);
+impl ControlSender for ReplyProbe {
+  fn send_control(&mut self, reply: HandshakeReply) {
+    self.0.borrow_mut().push(reply.into_response());
   }
 }
 
@@ -83,7 +87,7 @@ impl Stream {
     let association = ArteryAssociation::new(
       address_b(),
       address_a().address().clone(),
-      HandshakeSettings::DEFAULT,
+      HandshakeTransportSettings::DEFAULT.lane(StreamId::Control),
       AssociationState::new(),
       replies.clone(),
       NoTimers,
@@ -97,7 +101,9 @@ impl Stream {
     match inbound {
       | Inbound::Req(request) => {
         if self.association.receive_handshake(HandshakeMessage::Request(request), true) {
-          self.association.complete_handshake();
+          if let Some(reply) = self.association.complete_handshake() {
+            self.association.outlet_mut().send_control(reply);
+          }
           self.association.finish_callback();
         }
       },

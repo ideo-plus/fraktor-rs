@@ -117,6 +117,27 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:140-149
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:165-172
+  SCN-RFR-008:
+    quint_runs:
+    - endAfterDeliveredFrameTest
+    quint_invariants:
+    - endedInputSettles
+    - closedInputReleased
+    quint_actions:
+    - readLength
+    - readBodyThen
+    - endInputLater
+    - beginEmit
+    - finishEmit
+    mbt_replays:
+    - mbt-replays/remote-framing.json
+    - mbt-replays/remote-framing-mutants.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_framing_mbt_test.rs::remote_framing_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_framing_mbt_test.rs::remote_framing_rejects_each_mutant
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
+    - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:114-116
   SCN-RFR-007:
     quint_runs:
     - chunkedFramesTest
@@ -133,6 +154,15 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:120-138
 negative_control_runs:
+  bugSettleAtLengthOnlyTest:
+    ears_ids:
+    - EARS-RFR-006
+    breaks:
+    - endedInputSettles
+    mbt_replays:
+    - mbt-replays/remote-framing-mutants.json
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-88
   bugAcceptUnconfiguredMagicTest:
     ears_ids:
     - EARS-RFR-002

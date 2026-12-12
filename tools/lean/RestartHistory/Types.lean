@@ -21,6 +21,21 @@ set_option maxRecDepth 2048
 
 namespace fraktor_actor_kernel_domain
 
+/-- [fraktor_actor_kernel_domain::actor::address::Address]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 31:0-36:1
+    Visibility: public -/
+structure actor.address.Address where
+  protocol : String
+  system : String
+  host : Option String
+  port : Option Std.U16
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters::{closure}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 116:52-116:90 -/
+@[reducible]
+def actor.address.Address.check_host_characters.closure :=
+  actor.address.Address
+
 /-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement]
     Source: 'crates/fraktor-actor-kernel-domain/src/dispatch/actor_executor_placement.rs', lines 23:0-30:1
     Visibility: public -/
@@ -189,7 +204,7 @@ inductive executor.permit_acquire_decision.PermitAcquireDecision where
 | Refuse : executor.permit_acquire_decision.PermitAcquireDecision
 
 /-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision]
-    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 25:0-39:1
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 25:0-41:1
     Visibility: public -/
 @[discriminant isize]
 inductive executor.pool_drain_decision.PoolDrainDecision where
@@ -272,6 +287,19 @@ structure fsm.fsm_transition_decision.FsmTransitionDecision where
   reported : Bool
   clears_stop_reason : Bool
   clears_next_state_data : Bool
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 24:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+  where
+| Direct :
+  Str →
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+| Completion :
+  Option Str →
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
 
 /-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_phase::CircuitBreakerPhase]
     Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_phase.rs', lines 24:0-31:1

@@ -23,6 +23,7 @@ use alloc::string::String;
 pub enum HeaderRef {
   /// An entry of the peer's compression table.
   Compressed(u16),
-  /// A US-ASCII literal; the empty literal stands for no reference (`emptyAsNull`).
+  /// A literal. The empty sender or recipient literal is read as no reference
+  /// (`EnvelopeHeader::sender`); the empty manifest stays a literal.
   Literal(String),
 }

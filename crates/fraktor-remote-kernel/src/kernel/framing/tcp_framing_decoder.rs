@@ -117,7 +117,9 @@ impl TcpFramingDecoder {
     self.frame = None;
     self.body = None;
     self.parse()?;
-    if self.input_ended && self.phase == FramingPhase::Length && self.queued.is_empty() {
+    // ByteStringParser.scala:84-102: once the input ended, the bytes left behind the delivered
+    // frame either complete the connection or fail it as truncated.
+    if self.input_ended && self.phase != FramingPhase::Ready {
       return self.end_of_input();
     }
     Ok(())
@@ -286,7 +288,8 @@ impl TcpFramingDecoder {
       | Ok(length) => {
         let declared = length.value();
         self.frame = Some(FrameProgress { stream, declared, received: 0 });
-        self.body = Some(Vec::with_capacity(declared as usize));
+        // The body grows with the bytes that arrive; the declared length alone allocates nothing.
+        self.body = Some(Vec::new());
         self.phase = if declared == 0 { FramingPhase::Ready } else { FramingPhase::Body };
         Ok(())
       },

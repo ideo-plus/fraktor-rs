@@ -16,10 +16,13 @@
 
 //! An error raised when writing or reading a serialized message.
 
-use alloc::string::{String, ToString};
+use alloc::{
+  format,
+  string::{String, ToString},
+};
 use core::{error::Error, fmt};
 
-use crate::kernel::bytes::ByteBufferError;
+use crate::kernel::{bytes::ByteBufferError, message::Message};
 
 use super::SerializationErrorKind;
 
@@ -34,6 +37,27 @@ impl SerializationError {
   /// Creates a serialization failure.
   pub fn new(kind: SerializationErrorKind, message: impl Into<String>) -> Self {
     Self { kind, message: message.into() }
+  }
+
+  // A built-in serializer was given a payload of another type, where Pekko's
+  // unboxing throws `ClassCastException`.
+  pub(super) fn class_cast(message: &Message, target: &str) -> Self {
+    Self::new(
+      SerializationErrorKind::ClassCast,
+      format!("class [{}] cannot be cast to class [{target}]", message.payload_type_name()),
+    )
+  }
+
+  // A built-in serializer was given the absent value where Pekko dereferences
+  // it and throws `NullPointerException`.
+  pub(super) fn null_pointer(target: &str) -> Self {
+    Self::new(SerializationErrorKind::NullPointer, format!("the null value cannot be used as [{target}]"))
+  }
+
+  // A fixed-width reader was given fewer bytes than it reads, where Pekko's
+  // array access throws `ArrayIndexOutOfBoundsException` at `index`.
+  pub(super) fn index_out_of_bounds(index: usize, length: usize) -> Self {
+    Self::new(SerializationErrorKind::BufferUnderflow, format!("Index {index} out of bounds for length {length}"))
   }
 
   /// Returns the category of the failure.

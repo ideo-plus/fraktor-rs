@@ -14,5 +14,9 @@
   "target": "remote_compression_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "remote_compression_runs_replay"
+  "test": "remote_compression_runs_replay",
+  "excluded_runs": {
+    "dictionaryRoundTripTest": "状態を持たない式の run。quint test と compression_table_spec.rs::should_invert が受ける",
+    "bucketBoundsTest": "状態を持たない式の run。quint test と compression_table_test.rs::indices_and_buckets_stay_in_range が受ける"
+  }
 }

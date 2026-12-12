@@ -14,16 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Where an association sends its output.
+//! Where the outbound lane of an association sends its output.
 
 use super::OutboundItem;
-use crate::kernel::control::HandshakeRsp;
 
-/// The downstream of the outbound lane and the control stream for replies.
+/// The downstream of the outbound lane.
 pub trait HandshakeOutlet<M> {
   /// Pushes one element downstream; the lane pushes only after a pull.
   fn push(&mut self, item: OutboundItem<M>);
-
-  /// Sends a `HandshakeRsp` on the control stream (`sendControl`).
-  fn reply(&mut self, response: HandshakeRsp);
 }

@@ -24,7 +24,7 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_remote_kernel::kernel::{
   control::{HandshakeReq, HandshakeRsp, UniqueAddress},
   handshake::{
@@ -50,8 +50,6 @@ impl HandshakeOutlet<&'static str> for Downstream {
       | OutboundItem::User(message) => Out::Msg(message),
     });
   }
-
-  fn reply(&mut self, _response: HandshakeRsp) {}
 }
 
 /// The due time of a timer and the interval of a periodic one.
@@ -132,7 +130,7 @@ impl Stream {
       timeout: millis(timeout),
       retry_interval: millis(retry),
       inject_interval: millis(inject),
-      liveness_probe_interval: liveness.map_or(Duration::from_secs(1 << 30), millis),
+      liveness_probe_interval: liveness.map(millis),
     }
   }
 
@@ -175,7 +173,7 @@ impl Stream {
   fn complete_handshake(&mut self) {
     let response = HandshakeMessage::Response(HandshakeRsp::new(address_b()));
     assert!(self.association.receive_handshake(response, true), "the reply of the peer is admitted");
-    self.association.complete_handshake();
+    assert!(self.association.complete_handshake().is_none(), "a response is not answered");
     self.association.finish_callback();
     self.pump();
   }

@@ -36,10 +36,10 @@ pub struct EnvelopeHeader {
   pub origin_uid: u64,
   /// The serializer identifier.
   pub serializer: u32,
-  /// The sender.
-  pub sender: HeaderRef,
-  /// The recipient.
-  pub recipient: HeaderRef,
+  /// The sender; `None` is written and read as the empty literal (`emptyAsNull`).
+  pub sender: Option<HeaderRef>,
+  /// The recipient; `None` is written and read as the empty literal (`emptyAsNull`).
+  pub recipient: Option<HeaderRef>,
   /// The class manifest.
   pub manifest: HeaderRef,
   /// The remote-instrument metadata, when present.
@@ -59,8 +59,9 @@ impl EnvelopeHeader {
     if let Some(metadata) = &self.metadata {
       section += 4 + metadata.len();
     }
-    let sender_tag = Self::tag(&self.sender, &mut literals, &mut section)?;
-    let recipient_tag = Self::tag(&self.recipient, &mut literals, &mut section)?;
+    let absent = HeaderRef::Literal(String::new());
+    let sender_tag = Self::tag(self.sender.as_ref().unwrap_or(&absent), &mut literals, &mut section)?;
+    let recipient_tag = Self::tag(self.recipient.as_ref().unwrap_or(&absent), &mut literals, &mut section)?;
     let manifest_tag = Self::tag(&self.manifest, &mut literals, &mut section)?;
     let fixed = FixedHeader {
       version: self.version,
@@ -102,8 +103,8 @@ impl EnvelopeHeader {
     } else {
       None
     };
-    let sender = Self::reference(fixed.sender_tag, bytes, &mut position)?;
-    let recipient = Self::reference(fixed.recipient_tag, bytes, &mut position)?;
+    let sender = Self::empty_as_none(Self::reference(fixed.sender_tag, bytes, &mut position)?);
+    let recipient = Self::empty_as_none(Self::reference(fixed.recipient_tag, bytes, &mut position)?);
     let manifest = Self::reference(fixed.manifest_tag, bytes, &mut position)?;
     let header = Self {
       version: fixed.version,
@@ -147,11 +148,23 @@ impl EnvelopeHeader {
     let length = usize::try_from(i16::from_le_bytes([length_bytes[0], length_bytes[1]]))
       .map_err(|_| EnvelopeError::InvalidLiteral)?;
     let text = bytes.get(start + 2..start + 2 + length).ok_or(EnvelopeError::TruncatedSection)?;
-    if !text.is_ascii() {
-      return Err(EnvelopeError::InvalidLiteral);
-    }
     *position = start + 2 + length;
-    Ok(HeaderRef::Literal(text.iter().map(|byte| char::from(*byte)).collect::<String>()))
+    Ok(HeaderRef::Literal(text.iter().map(|byte| Self::literal_char(*byte)).collect::<String>()))
+  }
+
+  /// `emptyAsNull` (`EnvelopeBufferPool.scala:500,510,524-526`): the empty literal is no reference.
+  fn empty_as_none(reference: HeaderRef) -> Option<HeaderRef> {
+    match reference {
+      | HeaderRef::Literal(text) if text.is_empty() => None,
+      | other => Some(other),
+    }
+  }
+
+  /// `bytes(i).asInstanceOf[Char]` of `readLiteral` (`EnvelopeBufferPool.scala:537-542`): the
+  /// signed byte widens to a UTF-16 unit, so 0x80..=0xFF read as U+FF80..=U+FFFF.
+  fn literal_char(byte: u8) -> char {
+    char::from_u32(if byte < 0x80 { u32::from(byte) } else { 0xFF00 | u32::from(byte) })
+      .unwrap_or(char::REPLACEMENT_CHARACTER)
   }
 
   fn word_at(bytes: &[u8], position: usize) -> Result<[u8; 4], EnvelopeError> {

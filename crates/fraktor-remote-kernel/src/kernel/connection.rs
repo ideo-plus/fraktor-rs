@@ -18,9 +18,15 @@
 //! bytes that reach it (`ArteryTcpTransport.scala:184-192,329-360`).
 
 mod connection_error;
+mod control_connection;
 mod inbound_connection;
 mod outbound_connection;
+mod own_control_lane;
+mod reply_route;
 
 pub use connection_error::ConnectionError;
+pub use control_connection::ControlConnection;
 pub use inbound_connection::InboundConnection;
 pub use outbound_connection::OutboundConnection;
+pub use own_control_lane::OwnControlLane;
+pub use reply_route::ReplyRoute;

@@ -30,7 +30,8 @@ use crate::kernel::{
 
 /// Writes what an association pushes to one stream's connection: the connection header first,
 /// then one framed envelope per handshake message or user message. A message that cannot be
-/// encoded fails the stream, as a failed stage tears down its connection.
+/// serialized or encoded is dropped and counted, and the connection goes on with the next one
+/// (`Codecs.scala:175-209`).
 pub struct OutboundConnection<M, T, S> {
   transport: T,
   serializer: S,
@@ -38,7 +39,7 @@ pub struct OutboundConnection<M, T, S> {
   stream: StreamId,
   origin_uid: u64,
   opened: bool,
-  closed: bool,
+  dropped: usize,
   messages: PhantomData<fn(M)>,
 }
 
@@ -50,7 +51,7 @@ where
   /// A connection of `stream` that opens with `magic` and stamps envelopes with `origin_uid`.
   #[must_use]
   pub const fn new(transport: T, serializer: S, magic: TcpMagic, stream: StreamId, origin_uid: u64) -> Self {
-    Self { transport, serializer, magic, stream, origin_uid, opened: false, closed: false, messages: PhantomData }
+    Self { transport, serializer, magic, stream, origin_uid, opened: false, dropped: 0, messages: PhantomData }
   }
 
   /// The transport.
@@ -59,19 +60,21 @@ where
     &self.transport
   }
 
-  /// Whether a message could not be encoded and the connection was closed.
+  /// How many messages could not be serialized or encoded and were dropped.
   #[must_use]
-  pub const fn is_closed(&self) -> bool {
-    self.closed
+  pub const fn dropped_messages(&self) -> usize {
+    self.dropped
+  }
+
+  /// Writes `response` (`HandshakeRsp`) as the next envelope.
+  pub(super) fn send_response(&mut self, response: HandshakeRsp) {
+    let frame = ControlCodec::encode(&HandshakeMessage::Response(response), self.origin_uid).ok();
+    self.send(frame);
   }
 
   fn send(&mut self, frame: Option<Vec<u8>>) {
-    if self.closed {
-      return;
-    }
     let Some(frame) = frame else {
-      self.closed = true;
-      self.transport.close();
+      self.dropped += 1;
       return;
     };
     if !self.opened {
@@ -83,7 +86,7 @@ where
 
   fn user_frame(&self, message: &M) -> Option<Vec<u8>> {
     let mut payload = Vec::new();
-    self.serializer.serialize(message, &mut |bytes| payload.extend_from_slice(bytes));
+    self.serializer.serialize(message, &mut |bytes| payload.extend_from_slice(bytes)).ok()?;
     let manifest = String::from(self.serializer.manifest(message));
     ControlCodec::frame(self.serializer.identifier(message), &manifest, self.origin_uid, &payload).ok()
   }
@@ -101,11 +104,6 @@ where
       },
       | OutboundItem::User(message) => self.user_frame(&message),
     };
-    self.send(frame);
-  }
-
-  fn reply(&mut self, response: HandshakeRsp) {
-    let frame = ControlCodec::encode(&HandshakeMessage::Response(response), self.origin_uid).ok();
     self.send(frame);
   }
 }

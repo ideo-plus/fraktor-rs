@@ -18,25 +18,33 @@ use super::PoolDrainDecision;
 
 #[test]
 fn non_empty_queue_always_drains_queued() {
-  assert_eq!(PoolDrainDecision::decide(false, 0, 0, false), PoolDrainDecision::DrainQueued);
-  assert_eq!(PoolDrainDecision::decide(false, 2, 0, true), PoolDrainDecision::DrainQueued);
-  assert_eq!(PoolDrainDecision::decide(false, 0, 1, false), PoolDrainDecision::DrainQueued);
-  assert_eq!(PoolDrainDecision::decide(false, 3, 2, true), PoolDrainDecision::DrainQueued);
+  assert_eq!(PoolDrainDecision::decide(false, 0, 0, false, false), PoolDrainDecision::DrainQueued);
+  assert_eq!(PoolDrainDecision::decide(false, 2, 0, true, false), PoolDrainDecision::DrainQueued);
+  assert_eq!(PoolDrainDecision::decide(false, 0, 1, false, false), PoolDrainDecision::DrainQueued);
+  assert_eq!(PoolDrainDecision::decide(false, 3, 2, true, false), PoolDrainDecision::DrainQueued);
 }
 
 #[test]
 fn empty_queue_with_in_flight_workers_or_deferred_completions_waits() {
-  assert_eq!(PoolDrainDecision::decide(true, 1, 0, false), PoolDrainDecision::WaitForWorkers);
-  assert_eq!(PoolDrainDecision::decide(true, 0, 1, false), PoolDrainDecision::WaitForWorkers);
-  assert_eq!(PoolDrainDecision::decide(true, 2, 1, true), PoolDrainDecision::WaitForWorkers);
+  assert_eq!(PoolDrainDecision::decide(true, 1, 0, false, false), PoolDrainDecision::WaitForWorkers);
+  assert_eq!(PoolDrainDecision::decide(true, 0, 1, false, false), PoolDrainDecision::WaitForWorkers);
+  assert_eq!(PoolDrainDecision::decide(true, 2, 1, true, false), PoolDrainDecision::WaitForWorkers);
 }
 
 #[test]
 fn worker_completed_since_drive_forces_redrive() {
-  assert_eq!(PoolDrainDecision::decide(true, 0, 0, true), PoolDrainDecision::Redrive);
+  assert_eq!(PoolDrainDecision::decide(true, 0, 0, true, false), PoolDrainDecision::Redrive);
+}
+
+#[test]
+fn an_end_moved_on_elsewhere_forces_redrive() {
+  assert_eq!(PoolDrainDecision::decide(true, 0, 0, false, true), PoolDrainDecision::Redrive);
+  assert_eq!(PoolDrainDecision::decide(true, 0, 0, true, true), PoolDrainDecision::Redrive);
+  assert_eq!(PoolDrainDecision::decide(true, 1, 0, false, true), PoolDrainDecision::WaitForWorkers);
+  assert_eq!(PoolDrainDecision::decide(false, 0, 0, false, true), PoolDrainDecision::DrainQueued);
 }
 
 #[test]
 fn idle_only_when_queue_empty_no_in_flight_and_no_stale_epoch() {
-  assert_eq!(PoolDrainDecision::decide(true, 0, 0, false), PoolDrainDecision::Idle);
+  assert_eq!(PoolDrainDecision::decide(true, 0, 0, false, false), PoolDrainDecision::Idle);
 }

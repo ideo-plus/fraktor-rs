@@ -31,6 +31,25 @@ scripts/bench_actor_compare.sh --locked -- '^ping_pong/fraktor_'
 
 アクターシステムとワーカープールの起動・終了、最初の 3 シナリオのアクター生成・終了、MPSC の送信スレッド生成は計測区間の外に置く。`spawn_lifecycle` の計測はアクター状態の破棄までで、システム全体の停止は区間外に置く。
 
+## スレッドの数を変えた比較
+
+`ACTOR_COMPARE_THREADS` にスレッドの数をカンマで区切って渡すと、既定の 32 ケースの後に `ping_pong_threads/<実装>/<スレッドの数>` と `mpsc_contention_threads/<実装>/<スレッドの数>` を測る。渡さなければ走らない。処理と完了条件は `ping_pong`・`mpsc_contention` と同じ。`ACTOR_COMPARE_REVERSE=1` では、実装の順とスレッドの数の順が両方逆になる。
+
+```sh
+ACTOR_COMPARE_THREADS=1,2,4,8 scripts/bench_actor_compare.sh --locked -- '_threads/'
+```
+
+「同じスレッドの数」は、アクターを処理するスレッドの数とし、実装ごとに次の設定に当てた。スレッドの数が 1 のときは、各実装とも既定のケースと同じ構成になる。
+
+| 実装 | スレッドの数 N に当てた設定 | 根拠 |
+| --- | --- | --- |
+| `fraktor_classic_std`・`fraktor_typed_std` | 既定ディスパッチャの `ThreadPoolExecutorFactory::new(N)` | ディスパッチャのプールのスレッドの数そのもの。 |
+| `fraktor_classic_tokio` | ワーカー N 本の Tokio ランタイムに `TokioSpawner` をつなぐ | 同じ fraktor を、Tokio のスケジューラで動かす。ワーカーのスレッドからの `spawn` は、そのワーカーの LIFO の枠に入る。 |
+| `actix` | Arbiter を N 本（1 本目はシステムのもの）作り、アクターを生成順に順番に配る | Arbiter は 1 スレッドのイベントループで、アクターは生成した Arbiter から動かない。Actix で N 本のスレッドを使う手はこれになる。`ping_pong` の 2 アクターは、N が 2 以上なら別のスレッドに載る。`mpsc_contention` の受け手は 1 つなので、N を変えても 1 本で動く。 |
+| `ractor` | ワーカー N 本の Tokio ランタイム | Ractor のアクターは Tokio のタスクで、ランタイムのワーカーで動く。 |
+
+Kameo・Xtra と fraktor typed の Tokio の構成は、このシナリオに入れていない。
+
 ## 実行条件と依存バージョン
 
 Cargo の `bench` プロファイルで最適化し、スタックのサンプリング用に行番号情報を残す。アクターを処理するワーカーは各実装で 1 本。MPSC の送信側だけ 4 本に増やす。

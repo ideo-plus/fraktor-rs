@@ -20,6 +20,7 @@ use alloc::{
   borrow::ToOwned,
   string::{String, ToString},
 };
+use fraktor_actor_kernel::kernel::actor::address::AddressDisplay;
 
 use fraktor_actor_kernel::kernel::{
   actor::{
@@ -69,7 +70,7 @@ impl KernelActorLogger {
       actor_log_class: classic.actor_log_class(),
       log_source: path.to_string(),
       system_name: address.system().to_owned(),
-      address: address.to_string(),
+      address: AddressDisplay::new(address).to_string(),
       logger_name: None,
     }
   }

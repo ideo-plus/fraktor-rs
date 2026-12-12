@@ -21,8 +21,8 @@
 // to that unstash, or the whole stash when the run fails inside it, as
 // `unstashAll` does in `StashSpec`. The actor runs under no supervision for a
 // run that stops, under `Behaviors::supervise` with resume for a run that
-// resumes, and for a run that restarts both under `Behaviors::supervise` with
-// restart and as a system actor that the system guardian restarts, with the
+// resumes. A run that restarts uses `Behaviors::supervise` with restart both
+// for a user actor and for a system actor. Each actor starts with the
 // stash its initial behavior builds with `Behaviors::with_stash`. The replay then compares, row by row, the
 // behaviors that handled the messages, the behavior that got PostStop or
 // PreRestart, the behavior a resume went on with and the size of the stash.
@@ -89,7 +89,7 @@ enum Supervision {
 enum Spawn {
   Unsupervised,
   SupervisedRestart,
-  GuardianRestart,
+  SystemRestart,
   SupervisedResume,
 }
 
@@ -247,7 +247,7 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
   assert_eq!(rows.first().map(|row| row.action.as_str()), Some("init"), "the run starts with init");
   let spawns: &[Spawn] = match supervision_of(&rows) {
     | Supervision::Stop => &[Spawn::Unsupervised],
-    | Supervision::Restart => &[Spawn::SupervisedRestart, Spawn::GuardianRestart],
+    | Supervision::Restart => &[Spawn::SupervisedRestart, Spawn::SystemRestart],
     | Supervision::Resume => &[Spawn::SupervisedResume],
   };
   let rows = Arc::new(rows);
@@ -277,9 +277,10 @@ fn replay_spawned(rows: Arc<Vec<Row>>, spawn: Spawn) -> Result<(), Box<Diverged>
     | Spawn::SupervisedRestart => {
       kit.spawn(Behaviors::supervise(initial).on_failure_any(SupervisorStrategy::restart()))
     },
-    | Spawn::GuardianRestart => {
-      kit.system().system_actor_of(initial, "restarting").expect("the system takes the restarting actor")
-    },
+    | Spawn::SystemRestart => kit
+      .system()
+      .system_actor_of(Behaviors::supervise(initial).on_failure_any(SupervisorStrategy::restart()), "restarting")
+      .expect("the system takes the restarting actor"),
     | Spawn::SupervisedResume => kit.spawn(Behaviors::supervise(initial).on_failure_any(SupervisorStrategy::resume())),
   };
   for _ in 0..3 {
@@ -291,7 +292,7 @@ fn replay_spawned(rows: Arc<Vec<Row>>, spawn: Spawn) -> Result<(), Box<Diverged>
       probe.expect_no_message_within(TestKitSettings::new().dilated(Duration::from_millis(100)));
       (0, 0)
     },
-    | Spawn::Unsupervised | Spawn::SupervisedRestart | Spawn::GuardianRestart => {
+    | Spawn::Unsupervised | Spawn::SupervisedRestart | Spawn::SystemRestart => {
       let (is_pre_restart, signaled_id) = probe.receive_message();
       if is_pre_restart {
         (0, signaled_id)
@@ -300,7 +301,7 @@ fn replay_spawned(rows: Arc<Vec<Row>>, spawn: Spawn) -> Result<(), Box<Diverged>
       }
     },
   };
-  let restarted_size = matches!(spawn, Spawn::SupervisedRestart | Spawn::GuardianRestart)
+  let restarted_size = matches!(spawn, Spawn::SupervisedRestart | Spawn::SystemRestart)
     .then(|| u32::try_from(done.receive_message()).expect("a few messages"));
   let handlers = script.handlers.lock().expect("handlers").clone();
   let sizes = script.sizes.lock().expect("sizes").clone();

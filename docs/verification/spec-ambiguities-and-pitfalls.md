@@ -73,10 +73,20 @@ kernel は作成や再起動の失敗を `ActorInitializationException`（とそ
 
 ## heavy-queue-quint-verify の終了コードだけでは検証の結果が分からない
 
-Spark が満席で Mac に戻った回で、`heavy-queue-quint-verify` は判定の行（`[ok]` も `[violation]` も）を出さずに exit 0 で終わった（wall 636 秒）。同じ仕様を直接 `quint verify` で流すと 2 手の反例が出た。検証の結果は判定の行を目で確かめる（#1397、元帥項目 3081 で原因を調べている）。
+`heavy-queue-quint-verify` がローカルに戻った際に、判定行を出さずに終了コード 0 を返したことがある。同じ仕様を検証した結果、2 手の反例が出た。正しい仕様では `[ok]`、負の対照では狙った不変条件で `[violation]` が出ることを確認する。[#1397](https://github.com/ideo-plus/fraktor-rs/issues/1397)
+
+## Quint の代入では右辺の論理式を括弧で囲む
+
+Quint は `x' = a or b` を `(x' = a) or b` と解釈する。右辺で計算した真偽値を次の状態に入れるには、`x' = (a or b)` と書く。`and` を含む右辺も同様に括弧で囲む。ストリームの設計図を検証した際、括弧がない式で共有の変異を見逃した。[設計時の再現と検証](../design/issue-2504-stream-blueprint-reuse.md#92-quint-と-fixture-の書き方の決まり)
 
 ## 起動の失敗の上限：最初の起動は自分を数え、同期の再起動の連鎖では窓を開いたままにする
 
 最初の起動の失敗は `handleExceptionOnStart` が決め、`(restartCount + 1) >= maxRestarts` で、期限がまだ無ければ期限に余りがあるとみなす。`with_limit(1, ..)` は最初の起動の失敗で止まる。再起動のあとの起動の失敗は `handleException` が決め、`restartCount >= maxRestarts` と期限で比べる（#1397）。 [Pekko v2.0.0 の `Supervision.scala:219-221,298-315,337-344`](https://github.com/apache/pekko/blob/v2.0.0/actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/Supervision.scala#L298-L344)
 
 原典の `prepareRestart` は、期限が切れていれば再起動の回数を 1 に戻す（`Supervision.scala:437-441`）。子を待たない `Restart` の再起動は同期に続くので、上限が無いか、窓が連鎖より短いと、再起動の後の起動が失敗し続ける限り再帰は終わらない。原典では致命的な `StackOverflowError` でしか抜けられない。fraktor は同期の再起動の連鎖の中で起動が失敗したとき、上限なしならすぐに伝播し（原典が最初の起動に使う規則、`Supervision.scala:305-306`）、有限の上限なら窓を開いたままにして上限の回数で止める。途中で成功し得る一時的な失敗も、上限に届けば止まる。これは原典との差で、環境の違いとして [`docs/pekko-differences/1397-restart-start-failure-chain.yaml`](../pekko-differences/1397-restart-start-failure-chain.yaml) に記録した（元帥項目 3090 e58369・3105 e58543）。 [`restart_supervisor.rs` の `handle_restart_start_failure`](../../crates/fraktor-actor-typed/src/internal/supervision/restart_supervisor.rs) [`supervision_regression_test.rs` の `live_restart_with_tiny_window_start_failure_terminates_without_overflow`](../../crates/fraktor-testkit-typed/tests/supervision_regression_test.rs)
+
+## CircuitBreaker の許可例外とリスナー通知
+
+許可例外を返す本体を呼ぶと、既定の失敗判定は成功と数え、呼び出し元は元の例外を受け取る。独自の失敗判定が失敗と答えれば回路は開くが、許可例外の失敗通知は抑える。呼び出しタイムアウトをゼロにすると、本体の失敗をすべて数えて通知する。Rust では `exceptionAllowlistTest` が [`Attempt::complete`](../../crates/fraktor-actor-kernel/src/kernel/pattern/circuit_breaker/circuit_breaker_call.rs#L208) を通る 3 経路を照合する。 [Pekko v2.0.0 の CircuitBreaker.scala:747–757, 810–851](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/pattern/CircuitBreaker.scala#L747-L851)
+
+Pekko の回路遮断器自身のタイムアウトは `TimeoutException` の匿名サブクラスを使う。許可リストは具体型を比べるため、Rust でも回路遮断器自身の期限切れには `CircuitBreakerException::TIMEOUT_CLASS`、本体が返したエラーには本体の具体型名を使う。`droppedCallStillTimesOutTest` が両方を照合する。 [Pekko v2.0.0 の CircuitBreaker.scala:727, 747–752](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/pattern/CircuitBreaker.scala#L727-L752)

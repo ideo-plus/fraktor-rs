@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use fraktor_remote_kernel_domain::framing::{FrameLimits, StreamId, TcpMagic};
 use fraktor_remote_port::{RemoteClockPort, RemoteTimerPort};
 
-use super::ConnectionError;
+use super::{ConnectionError, ReplyRoute};
 use crate::kernel::{
   control::ControlCodec,
   envelope::{EnvelopeDecoder, EnvelopeError, InboundEnvelope},
@@ -45,8 +45,9 @@ impl InboundConnection {
     Self { framing: TcpFramingDecoder::new(accepted, limits), envelopes: EnvelopeDecoder::new() }
   }
 
-  /// Reads `bytes`. A handshake completes the association at once; a user envelope from its
-  /// known peer goes to `deliver`, others are dropped (`isKnownOrigin`). A frame whose envelope or
+  /// Reads `bytes`. A handshake completes the association at once, and the reply to a request
+  /// goes out on the control stream through `reply`; a user envelope from its known peer goes to
+  /// `deliver`, others are dropped (`isKnownOrigin`). A frame whose envelope or
   /// control message does not decode goes to `dropped`, and the next frame is read: the `Decoder`
   /// stage drops it with a warning (`Codecs.scala:420-425,560-564`) and the `Deserializer` with an
   /// error (`Codecs.scala:671-711`).
@@ -58,6 +59,7 @@ impl InboundConnection {
     &mut self,
     bytes: &[u8],
     association: &mut ArteryAssociation<M, O, T, C>,
+    mut reply: impl ReplyRoute<O>,
     mut deliver: impl FnMut(&InboundEnvelope),
     mut dropped: impl FnMut(EnvelopeError),
   ) -> Result<(), ConnectionError>
@@ -76,7 +78,7 @@ impl InboundConnection {
       };
       let control = frame.stream == StreamId::Control;
       let buffer: Vec<u8> = frame.bytes.to_vec();
-      if let Err(error) = self.dispatch(buffer, control, association, &mut deliver) {
+      if let Err(error) = self.dispatch(buffer, control, association, &mut reply, &mut deliver) {
         dropped(error);
       }
       self.framing.consume_frame().map_err(ConnectionError::Framing)?;
@@ -88,6 +90,7 @@ impl InboundConnection {
     buffer: Vec<u8>,
     control: bool,
     association: &mut ArteryAssociation<M, O, T, C>,
+    reply: &mut impl ReplyRoute<O>,
     deliver: &mut impl FnMut(&InboundEnvelope),
   ) -> Result<(), EnvelopeError>
   where
@@ -99,7 +102,7 @@ impl InboundConnection {
       | Ok(()) => self.envelopes.decode(),
       | Err(_) => Err(EnvelopeError::NothingToDecode),
     };
-    let handled = decoded.and_then(|envelope| Self::handle(envelope, control, association, deliver));
+    let handled = decoded.and_then(|envelope| Self::handle(envelope, control, association, reply, deliver));
     self.envelopes.finish_delivery();
     handled
   }
@@ -108,6 +111,7 @@ impl InboundConnection {
     envelope: &InboundEnvelope,
     control: bool,
     association: &mut ArteryAssociation<M, O, T, C>,
+    reply: &mut impl ReplyRoute<O>,
     deliver: &mut impl FnMut(&InboundEnvelope),
   ) -> Result<(), EnvelopeError>
   where
@@ -118,7 +122,10 @@ impl InboundConnection {
     match ControlCodec::decode(envelope)? {
       | Some(message) => {
         if association.receive_handshake(message, control) {
-          association.complete_handshake();
+          // Handshake.scala:278-285: completeHandshake, then sendControl.
+          if let Some(response) = association.complete_handshake() {
+            reply.send(association.outlet_mut(), response);
+          }
           association.finish_callback();
         }
       },

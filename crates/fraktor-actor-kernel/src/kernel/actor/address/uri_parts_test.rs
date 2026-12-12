@@ -46,7 +46,7 @@ fn rejects_incomplete_or_invalid_percent_escapes_in_the_path() {
 #[test]
 fn accepts_mark_characters_in_the_user_info() {
   let parts = UriParts::parse("pekko://a!b'c@host:1").unwrap();
-  assert_eq!(parts.user_info(), Some("a!b'c"));
+  assert_eq!(parts.user_info.as_deref(), Some("a!b'c"));
 }
 
 #[test]
@@ -138,12 +138,12 @@ fn accepts_the_ipv6_references_java_net_uri_accepts() {
   ];
   for (input, host, port) in accepted {
     let parts = UriParts::parse(input).unwrap_or_else(|| panic!("java.net.URI accepts {input}"));
-    assert_eq!((parts.host(), parts.port()), (host, port), "{input}");
-    assert_eq!(parts.user_info(), Some("sys"), "{input}");
+    assert_eq!((parts.host, parts.port), (host, port), "{input}");
+    assert_eq!(parts.user_info.as_deref(), Some("sys"), "{input}");
   }
 
   let parts = UriParts::parse("pekko://sys@[::1]:2552/user/a").unwrap();
-  assert_eq!((parts.host(), parts.port(), parts.raw_path()), ("[::1]", Some(2552), "/user/a"));
+  assert_eq!((parts.host, parts.port, parts.raw_path()), ("[::1]", Some(2552), "/user/a"));
 }
 
 #[test]

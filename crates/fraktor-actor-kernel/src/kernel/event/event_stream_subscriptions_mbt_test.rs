@@ -16,6 +16,7 @@
 
 //! Replays `specs/event_stream_subscriptions.qnt` through the event stream.
 
+use crate::kernel::actor::address::AddressDisplay;
 use alloc::{
   collections::BTreeSet,
   format,
@@ -284,7 +285,8 @@ impl World {
       }
     });
     stream.subscribe(Some(warning_recorder), EventClass::of::<Warning>());
-    let expected_source = format!("EventStream({})", system.dead_letters().path().root().address());
+    let expected_source =
+      format!("EventStream({})", AddressDisplay::new(system.dead_letters().path().root().address()));
     let (debug_tx, debugs) = mpsc::channel();
     let debug_recorder = system.function_ref("start_debugs", move |_: Option<&ActorRef>, message: Message| {
       if let Some(debug) = message.downcast_ref::<Debug>() {

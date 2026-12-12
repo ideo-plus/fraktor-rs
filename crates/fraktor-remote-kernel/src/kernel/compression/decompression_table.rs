@@ -20,6 +20,8 @@ use alloc::vec::Vec;
 
 use fraktor_remote_kernel_domain::compression_table::{CompressionIndex, TableVersion};
 
+use super::UnknownCompressionId;
+
 /// The entries of one table version, indexed by their compressed id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecompressionTable<T> {
@@ -54,8 +56,13 @@ impl<T> DecompressionTable<T> {
   }
 
   /// The entry of compressed id `index`.
-  #[must_use]
-  pub fn get(&self, index: u16) -> Option<&T> {
-    CompressionIndex::lookup(index, self.entries.len()).map(|position| &self.entries[position])
+  ///
+  /// # Errors
+  ///
+  /// [`UnknownCompressionId`] for an id the table did not allocate (`DecompressionTable.scala:25-30`).
+  pub fn get(&self, index: u16) -> Result<&T, UnknownCompressionId> {
+    CompressionIndex::lookup(index, self.entries.len())
+      .map(|position| &self.entries[position])
+      .ok_or(UnknownCompressionId { index, allocated: self.entries.len() })
   }
 }

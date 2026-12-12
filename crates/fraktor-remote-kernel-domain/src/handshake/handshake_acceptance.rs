@@ -59,16 +59,22 @@ impl HandshakeAcceptance {
   /// Whether completing a handshake with `uid` renews the association's timestamp
   /// (`newIncarnation`, `Association.scala:295-309`, `ArteryTransport.scala:203-209`): only a
   /// different UID replacing a registered one, a quarantined one included, as `newQuarantined`
-  /// keeps the old address. `0` is the unknown UID.
+  /// keeps the old address.
   #[must_use]
-  pub const fn renews(registered_uid: u64, any_retired: bool, uid: u64) -> bool {
-    uid != registered_uid && (registered_uid != 0 || any_retired)
+  pub const fn renews(registered_uid: Option<u64>, any_retired: bool, uid: u64) -> bool {
+    match registered_uid {
+      | Some(registered) => registered != uid,
+      | None => any_retired,
+    }
   }
 
   /// Whether a user message from `origin_uid` is delivered (`isKnownOrigin`): it must come from
-  /// the registered, non-retired peer UID; the unknown UID `0` never matches.
+  /// the registered, non-retired peer UID; nothing is delivered before a peer is registered.
   #[must_use]
-  pub const fn delivers(origin_uid: u64, peer_uid: u64, origin_retired: bool) -> bool {
-    peer_uid != 0 && origin_uid == peer_uid && !origin_retired
+  pub const fn delivers(origin_uid: u64, peer_uid: Option<u64>, origin_retired: bool) -> bool {
+    match peer_uid {
+      | Some(peer) => origin_uid == peer && !origin_retired,
+      | None => false,
+    }
   }
 }

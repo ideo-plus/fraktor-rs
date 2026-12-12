@@ -17,7 +17,9 @@
 //! Port of `remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala`
 //! (Pekko v2.0.0).
 
-use fraktor_remote_kernel::kernel::compression::{CompressionTable, CompressionTableError};
+use std::panic::catch_unwind;
+
+use fraktor_remote_kernel::kernel::compression::{CompressionTable, UnknownCompressionId};
 use fraktor_remote_kernel_domain::compression_table::TableVersion;
 
 fn table(entries: &[(&str, u32)]) -> CompressionTable<String> {
@@ -30,24 +32,27 @@ fn should_invert() {
   let ordered = [("0", 0), ("1", 1), ("2", 2), ("3", 3)];
   let reversed = [("3", 3), ("2", 2), ("1", 1), ("0", 0)];
   for input in [ordered, reversed] {
-    let decomp = table(&input).invert().expect("gap-less table");
+    let decomp = table(&input).invert();
     assert_eq!(decomp.entries(), ["0", "1", "2", "3"]);
     assert_eq!(decomp.origin_uid(), 17);
     assert_eq!(decomp.version().value(), 1);
-    for (index, expected) in [Some("0"), Some("1"), Some("2"), Some("3"), None].into_iter().enumerate() {
-      assert_eq!(decomp.get(index as u16).map(String::as_str), expected);
+    for (index, expected) in ["0", "1", "2", "3"].into_iter().enumerate() {
+      assert_eq!(decomp.get(index as u16).map(String::as_str), Ok(expected));
     }
+    assert_eq!(decomp.get(4), Err(UnknownCompressionId { index: 4, allocated: 4 }));
   }
 }
 
 #[test]
+#[should_panic(expected = "should start allocating from 0")]
 fn enforce_to_start_allocating_from_0th_index() {
-  assert_eq!(table(&[("1", 1), ("3", 3)]).invert(), Err(CompressionTableError::NotStartingAtZero(1)));
+  let _decompression = table(&[("1", 1), ("3", 3)]).invert();
 }
 
 #[test]
 fn should_not_allow_having_gaps_in_compression_ids() {
   for invalid_id in [3, 1] {
-    assert_eq!(table(&[("0", 0), ("1", 1), ("3", invalid_id)]).invert(), Err(CompressionTableError::NotGapless));
+    let inverted = catch_unwind(|| table(&[("0", 0), ("1", 1), ("3", invalid_id)]).invert());
+    assert!(inverted.is_err(), "id {invalid_id} leaves a gap");
   }
 }

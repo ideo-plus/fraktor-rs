@@ -23,6 +23,11 @@ import RemoteDomain
 #print axioms RemoteDomain.Proofs.varint_loop_progress
 #print axioms RemoteDomain.Proofs.varint_decode_progress
 #print axioms RemoteDomain.Proofs.control_manifest_round_trip
+#print axioms RemoteDomain.Proofs.scalar_progress
+#print axioms RemoteDomain.Proofs.group_key_rejects_beyond_depth
+#print axioms RemoteDomain.Proofs.group_key_rejects_unmatched_end
+#print axioms RemoteDomain.Proofs.group_step_progress
+#print axioms RemoteDomain.Proofs.group_end_in_input
 #print axioms RemoteDomain.Proofs.timers_follow_phase
 #print axioms RemoteDomain.Proofs.first_pull_from_start_only
 #print axioms RemoteDomain.Proofs.peer_known_completes_waiting_lane
@@ -31,6 +36,7 @@ import RemoteDomain
 #print axioms RemoteDomain.Proofs.completion_requires_peer_and_destination
 #print axioms RemoteDomain.Proofs.retired_uid_never_registered
 #print axioms RemoteDomain.Proofs.retired_uid_never_delivered
+#print axioms RemoteDomain.Proofs.unregistered_peer_never_delivered
 #print axioms RemoteDomain.Proofs.renews_only_on_replacement
 #print axioms RemoteDomain.Proofs.response_records_use
 #print axioms RemoteDomain.Proofs.next_version_cyclic

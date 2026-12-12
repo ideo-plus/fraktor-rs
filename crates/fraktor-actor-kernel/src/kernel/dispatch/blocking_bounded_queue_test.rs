@@ -28,11 +28,11 @@ use fraktor_actor_port::WakeSignal;
 use super::{BlockingBoundedQueue, RoomSignal};
 use crate::kernel::actor::actor_path::{ActorPath, RootActorPath};
 use crate::kernel::actor::actor_ref::next_actor_ref;
-use crate::kernel::actor::address::Address;
 use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::sync::{Arc, SpinLockFactory};
+use fraktor_actor_kernel_domain::actor::Address;
 
 use crate::kernel::actor::dispatch_settings::PushTimeout;
 use alloc::vec;

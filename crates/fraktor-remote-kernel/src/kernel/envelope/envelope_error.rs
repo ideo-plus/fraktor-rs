@@ -25,8 +25,8 @@ pub enum EnvelopeError {
   Header(EnvelopeHeaderError),
   /// The metadata container or a literal runs past the end of the buffer.
   TruncatedSection,
-  /// A literal is not US-ASCII, longer than 65535 bytes to write, or longer than 32767 bytes to
-  /// read (`EnvelopeBufferPool.scala:528-558`).
+  /// A literal is longer than 32767 bytes to read, or not US-ASCII or longer than 65535 bytes to
+  /// write (`EnvelopeBufferPool.scala:528-558`).
   InvalidLiteral,
   /// A control message names an unknown manifest or lacks a `required` field.
   InvalidControlPayload,

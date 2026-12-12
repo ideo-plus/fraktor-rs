@@ -22,11 +22,12 @@ scenarios:
     - dictionaryRoundTripTest
     quint_invariants: []
     quint_actions: []
-    mbt_replays:
-    - mbt-replays/remote-compression.json
+    mbt_excluded_reason: dictionaryRoundTripTest は状態を持たない式の run で、遷移が無いので再生しない。quint test が式を検査し、Rust は compression_table_spec.rs の逆引き（should_invert）・0 始まり（enforce_to_start_allocating_from_0th_index）・欠番（should_not_allow_having_gaps_in_compression_ids）と、outbound_compression_spec.rs の未登録の照会（not_compress_unknown_actor_ref）が同じことを直接確かめる
     rust_tests:
-    - crates/fraktor-remote-kernel/tests/remote_compression_mbt_test.rs::remote_compression_runs_replay
     - crates/fraktor-remote-kernel/tests/compression_table_spec.rs::should_invert
+    - crates/fraktor-remote-kernel/tests/compression_table_spec.rs::enforce_to_start_allocating_from_0th_index
+    - crates/fraktor-remote-kernel/tests/compression_table_spec.rs::should_not_allow_having_gaps_in_compression_ids
+    - crates/fraktor-remote-kernel/tests/outbound_compression_spec.rs::not_compress_unknown_actor_ref
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/compress/CompressionTable.scala:40-80
     - remote/src/test/scala/org/apache/pekko/remote/artery/compress/CompressionTableSpec.scala:22-44
@@ -54,6 +55,7 @@ scenarios:
     - tableWindow
     - cyclicVersions
     - lookupMatchesTable
+    - failureMatchesQuery
     quint_actions:
     - acknowledge
     - readFrame
@@ -93,8 +95,10 @@ scenarios:
     - writeFrame
     mbt_replays:
     - mbt-replays/remote-compression.json
+    mbt_excluded_reason: dictionaryRoundTripTest は状態を持たない式の run で再生しない。quint test と compression_table_spec.rs::should_invert が受ける。installSnapshotTest は再生する
     rust_tests:
     - crates/fraktor-remote-kernel/tests/remote_compression_mbt_test.rs::remote_compression_runs_replay
+    - crates/fraktor-remote-kernel/tests/compression_table_spec.rs::should_invert
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:528-578
     - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:105-116
@@ -121,10 +125,8 @@ scenarios:
     - bucketBoundsTest
     quint_invariants: []
     quint_actions: []
-    mbt_replays:
-    - mbt-replays/remote-compression.json
+    mbt_excluded_reason: bucketBoundsTest は状態を持たない式の run で再生しない。quint test が式を検査し、Rust は compression_table_test.rs::indices_and_buckets_stay_in_range と Lean の bucket_within_width が受ける
     rust_tests:
-    - crates/fraktor-remote-kernel/tests/remote_compression_mbt_test.rs::remote_compression_runs_replay
     - crates/fraktor-remote-kernel-domain/src/compression_table_test.rs::indices_and_buckets_stay_in_range
     pekko_sources:
     - remote/src/main/java/org/apache/pekko/remote/artery/compress/CountMinSketch.java:233-243

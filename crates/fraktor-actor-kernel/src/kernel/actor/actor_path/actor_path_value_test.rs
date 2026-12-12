@@ -24,7 +24,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::thread;
 
 use super::ActorPath;
-use crate::kernel::actor::{actor_path::RootActorPath, address::Address};
+use crate::kernel::actor::actor_path::RootActorPath;
+use fraktor_actor_kernel_domain::actor::Address;
 
 fn root() -> ActorPath {
   ActorPath::from_root(RootActorPath::new(Address::new("pekko", "mysys")))

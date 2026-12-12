@@ -1,0 +1,7 @@
+category: 環境の違い（JVM の構成に依るうえ、どの構成でも往復しない US-ASCII の欄）
+topic: '封筒のヘッダに US-ASCII でない文字を含むリテラル（manifest・送信者・受信者）を書くとき'
+pekko_source: '`remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:547-560`（`writeLiteral`）、`actor/src/main/java/org/apache/pekko/util/Unsafe.java:101-108`（`copyUSAsciiStrToBytes`）'
+current_behavior: '原典の `copyUSAsciiStrToBytes` は、`String.value` に届き、しかも起動時の自己試験（`Unsafe.java:42-48` の `testUSAsciiStrToBytesAlgorithm1`）に通れば内部のバイトをそのまま写し、届かないか自己試験に落ちれば US_ASCII に変換して `?` を書く。どちらになるかは JVM の版と構成（compact strings・`--add-opens` など）で決まり、受け手が読む文字も変わる。fraktor は US-ASCII でないリテラルを書かずに `EnvelopeError::InvalidLiteral` を返し、`OutboundConnection` はその 1 通だけを捨てて数え（`dropped_messages`）、同じ接続で次の 1 通を送る（原典の `Encoder` が直列化に失敗した 1 通を捨てて続ける `Codecs.scala:175-209` と同じ扱い）。読む側は原典どおり、符号つきの byte を char に広げる（`EnvelopeBufferPool.scala:537-542`、`literal_bytes_widen_as_signed_java_bytes`）。代わりの試験：`artery_minimal_connection_test.rs` の `a_non_ascii_literal_is_dropped_as_an_environment_difference`（`"é"` の manifest の 1 通は送られず、次の 1 通が同じ接続で送られる）。承認：オーナー（元帥項目 3145 e59548）'
+issue: '#2404'
+resolution_plan: 直さない（環境の違い）
+status: —

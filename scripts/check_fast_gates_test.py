@@ -57,7 +57,11 @@ class FastGatesTest(unittest.TestCase):
         (self.repo / "node_modules").mkdir()
         self.write(".gitignore", "/node_modules/\n/pekko/\n")
         self.write("tools/pekko-source/prepare_pekko_source.sh", RECORDER)
-        for name in ("check_fast_gates.sh", "local_rust_pause_guard.py", "select_fast_gates.py"):
+        for name in (
+            "check_fast_gates.sh", "local_rust_pause_guard.py",
+            "select_fast_gates.py", "select_fast_gates_inputs.py",
+            "select_fast_gates_git.py", "select_fast_gates_ledger.py",
+        ):
             self.write(f"scripts/{name}", (SCRIPTS / name).read_text(encoding="utf-8"))
         self.write("crates/a/src/lib.rs")
         self.write("docs/pekko-differences/219.yaml")
@@ -131,6 +135,7 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_direct_spin_mutex_test.py": ("python", "ledger", "aislop"),
             "scripts/check_domain_lean_coverage.py": ("python", "ledger", "hygiene", "aislop"),
             "scripts/check_domain_lean_coverage_test.py": ("python", "ledger", "aislop"),
+            "scripts/lean_proof_source.py": ("public-api", "python", "ledger", "hygiene", "aislop"),
             "tools/lean/targets/PoolDrain.json": ("public-api", "python", "hygiene"),
             "tools/lean/PoolDrain/Proofs.lean": ("public-api", "python", "hygiene"),
             "scripts/direct-spin-mutex-baseline.json": ("ledger", "hygiene"),
@@ -288,6 +293,9 @@ class FastGatesTest(unittest.TestCase):
             "scripts/check_fast_gates_test.py": {"scripts/check_fast_gates_test.py"},
             "docs/goals/g0a.md": {"ledger/tools/goal_complete_gate_test.py"},
             "scripts/public_api_verif_evidence.py": {"scripts/check_public_api_verif_coverage_test.py"},
+            "scripts/lean_proof_source.py": {
+                "scripts/check_public_api_verif_coverage_test.py", "scripts/select_fast_gates_audit_test.py",
+            },
             "scripts/bug_pr_mbt_routes.py": {
                 "scripts/bug_pr_mbt_test.py", "scripts/check_public_api_verif_coverage_test.py",
                 "scripts/select_fast_gates_audit_test.py",

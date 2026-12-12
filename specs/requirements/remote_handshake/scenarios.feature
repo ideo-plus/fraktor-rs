@@ -61,3 +61,27 @@
     前提 相手の UID が未登録か隔離済みで、生存確認の間隔が経過している
     もし 初回、同じ UID、別の UID の順に自分宛の HandshakeReq を完了するか、隔離の後に新しい UID の HandshakeReq を完了する
     ならば 初回と同じ UID では最終利用時刻を保ち、別の UID か隔離した UID の後の UID を登録したときに更新する
+
+  @SCN-RHS-011 @EARS-RHS-014 @status:reverse-draft
+  シナリオ: 完了前に経過した再挿入の間隔を完了後に生かす
+    前提 HandshakeReq を送って応答を待っている
+    もし 応答の前か完了の処理の途中に再挿入の間隔が経過し、その後でハンドシェイクが完了する
+    ならば 完了後の最初の通常メッセージより先に HandshakeReq を送り、通常メッセージは次の pull で送る
+
+  @SCN-RHS-012 @EARS-RHS-005 @EARS-RHS-015 @status:reverse-draft
+  シナリオ: 止まった送信レーンでも受信のハンドシェイクを完了する
+    前提 送信レーンが期限に達して止まっている
+    もし 相手から自分宛の HandshakeReq が届き、ハンドシェイクを完了する
+    ならば 相手の UID を登録して HandshakeRsp を返し、止まったレーンの状態は変えず、再開したレーンは最初の pull で完了する
+
+  @SCN-RHS-013 @EARS-RHS-016 @status:reverse-draft
+  シナリオ: 通常レーンで届いた要求にも制御ストリームで応答する
+    前提 相手が通常レーンだけで接続を始める
+    もし その通常レーンで HandshakeReq が届く
+    ならば HandshakeRsp を制御ストリームで送り、相手はその応答でハンドシェイクを完了する
+
+  @SCN-RHS-014 @EARS-RHS-017 @EARS-RHS-012 @status:reverse-draft
+  シナリオ: UID 0 も登録と置き換えの対象にする
+    前提 相手の UID が未登録である
+    もし UID 0 の通常メッセージ、UID 0 の HandshakeRsp、UID 0 の通常メッセージ、別の UID の HandshakeReq の順に届く
+    ならば 未登録の間は配送せず、UID 0 を登録した後は配送し、別の UID が UID 0 を置き換えたときに最終利用時刻を更新する

@@ -72,6 +72,7 @@
 //! `run_task_leaves_its_frame_before_it_settles` fails.
 
 use alloc::{format, string::String, vec::Vec};
+use fraktor_actor_kernel_domain::actor::Address;
 
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
@@ -79,7 +80,7 @@ use quint_connect::{
 };
 use serde::Deserialize;
 
-use super::{actor_path, address, ChannelBoundary};
+use super::{actor_path, ChannelBoundary};
 use crate::kernel::actor::actor_path::ActorPath;
 use crate::kernel::executor::executor_value::{Executor, InRunGuard};
 use crate::kernel::sync::Arc;
@@ -178,7 +179,7 @@ struct RunEndAttentionDriver {
 
 impl Default for RunEndAttentionDriver {
   fn default() -> Self {
-    let root = ActorPath::from_root(actor_path::RootActorPath::new(address::Address::new("pekko", "RunEndAttention")));
+    let root = ActorPath::from_root(actor_path::RootActorPath::new(Address::new("pekko", "RunEndAttention")));
     let executor = Arc::new(Executor::new(root, Arc::new(ChannelBoundary::new())));
     let threads = [ModelThread::spawn(&executor), ModelThread::spawn(&executor)];
     Self { threads, executor, settle: [false; 2], requester: 0, last_action: "init", last_decision: "none" }

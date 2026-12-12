@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
-fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
+fraktor-actor-kernel-domain = { path = "../fraktor-actor-kernel-domain" }
 fraktor-remote-kernel-domain = { path = "../fraktor-remote-kernel-domain" }
 fraktor-remote-port = { path = "../fraktor-remote-port" }
 

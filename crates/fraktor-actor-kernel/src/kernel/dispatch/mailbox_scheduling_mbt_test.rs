@@ -75,7 +75,6 @@ use serde::{Deserialize, Deserializer};
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::next_actor_ref,
-  actor::address::Address,
   dispatch::{
     AcquireCell, DispatcherPool, Mailbox, MailboxCell, MailboxRun, MailboxStatus, ManualExecutor, ManualTask, Next,
     RunLimits, SystemMessage, Throughput, UnboundedQueue,
@@ -85,6 +84,7 @@ use crate::kernel::{
   sync::{Arc, SpinLockFactory, Weak},
   tests::{assert_rejects_mutants, finishes_within, pick_value, run_mbt, TraceMutant},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 use alloc::boxed;
 use alloc::vec;

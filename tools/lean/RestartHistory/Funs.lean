@@ -25,6 +25,41 @@ noncomputable section
 
 namespace fraktor_actor_kernel_domain
 
+/-- Trait implementation: [core::fmt::{impl core::fmt::Display for &'_0 T}]
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2872:8-2872:46; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/mod.rs', lines 2883:0-2883:83
+    Name pattern: [core::fmt::Display<&'0 @T>] -/
+@[reducible, rust_trait_impl "core::fmt::Display<&'0 @T>"]
+def Shared0T.Insts.CoreFmtDisplay {T : Type _} (DisplayInst : core.fmt.Display
+  T) : core.fmt.Display T := {
+  fmt := Shared0T.Insts.CoreFmtDisplay.fmt DisplayInst
+}
+
+/-- Trait implementation: [core::fmt::{impl core::fmt::Display for str}]
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2965:0-2965:20
+    Name pattern: [core::fmt::Display<str>] -/
+@[reducible, rust_trait_impl "core::fmt::Display<str>"]
+def Str.Insts.CoreFmtDisplay : core.fmt.Display Str := {
+  fmt := Str.Insts.CoreFmtDisplay.fmt
+}
+
+/-- Trait implementation: [core::hash::impls::{impl core::hash::Hash for u16}]
+    Source: '/rustc/library/core/src/hash/mod.rs', lines 811:12-811:29; this code is generated from a macro invocation at: '/rustc/library/core/src/hash/mod.rs', lines 831:4-844:5
+    Name pattern: [core::hash::Hash<u16>] -/
+@[reducible, rust_trait_impl "core::hash::Hash<u16>"]
+def U16.Insts.CoreHashHash : core.hash.Hash Std.U16 := {
+  hash := fun {H : Type} (HasherInst : core.hash.Hasher H) =>
+    U16.Insts.CoreHashHash.hash HasherInst
+}
+
+/-- Trait implementation: [core::option::{impl core::fmt::Debug for core::option::Option<T>}]
+    Source: '/rustc/library/core/src/option.rs', lines 592:15-592:20
+    Name pattern: [core::fmt::Debug<core::option::Option<@T>>] -/
+@[reducible, rust_trait_impl "core::fmt::Debug<core::option::Option<@T>>"]
+def core.option.Option.Insts.CoreFmtDebug {T : Type _} (fmtDebugInst :
+  core.fmt.Debug T) : core.fmt.Debug (Option T) := {
+  fmt := core.option.Option.Insts.CoreFmtDebug.fmt fmtDebugInst
+}
+
 /-- Trait implementation: [core::time::{impl core::cmp::PartialEq<core::time::Duration> for core::time::Duration}]
     Source: '/rustc/library/core/src/time.rs', lines 81:22-81:31
     Name pattern: [core::cmp::PartialEq<core::time::Duration, core::time::Duration>] -/
@@ -57,6 +92,532 @@ impl_def core.time.Duration.Insts.CoreCmpPartialOrdDuration :
 def core.time.Duration.Insts.CoreFmtDebug : core.fmt.Debug core.time.Duration
   := {
   fmt := core.time.Duration.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [alloc::string::{impl core::cmp::PartialEq<alloc::string::String> for alloc::string::String}]
+    Source: '/rustc/library/alloc/src/string.rs', lines 354:9-354:18
+    Name pattern: [core::cmp::PartialEq<alloc::string::String, alloc::string::String>] -/
+@[reducible, rust_trait_impl
+  "core::cmp::PartialEq<alloc::string::String, alloc::string::String>"]
+impl_def alloc.string.String.Insts.CoreCmpPartialEqString : core.cmp.PartialEq
+  String String := {
+  eq := alloc.string.String.Insts.CoreCmpPartialEqString.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    alloc.string.String.Insts.CoreCmpPartialEqString
+}
+
+/-- Trait implementation: [alloc::string::{impl core::clone::Clone for alloc::string::String}]
+    Source: '/rustc/library/alloc/src/string.rs', lines 2432:0-2432:21
+    Name pattern: [core::clone::Clone<alloc::string::String>] -/
+@[reducible, rust_trait_impl "core::clone::Clone<alloc::string::String>"]
+def alloc.string.String.Insts.CoreCloneClone : core.clone.Clone String := {
+  clone := alloc.string.String.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [alloc::string::{impl core::fmt::Debug for alloc::string::String}]
+    Source: '/rustc/library/alloc/src/string.rs', lines 2841:0-2841:26
+    Name pattern: [core::fmt::Debug<alloc::string::String>] -/
+@[reducible, rust_trait_impl "core::fmt::Debug<alloc::string::String>"]
+def alloc.string.String.Insts.CoreFmtDebug : core.fmt.Debug String := {
+  fmt := alloc.string.String.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [alloc::string::{impl core::hash::Hash for alloc::string::String}]
+    Source: '/rustc/library/alloc/src/string.rs', lines 2849:0-2849:26
+    Name pattern: [core::hash::Hash<alloc::string::String>] -/
+@[reducible, rust_trait_impl "core::hash::Hash<alloc::string::String>"]
+def alloc.string.String.Insts.CoreHashHash : core.hash.Hash String := {
+  hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
+    alloc.string.String.Insts.CoreHashHash.hash corehashHasherInst
+}
+
+/-- Trait implementation: [alloc::string::{impl core::ops::deref::Deref<str> for alloc::string::String}]
+    Source: '/rustc/library/alloc/src/string.rs', lines 2942:0-2942:26
+    Name pattern: [core::ops::deref::Deref<alloc::string::String, str>] -/
+@[reducible, rust_trait_impl
+  "core::ops::deref::Deref<alloc::string::String, str>"]
+def alloc.string.String.Insts.CoreOpsDerefDerefStr : core.ops.deref.Deref
+  String Str := {
+  deref := alloc.string.String.Insts.CoreOpsDerefDerefStr.deref
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::clone::Clone for fraktor_actor_kernel_domain::actor::address::Address}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:9-30:14
+    Visibility: public -/
+def actor.address.Address.Insts.CoreCloneClone.clone
+  (self : actor.address.Address) : Result actor.address.Address := do
+  let s ← alloc.string.String.Insts.CoreCloneClone.clone self.protocol
+  let s1 ← alloc.string.String.Insts.CoreCloneClone.clone self.system
+  let o ←
+    core.option.Option.Insts.CoreCloneClone.clone
+      alloc.string.String.Insts.CoreCloneClone self.host
+  let o1 ←
+    core.option.Option.Insts.CoreCloneClone.clone core.clone.CloneU16 self.port
+  ok { protocol := s, system := s1, host := o, port := o1 }
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::clone::Clone for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:9-30:14 -/
+@[reducible]
+def actor.address.Address.Insts.CoreCloneClone : core.clone.Clone
+  actor.address.Address := {
+  clone := actor.address.Address.Insts.CoreCloneClone.clone
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::fmt::Debug for fraktor_actor_kernel_domain::actor::address::Address}::fmt]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:16-30:21
+    Visibility: public -/
+def actor.address.Address.Insts.CoreFmtDebug.fmt
+  (self : actor.address.Address) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ alloc.string.String.Insts.CoreFmtDebug self.protocol
+  let dyn1 := Dyn.mk _ alloc.string.String.Insts.CoreFmtDebug self.system
+  let dyn2 :=
+    Dyn.mk _ (core.option.Option.Insts.CoreFmtDebug
+      alloc.string.String.Insts.CoreFmtDebug) self.host
+  let dyn3 :=
+    Dyn.mk _ (core.fmt.DebugShared (core.option.Option.Insts.CoreFmtDebug
+      core.fmt.DebugU16)) self.port
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr
+    "Address protocol system host port") dyn dyn1 dyn2 dyn3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::fmt::Debug for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:16-30:21 -/
+@[reducible]
+def actor.address.Address.Insts.CoreFmtDebug : core.fmt.Debug
+  actor.address.Address := {
+  fmt := actor.address.Address.Insts.CoreFmtDebug.fmt
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::actor::address::Address> for fraktor_actor_kernel_domain::actor::address::Address}::eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:23-30:32
+    Visibility: public -/
+def actor.address.Address.Insts.CoreCmpPartialEqAddress.eq
+  (self : actor.address.Address) (other : actor.address.Address) :
+  Result Bool
+  := do
+  let b ←
+    alloc.string.String.Insts.CoreCmpPartialEqString.eq self.protocol
+      other.protocol
+  if b
+  then
+    let b1 ←
+      alloc.string.String.Insts.CoreCmpPartialEqString.eq self.system
+        other.system
+    if b1
+    then
+      let b2 ←
+        core.option.Option.Insts.CoreCmpPartialEqOption.eq
+          alloc.string.String.Insts.CoreCmpPartialEqString self.host 
+          other.host
+      if b2
+      then
+        core.option.Option.Insts.CoreCmpPartialEqOption.eq
+          core.cmp.PartialEqU16 self.port other.port
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::PartialEq<fraktor_actor_kernel_domain::actor::address::Address> for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:23-30:32 -/
+@[reducible]
+impl_def actor.address.Address.Insts.CoreCmpPartialEqAddress :
+  core.cmp.PartialEq actor.address.Address actor.address.Address := {
+  eq := actor.address.Address.Insts.CoreCmpPartialEqAddress.eq
+  ne := core.cmp.PartialEq.ne.trait_default
+    actor.address.Address.Insts.CoreCmpPartialEqAddress
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::marker::StructuralPartialEq for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:23-30:32 -/
+@[reducible]
+def actor.address.Address.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq actor.address.Address := {
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::Eq for fraktor_actor_kernel_domain::actor::address::Address}::assert_fields_are_eq]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:34-30:36
+    Visibility: public -/
+def actor.address.Address.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : actor.address.Address) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::Eq for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:34-30:36 -/
+@[reducible]
+def actor.address.Address.Insts.CoreCmpEq : core.cmp.Eq actor.address.Address
+  := {
+  partialEqInst := actor.address.Address.Insts.CoreCmpPartialEqAddress
+  assert_fields_are_eq :=
+    actor.address.Address.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::hash::Hash for fraktor_actor_kernel_domain::actor::address::Address}::hash]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:38-30:42
+    Visibility: public -/
+def actor.address.Address.Insts.CoreHashHash.hash
+  {__H : Type _} (corehashHasherInst : core.hash.Hasher __H)
+  (self : actor.address.Address) (state : __H) :
+  Result __H
+  := do
+  let state1 ←
+    alloc.string.String.Insts.CoreHashHash.hash corehashHasherInst
+      self.protocol state
+  let state2 ←
+    alloc.string.String.Insts.CoreHashHash.hash corehashHasherInst self.system
+      state1
+  let state3 ←
+    core.option.Option.Insts.CoreHashHash.hash
+      alloc.string.String.Insts.CoreHashHash corehashHasherInst self.host
+      state2
+  core.option.Option.Insts.CoreHashHash.hash U16.Insts.CoreHashHash
+    corehashHasherInst self.port state3
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::hash::Hash for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 30:38-30:42 -/
+@[reducible]
+def actor.address.Address.Insts.CoreHashHash : core.hash.Hash
+  actor.address.Address := {
+  hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
+    actor.address.Address.Insts.CoreHashHash.hash corehashHasherInst
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::with_optional_host_port]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 50:2-56:3
+    Visibility: public -/
+def actor.address.Address.with_optional_host_port
+  (protocol : Str) (system : Str) (host : Option Str) (port : Option Std.U16) :
+  Result actor.address.Address
+  := do
+  let host1 ←
+    match host with
+    | none => ok none
+    | some host2 =>
+      do
+      let s ← alloc.string.String.Insts.CoreConvertFromShared0Str.from host2
+      ok (some s)
+  let s ← alloc.string.String.Insts.CoreConvertFromShared0Str.from protocol
+  let s1 ← alloc.string.String.Insts.CoreConvertFromShared0Str.from system
+  ok { protocol := s, system := s1, host := host1, port }
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::new]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 40:2-42:3
+    Visibility: public -/
+def actor.address.Address.new
+  (protocol : Str) (system : Str) : Result actor.address.Address := do
+  actor.address.Address.with_optional_host_port protocol system none none
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::with_host_port]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 45:2-47:3
+    Visibility: public -/
+def actor.address.Address.with_host_port
+  (protocol : Str) (system : Str) (host : Str) (port : Std.U16) :
+  Result actor.address.Address
+  := do
+  actor.address.Address.with_optional_host_port protocol system (some host)
+    (some port)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::protocol]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 59:2-61:3
+    Visibility: public -/
+def actor.address.Address.impl.protocol
+  (self : actor.address.Address) : Result Str := do
+  alloc.string.String.Insts.CoreOpsDerefDerefStr.deref self.protocol
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::system]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 64:2-66:3
+    Visibility: public -/
+def actor.address.Address.impl.system
+  (self : actor.address.Address) : Result Str := do
+  alloc.string.String.Insts.CoreOpsDerefDerefStr.deref self.system
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::host]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 69:2-71:3
+    Visibility: public -/
+def actor.address.Address.impl.host
+  (self : actor.address.Address) : Result (Option Str) := do
+  core.option.Option.as_deref alloc.string.String.Insts.CoreOpsDerefDerefStr
+    self.host
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::port]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 74:2-76:3
+    Visibility: public -/
+def actor.address.Address.impl.port
+  (self : actor.address.Address) : Result (Option Std.U16) := do
+  ok self.port
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::has_local_scope]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 79:2-81:3
+    Visibility: public -/
+def actor.address.Address.has_local_scope
+  (self : actor.address.Address) : Result Bool := do
+  ok (core.option.Option.is_none self.host)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::has_global_scope]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 84:2-86:3
+    Visibility: public -/
+def actor.address.Address.has_global_scope
+  (self : actor.address.Address) : Result Bool := do
+  ok (core.option.Option.is_some self.host)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::invalid_host_suffix]: loop body 0:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 98:4-107:3 -/
+@[rust_loop_body]
+def actor.address.Address.invalid_host_suffix_loop.body
+  (host : Slice Std.U8) («end» : Std.Usize) :
+  Result (ControlFlow Std.Usize Bool)
+  := do
+  if «end» != 0#usize
+  then
+    let end1 ← «end» - 1#usize
+    let i ← Slice.index_usize host end1
+    match i with
+    | 46#uscalar => ok (done false)
+    | 95#uscalar => ok (done true)
+    | _ => ok (cont end1)
+  else ok (done false)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::invalid_host_suffix]: loop 0:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 98:4-107:3 -/
+@[rust_loop]
+def actor.address.Address.invalid_host_suffix_loop
+  (host : Slice Std.U8) («end» : Std.Usize) : Result Bool := do
+  loop
+    (fun end1 => actor.address.Address.invalid_host_suffix_loop.body host end1)
+    «end»
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::invalid_host_suffix]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 96:2-107:3 -/
+def actor.address.Address.invalid_host_suffix
+  (host : Slice Std.U8) : Result Bool := do
+  let «end» := Slice.len host
+  actor.address.Address.invalid_host_suffix_loop host «end»
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::has_invalid_host_characters]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 89:2-94:3
+    Visibility: public -/
+def actor.address.Address.has_invalid_host_characters
+  (self : actor.address.Address) : Result Bool := do
+  let o ← actor.address.Address.impl.host self
+  match o with
+  | none => ok false
+  | some host =>
+    let s ← core.str.Str.as_bytes host
+    actor.address.Address.invalid_host_suffix s
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters::{impl core::ops::function::FnOnce<(&'_3 &'_1 str,), bool> for fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters::{closure}<'_0, '_1, '_2>}::call_once]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 116:52-116:90 -/
+def
+  actor.address.Address.check_host_characters.closure.Insts.CoreOpsFunctionFnOnceTupleShared3Shared1StrBool.call_once
+  (c : actor.address.Address.check_host_characters.closure) (tupled_args : Str)
+  :
+  Result Bool
+  := do
+  actor.address.Address.has_invalid_host_characters c
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters::{impl core::ops::function::FnOnce<(&'_3 &'_1 str,), bool> for fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters::{closure}<'_0, '_1, '_2>}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 116:52-116:90 -/
+@[reducible]
+def
+  actor.address.Address.check_host_characters.closure.Insts.CoreOpsFunctionFnOnceTupleShared3Shared1StrBool
+  : core.ops.function.FnOnce
+  actor.address.Address.check_host_characters.closure Str Bool := {
+  call_once :=
+    actor.address.Address.check_host_characters.closure.Insts.CoreOpsFunctionFnOnceTupleShared3Shared1StrBool.call_once
+}
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::check_host_characters]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 115:2-119:3
+    Visibility: public -/
+def actor.address.Address.check_host_characters
+  (self : actor.address.Address) : Result Unit := do
+  let o ←
+    core.option.Option.as_deref alloc.string.String.Insts.CoreOpsDerefDerefStr
+      self.host
+  let o1 ←
+    core.option.Option.filter
+      actor.address.Address.check_host_characters.closure.Insts.CoreOpsFunctionFnOnceTupleShared3Shared1StrBool
+      o self
+  match o1 with
+  | none => ok ()
+  | some host =>
+    let a ←
+      core.fmt.rt.Argument.new_display (Shared0T.Insts.CoreFmtDisplay
+        Str.Insts.CoreFmtDisplay) host
+    let _ ←
+      core.fmt.Arguments.new
+        (Array.make 93#usize [
+          56#u8, 114#u8, 101#u8, 113#u8, 117#u8, 105#u8, 114#u8, 101#u8,
+          109#u8, 101#u8, 110#u8, 116#u8, 32#u8, 102#u8, 97#u8, 105#u8, 108#u8,
+          101#u8, 100#u8, 58#u8, 32#u8, 85#u8, 115#u8, 105#u8, 110#u8, 103#u8,
+          32#u8, 105#u8, 110#u8, 118#u8, 97#u8, 108#u8, 105#u8, 100#u8, 32#u8,
+          104#u8, 111#u8, 115#u8, 116#u8, 32#u8, 99#u8, 104#u8, 97#u8, 114#u8,
+          97#u8, 99#u8, 116#u8, 101#u8, 114#u8, 115#u8, 32#u8, 39#u8, 83#u8,
+          111#u8, 109#u8, 101#u8, 40#u8, 192#u8, 33#u8, 41#u8, 39#u8, 32#u8,
+          105#u8, 110#u8, 32#u8, 116#u8, 104#u8, 101#u8, 32#u8, 65#u8, 100#u8,
+          100#u8, 114#u8, 101#u8, 115#u8, 115#u8, 32#u8, 105#u8, 115#u8, 32#u8,
+          110#u8, 111#u8, 116#u8, 32#u8, 97#u8, 108#u8, 108#u8, 111#u8, 119#u8,
+          101#u8, 100#u8, 46#u8, 0#u8
+          ]) (Array.make 1#usize [ a ])
+    fail panic
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::from_authority]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 126:2-132:3
+    Visibility: public -/
+def actor.address.Address.from_authority
+  (protocol : Str) (host : Str) (user_info : Option Str)
+  (port : Option Std.U16) :
+  Result (Option actor.address.Address)
+  := do
+  match user_info with
+  | none =>
+    match port with
+    | none => let a ← actor.address.Address.new protocol host
+              ok (some a)
+    | some _ => ok none
+  | some system =>
+    match port with
+    | none => ok none
+    | some port1 =>
+      let a ← actor.address.Address.with_host_port protocol system host port1
+      ok (some a)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::compare_text]: loop body 0:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 162:4-169:5 -/
+@[rust_loop_body]
+def actor.address.Address.compare_text_loop.body
+  (order : Ordering) (left : core.str.iter.EncodeUtf16)
+  (right : core.str.iter.EncodeUtf16) :
+  Result (ControlFlow (Ordering × core.str.iter.EncodeUtf16 ×
+    core.str.iter.EncodeUtf16) Ordering)
+  := do
+  match order with
+  | Ordering.lt => ok (done Ordering.lt)
+  | Ordering.eq =>
+    let (o, left1) ←
+      core.str.iter.EncodeUtf16.Insts.CoreIterTraitsIteratorIteratorU16.next
+        left
+    let (o1, right1) ←
+      core.str.iter.EncodeUtf16.Insts.CoreIterTraitsIteratorIteratorU16.next
+        right
+    match o with
+    | none =>
+      match o1 with
+      | none => ok (done Ordering.eq)
+      | some _ => ok (cont (Ordering.lt, left1, right1))
+    | some left2 =>
+      match o1 with
+      | none => ok (cont (Ordering.gt, left1, right1))
+      | some right2 =>
+        let order1 ← lift (core.cmp.impls.OrdU16.cmp left2 right2)
+        ok (cont (order1, left1, right1))
+  | Ordering.gt => ok (done Ordering.gt)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::compare_text]: loop 0:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 162:4-169:5 -/
+@[rust_loop]
+def actor.address.Address.compare_text_loop
+  (order : Ordering) (left : core.str.iter.EncodeUtf16)
+  (right : core.str.iter.EncodeUtf16) :
+  Result Ordering
+  := do
+  loop
+    (fun (order1, left1, right1) =>
+      actor.address.Address.compare_text_loop.body order1 left1 right1)
+    (order, left, right)
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::compare_text]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 158:2-171:3 -/
+def actor.address.Address.compare_text
+  (left : Str) (right : Str) : Result Ordering := do
+  let left1 ← core.str.Str.encode_utf16 left
+  let right1 ← core.str.Str.encode_utf16 right
+  actor.address.Address.compare_text_loop Ordering.eq left1 right1
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::compare_hosts]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 149:2-156:3 -/
+def actor.address.Address.compare_hosts
+  (left : Option String) (right : Option String) : Result Ordering := do
+  match left with
+  | none =>
+    match right with
+    | none => ok Ordering.eq
+    | some _ => ok Ordering.lt
+  | some left1 =>
+    match right with
+    | none => ok Ordering.gt
+    | some right1 =>
+      let s ← alloc.string.String.as_str left1
+      let s1 ← alloc.string.String.as_str right1
+      actor.address.Address.compare_text s s1
+
+/-- [fraktor_actor_kernel_domain::actor::address::{fraktor_actor_kernel_domain::actor::address::Address}::compare]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 134:2-147:3 -/
+def actor.address.Address.compare
+  (self : actor.address.Address) (other : actor.address.Address) :
+  Result Ordering
+  := do
+  let s ← alloc.string.String.as_str self.protocol
+  let s1 ← alloc.string.String.as_str other.protocol
+  let o ← actor.address.Address.compare_text s s1
+  match o with
+  | Ordering.lt => ok Ordering.lt
+  | Ordering.eq =>
+    let s2 ← alloc.string.String.as_str self.system
+    let s3 ← alloc.string.String.as_str other.system
+    let o1 ← actor.address.Address.compare_text s2 s3
+    match o1 with
+    | Ordering.lt => ok Ordering.lt
+    | Ordering.eq =>
+      let o2 ← actor.address.Address.compare_hosts self.host other.host
+      match o2 with
+      | Ordering.lt => ok Ordering.lt
+      | Ordering.eq =>
+        core.option.Option.Insts.CoreCmpOrd.cmp core.cmp.OrdU16 self.port
+          other.port
+      | Ordering.gt => ok Ordering.gt
+    | Ordering.gt => ok Ordering.gt
+  | Ordering.gt => ok Ordering.gt
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::Ord for fraktor_actor_kernel_domain::actor::address::Address}::cmp]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 181:2-183:3
+    Visibility: public -/
+def actor.address.Address.Insts.CoreCmpOrd.cmp
+  (self : actor.address.Address) (other : actor.address.Address) :
+  Result Ordering
+  := do
+  actor.address.Address.compare self other
+
+/-- [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::PartialOrd<fraktor_actor_kernel_domain::actor::address::Address> for fraktor_actor_kernel_domain::actor::address::Address}::partial_cmp]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 175:2-177:3
+    Visibility: public -/
+def actor.address.Address.Insts.CoreCmpPartialOrdAddress.partial_cmp
+  (self : actor.address.Address) (other : actor.address.Address) :
+  Result (Option Ordering)
+  := do
+  let o ← actor.address.Address.Insts.CoreCmpOrd.cmp self other
+  ok (some o)
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::PartialOrd<fraktor_actor_kernel_domain::actor::address::Address> for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 174:0-178:1 -/
+@[reducible]
+impl_def actor.address.Address.Insts.CoreCmpPartialOrdAddress :
+  core.cmp.PartialOrd actor.address.Address actor.address.Address := {
+  partialEqInst := actor.address.Address.Insts.CoreCmpPartialEqAddress
+  partial_cmp :=
+    actor.address.Address.Insts.CoreCmpPartialOrdAddress.partial_cmp
+  le := core.cmp.PartialOrd.le.trait_default
+    actor.address.Address.Insts.CoreCmpPartialOrdAddress
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::actor::address::{impl core::cmp::Ord for fraktor_actor_kernel_domain::actor::address::Address}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/actor/address.rs', lines 180:0-184:1 -/
+@[reducible]
+def actor.address.Address.Insts.CoreCmpOrd : core.cmp.Ord actor.address.Address
+  := {
+  eqInst := actor.address.Address.Insts.CoreCmpEq
+  partialOrdInst := actor.address.Address.Insts.CoreCmpPartialOrdAddress
+  cmp := actor.address.Address.Insts.CoreCmpOrd.cmp
 }
 
 /-- [fraktor_actor_kernel_domain::dispatch::actor_executor_placement::{impl core::clone::Clone for fraktor_actor_kernel_domain::dispatch::actor_executor_placement::ActorExecutorPlacement}::clone]:
@@ -2220,11 +2781,12 @@ impl_def executor.pool_drain_decision.PoolDrainDecision.Insts.CoreCmpEq :
 }
 
 /-- [fraktor_actor_kernel_domain::executor::pool_drain_decision::{fraktor_actor_kernel_domain::executor::pool_drain_decision::PoolDrainDecision}::decide]:
-    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 54:2-69:3
+    Source: 'crates/fraktor-actor-kernel-domain/src/executor/pool_drain_decision.rs', lines 60:2-76:3
     Visibility: public -/
 def executor.pool_drain_decision.PoolDrainDecision.decide
   (queue_empty : Bool) (in_flight_workers : Std.Usize)
-  (deferred_completions : Std.Usize) (worker_completed_since_drive : Bool) :
+  (deferred_completions : Std.Usize) (worker_completed_since_drive : Bool)
+  (end_moves_elsewhere : Bool) :
   Result executor.pool_drain_decision.PoolDrainDecision
   := do
   if queue_empty
@@ -2237,7 +2799,10 @@ def executor.pool_drain_decision.PoolDrainDecision.decide
       else
         if worker_completed_since_drive
         then ok executor.pool_drain_decision.PoolDrainDecision.Redrive
-        else ok executor.pool_drain_decision.PoolDrainDecision.Idle
+        else
+          if end_moves_elsewhere
+          then ok executor.pool_drain_decision.PoolDrainDecision.Redrive
+          else ok executor.pool_drain_decision.PoolDrainDecision.Idle
   else ok executor.pool_drain_decision.PoolDrainDecision.DrainQueued
 
 /-- [fraktor_actor_kernel_domain::executor::termination_settle_decision::{impl core::clone::Clone for fraktor_actor_kernel_domain::executor::termination_settle_decision::TerminationSettleDecision}::clone]:
@@ -3009,6 +3574,67 @@ def fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq :
     fsm.fsm_transition_decision.FsmTransitionDecision.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_duration_millis::circuit_breaker_duration_millis]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_duration_millis.rs', lines 21:0-28:1
+    Visibility: public -/
+def pattern.circuit_breaker_duration_millis.circuit_breaker_duration_millis
+  (nanos : Std.U128) : Result (Option Std.U64) := do
+  let millis ← nanos / 1000000#u128
+  let i ← lift (IScalar.hcast .U128 core.num.I64.MAX)
+  let i1 ← i / 1000000#u128
+  if millis <= i1
+  then let i2 ← lift (UScalar.cast .U64 millis)
+       ok (some i2)
+  else ok none
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}::clone]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 23:9-23:14
+    Visibility: public -/
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone.clone
+  (self : pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass) :
+  Result pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass
+  := do
+  ok self
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 23:9-23:14 -/
+@[reducible]
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone
+  : core.clone.Clone
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass := {
+  clone :=
+    pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{impl core::marker::Copy for fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}]
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 23:16-23:20 -/
+@[reducible]
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreMarkerCopy
+  : core.marker.Copy
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass := {
+  cloneInst :=
+    pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Insts.CoreCloneClone
+}
+
+/-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::{fraktor_actor_kernel_domain::pattern::circuit_breaker_failure_class::CircuitBreakerFailureClass<'a>}::allowlist_class]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_failure_class.rs', lines 34:2-39:3
+    Visibility: public -/
+def
+  pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.allowlist_class
+  (self : pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass) :
+  Result (Option Str)
+  := do
+  match self with
+  | pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Direct
+    «class» =>
+    ok (some «class»)
+  | pattern.circuit_breaker_failure_class.CircuitBreakerFailureClass.Completion
+    cause =>
+    ok cause
+
 /-- [fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::{impl core::clone::Clone for fraktor_actor_kernel_domain::pattern::circuit_breaker_machine::CircuitBreakerMachine}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/pattern/circuit_breaker_machine.rs', lines 33:9-33:14
     Visibility: public -/
@@ -3561,6 +4187,19 @@ def pattern.reset_timeout_backoff.ResetTimeoutBackoff.remaining
   Result core.time.Duration
   := do
   core.time.Duration.saturating_sub self.current elapsed
+
+/-- [fraktor_actor_kernel_domain::pattern::resolve_circuit_breaker_setting::resolve_circuit_breaker_setting]:
+    Source: 'crates/fraktor-actor-kernel-domain/src/pattern/resolve_circuit_breaker_setting.rs', lines 21:0-29:1
+    Visibility: public -/
+def pattern.resolve_circuit_breaker_setting.resolve_circuit_breaker_setting
+  {T : Type _} (named : Option T) (default : Option T) (reference : T) :
+  Result T
+  := do
+  match named with
+  | none => match default with
+            | none => ok reference
+            | some value => ok value
+  | some value => ok value
 
 /-- [fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::{impl core::clone::Clone for fraktor_actor_kernel_domain::receive_timeout::receive_timeout_setting::ReceiveTimeoutSetting}::clone]:
     Source: 'crates/fraktor-actor-kernel-domain/src/receive_timeout/receive_timeout_setting.rs', lines 30:9-30:14

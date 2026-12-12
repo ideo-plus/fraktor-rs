@@ -227,13 +227,14 @@ N2 は crate の中の DSL を2か所に分けるので、利用者向けのま�
 
 ### 2.4 非同期の callback
 
-原典：`getAsyncCallback`（`stage/GraphStage.scala:1433`）が返す callback は、materialize の前に届いた事象をため、開始したら順に流す（状態は `NoPendingEvents`・`Pending`・`Initialized`・`Completed`、`:1462-1530` の `ConcurrentAsyncCallback`）。`invoke`（`:1507`）は島の actor に `AsyncInput` を送り（`impl/fusing/ActorGraphInterpreter.scala:624`）、actor の中で `runAsyncInput`（`impl/fusing/GraphInterpreter.scala:583-608`）が handler を呼ぶ。`invokeWithFeedback`（`stage/GraphStage.scala:1483`）は、stage が止まった後は失敗した future を返す。
+原典：`getAsyncCallback`（`stage/GraphStage.scala:1433`）が返す callback は、materialize の前に届いた事象をため、開始したら順に流す（callback の状態は `Pending`（空の列が `NoPendingEvents`）と `Initialized` の 2 つ、`:520-530` の `ConcurrentAsyncCallbackState` と `:1462-1530` の `ConcurrentAsyncCallback`）。止まったことは callback の状態ではなくロジックの側で持つ。ロジックの `asyncCallbacksInProgress` を `afterPostStop` で null にし（`:1544`、`:1661`）、それより後の `invokeWithFeedback` を失敗させる。`invoke`（`:1507`）は島の actor に `AsyncInput` を送り（`impl/fusing/ActorGraphInterpreter.scala:624`）、actor の中で `runAsyncInput`（`impl/fusing/GraphInterpreter.scala:583-608`）が handler を呼ぶ。`invokeWithFeedback`（`stage/GraphStage.scala:1483`）は、stage が止まった後は失敗した future を返す。
 
 Rust の形：
 
-- `AsyncCallback<T>` は `Arc` の共有の状態と島の actor の `ActorRef` を持つ。スレッドの境目なので `Arc` を使う。
+- `AsyncCallback<T>`（`kernel::stage`）は、ステージが持つ共有の状態への弱い参照だけを持つ。作るのは `StageLogic::async_callback(handler)` と `StageContext::async_callback(handler)` で、インタプリタが preStart の前に開始し（`beforePreStart`、`:1647-1650`）、postStop の後に止める（`afterPostStop`、`:1654-1667`）。手元の handle が弱いので、ステージ自身の handler が handle を持っても `Arc` の循環にならない。
+- 届け先は 2 段で書く。今は、インタプリタが持つ 1 本の `AsyncInputQueue` への弱い参照に積み、インタプリタの持ち手が `GraphInterpreter::run_async_inputs` で流す（インタプリタはまだ actor に載っていない）。インタプリタを `ActorGraphInterpreter` に載せる段で、届け先を島の actor の mailbox（`AsyncInput`、`impl/fusing/ActorGraphInterpreter.scala:624`）に替える。替えるのは中だけで、`AsyncCallback` の公開の口は変わらない。
 - 開始のときの順は原典の `onStart`（`stage/GraphStage.scala:1467-1478`）と同じにする。ロックの中でためた事象を取り出して状態を `NoPendingEvents` にし、ロックの外で順に島の actor へ送る。送り終えたら、もう一度ロックを取り、その間に新しくたまった事象が無ければ `Initialized` にし、あれば同じことを繰り返す。`Initialized` になるまで、ほかのスレッドの `invoke` は直接送らずにためるので、ためた事象はいつも後の `invoke` より先に mailbox に入る。handler はいつも島の actor の中で、ロックの外で走る（試作 Q3）。この順は `async_callback.qnt` の不変条件にする（§4.2）。
-- `invoke_with_feedback` は actor の kernel の future（`ask` と同じ完了の型）で返し、止まった後の失敗は `StreamDetachedException` に当たる `Err` にする（`Future[T]` の失敗は完了の値の `Err`）。
+- `invoke_with_feedback` は `AsyncFeedback`（`kernel::stage`）で返す。`AsyncFeedback` は `Future<Output = Result<(), StreamError>>` を実装する no_std の完了の型で、stream 全体で 1 つの完了の型にする（原典の `Future[Done]` に当たる）。止まった後の失敗は `StreamDetachedError`（原典の `StreamDetachedException`）を包んだ `StreamError` の `Err` で返す。actor の kernel の `AskFuture` は、型の付かない `Message` と `AskError` に結びついていて、無関係なエラーの種類が公開の口に漏れるので使わない（元帥の裁定、2026-12-12）。
 
 ### 2.5 タイマー
 

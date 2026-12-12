@@ -135,6 +135,59 @@ class CoverageGateTest(unittest.TestCase):
         self.write("tools/lean/targets/Counter.json", json.dumps({"rust_paths": [], "lean_paths": ["tools/lean/Other.lean"]}))
         self.assert_rejected("[BROKEN_EVIDENCE]", f"`{LEAN}` is in no lean_paths of tools/lean/targets/<Name>.json")
 
+    def test_lean_evidence_accepts_qualified_admit(self):
+        self.write(
+            LEAN,
+            "def CircuitBreaker.admit : Nat := 0\n"
+            "theorem count_eq_zero : CircuitBreaker.admit = 0 := by simp [CircuitBreaker.admit]\n",
+        )
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_lean_evidence_accepts_keywords_in_literals_and_names(self):
+        self.write(
+            LEAN,
+            """def «admit» : Nat := 0
+def admit' : Nat := 0
+def Nat.admit (n : Nat) : Nat := n
+def sorry₂ : Nat := 0
+def «axiom» : Nat := 0
+def «quote"» : Nat := 0
+
+theorem count_eq_zero : «admit» + admit' + Nat.admit (0 : Nat) + sorry₂ + «axiom» + «quote"» = 0 := by
+  let _text := "-- axiom; /- sorry; \\"admit\\""
+  let _raw := r#"sorry "admit" axiom"#
+  let _message := s! "sorry admit axiom {«admit»}"
+  /- sorry /- admit -/ axiom -/
+  rfl -- admit
+""",
+        )
+        result = self.run_gate()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_lean_evidence_rejects_incomplete_proofs(self):
+        cases = (
+            ("", "by admit", "admit"),
+            ("", "by .admit", "admit"),
+            ("", "sorry", "sorry"),
+            ("", 'by\n  let _message := s! "{(by sorry : Nat)}"\n  rfl', "sorry"),
+            (
+                'import Lean\nmacro "describe!" s:interpolatedStr(term) : term => `(s! $s)\n',
+                'by\n  let _message := describe! "{(by sorry : Nat)}"\n  rfl',
+                "ambiguous string interpolation",
+            ),
+            ("", "_root_.«sorryAx» _ true", "sorryAx"),
+            ("private axiom «zero proof» : (0 : Nat) = 0\n", "«zero proof»", "axiom"),
+        )
+        for prelude, proof, keyword in cases:
+            with self.subTest(proof=proof):
+                self.write(LEAN, f"{prelude}theorem count_eq_zero : (0 : Nat) = 0 := {proof}\n")
+                self.assert_rejected("[BROKEN_EVIDENCE]", f"{LEAN}#count_eq_zero", f"contains {keyword}")
+
+    def test_lean_evidence_rejects_a_theorem_name_in_a_string(self):
+        self.write(LEAN, 'def text := r#"\ntheorem count_eq_zero : 0 = 0 := rfl\n"#\n')
+        self.assert_rejected("[BROKEN_EVIDENCE]", f"{LEAN}#count_eq_zero", "not found")
+
     def test_unreadable_target_file_fails(self):
         self.write("tools/lean/targets/Counter.json", json.dumps({"lake_target": "Counter", "rust_paths": [], "lean_paths": [LEAN]}))
         self.assert_rejected("[BROKEN_EVIDENCE]", "tools/lean/targets/Counter.json: unknown keys ['lake_target']")

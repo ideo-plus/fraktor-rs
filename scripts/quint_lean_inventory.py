@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from lean_proof_source import LeanProofs, read_lean_proofs
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC = Path("docs/design/quint-lean-coverage.md")
 QNT_SECTION_HEADING = "## Quint → Lean 対応表"
@@ -23,13 +25,6 @@ SKIP_DIRS = frozenset({"target", "node_modules", ".git", "pekko"})
 BACKTICK_RE = re.compile(r"`([^`]+)`")
 ISSUE_REF_RE = re.compile(r"(?:https://github\.com/ideo-plus/fraktor-rs/issues/\d+|#\d+)")
 QNT_DECL_RE = re.compile(r"^\s*(?:pure\s+)?(val|action|def)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
-LEAN_DECL_RE = re.compile(
-    r"^[ \t]*(?:(?:private|protected|noncomputable)\s+)*"
-    r"(?P<kw>theorem|lemma|def|abbrev|inductive|structure|class|instance|axiom|opaque|namespace|end|section)\s+"
-    r"(?P<name>[A-Za-z_][A-Za-z0-9_'.]*)",
-    re.MULTILINE,
-)
-SORRY_RE = re.compile(r"\b(?:sorry|admit)\b")
 
 
 @dataclass(frozen=True)
@@ -69,45 +64,9 @@ def strip_qnt_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", without_block)
 
 
-def strip_lean_comments(text: str) -> str:
-    out: list[str] = []
-    i, depth, n = 0, 0, len(text)
-    while i < n:
-        pair = text[i : i + 2]
-        if depth == 0 and pair == "--":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if pair == "/-":
-            if depth == 0:
-                out.append(" ")
-            depth += 1
-            i += 2
-            continue
-        if depth > 0 and pair == "-/":
-            depth -= 1
-            i += 2
-            continue
-        if depth == 0 or text[i] == "\n":
-            out.append(text[i])
-        i += 1
-    return "".join(out)
-
-
 def extract_qnt_symbols(path: Path) -> set[tuple[str, str]]:
     cleaned = strip_qnt_comments(path.read_text(encoding="utf-8"))
     return {(m.group(1), m.group(2)) for m in QNT_DECL_RE.finditer(cleaned)}
-
-
-def extract_lean_theorems(path: Path) -> dict[str, str]:
-    cleaned = strip_lean_comments(path.read_text(encoding="utf-8"))
-    matches = list(LEAN_DECL_RE.finditer(cleaned))
-    theorems: dict[str, str] = {}
-    for idx, match in enumerate(matches):
-        if match.group("kw") in {"theorem", "lemma"}:
-            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
-            theorems[match.group("name")] = cleaned[match.end() : end]
-    return theorems
 
 
 def scan_inventory(root: Path) -> Inventory:
@@ -129,7 +88,7 @@ def scan_inventory(root: Path) -> Inventory:
     lean_dir = root / "tools/lean"
     if lean_dir.is_dir():
         for lf in sorted(lean_dir.rglob("*.lean")):
-            thms = tuple(extract_lean_theorems(lf).keys())
+            thms = read_lean_proofs(lf).theorems
             if thms:
                 lean_theorems[lf.relative_to(root).as_posix()] = thms
     return Inventory(all_qnt=all_qnt, qv_specs=tuple(sorted(qv_specs)), lean_theorems=lean_theorems)
@@ -192,16 +151,18 @@ def parse_coverage_doc(doc_path: Path) -> tuple[list[CoverageRow], list[ExtraLea
 
 
 def _validate_lean_ref(
-    root: Path, line_no: int, lean_path: str, theorem: str, lean_cache: dict[str, dict[str, str]]
+    root: Path, line_no: int, lean_path: str, theorem: str, lean_cache: dict[str, LeanProofs]
 ) -> list[str]:
     full = root / lean_path
     if not full.is_file():
         return [f"line {line_no}: Lean file not found: {lean_path}"]
-    theorems = lean_cache.setdefault(lean_path, extract_lean_theorems(full))
-    if theorem not in theorems:
+    if lean_path not in lean_cache:
+        lean_cache[lean_path] = read_lean_proofs(full)
+    proofs = lean_cache[lean_path]
+    if theorem not in proofs.theorems:
         return [f"line {line_no}: Lean theorem not found: {lean_path}::{theorem}"]
-    if SORRY_RE.search(theorems[theorem]):
-        return [f"line {line_no}: Lean theorem contains sorry/admit: {lean_path}::{theorem}"]
+    if proofs.forbidden:
+        return [f"line {line_no}: Lean file contains {', '.join(proofs.forbidden)}: {lean_path}::{theorem}"]
     return []
 
 
@@ -215,7 +176,7 @@ def _validate_rust_paths(root: Path, line_no: int, cell: str, label: str) -> lis
 def _validate_status_l(
     root: Path,
     row: CoverageRow,
-    lean_cache: dict[str, dict[str, str]],
+    lean_cache: dict[str, LeanProofs],
     seen_lean: set[tuple[str, str]],
 ) -> list[str]:
     refs = [token for token in BACKTICK_RE.findall(row.target) if "::" in token]
@@ -234,7 +195,7 @@ def _validate_status_l(
 
 
 def _validate_status_p(
-    root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]], _seen_lean: set[tuple[str, str]]
+    root: Path, row: CoverageRow, _lean_cache: dict[str, LeanProofs], _seen_lean: set[tuple[str, str]]
 ) -> list[str]:
     errors = _validate_rust_paths(root, row.line_no, row.target, "status P")
     if not ISSUE_REF_RE.search(row.note):
@@ -243,7 +204,7 @@ def _validate_status_p(
 
 
 def _validate_status_m(
-    _root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]], _seen_lean: set[tuple[str, str]]
+    _root: Path, row: CoverageRow, _lean_cache: dict[str, LeanProofs], _seen_lean: set[tuple[str, str]]
 ) -> list[str]:
     if row.note in EMPTY_REASONS:
         return [f"line {row.line_no}: status M requires non-empty rationale"]
@@ -251,7 +212,7 @@ def _validate_status_m(
 
 
 def _validate_status_question(
-    _root: Path, row: CoverageRow, _lean_cache: dict[str, dict[str, str]], _seen_lean: set[tuple[str, str]]
+    _root: Path, row: CoverageRow, _lean_cache: dict[str, LeanProofs], _seen_lean: set[tuple[str, str]]
 ) -> list[str]:
     if not ISSUE_REF_RE.search(row.note):
         return [f"line {row.line_no}: status ? requires issue reference (#N or URL)"]
@@ -270,7 +231,7 @@ def _validate_qnt_row(
     root: Path,
     row: CoverageRow,
     qnt_cache: dict[str, set[tuple[str, str]]],
-    lean_cache: dict[str, dict[str, str]],
+    lean_cache: dict[str, LeanProofs],
     seen_lean: set[tuple[str, str]],
 ) -> list[str]:
     errors: list[str] = []
@@ -296,7 +257,7 @@ def check_coverage(
 ) -> tuple[list[str], dict[str, int]]:
     qnt_rows, extra_rows, errors = parse_coverage_doc(doc_path)
     qnt_cache: dict[str, set[tuple[str, str]]] = {}
-    lean_cache: dict[str, dict[str, str]] = {}
+    lean_cache: dict[str, LeanProofs] = {}
 
     seen_qnt: set[tuple[str, str, str]] = set()
     seen_lean: set[tuple[str, str]] = set()

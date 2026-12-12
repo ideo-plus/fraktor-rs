@@ -25,7 +25,9 @@ mod support {
   pub(super) use remote_mbt::{call, load, mismatch};
 }
 
-use fraktor_remote_kernel::kernel::framing::{ChunkOutcome, FrameProgress, FramingPhase, TcpFramingDecoder};
+use fraktor_remote_kernel::kernel::framing::{
+  ChunkOutcome, FrameProgress, FramingError, FramingPhase, TcpFramingDecoder,
+};
 use fraktor_remote_kernel_domain::framing::{FrameLimits, StreamId, TcpMagic};
 use serde::Deserialize;
 use support::{call, int_list, load, mismatch};
@@ -56,6 +58,8 @@ struct Connection {
   emitting: bool,
   count: u64,
   last_frame: Frame,
+  behind: Tag,
+  input_ended: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -71,11 +75,17 @@ fn custom_magic() -> [TcpMagic; 2] {
 
 struct Harness {
   decoder: TcpFramingDecoder,
+  behind: &'static str,
+  input_ended: bool,
 }
 
 impl Harness {
   fn new() -> Self {
-    Self { decoder: TcpFramingDecoder::new(&DEFAULT_MAGIC, FrameLimits::DEFAULT) }
+    Self {
+      decoder: TcpFramingDecoder::new(&DEFAULT_MAGIC, FrameLimits::DEFAULT),
+      behind: "NothingBehind",
+      input_ended: false,
+    }
   }
 
   fn offer(&mut self, bytes: &[u8]) {
@@ -86,7 +96,10 @@ impl Harness {
     let (name, args) = call(action);
     match name {
       | "init" => *self = Self::new(),
-      | "initCustom" => self.decoder = TcpFramingDecoder::new(&custom_magic(), FrameLimits::DEFAULT),
+      | "initCustom" => {
+        *self = Self::new();
+        self.decoder = TcpFramingDecoder::new(&custom_magic(), FrameLimits::DEFAULT);
+      },
       | "readMagic" => {
         let n: usize = args[0].parse().expect("magic byte count");
         let at = self.decoder.magic_progress().len();
@@ -99,9 +112,37 @@ impl Harness {
         self.offer(&bytes);
       },
       | "readBody" => self.offer(&vec![0; body_length(args[0])]),
+      | "readBodyThen" => {
+        let mut bytes = vec![0; body_length(args[0])];
+        self.behind = match args[1] {
+          | "NothingBehind" => "NothingBehind",
+          | "PrefixBehind" => {
+            bytes.push(2);
+            "PrefixBehind"
+          },
+          | "BodyBehind" => {
+            bytes.extend([2, 0, 0, 0, 9]);
+            "BodyBehind"
+          },
+          | other => panic!("unexpected bytes behind a frame: {other}"),
+        };
+        self.offer(&bytes);
+      },
+      | "endInputLater" => {
+        assert_eq!(self.decoder.end_of_input(), Ok(()), "{action}: the end waits for the frame");
+        self.input_ended = true;
+      },
       | "beginEmit" => assert!(self.decoder.poll_frame().is_some(), "{action}: a complete frame is emitted"),
-      | "finishEmit" => self.decoder.consume_frame().expect("queued input parses"),
-      | "readDuringEmit" => {
+      | "beginEmitWith" => {
+        let _refusal_is_observed_in_the_phase = self.decoder.poll_frame();
+      },
+      | "finishEmit" => {
+        let consumed = self.decoder.consume_frame();
+        let truncated = self.decoder.phase() == FramingPhase::Failed;
+        assert_eq!(consumed, if truncated { Err(FramingError::Truncated) } else { Ok(()) }, "{action}");
+        self.behind = "NothingBehind";
+      },
+      | "readDuringEmit" | "readDuringEmitWith" => {
         assert_eq!(self.decoder.offer(&[1]), Ok(ChunkOutcome::Deferred), "{action}: input waits for the consumer");
       },
       | "endInput" => {
@@ -109,6 +150,9 @@ impl Harness {
       },
       | "cancelConnection" => self.decoder.cancel(),
       | other => panic!("unexpected Quint action: {other}"),
+    }
+    if matches!(self.decoder.phase(), FramingPhase::Closed | FramingPhase::Failed) {
+      self.behind = "NothingBehind";
     }
     self.observe()
   }
@@ -138,6 +182,8 @@ impl Harness {
         emitting: decoder.phase() == FramingPhase::Emitting,
         count: decoder.emitted_frames(),
         last_frame: frame(decoder.last_frame()),
+        behind: Tag { tag: self.behind.into() },
+        input_ended: self.input_ended,
       },
     }
   }
@@ -181,6 +227,39 @@ fn divergence(fixture: &str, run: &str) -> (usize, String, Connection, Connectio
 
 #[test]
 fn remote_framing_rejects_each_mutant() {
+  for (fixture, run, at, broken, observed, modelled) in [
+    (
+      include_str!("remote_framing_settle_at_length_only_traces.json"),
+      "endAfterDeliveredFrameTest",
+      23,
+      "finishEmit",
+      "Failed",
+      "Body",
+    ),
+    (
+      include_str!("remote_framing_bug_emit_partial_frame_traces.json"),
+      "bugEmitPartialFrameTest",
+      5,
+      "beginEmitWith(false)",
+      "Body",
+      "Emitting",
+    ),
+    (
+      include_str!("remote_framing_bug_read_during_emission_traces.json"),
+      "bugReadDuringEmissionTest",
+      5,
+      "readDuringEmitWith(false)",
+      "Emitting",
+      "Length",
+    ),
+  ] {
+    let (step, action, actual, expected) = divergence(fixture, run);
+    assert_eq!(
+      (step, action.as_str(), actual.phase.tag.as_str(), expected.phase.tag.as_str()),
+      (at, broken, observed, modelled)
+    );
+  }
+
   let (step, action, actual, expected) =
     divergence(include_str!("remote_framing_unconfigured_magic_traces.json"), "rejectsWrongHeaderTest");
   assert_eq!((step, action.as_str(), actual.phase.tag.as_str()), (1, "readMagic(4, \"WRON\")", "Failed"));

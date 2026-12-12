@@ -19,6 +19,13 @@ set_option maxHeartbeats 1000000
 /- You can set the `maxRecDepth` value with the `-max-recdepth` CLI option -/
 set_option maxRecDepth 2048
 
+/-- [core::str::iter::EncodeUtf16]
+    Source: '/rustc/library/core/src/str/iter.rs', lines 1496:0-1496:26
+    Name pattern: [core::str::iter::EncodeUtf16]
+    Visibility: public -/
+@[rust_type "core::str::iter::EncodeUtf16"]
+axiom core.str.iter.EncodeUtf16 : Type
+
 /-- [core::time::Duration]
     Source: '/rustc/library/core/src/time.rs', lines 83:0-83:19
     Name pattern: [core::time::Duration]

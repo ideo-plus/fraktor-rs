@@ -16,10 +16,9 @@
 
 //! An address with the UID of the system behind it (`UniqueAddress.scala`).
 
-use alloc::vec::Vec;
-use core::str;
+use alloc::{string::String, vec::Vec};
 
-use fraktor_actor_kernel::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 
 use super::{ControlPayload, ProtoWriter};
 use crate::kernel::envelope::EnvelopeError;
@@ -101,12 +100,14 @@ impl UniqueAddress {
   }
 
   pub(super) fn decode_address_message(message: &ControlPayload<'_>) -> Result<Address, EnvelopeError> {
-    let text = |number| {
+    // The generated protobuf code reads the strings with toStringUtf8, which replaces malformed
+    // UTF-8 with U+FFFD instead of rejecting the message.
+    let text = |number| -> Result<String, EnvelopeError> {
       let bytes = message.bytes(number)?.ok_or(EnvelopeError::InvalidControlPayload)?;
-      str::from_utf8(bytes).map_err(|_| EnvelopeError::InvalidControlPayload)
+      Ok(String::from_utf8_lossy(bytes).into_owned())
     };
     let port = message.varint(4)?.ok_or(EnvelopeError::InvalidControlPayload)?;
     let port = u16::try_from(port).map_err(|_| EnvelopeError::InvalidControlPayload)?;
-    Ok(Address::with_host_port(text(1)?, text(2)?, text(3)?, port))
+    Ok(Address::with_host_port(&text(1)?, &text(2)?, &text(3)?, port))
   }
 }

@@ -25,14 +25,14 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_remote_kernel::kernel::{
-  connection::{ConnectionError, InboundConnection, OutboundConnection},
+  connection::{ConnectionError, ControlConnection, InboundConnection, OutboundConnection, OwnControlLane},
   control::{ControlCodec, ControlPayload, HandshakeReq, HandshakeRsp, ProtoWriter, UniqueAddress},
-  envelope::{EnvelopeError, EnvelopeHeader, HeaderRef},
-  framing::FramingError,
+  envelope::{EnvelopeDecoder, EnvelopeError, EnvelopeHeader, HeaderRef},
+  framing::{FramingError, FramingPhase, TcpFramingDecoder},
   handshake::{
-    ArteryAssociation, AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeSettings, OutboundItem,
+    ArteryAssociation, AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeTransportSettings, OutboundItem,
   },
 };
 use fraktor_remote_kernel_domain::{
@@ -77,8 +77,11 @@ impl RemoteSerializerPort<String> for Strings<'_> {
     self.0
   }
 
-  fn serialize(&self, message: &String, write: &mut dyn FnMut(&[u8])) {
+  type Error = ();
+
+  fn serialize(&self, message: &String, write: &mut dyn FnMut(&[u8])) -> Result<(), ()> {
     write(message.as_bytes());
+    Ok(())
   }
 
   fn deserialize(&self, serializer: u32, manifest: &str, bytes: &[u8]) -> Option<String> {
@@ -104,7 +107,7 @@ impl RemoteClockPort for Epoch {
   }
 }
 
-type Outbound = OutboundConnection<String, Socket, Strings<'static>>;
+type Outbound = ControlConnection<String, Socket, Strings<'static>>;
 
 /// One system: its association with the peer, its outbound socket, and its inbound connection.
 struct System {
@@ -118,11 +121,11 @@ struct System {
 impl System {
   fn new(local: UniqueAddress, remote: Address) -> Self {
     let socket = Socket::default();
-    let outbound = Outbound::new(socket.clone(), Strings("s"), TcpMagic::DEFAULT, StreamId::Control, local.uid());
+    let outbound = Outbound::new(socket.clone(), Strings("s"), TcpMagic::DEFAULT, local.uid());
     let association = ArteryAssociation::new(
       local,
       remote,
-      HandshakeSettings::DEFAULT,
+      HandshakeTransportSettings::DEFAULT.lane(StreamId::Control),
       AssociationState::new(),
       outbound,
       NoTimers,
@@ -139,6 +142,7 @@ impl System {
       .receive(
         bytes,
         &mut self.association,
+        OwnControlLane,
         |envelope| {
           let header = envelope.header();
           let HeaderRef::Literal(manifest) = &header.manifest else {
@@ -228,6 +232,168 @@ fn two_systems_complete_the_handshake_over_bytes() {
 }
 
 #[test]
+fn a_request_on_an_ordinary_lane_is_answered_on_the_control_stream() {
+  // Pekko v2.0.0 Handshake.scala:278-285 answers with inboundContext.sendControl, whatever stream
+  // the request came on, so a system that starts on an ordinary lane still completes.
+  let address_a = UniqueAddress::new(Address::with_host_port("pekko", "sysA", "hostA", 1001), 1);
+  let address_b = UniqueAddress::new(Address::with_host_port("pekko", "sysB", "hostB", 1002), 2);
+  let lane_a = Socket::default();
+  let ordinary =
+    OutboundConnection::new(lane_a.clone(), Strings("s"), TcpMagic::DEFAULT, StreamId::Ordinary, address_a.uid());
+  let mut a = ArteryAssociation::new(
+    address_a.clone(),
+    address_b.address().clone(),
+    HandshakeTransportSettings::DEFAULT.lane(StreamId::Ordinary),
+    AssociationState::new(),
+    ordinary,
+    NoTimers,
+    Epoch,
+  );
+  let mut b = System::new(address_b.clone(), address_a.address().clone());
+  let control_b = Socket::default();
+  let mut b_control = Outbound::new(control_b.clone(), Strings("s"), TcpMagic::DEFAULT, address_b.uid());
+  let mut a_control = Outbound::new(Socket::default(), Strings("s"), TcpMagic::DEFAULT, address_a.uid());
+
+  a.pull();
+  assert_eq!(a.phase(), HandshakePhase::Waiting);
+  b.inbound
+    .receive(
+      &lane_a.drain(),
+      &mut b.association,
+      &mut b_control,
+      |_| panic!("handshake is not a user message"),
+      |error| panic!("the envelope decodes: {error:?}"),
+    )
+    .expect("well-formed framing");
+  assert_eq!(b.association.state().peer_uid(), Some(address_a.uid()));
+  let answer = control_b.drain();
+  assert_eq!(answer[..5], TcpMagic::DEFAULT.connection_header(StreamId::Control));
+  assert!(b.socket.drain().is_empty(), "nothing went out on the lane of B");
+
+  let mut inbound_a = InboundConnection::new(&[TcpMagic::DEFAULT], FrameLimits::DEFAULT);
+  inbound_a
+    .receive(
+      &answer,
+      &mut a,
+      &mut a_control,
+      |_| panic!("handshake is not a user message"),
+      |error| panic!("the envelope decodes: {error:?}"),
+    )
+    .expect("well-formed framing");
+  assert_eq!(a.phase(), HandshakePhase::Completed);
+}
+
+#[test]
+fn transport_settings_probe_liveness_on_the_control_lane_only() {
+  // Pekko v2.0.0 reference.conf:994,997,1002,1025 and ArteryTransport.scala:849-880.
+  let defaults = HandshakeTransportSettings::DEFAULT;
+  assert_eq!(defaults.quarantine_idle_outbound_after, Duration::from_secs(6 * 60 * 60));
+  assert_eq!(defaults.lane(StreamId::Control).liveness_probe_interval, Some(Duration::from_secs(2160)));
+  for stream in [StreamId::Ordinary, StreamId::Large] {
+    assert_eq!(defaults.lane(stream).liveness_probe_interval, None, "{stream:?} passes Duration.Undefined");
+  }
+  // (QuarantineIdleOutboundAfter / 10).max(HandshakeRetryInterval)
+  let slow_retry = HandshakeTransportSettings { handshake_retry_interval: Duration::from_secs(3000), ..defaults };
+  assert_eq!(slow_retry.lane(StreamId::Control).liveness_probe_interval, Some(Duration::from_secs(3000)));
+}
+
+fn association(
+  local: &UniqueAddress,
+  remote: &UniqueAddress,
+  state: AssociationState,
+) -> ArteryAssociation<String, Outbound, NoTimers, Epoch> {
+  let outbound = Outbound::new(Socket::default(), Strings("s"), TcpMagic::DEFAULT, local.uid());
+  ArteryAssociation::new(
+    local.clone(),
+    remote.address().clone(),
+    HandshakeTransportSettings::DEFAULT.lane(StreamId::Control),
+    state,
+    outbound,
+    NoTimers,
+    Epoch,
+  )
+}
+
+#[test]
+fn a_retired_uid_does_not_enter_the_lane_callback() {
+  // Pekko v2.0.0 ArteryTransport.scala:174-183 runs the uniqueRemoteAddress listener only for the
+  // UID it registers, so the lane is not left inside a callback no one finishes.
+  let old = UniqueAddress::new(Address::with_host_port("pekko", "sysA", "hostA", 1001), 1);
+  let local = UniqueAddress::new(Address::with_host_port("pekko", "sysB", "hostB", 1002), 2);
+  let mut association = association(&local, &old, AssociationState::with_peer(old.uid()));
+  association.quarantine_peer();
+  assert!(
+    association.receive_handshake(HandshakeMessage::Request(HandshakeReq::new(old, local.address().clone())), true)
+  );
+  assert_eq!(association.complete_handshake(), None);
+  assert!(!association.in_callback(), "a refused UID runs no listener");
+}
+
+#[test]
+fn a_handshake_is_admitted_while_the_lane_callback_runs() {
+  // Pekko v2.0.0 Handshake.scala:232-287: InboundHandshake is a stage of its own, so the outbound
+  // lane's completion callback does not hold back the next inbound handshake.
+  let peer = UniqueAddress::new(Address::with_host_port("pekko", "sysA", "hostA", 1001), 1);
+  let local = UniqueAddress::new(Address::with_host_port("pekko", "sysB", "hostB", 1002), 2);
+  let mut association = association(&local, &peer, AssociationState::new());
+  assert!(association.receive_handshake(HandshakeMessage::Response(HandshakeRsp::new(peer.clone())), true));
+  assert_eq!(association.complete_handshake(), None);
+  assert!(association.in_callback());
+  let request = HandshakeMessage::Request(HandshakeReq::new(peer, local.address().clone()));
+  assert!(association.receive_handshake(request, false), "admitted during the lane callback");
+  assert!(association.complete_handshake().is_some(), "and answered");
+}
+
+/// Strings; `"partial"` writes some bytes and then fails.
+struct FailsAfterWriting;
+
+impl RemoteSerializerPort<String> for FailsAfterWriting {
+  type Error = ();
+
+  fn identifier(&self, _message: &String) -> u32 {
+    99
+  }
+
+  fn manifest<'a>(&'a self, _message: &'a String) -> &'a str {
+    "s"
+  }
+
+  fn serialize(&self, message: &String, write: &mut dyn FnMut(&[u8])) -> Result<(), ()> {
+    write(message.as_bytes());
+    if message == "partial" {
+      Err(())
+    } else {
+      Ok(())
+    }
+  }
+
+  fn deserialize(&self, _serializer: u32, _manifest: &str, bytes: &[u8]) -> Option<String> {
+    String::from_utf8(bytes.to_vec()).ok()
+  }
+}
+
+#[test]
+fn bytes_of_a_failed_serialization_do_not_reach_the_next_frame() {
+  // Pekko v2.0.0 Codecs.scala:185-209 releases the envelope of the failed message.
+  let socket = Socket::default();
+  let mut connection =
+    OutboundConnection::new(socket.clone(), FailsAfterWriting, TcpMagic::DEFAULT, StreamId::Ordinary, 7);
+  for message in ["first", "partial", "second"] {
+    connection.push(OutboundItem::User(message.to_owned()));
+  }
+  assert_eq!(connection.dropped_messages(), 1);
+  let mut framing = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], FrameLimits::DEFAULT);
+  framing.offer(&socket.drain()).expect("well-formed frames");
+  let mut payloads = Vec::new();
+  while let Some(frame) = framing.poll_frame() {
+    let (_, offset) = EnvelopeHeader::decode(frame.bytes).expect("a header");
+    payloads.push(String::from_utf8(frame.bytes[offset..].to_vec()).expect("UTF-8"));
+    framing.consume_frame().expect("the next frame parses");
+  }
+  assert_eq!(payloads, ["first", "second"]);
+}
+
+#[test]
 fn messages_from_an_unknown_system_are_dropped() {
   let address_a = UniqueAddress::new(Address::with_host_port("pekko", "sysA", "hostA", 1001), 1);
   let address_b = UniqueAddress::new(Address::with_host_port("pekko", "sysB", "hostB", 1002), 2);
@@ -259,12 +425,86 @@ fn dispatches_the_complete_frame_before_rejecting_the_next_length() {
     let received = system.inbound.receive(
       &bytes,
       &mut system.association,
+      OwnControlLane,
       |_| panic!("handshake is not a user message"),
       |error| panic!("the envelope decodes: {error:?}"),
     );
     assert_eq!(received, Err(ConnectionError::Framing(FramingError::FrameLength(FrameLengthError::TooLarge))));
     assert_eq!(system.association.state().peer_uid(), Some(a.uid()), "split={split}");
   }
+}
+
+fn framed(stream: StreamId, parts: &[&[u8]]) -> Vec<u8> {
+  let mut bytes = TcpMagic::DEFAULT.connection_header(stream).to_vec();
+  parts.iter().for_each(|part| bytes.extend_from_slice(part));
+  bytes
+}
+
+#[test]
+fn a_declared_length_alone_holds_no_body_and_a_zero_length_frame_is_empty() {
+  // Pekko v2.0.0 TcpFraming.scala:118-131 takes the body only after the length; 0 is within range.
+  let limits = FrameLimits::new(16, 32);
+  let mut at_limit = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], limits);
+  at_limit.offer(&framed(StreamId::Ordinary, &[&16_u32.to_le_bytes()])).expect("the limit is accepted");
+  assert_eq!(at_limit.phase(), FramingPhase::Body);
+  assert_eq!(at_limit.frame().map(|frame| (frame.declared, frame.received)), Some((16, 0)));
+
+  let mut empty = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], limits);
+  empty.offer(&framed(StreamId::Ordinary, &[&0_u32.to_le_bytes()])).expect("an empty frame is accepted");
+  assert_eq!(empty.phase(), FramingPhase::Ready);
+  assert_eq!(empty.poll_frame().map(|frame| frame.bytes.len()), Some(0));
+}
+
+#[test]
+fn a_partial_frame_behind_a_complete_one_is_truncated_after_end_of_input() {
+  // Pekko v2.0.0 ByteStringParser.scala:66-80 emits the complete frame; TcpFraming.scala:115-116
+  // fails the truncated final frame.
+  let mut framing = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], FrameLimits::new(16, 32));
+  framing
+    .offer(&framed(StreamId::Control, &[&2_u32.to_le_bytes(), b"ok", &4_u32.to_le_bytes(), b"ab"]))
+    .expect("the first frame is ready");
+  assert_eq!(framing.end_of_input(), Ok(()));
+  assert_eq!(framing.poll_frame().map(|frame| frame.bytes), Some(b"ok".as_slice()));
+  assert_eq!(framing.consume_frame(), Err(FramingError::Truncated));
+}
+
+#[test]
+fn malformed_envelope_and_control_bytes_are_rejected_without_panicking() {
+  // A metadata width of u32::MAX reads as a negative Java int and points past the input.
+  let mut header = EnvelopeHeader {
+    version: FixedHeader::HIGHEST_VERSION,
+    actor_ref_table_version: 0,
+    manifest_table_version: 0,
+    origin_uid: 1,
+    serializer: 99,
+    sender: None,
+    recipient: None,
+    manifest: HeaderRef::Literal("m".to_owned()),
+    metadata: Some(vec![1, 2, 3]),
+  };
+  let mut huge_metadata = Vec::new();
+  header.encode(&mut huge_metadata).expect("encodable");
+  huge_metadata[FixedHeader::WIDTH..FixedHeader::WIDTH + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+  assert_eq!(EnvelopeHeader::decode(&huge_metadata), Err(EnvelopeError::TruncatedSection));
+  header.metadata = Some(Vec::new());
+  let mut short_metadata = Vec::new();
+  header.encode(&mut short_metadata).expect("encodable");
+  assert_eq!(EnvelopeHeader::decode(&short_metadata[..FixedHeader::WIDTH + 2]), Err(EnvelopeError::TruncatedSection));
+
+  // A length-delimited field whose varint length exceeds the input.
+  let huge_length = [0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f];
+  assert_eq!(
+    ControlPayload::check(ControlManifest::HandshakeReq, &huge_length),
+    Err(EnvelopeError::InvalidControlPayload)
+  );
+  assert_eq!(HandshakeReq::decode(&huge_length), Err(EnvelopeError::InvalidControlPayload));
+  assert_eq!(HandshakeRsp::decode(&huge_length), Err(EnvelopeError::InvalidControlPayload));
+
+  // A control envelope whose manifest names no control message.
+  let mut unknown_manifest = ControlCodec::frame(ControlManifest::ARTERY_SERIALIZER, "z", 1, b"").expect("a frame");
+  let mut decoder = EnvelopeDecoder::new();
+  decoder.acquire(unknown_manifest.split_off(4)).expect("an idle decoder takes the buffer");
+  assert_eq!(decoder.decode(), Err(EnvelopeError::InvalidControlPayload));
 }
 
 fn literal_frame(length: usize) -> Vec<u8> {
@@ -282,6 +522,69 @@ fn literal_lengths_are_read_as_signed_shorts() {
   assert_eq!(EnvelopeHeader::decode(&negative[4..]), Err(EnvelopeError::InvalidLiteral));
 }
 
+fn handshake_request_with_port(from: &UniqueAddress, to: &UniqueAddress, port: u64) -> Vec<u8> {
+  let address = protobuf(|writer| {
+    writer.bytes::<1>(b"pekko");
+    writer.bytes::<2>(b"sysA");
+    writer.bytes::<3>(b"hostA");
+    writer.varint::<4>(port);
+  });
+  protobuf(|writer| {
+    writer.bytes::<1>(&protobuf(|unique| {
+      unique.bytes::<1>(&address);
+      unique.varint::<2>(from.uid());
+    }));
+    writer.bytes::<2>(&UniqueAddress::encode_address(to.address()).expect("a complete address"));
+  })
+}
+
+#[test]
+fn a_handshake_response_with_an_unknown_group_is_read() {
+  // Generated protobuf-java code skips unknown fields, groups included (CodedInputStream.skipField).
+  let from = UniqueAddress::new(Address::with_host_port("pekko", "a", "h", 1001), 1);
+  let mut message = HandshakeRsp::new(from.clone()).encode().expect("a response");
+  message.extend([43, 8, 1, 44]);
+  ControlPayload::check(ControlManifest::HandshakeRsp, &message).expect("the group is skipped");
+  assert_eq!(HandshakeRsp::decode(&message), Ok(HandshakeRsp::new(from)));
+}
+
+#[test]
+fn malformed_utf8_in_an_address_reads_as_the_replacement_character() {
+  // The generated protobuf code of ArteryControlFormats reads strings with toStringUtf8.
+  let address = protobuf(|writer| {
+    writer.bytes::<1>(b"pekko");
+    writer.bytes::<2>(b"sys\xffA");
+    writer.bytes::<3>(b"hostA");
+    writer.varint::<4>(1001);
+  });
+  assert_eq!(
+    UniqueAddress::decode_address(&address),
+    Ok(Address::with_host_port("pekko", "sys\u{fffd}A", "hostA", 1001))
+  );
+}
+
+#[test]
+fn an_absent_sender_and_recipient_are_empty_literals() {
+  // Pekko v2.0.0 EnvelopeBufferPool.scala:500,510,524-526,547-548 writes null as the empty
+  // literal and reads the empty sender and recipient back as null; the manifest stays a literal.
+  let frame = ControlCodec::frame(99, "", 1, b"msg").expect("a frame");
+  assert_eq!(frame[4 + 28..4 + 28 + 6], [0, 0, 0, 0, 0, 0]);
+  let (header, _) = EnvelopeHeader::decode(&frame[4..]).expect("a header");
+  assert_eq!((header.sender, header.recipient), (None, None));
+  assert_eq!(header.manifest, HeaderRef::Literal(String::new()));
+}
+
+#[test]
+fn literal_bytes_widen_as_signed_java_bytes() {
+  // Pekko v2.0.0 EnvelopeBufferPool.scala:537-542 reads each byte with `asInstanceOf[Char]`.
+  let mut frame = ControlCodec::frame(99, "s", 1, b"msg").expect("a frame");
+  let manifest_byte = 4 + 28 + 2 + 2 + 2;
+  assert_eq!(frame[manifest_byte], b's');
+  frame[manifest_byte] = 0xE9;
+  let (header, _) = EnvelopeHeader::decode(&frame[4..]).expect("a non-ASCII byte is read");
+  assert_eq!(header.manifest, HeaderRef::Literal("\u{ffe9}".to_owned()));
+}
+
 #[test]
 fn an_undecodable_envelope_is_dropped_and_the_next_frame_is_read() {
   // Pekko v2.0.0 Codecs.scala:420-425,560-564 drops the envelope that parseHeader rejects and pulls
@@ -292,21 +595,10 @@ fn an_undecodable_envelope_is_dropped_and_the_next_frame_is_read() {
   let mut future_version = user("future");
   future_version[4] = FixedHeader::HIGHEST_VERSION + 1;
   let negative_literal = literal_frame(32_768);
-  // Codecs.scala:671-711: the Deserializer drops a control message it cannot restore.
-  let not_utf8 = protobuf(|writer| {
-    writer.bytes::<1>(b"\xff");
-    writer.bytes::<2>(b"sysA");
-    writer.bytes::<3>(b"hostA");
-    writer.varint::<4>(1001);
-  });
-  let request = protobuf(|writer| {
-    writer.bytes::<1>(&protobuf(|from| {
-      from.bytes::<1>(&not_utf8);
-      from.varint::<2>(a.uid());
-    }));
-    writer.bytes::<2>(&UniqueAddress::encode_address(b.address()).expect("a complete address"));
-  });
-  let unrestorable = ControlCodec::frame(17, "d", a.uid(), &request).expect("a frame");
+  // Codecs.scala:671-711: the Deserializer drops a control message it cannot restore. The port
+  // 65536 stands in for the environment difference that `Address` keeps the port as `u16`.
+  let unrestorable =
+    ControlCodec::frame(17, "d", a.uid(), &handshake_request_with_port(&a, &b, 65_536)).expect("a frame");
   for (broken, error) in [
     (future_version, EnvelopeError::Header(EnvelopeHeaderError::UnsupportedVersion)),
     (negative_literal, EnvelopeError::InvalidLiteral),
@@ -370,16 +662,65 @@ fn control_messages_require_remote_endpoints() {
   }
 }
 
-#[test]
-fn outbound_closes_on_an_unencodable_manifest() {
-  let long_manifest = "a".repeat(usize::from(u16::MAX) + 1);
-  for manifest in ["é", long_manifest.as_str()] {
-    let socket = Socket::default();
-    let mut connection =
-      OutboundConnection::new(socket.clone(), Strings(manifest), TcpMagic::DEFAULT, StreamId::Ordinary, 1);
-    connection.push(OutboundItem::User("hello".to_owned()));
-    assert!(socket.closed.get());
-    assert!(connection.is_closed());
-    assert!(socket.drain().is_empty());
+/// Strings whose manifest is the message itself; `"unserializable"` cannot be serialized.
+struct ManifestIsMessage;
+
+impl RemoteSerializerPort<String> for ManifestIsMessage {
+  type Error = ();
+
+  fn identifier(&self, _message: &String) -> u32 {
+    99
   }
+
+  fn manifest<'a>(&'a self, message: &'a String) -> &'a str {
+    message
+  }
+
+  fn serialize(&self, message: &String, write: &mut dyn FnMut(&[u8])) -> Result<(), ()> {
+    write(message.as_bytes());
+    if message == "unserializable" {
+      Err(())
+    } else {
+      Ok(())
+    }
+  }
+
+  fn deserialize(&self, _serializer: u32, manifest: &str, _bytes: &[u8]) -> Option<String> {
+    Some(manifest.to_owned())
+  }
+}
+
+fn assert_dropped_then_next_sent(broken: &str) {
+  let socket = Socket::default();
+  let mut connection =
+    OutboundConnection::new(socket.clone(), ManifestIsMessage, TcpMagic::DEFAULT, StreamId::Ordinary, 1);
+  connection.push(OutboundItem::User(broken.to_owned()));
+  connection.push(OutboundItem::User("next".to_owned()));
+  assert!(!socket.closed.get());
+  assert_eq!(connection.dropped_messages(), 1);
+  let written = socket.drain();
+  let header = TcpMagic::DEFAULT.connection_header(StreamId::Ordinary);
+  assert_eq!(written[..header.len()], header);
+  let frame_length = u32::from_le_bytes(written[header.len()..header.len() + 4].try_into().expect("a length")) as usize;
+  assert_eq!(written.len(), header.len() + 4 + frame_length, "exactly one frame was written");
+  let (decoded, _) = EnvelopeHeader::decode(&written[header.len() + 4..]).expect("the next message is framed");
+  assert_eq!(decoded.manifest, HeaderRef::Literal("next".to_owned()));
+}
+
+#[test]
+fn outbound_drops_an_unencodable_message_and_sends_the_next() {
+  // Pekko v2.0.0 Codecs.scala:175-209 drops a message that fails to serialize and pulls the next;
+  // EnvelopeBufferPool.scala:547-550 rejects a literal longer than 65535.
+  for broken in ["a".repeat(usize::from(u16::MAX) + 1), "unserializable".to_owned()] {
+    assert_dropped_then_next_sent(&broken);
+  }
+}
+
+#[test]
+fn a_non_ascii_literal_is_dropped_as_an_environment_difference() {
+  // Stand-in for the environment difference docs/pekko-differences/2404-non-ascii-literal-write.yaml
+  // (owner approval, item 3145 e59548): Pekko's Unsafe.copyUSAsciiStrToBytes (Unsafe.java:42-48,
+  // 101-108) writes what the JVM layout gives, so the kernel refuses the literal and drops only
+  // this message.
+  assert_dropped_then_next_sent("é");
 }

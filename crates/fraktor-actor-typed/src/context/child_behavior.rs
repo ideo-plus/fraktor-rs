@@ -139,11 +139,11 @@ impl ChildBehavior {
 /// sends only messages of that type.
 fn tell_classic<U: Send + 'static>(target: &ClassicActorRef, message: Box<dyn Any + Send>, sender: ClassicActorRef) {
   if TypeId::of::<U>() == TypeId::of::<Box<dyn Any + Send>>() {
-    target.tell(CarriedMessage::new(message), sender);
+    target.tell(CarriedMessage::new(message).into_message(), sender);
     return;
   }
   match message.downcast::<U>() {
-    | Ok(message) => target.tell(CarriedMessage::new(*message), sender),
+    | Ok(message) => target.tell(CarriedMessage::new(*message).into_message(), sender),
     | Err(_) => panic!("a child whose messages are of type {} was sent a message of another type", type_name::<U>()),
   }
 }

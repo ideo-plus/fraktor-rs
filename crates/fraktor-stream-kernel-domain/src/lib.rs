@@ -21,6 +21,7 @@
 
 #![no_std]
 
+pub mod async_slots;
 pub mod async_time;
 pub mod attributes;
 pub mod boundary;
@@ -36,4 +37,5 @@ pub mod interpreter;
 pub mod lifecycle;
 pub mod port;
 pub mod supervision;
+pub mod termination_signal;
 pub mod traversal;

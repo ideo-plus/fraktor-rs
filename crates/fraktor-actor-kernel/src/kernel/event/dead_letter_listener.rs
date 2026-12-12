@@ -243,11 +243,11 @@ fn dead_letter_marker(message_class: &str) -> LogMarker {
 /// Returns the name a log line names for the payload of `message`: a
 /// system message is named by its kind, and every other payload by its
 /// type name.
-fn payload_name(message: &Message) -> String {
+fn payload_name(message: &Message) -> &'static str {
   if let Some(system) = message.downcast_ref::<SystemMessage>() {
-    return String::from(system.class_name());
+    return system.class_name();
   }
-  String::from(message.payload_type_name())
+  message.unwrapped_type_name()
 }
 
 /// Returns the class name of the message at the bottom of every wrapped
@@ -269,15 +269,12 @@ fn leaf_message_class(message: &Message) -> &'static str {
   if let Some(inner) = message.downcast_ref::<UnhandledMessage>() {
     return leaf_message_class(inner.message());
   }
-  if let Some(system) = message.downcast_ref::<SystemMessage>() {
-    return system.class_name();
-  }
-  message.payload_type_name()
+  payload_name(message)
 }
 
 /// Returns the type name a log line names for `message`, unwrapping one
 /// dead letter layer, and the "wrapped in" suffix for a wrapped message.
-fn unwrapped(message: &Message) -> (String, String) {
+fn unwrapped(message: &Message) -> (&'static str, String) {
   if let Some(inner) = message.downcast_ref::<DeadLetter>() {
     return (payload_name(inner.message()), format!(" wrapped in [{}]", message.payload_type_name()));
   }

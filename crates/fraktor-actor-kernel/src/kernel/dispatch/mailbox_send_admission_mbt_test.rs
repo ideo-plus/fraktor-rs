@@ -57,13 +57,13 @@ use super::{Keeper, Mailbox};
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::{next_actor_ref, ActorRef},
-  actor::address::Address,
   dispatch::{RunLimits, SenderAdmissions, Throughput, UnboundedQueue},
   executor::NoOpBoundary,
   message::{Envelope, Message},
   sync::{Arc, SpinLockFactory, Weak},
   tests::{assert_rejects_mutants_at, dilated, finishes_within, pick_value, run_mbt, TraceMutant},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 const SPEC: &str = "../../crates/fraktor-actor/specs/mailbox_send_admission.qnt";
 const SEED: &str = "0x2325";

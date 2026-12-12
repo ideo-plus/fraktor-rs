@@ -18,10 +18,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fraktor_actor_kernel::kernel::actor::{
-  actor_path::{ActorPath, RootActorPath},
-  address::Address,
-};
+use fraktor_actor_kernel::kernel::actor::actor_path::{ActorPath, RootActorPath};
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_actor_typed::actor_system::ActorSystemView;
 
 /// Default name used by [`StubbedActorContext`](crate::behavior_test_kit::StubbedActorContext)

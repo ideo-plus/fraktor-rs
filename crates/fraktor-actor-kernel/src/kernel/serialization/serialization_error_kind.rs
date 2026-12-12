@@ -23,6 +23,12 @@ pub enum SerializationErrorKind {
   NotSerializable,
   /// A value or argument is incompatible with the serializer.
   IllegalArgument,
+  /// A value is not of the type that the serializer casts it to, where Pekko
+  /// throws `ClassCastException`.
+  ClassCast,
+  /// The value is absent where the serializer reads it, where Pekko throws
+  /// `NullPointerException`.
+  NullPointer,
   /// Java object serialization is disabled.
   JavaSerializationDisabled,
   /// The requested write exceeds the buffer's remaining capacity.

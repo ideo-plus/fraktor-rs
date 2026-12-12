@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 
 use fraktor_remote_kernel_domain::compression_table::{CompressionIndex, TableVersion};
 
-use super::{CompressionTableError, DecompressionTable};
+use super::DecompressionTable;
 
 /// Maps entries to their compressed ids for one table version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,23 +67,26 @@ impl<T: PartialEq> CompressionTable<T> {
     self.dictionary.iter().find(|(known, _)| known == entry).map(|(_, id)| *id)
   }
 
-  /// The decompression table (`invert`): ids must run from `0` without gaps.
+  /// The decompression table (`invert`).
   ///
-  /// # Errors
+  /// # Panics
   ///
-  /// [`CompressionTableError::NotStartingAtZero`] when the lowest id is not `0` and
-  /// [`CompressionTableError::NotGapless`] for ids with a gap.
-  pub fn invert(self) -> Result<DecompressionTable<T>, CompressionTableError> {
+  /// When the ids do not start at `0` or have a gap: the table is built locally
+  /// (`InboundCompressions.scala:532`), so `CompressionTable.scala:50-60` checks it with
+  /// `require` as a precondition.
+  #[must_use]
+  pub fn invert(self) -> DecompressionTable<T> {
     let mut dictionary = self.dictionary;
     dictionary.sort_by_key(|(_, id)| *id);
     let ids: Vec<u32> = dictionary.iter().map(|(_, id)| *id).collect();
-    if let Some(lowest) = ids.first().copied().filter(|lowest| *lowest != 0) {
-      return Err(CompressionTableError::NotStartingAtZero(lowest));
+    if let Some(lowest) = ids.first().copied() {
+      assert!(lowest == 0, "Compression table should start allocating from 0, yet lowest allocated id was {lowest}");
     }
-    if !CompressionIndex::is_gapless(&ids) {
-      return Err(CompressionTableError::NotGapless);
-    }
+    assert!(
+      CompressionIndex::is_gapless(&ids),
+      "Given compression map does not seem to be gap-less and starting from zero"
+    );
     let entries = dictionary.into_iter().map(|(entry, _)| entry).collect();
-    Ok(DecompressionTable::new(self.origin_uid, self.version, entries))
+    DecompressionTable::new(self.origin_uid, self.version, entries)
   }
 }

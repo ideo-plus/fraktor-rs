@@ -17,15 +17,15 @@
 //! Artery compression tables (`artery/compress/*.scala`, `ArteryTransport.scala:528-578`).
 
 mod compression_table;
-mod compression_table_error;
 mod decompression_table;
 mod inbound_compression;
 mod outbound_compression;
 mod peer_compression;
+mod unknown_compression_id;
 
 pub use compression_table::CompressionTable;
-pub use compression_table_error::CompressionTableError;
 pub use decompression_table::DecompressionTable;
 pub use inbound_compression::InboundCompression;
 pub use outbound_compression::OutboundCompression;
 pub use peer_compression::PeerCompression;
+pub use unknown_compression_id::UnknownCompressionId;

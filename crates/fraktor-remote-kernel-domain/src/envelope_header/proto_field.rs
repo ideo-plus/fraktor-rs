@@ -21,7 +21,9 @@ use super::{ProtoKey, Varint, WireType};
 /// A field read from a Protobuf message: its key and where its value lies.
 ///
 /// A varint value is kept in `value`; a length-delimited value occupies
-/// `bytes[value_start..value_end]`. `next` is the start of the following field.
+/// `bytes[value_start..value_end]`. A group, which only an unknown field can be, spans
+/// `bytes[value_start..value_end]` up to and including its end-group key.
+/// `value_end` is the start of the following field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtoField {
   /// The field key.
@@ -35,8 +37,13 @@ pub struct ProtoField {
 }
 
 impl ProtoField {
+  /// The deepest nesting of groups that is skipped, protobuf-java's default recursion limit
+  /// (`CodedInputStream.DEFAULT_RECURSION_LIMIT`).
+  pub const MAX_GROUP_DEPTH: usize = 100;
+
   /// Reads the field starting at `start`; `None` when the key or the value is malformed or
-  /// runs past the end of `bytes`.
+  /// runs past the end of `bytes`, for a lone end-group key, and for a group whose end-group
+  /// keys do not match its start keys.
   #[must_use]
   pub fn read(bytes: &[u8], start: usize) -> Option<Self> {
     match Varint::decode(bytes, start) {
@@ -50,6 +57,78 @@ impl ProtoField {
 
   fn value(bytes: &[u8], key: ProtoKey, after_key: usize) -> Option<Self> {
     match key.wire_type() {
+      | WireType::StartGroup => Self::group(bytes, key, after_key),
+      | WireType::EndGroup => None,
+      | _ => Self::scalar(bytes, key, after_key),
+    }
+  }
+
+  /// Skips a group as protobuf-java's `skipField` does for an unknown field: nested groups must
+  /// close with an end-group key of their own field number.
+  fn group(bytes: &[u8], key: ProtoKey, start: usize) -> Option<Self> {
+    let mut open = [0_u32; Self::MAX_GROUP_DEPTH];
+    open[0] = key.field();
+    let mut state = Some((1_usize, start));
+    while let Some((depth, position)) = state {
+      if depth == 0 {
+        break;
+      }
+      state = Self::group_step(bytes, &mut open, depth, position);
+    }
+    match state {
+      | Some((_, end)) => Some(Self { key, value: 0, value_start: start, value_end: end }),
+      | None => None,
+    }
+  }
+
+  /// Reads the key at `position` inside a group `depth` deep: the next depth and position.
+  fn group_step(
+    bytes: &[u8],
+    open: &mut [u32; Self::MAX_GROUP_DEPTH],
+    depth: usize,
+    position: usize,
+  ) -> Option<(usize, usize)> {
+    match Varint::decode(bytes, position) {
+      | Some(read) => match ProtoKey::decode(read.value) {
+        | Some(inner) => Self::group_key(bytes, open, depth, inner, read.next),
+        | None => None,
+      },
+      | None => None,
+    }
+  }
+
+  fn group_key(
+    bytes: &[u8],
+    open: &mut [u32; Self::MAX_GROUP_DEPTH],
+    depth: usize,
+    inner: ProtoKey,
+    after_key: usize,
+  ) -> Option<(usize, usize)> {
+    match inner.wire_type() {
+      | WireType::StartGroup => {
+        if depth == Self::MAX_GROUP_DEPTH {
+          None
+        } else {
+          open[depth] = inner.field();
+          Some((depth + 1, after_key))
+        }
+      },
+      | WireType::EndGroup => {
+        if open[depth - 1] == inner.field() {
+          Some((depth - 1, after_key))
+        } else {
+          None
+        }
+      },
+      | _ => match Self::scalar(bytes, inner, after_key) {
+        | Some(field) => Some((depth, field.value_end)),
+        | None => None,
+      },
+    }
+  }
+
+  fn scalar(bytes: &[u8], key: ProtoKey, after_key: usize) -> Option<Self> {
+    match key.wire_type() {
       | WireType::Varint => match Varint::decode(bytes, after_key) {
         | Some(value) => Some(Self { key, value: value.value, value_start: after_key, value_end: value.next }),
         | None => None,
@@ -60,6 +139,7 @@ impl ProtoField {
       },
       | WireType::Fixed64 => Self::fixed(bytes, key, after_key, 8),
       | WireType::Fixed32 => Self::fixed(bytes, key, after_key, 4),
+      | WireType::StartGroup | WireType::EndGroup => None,
     }
   }
 

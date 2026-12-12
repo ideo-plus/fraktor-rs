@@ -18,6 +18,9 @@
 
 /// Serializes and deserializes the user messages the kernel carries.
 pub trait RemoteSerializerPort<M> {
+  /// Why a message could not be serialized.
+  type Error;
+
   /// The serializer identifier written into the envelope header.
   fn identifier(&self, message: &M) -> u32;
 
@@ -25,7 +28,12 @@ pub trait RemoteSerializerPort<M> {
   fn manifest<'a>(&'a self, message: &'a M) -> &'a str;
 
   /// Hands the serialized bytes of `message` to `write`.
-  fn serialize(&self, message: &M, write: &mut dyn FnMut(&[u8]));
+  ///
+  /// # Errors
+  ///
+  /// The serializer's error when `message` cannot be serialized; the bytes written so far are
+  /// discarded and the message is not sent (`Codecs.scala:157,175-209`).
+  fn serialize(&self, message: &M, write: &mut dyn FnMut(&[u8])) -> Result<(), Self::Error>;
 
   /// Rebuilds a message from its serializer, manifest, and bytes; `None` when it cannot.
   fn deserialize(&self, serializer: u32, manifest: &str, bytes: &[u8]) -> Option<M>;

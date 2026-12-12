@@ -18,6 +18,7 @@ specifications under `crates/fraktor-remote-kernel/specs/`:
 | `wire_type_round_trip`, `wire_type_from_bits_total` | `remote_envelope.qnt` | `lengthDelimited`, `varint` (wire keys) |
 | `proto_key_decode_spec` | `remote_envelope.qnt` | `validPayload` (field keys) |
 | `varint_loop_progress`, `varint_decode_progress` | `remote_envelope.qnt` | `readableBody`, `payloadAdmitted` |
+| `scalar_progress`, `group_step_progress`, `group_end_in_input`, `group_key_rejects_beyond_depth`, `group_key_rejects_unmatched_end` | `remote_envelope.qnt` | `validPayload`, `payloadAdmitted` (unknown fields skipped) |
 | `control_manifest_round_trip` | `remote_envelope.qnt` | `validPayload` (manifests `d`-`i`) |
 | `timers_follow_phase` | `remote_handshake.qnt` | `timersMatchLanePhase` |
 | `first_pull_from_start_only` | `remote_handshake.qnt` | `firstPull`, `beginsWithRequest` |
@@ -27,6 +28,7 @@ specifications under `crates/fraktor-remote-kernel/specs/`:
 | `completion_requires_peer_and_destination` | `remote_handshake.qnt` | `receiveWith(_, _, true)`, `canonicalDestination` |
 | `retired_uid_never_registered` | `remote_handshake.qnt` | `publishCompletion(_, _, true, _)`, `retiredUidNotCompleted` |
 | `retired_uid_never_delivered` | `remote_handshake.qnt` | `receiveUser`, `retiredUidNotCompleted` |
+| `unregistered_peer_never_delivered` | `remote_handshake.qnt` | `receiveUser`, `userAfterCompletion` |
 | `renews_only_on_replacement` | `remote_handshake.qnt` | `replacesPeer`, `renewsOnlyOnReplacement` |
 | `response_records_use` | `remote_handshake.qnt` | `receiveTouching(_, _, _, true)`, `responseRenews` |
 | `next_version_cyclic` | `remote_compression.qnt` | `nextVersion`, `cyclicVersions` |
@@ -428,6 +430,149 @@ theorem varint_decode_progress (bytes : Slice U8) (start : Usize) :
   unfold envelope_header.varint.Varint.decode
   exact varint_loop_progress bytes (10 - (0#usize).val) 0#u64 0#u32 start 0#usize rfl (by simp)
 
+abbrev ProtoKey := envelope_header.proto_key.ProtoKey
+
+/- Informal: a value read after a key that lies within the input ends past the key and within
+the input. -/
+theorem scalar_progress (bytes : Slice U8) (key : ProtoKey) (after : Usize)
+    (hin : after.val ≤ bytes.length) :
+    envelope_header.proto_field.ProtoField.scalar bytes key after ⦃ r =>
+      ∀ f, r = some f → after.val < f.value_end.val ∧ f.value_end.val ≤ bytes.length ⦄ := by
+  unfold envelope_header.proto_field.ProtoField.scalar
+  simp only [envelope_header.proto_key.ProtoKey.impl.wire_type, bind_ok]
+  cases key.wire_type with
+  | Varint =>
+    simp only
+    step with varint_decode_progress bytes after as ⟨ o, ho ⟩
+    cases o with
+    | none => simp
+    | some v =>
+      have hv := ho v rfl
+      simp only [WP.spec_ok]
+      intro f hf
+      simp only [Option.some.injEq] at hf
+      subst hf
+      exact hv
+  | Fixed64 =>
+    unfold envelope_header.proto_field.ProtoField.fixed
+    step*
+  | LengthDelimited =>
+    simp only
+    step with varint_decode_progress bytes after as ⟨ o, ho ⟩
+    cases o with
+    | none => simp
+    | some length =>
+      have hl := ho length rfl
+      have hmod := Nat.mod_le length.value.val (2 ^ System.Platform.numBits)
+      simp only
+      unfold envelope_header.proto_field.ProtoField.delimited
+      step*
+      simp_all; scalar_tac
+  | StartGroup => simp
+  | EndGroup => simp
+  | Fixed32 =>
+    unfold envelope_header.proto_field.ProtoField.fixed
+    step*
+
+/- Informal: a start-group key at the depth limit is refused, as protobuf-java's recursion limit. -/
+theorem group_key_rejects_beyond_depth (bytes : Slice U8) (o : Array U32 100#usize) (inner : ProtoKey)
+    (after : Usize) (h : inner.wire_type = .StartGroup) :
+    envelope_header.proto_field.ProtoField.group_key bytes o
+      envelope_header.proto_field.ProtoField.MAX_GROUP_DEPTH inner after = ok (none, o) := by
+  simp [envelope_header.proto_field.ProtoField.group_key, envelope_header.proto_key.ProtoKey.impl.wire_type, h]
+
+/- Informal: an end-group key closes only the group of its own field number. -/
+theorem group_key_rejects_unmatched_end (bytes : Slice U8) (o : Array U32 100#usize) (depth : Usize)
+    (inner : ProtoKey) (after : Usize) (h : inner.wire_type = .EndGroup) (hd : 0 < depth.val)
+    (hlt : depth.val ≤ 100) (hm : o.val[depth.val - 1]! ≠ inner.field) :
+    envelope_header.proto_field.ProtoField.group_key bytes o depth inner after ⦃ r => r.1 = none ⦄ := by
+  have hlen : depth.val - 1 < o.val.length := by
+    have hsize := o.property
+    scalar_tac
+  simp only [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem hlen, Option.getD_some] at hm
+  unfold envelope_header.proto_field.ProtoField.group_key
+  simp only [envelope_header.proto_key.ProtoKey.impl.wire_type, envelope_header.proto_key.ProtoKey.impl.field, h,
+    bind_ok]
+  step*
+
+/- Informal: each step inside an open group (depth 1 to the limit, as the loop calls it) moves
+strictly forward and stays within the input. -/
+theorem group_step_progress (bytes : Slice U8) (o : Array U32 100#usize) (depth position : Usize)
+    (hd : 0 < depth.val) (hlt : depth.val ≤ 100) :
+    envelope_header.proto_field.ProtoField.group_step bytes o depth position ⦃ r =>
+      ∀ d p, r.1 = some (d, p) → position.val < p.val ∧ p.val ≤ bytes.length ∧ d.val ≤ 100 ⦄ := by
+  unfold envelope_header.proto_field.ProtoField.group_step
+  step with varint_decode_progress bytes position as ⟨ o', ho ⟩
+  cases o' with
+  | none => simp
+  | some read =>
+    have hr := ho read rfl
+    simp only
+    step with proto_key_decode_spec read.value as ⟨ k, hk ⟩
+    cases k with
+    | none => simp
+    | some inner =>
+      simp only
+      unfold envelope_header.proto_field.ProtoField.group_key
+      simp only [envelope_header.proto_key.ProtoKey.impl.wire_type, envelope_header.proto_key.ProtoKey.impl.field,
+        bind_ok]
+      have hin : read.next.val ≤ bytes.length := hr.2
+      cases inner.wire_type
+      all_goals first
+        | (simp only
+           step with scalar_progress bytes inner read.next hin as ⟨ f, hf ⟩
+           cases f with
+           | none => simp
+           | some field =>
+             have := hf field rfl
+             simp only [WP.spec_ok]
+             intro d p hp
+             simp only [Option.some.injEq, Prod.mk.injEq] at hp
+             obtain ⟨rfl, rfl⟩ := hp
+             refine ⟨?_, ?_, ?_⟩ <;> scalar_tac)
+        | (simp only [envelope_header.proto_field.ProtoField.MAX_GROUP_DEPTH]
+           step*)
+
+private theorem group_loop_end_in_input (bytes : Slice U8) :
+    ∀ (remaining : Nat) (o : Array U32 100#usize) (depth position : Usize),
+      bytes.length - position.val = remaining → position.val ≤ bytes.length → depth.val ≤ 100 →
+      envelope_header.proto_field.ProtoField.group_loop (some (depth, position)) bytes o ⦃ r =>
+        ∀ d p, r = some (d, p) → p.val ≤ bytes.length ⦄ := by
+  intro remaining
+  induction remaining using Nat.strong_induction_on with
+  | ind remaining ih =>
+    intro o depth position hremaining hpos hdepth
+    by_cases hzero : depth = 0#usize
+    · rw [envelope_header.proto_field.ProtoField.group_loop]
+      simp [hzero, hpos]
+    · rw [envelope_header.proto_field.ProtoField.group_loop]
+      simp [hzero]
+      have hpositive : 0 < depth.val := by scalar_tac
+      step with group_step_progress bytes o depth position hpositive hdepth as ⟨ state, slots, hstate ⟩
+      cases state with
+      | none => rw [envelope_header.proto_field.ProtoField.group_loop]; simp
+      | some pair =>
+        rcases pair with ⟨ depth', position' ⟩
+        obtain ⟨ hprogress, hpos', hdepth' ⟩ := hstate depth' position' rfl
+        exact ih (bytes.length - position'.val) (by scalar_tac) slots depth' position' rfl hpos' hdepth'
+
+/- Informal: the cursor after a skipped group still lies within the input. -/
+theorem group_end_in_input (bytes : Slice U8) (key : ProtoKey) (start : Usize)
+    (hstart : start.val ≤ bytes.length) :
+    envelope_header.proto_field.ProtoField.group bytes key start ⦃ r =>
+      ∀ field, r = some field → field.value_end.val ≤ bytes.length ⦄ := by
+  unfold envelope_header.proto_field.ProtoField.group
+  simp only [envelope_header.proto_key.ProtoKey.impl.field, bind_ok]
+  step as ⟨ slots, hslots ⟩
+  step with group_loop_end_in_input bytes (bytes.length - start.val) slots 1#usize start rfl hstart (by simp)
+    as ⟨ result, hresult ⟩
+  cases result with
+  | none => simp
+  | some pair =>
+    rcases pair with ⟨ depth, position ⟩
+    have hpos := hresult depth position rfl
+    simp_all
+
 /- Informal: `from_byte` inverts `to_byte` on each of the six manifests. -/
 theorem control_manifest_round_trip (m : ControlManifest) :
     ∃ b, envelope_header.control_manifest.ControlManifest.to_byte m = ok b ∧
@@ -504,15 +649,22 @@ theorem response_records_use (kind : HandshakeKind) (control fromPeer : Bool) :
 
 /- Informal: a completion renews the timestamp exactly when a different UID replaces a registered
 or quarantined one. -/
-theorem renews_only_on_replacement (registered : U64) (anyRetired : Bool) (uid : U64) :
+theorem renews_only_on_replacement (registered : Option U64) (anyRetired : Bool) (uid : U64) :
     handshake.handshake_acceptance.HandshakeAcceptance.renews registered anyRetired uid = ok true ↔
-      uid ≠ registered ∧ (registered ≠ 0#u64 ∨ anyRetired = true) := by
-  by_cases hu : uid = registered <;> by_cases hr : registered = 0#u64 <;> cases anyRetired <;>
-    simp_all [handshake.handshake_acceptance.HandshakeAcceptance.renews]
+      ((∃ r, registered = some r ∧ r ≠ uid) ∨ (registered = none ∧ anyRetired = true)) := by
+  cases registered with
+  | none => cases anyRetired <;> simp [handshake.handshake_acceptance.HandshakeAcceptance.renews]
+  | some r =>
+    by_cases h : r = uid <;> simp_all [handshake.handshake_acceptance.HandshakeAcceptance.renews]
 
 /- Informal: `delivers` requires the origin not to be retired. -/
-theorem retired_uid_never_delivered (origin peer : U64) :
+theorem retired_uid_never_delivered (origin : U64) (peer : Option U64) :
     handshake.handshake_acceptance.HandshakeAcceptance.delivers origin peer true = ok false := by
+  cases peer <;> simp [handshake.handshake_acceptance.HandshakeAcceptance.delivers]
+
+/- Informal: nothing is delivered before a peer UID is registered, whatever the origin UID. -/
+theorem unregistered_peer_never_delivered (origin : U64) (retired : Bool) :
+    handshake.handshake_acceptance.HandshakeAcceptance.delivers origin none retired = ok false := by
   simp [handshake.handshake_acceptance.HandshakeAcceptance.delivers]
 
 -- ============================================================================

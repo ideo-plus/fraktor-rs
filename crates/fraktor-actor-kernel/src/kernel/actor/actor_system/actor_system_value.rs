@@ -40,7 +40,6 @@ use crate::kernel::{
       weak_actor_system::WeakActorSystem,
       FatalErrorSettings, InvalidActorSystemNameException, RejectedExecutionException, SystemPlatform,
     },
-    address::Address,
     extension::LibraryExtension,
     logging::LoggersSetup,
     scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor},
@@ -53,6 +52,7 @@ use crate::kernel::{
   executor::{Executor, ShardBoundary},
   sync::{Arc, Weak},
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
@@ -696,6 +696,10 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.scheduler`.
   pub fn scheduler(&self) -> Arc<dyn Scheduler> {
     Arc::clone(&self.scheduler) as Arc<dyn Scheduler>
+  }
+
+  pub(crate) fn scheduler_clock(&self) -> Option<Arc<dyn Clock>> {
+    self.scheduler.monotonic_clock()
   }
 
   /// Returns the default task executor used for scheduled tasks on this system.

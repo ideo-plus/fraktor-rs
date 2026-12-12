@@ -92,3 +92,29 @@ fn fields_and_required_keys() {
   }
   assert!(ControlManifest::HandshakeReq.has_destination());
 }
+
+#[test]
+fn unknown_groups_are_skipped_as_protobuf_java_skips_them() {
+  // Field 5 as a group holding a varint and a nested group of field 6, then field 1.
+  let message = [43, 8, 1, 51, 52, 44, 10, 1, b'a'];
+  let group = ProtoField::read(&message, 0).expect("a matched group is skipped");
+  assert_eq!((group.key.field(), group.key.wire_type(), group.value_end), (5, WireType::StartGroup, 6));
+  let next = ProtoField::read(&message, group.value_end).expect("the field after the group");
+  assert_eq!((next.key.field(), next.value_start, next.value_end), (1, 8, 9));
+  let mut deep = [43_u8; ProtoField::MAX_GROUP_DEPTH + 1].to_vec();
+  deep.extend([44_u8; ProtoField::MAX_GROUP_DEPTH + 1]);
+  let rejected: [(&[u8], &str); 6] = [
+    (&[43, 52], "an end-group of another field"),
+    (&[44], "a lone end-group"),
+    (&[43, 8, 1], "an unclosed group"),
+    (&[14, 0], "wire type 6"),
+    (&[15, 0], "wire type 7"),
+    (&deep, "deeper than the recursion limit"),
+  ];
+  for (bytes, case) in rejected {
+    assert_eq!(ProtoField::read(bytes, 0), None, "{case}");
+  }
+  let mut limit = [43_u8; ProtoField::MAX_GROUP_DEPTH].to_vec();
+  limit.extend([44_u8; ProtoField::MAX_GROUP_DEPTH]);
+  assert_eq!(ProtoField::read(&limit, 0).map(|field| field.value_end), Some(limit.len()));
+}

@@ -41,7 +41,6 @@ use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::actor::actor_path::RootActorPath;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::actor_system::ActorSystem;
-use crate::kernel::actor::address::Address;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::logging::EventSink;
 #[cfg(feature = "test-support")]
@@ -55,6 +54,7 @@ use crate::kernel::actor::ActorContext;
 /// does not derive).
 #[cfg(feature = "test-support")]
 use core::any::Any;
+use fraktor_actor_kernel_domain::actor::Address;
 #[cfg(feature = "test-support")]
 use std::sync::atomic::AtomicBool;
 #[cfg(feature = "test-support")]

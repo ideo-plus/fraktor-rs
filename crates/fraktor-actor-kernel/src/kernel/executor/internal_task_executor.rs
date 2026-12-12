@@ -80,12 +80,13 @@ impl InternalTaskState {
     entries.iter().filter(|entry| **entry != Some(me)).count()
   }
 
-  fn decision_for(&self, current: Option<usize>, observed_epoch: u64) -> PoolDrainDecision {
+  fn decision_for(&self, current: Option<usize>, observed_epoch: u64, end_moves_elsewhere: bool) -> PoolDrainDecision {
     PoolDrainDecision::decide(
       self.tasks.is_empty(),
       Self::count_other(&self.in_flight, current),
       Self::count_other(&self.deferred_completions, current),
       self.completed_epoch != observed_epoch,
+      end_moves_elsewhere,
     )
   }
 
@@ -209,10 +210,12 @@ impl InternalTaskExecutor {
   }
 
   /// Evaluates [`PoolDrainDecision`] against the current queue, other contexts'
-  /// in-flight internal tasks / deferred completions, and `observed_epoch`.
-  pub(crate) fn drain_decision(&self, observed_epoch: u64) -> PoolDrainDecision {
+  /// in-flight internal tasks / deferred completions, `observed_epoch`, and
+  /// whether another context moves the end of the system on
+  /// (`end_moves_elsewhere`).
+  pub(crate) fn drain_decision(&self, observed_epoch: u64, end_moves_elsewhere: bool) -> PoolDrainDecision {
     let current = self.effective_context();
-    self.state.with(|state| state.decision_for(current, observed_epoch))
+    self.state.with(|state| state.decision_for(current, observed_epoch, end_moves_elsewhere))
   }
 
   /// Waits outside any system permit until another context finishes its
@@ -221,14 +224,14 @@ impl InternalTaskExecutor {
   pub(crate) fn wait_for_workers(&self, observed_epoch: u64) {
     let current = self.effective_context();
     let Some(signals) = self.signals.get() else {
-      if self.drain_decision(observed_epoch) == PoolDrainDecision::WaitForWorkers {
+      if self.drain_decision(observed_epoch, false) == PoolDrainDecision::WaitForWorkers {
         hint::spin_loop();
       }
       return;
     };
     let signal: Arc<dyn WakeSignal> = Arc::from(signals.new_signal());
     let registered = self.state.with(|state| {
-      if state.decision_for(current, observed_epoch) != PoolDrainDecision::WaitForWorkers {
+      if state.decision_for(current, observed_epoch, false) != PoolDrainDecision::WaitForWorkers {
         return false;
       }
       state.waiters.push(Arc::clone(&signal));

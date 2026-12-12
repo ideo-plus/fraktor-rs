@@ -44,9 +44,11 @@ scenarios:
     - decode
     mbt_replays:
     - mbt-replays/remote-envelope.json
+    mbt_excluded_reason: literalAndCompressedHeadersTest は状態遷移を持つ run だが、wire を run の中の束縛で組むため fixture の生成器が読めず、再生しない。quint test と envelope_buffer_spec.rs のリテラルの試験と全部を圧縮した試験が受ける。ほかの run は再生する
     rust_tests:
     - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     - crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs::be_able_to_encode_and_decode_headers_with_mixed_literals
+    - crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs::be_able_to_encode_and_decode_headers_with_compressed_literals
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:493-559
     - remote/src/test/scala/org/apache/pekko/remote/artery/EnvelopeBufferSpec.scala:77-224
@@ -87,10 +89,8 @@ scenarios:
     - bufferCopyTest
     quint_invariants: []
     quint_actions: []
-    mbt_replays:
-    - mbt-replays/remote-envelope.json
+    mbt_excluded_reason: bufferCopyTest は状態を持たない式の run で再生しない。quint test が式を検査し、Rust は envelope_buffer_spec.rs::produce_an_identical_copy が同じ複製を直接確かめる
     rust_tests:
-    - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
     - crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs::produce_an_identical_copy
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:571-579
@@ -251,9 +251,14 @@ gaps:
   - EARS-REN-006
 - id: GAP-REN-002
   issue: '#2505'
-  reason: 接続の段（InboundConnection）がデコードの失敗した 1 通だけを捨てて読み続けることは、remote_framing.qnt（フレームの切り出し）にも remote_envelope.qnt（デコーダの段。拒否の後に次を取ることは rejectShortOrFutureHeaderTest が持つ）にも状態が無い。前の版（失敗で接続を切る）で落ちる Rust の試験 artery_minimal_connection_test.rs::an_undecodable_envelope_is_dropped_and_the_next_frame_is_read を負の対照とし、接続の段の Quint を #2505 で追跡する。
+  reason: 接続の段（InboundConnection）がデコードの失敗した 1 通だけを捨てて読み続けることは、remote_framing.qnt（フレームの切り出し）にも remote_envelope.qnt（デコーダの段。拒否の後に次を取ることは rejectShortOrFutureHeaderTest が持つ）にも状態が無い。いまあるのは正の回帰試験 artery_minimal_connection_test.rs::an_undecodable_envelope_is_dropped_and_the_next_frame_is_read（正常・壊れた封筒・正常を同じチャンクと別々のチャンクで渡す）だけで、接続を駆動する MBT と前の版を退ける負の対照はまだ無い。それらを接続の段の Quint とあわせて #2505 で追跡する。
   ears_ids:
   - EARS-REN-010
+- id: GAP-REN-004
+  issue: '#2505'
+  reason: 正しい制御メッセージを誤って拒む変異（必須キーの表を書き換える wrong_ack_layout）は、remote_envelope.qnt の不変条件が同じ表（requiredOuter）を使うので、定義を写し直さずに破れる不変条件を書けない。Apalache で [violation] を示せないので変異の fixture から外した（元帥の裁定、#2089）。正しい ACK などの受理は run protobufControlLayoutsTest と再生が受ける。拒否の誤りを見分ける不変条件を #2505 で追跡する。
+  ears_ids:
+  - EARS-REN-005
 - id: GAP-REN-003
   issue: '#2505'
   reason: 長さ 0x8000 以上のリテラルを持つ入力（longLiteralWire）は、CI の Quint Verify が invariant を調べる step に入れていない。この PR は、main の版に対して Apalache が探索する入力を増やさない形で出すため。拒否は run rejectNegativeLiteralLengthTest と fixture の再生（変異 accept_negative_literal を含む）が受け、負の対照は step に乗らない変異 mutantNegativeLiteralStep が Apalache で payloadAdmitted を破ることで示す。step への取り込みを #2505 で追跡する。

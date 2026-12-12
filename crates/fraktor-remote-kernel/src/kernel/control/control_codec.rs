@@ -51,7 +51,7 @@ impl ControlCodec {
     Self::frame(ControlManifest::ARTERY_SERIALIZER, &manifest, origin_uid, &payload)
   }
 
-  /// The frame of one envelope with literal, empty sender and recipient: the frame header, the
+  /// The frame of one envelope without a sender or recipient: the frame header, the
   /// envelope header naming `serializer` and `manifest`, and `payload`.
   ///
   /// # Errors
@@ -65,8 +65,8 @@ impl ControlCodec {
       manifest_table_version: 0,
       origin_uid,
       serializer,
-      sender: HeaderRef::Literal(String::new()),
-      recipient: HeaderRef::Literal(String::new()),
+      sender: None,
+      recipient: None,
       manifest: HeaderRef::Literal(String::from(manifest)),
       metadata: None,
     };

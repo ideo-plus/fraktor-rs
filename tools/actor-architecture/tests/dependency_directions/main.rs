@@ -13,12 +13,16 @@ mod test_modules;
 
 const PORT: &str = "fraktor-actor-port";
 const KERNEL: &str = "fraktor-actor-kernel";
+const KERNEL_DOMAIN: &str = "fraktor-actor-kernel-domain";
 const STD: &str = "fraktor-actor-adaptor-std";
 const TOKIO: &str = "fraktor-actor-adaptor-tokio";
 const BUNDLE: &str = "fraktor-actor";
 const TYPED: &str = "fraktor-actor-typed";
+const TYPED_DOMAIN: &str = "fraktor-actor-typed-domain";
 const TESTKIT_TYPED: &str = "fraktor-testkit-typed";
-const ACTOR_CRATES: &[&str] = &[PORT, KERNEL, STD, TOKIO, BUNDLE, TYPED, TESTKIT_TYPED];
+const REMOTE_KERNEL: &str = "fraktor-remote-kernel";
+const ACTOR_CRATES: &[&str] =
+  &[PORT, KERNEL, KERNEL_DOMAIN, STD, TOKIO, BUNDLE, TYPED, TYPED_DOMAIN, TESTKIT_TYPED, REMOTE_KERNEL];
 
 const FOUNDATIONS: &[&str] = &[
   "bytes",
@@ -87,7 +91,16 @@ fn forbidden_direction(reference: &DependencyReference, production: bool) -> Opt
   let from = actor_crate(source)?;
   let to = actor_crate(target)?;
   if from != to {
-    return (!allowed_crates(from).contains(&to)).then_some("forbidden actor crate dependency");
+    if !allowed_crates(from).contains(&to) {
+      return Some("forbidden actor crate dependency");
+    }
+    if to == KERNEL_DOMAIN && matches!(from, TYPED | TESTKIT_TYPED) && crosses_kernel_value_object_boundary(reference) {
+      return Some("typed crates may only use public kernel domain value objects");
+    }
+    if to == KERNEL_DOMAIN && from == REMOTE_KERNEL && crosses_kernel_value_object_boundary(reference) {
+      return Some("remote kernel may only use public kernel domain value objects");
+    }
+    return None;
   }
   if !production {
     return None;
@@ -101,15 +114,28 @@ fn forbidden_direction(reference: &DependencyReference, production: bool) -> Opt
   None
 }
 
-/// The actor crates each actor crate may reference, the same table as
-/// `ALLOWED` in scripts/check_crate_dependencies.py.
+/// Allowed references among the actor crates checked here. The Cargo
+/// dependency table also covers crates outside this source check.
 fn allowed_crates(from: &str) -> &'static [&'static str] {
   match from {
+    | KERNEL => &[PORT, KERNEL_DOMAIN],
+    | KERNEL_DOMAIN | TYPED_DOMAIN => &[],
     | BUNDLE => &[PORT, KERNEL, STD, TOKIO],
-    | TYPED => &[PORT, KERNEL],
-    | TESTKIT_TYPED => &[PORT, KERNEL, TYPED, BUNDLE],
+    | TYPED => &[PORT, KERNEL, KERNEL_DOMAIN, TYPED_DOMAIN],
+    | TESTKIT_TYPED => &[PORT, KERNEL, KERNEL_DOMAIN, TYPED, BUNDLE],
+    | REMOTE_KERNEL => &[PORT, KERNEL, KERNEL_DOMAIN],
     | _ => &[PORT],
   }
+}
+
+fn crosses_kernel_value_object_boundary(reference: &DependencyReference) -> bool {
+  // Cargo-visible paths and their aliases resolve to the same crate root.
+  // The import supplies the module for later uses of the imported name.
+  let mut segments = reference.referenced_path().trim_start_matches("::").split("::");
+  let root = segments.next();
+  let direct = matches!(reference.kind(), ImportKind::Use | ImportKind::PubUse | ImportKind::ExternCrate)
+    || root == Some("fraktor_actor_kernel_domain");
+  direct && segments.next() != Some("actor")
 }
 
 fn actor_crate(file: &str) -> Option<&str> {

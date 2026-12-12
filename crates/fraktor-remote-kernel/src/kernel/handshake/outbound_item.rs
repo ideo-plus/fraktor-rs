@@ -18,7 +18,9 @@
 
 use crate::kernel::control::HandshakeReq;
 
-/// An element of the outbound lane.
+/// An element of the outbound lane. Stage 1B carries user messages only; a lane that carries
+/// system messages fails when one cannot be serialized instead of dropping it
+/// (`Codecs.scala:178-184`), so that branch comes with the system message envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboundItem<M> {
   /// A handshake request the lane injects.

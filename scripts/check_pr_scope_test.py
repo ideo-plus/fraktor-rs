@@ -106,6 +106,9 @@ def run_check_pr_with_oversized_python(check_pr_text: str) -> subprocess.Complet
             "check_fast_gates.sh",
             "local_rust_pause_guard.py",
             "select_fast_gates.py",
+            "select_fast_gates_inputs.py",
+            "select_fast_gates_git.py",
+            "select_fast_gates_ledger.py",
             "select_rust_scope.py",
             "select_check_pr_jobs.py",
         ):

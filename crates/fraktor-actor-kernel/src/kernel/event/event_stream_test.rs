@@ -18,6 +18,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use crate::kernel::actor::address::AddressDisplay;
 use crate::kernel::tests::dilated;
 use alloc::{
   format,
@@ -598,7 +599,7 @@ impl LoggerStartWorld {
   }
 
   fn log_source(&self) -> String {
-    format!("EventStream({})", self.system.dead_letters().path().root().address())
+    format!("EventStream({})", AddressDisplay::new(self.system.dead_letters().path().root().address()))
   }
 }
 

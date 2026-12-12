@@ -22,12 +22,8 @@ SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
-from select_fast_gates import (  # noqa: E402
-    GATE_INPUTS,
-    LEDGER_NODES,
-    ledger_path_matcher,
-    ledger_registered_inputs,
-)
+from select_fast_gates_inputs import GATE_INPUTS, LEDGER_NODES  # noqa: E402
+from select_fast_gates_ledger import ledger_path_matcher, ledger_registered_inputs  # noqa: E402
 
 AUDIT_HOOK_SOURCE = """import os, sys
 from pathlib import Path
@@ -159,7 +155,7 @@ class FastGateInputsAuditTest(unittest.TestCase):
     def test_without_pyyaml_reads_the_ledger_through_uv(self) -> None:
         child = (
             "import json, sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); "
-            "from pathlib import Path; import select_fast_gates as s; "
+            "from pathlib import Path; import select_fast_gates_ledger as s; "
             "exact, globs = s.ledger_registered_inputs(Path(sys.argv[2])); "
             "print(json.dumps([sorted(exact), list(globs)]))"
         )
@@ -175,7 +171,7 @@ class FastGateInputsAuditTest(unittest.TestCase):
     def test_without_pyyaml_and_a_failing_uv_falls_back_to_every_crate_rust_file(self) -> None:
         child = (
             "import json, sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); "
-            "from pathlib import Path; import select_fast_gates as s; "
+            "from pathlib import Path; import select_fast_gates_ledger as s; "
             "exact, globs = s.ledger_registered_inputs(Path(sys.argv[2])); "
             "print(json.dumps([sorted(exact), list(globs)]))"
         )
@@ -196,11 +192,11 @@ class FastGateInputsAuditTest(unittest.TestCase):
         """Select gates for a crates-only change on a python3 without PyYAML, with `uv` stubbed by uv_body (#2495)."""
         child = (
             "import json, sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); "
-            "import select_fast_gates as s; "
+            "import select_fast_gates as s, select_fast_gates_ledger as ledger; "
             "s.merge_base = lambda: 'base'; "
             "s.changed_paths = lambda base: {'crates/any/src/lib.rs', 'crates/any/specs/any.qnt'}; "
             "s.license_inputs_changed = lambda paths, base: False; "
-            + ("s.parse_registered_inputs = lambda out: (lambda e, g: (set(e), tuple(g)))(*json.loads(out)); "
+            + ("ledger.parse_registered_inputs = lambda out: (lambda e, g: (set(e), tuple(g)))(*json.loads(out)); "
                if pre_fix_parse else "")
             + "print(json.dumps(s.select_gates(False)))"
         )

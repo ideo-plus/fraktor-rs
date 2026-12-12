@@ -66,6 +66,18 @@ impl Dropped {
   /// a typed actor's envelope, or, for a message of another type than the
   /// actor's that a supervisor discarded, boxed in that envelope — and invokes
   /// `f` with no lock held.
+  ///
+  /// Every subscriber of the same event reads the message, as in Pekko, even
+  /// at once from several threads: a typed message only has to be `Send`, so
+  /// the readers of one event take turns, and a reader waits with no lock
+  /// held while another one runs `f`. Asking for another type than the
+  /// message's returns `None` at once, even while the message is lent out.
+  /// While `f` runs, the event counts as locked: waiting inside `f` for
+  /// another reading of the same event to end never returns. That covers
+  /// calling `with_message` again on the same event from inside `f`, waiting
+  /// inside `f` for another thread that reads the same event, and two threads
+  /// that each read one event inside a reading of another, in opposite
+  /// orders (an environment difference, `docs/pekko-differences/2476.yaml`).
   pub fn with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
     let raw = self.classic.message();
     if let Some(direct) = raw.downcast_ref::<T>() {
@@ -76,7 +88,7 @@ impl Dropped {
       return lent.message().map(f);
     }
     let boxed = raw.downcast_ref::<CarriedMessage<Box<dyn Any + Send>>>()?;
-    let lent = LentMessage::lend(boxed);
+    let lent = LentMessage::lend_carrying::<T>(boxed)?;
     lent.message().and_then(|message| message.downcast_ref::<T>()).map(f)
   }
 }

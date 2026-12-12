@@ -770,7 +770,7 @@ def envelope_header.key_set.KeySet.ADDRESS
   ok { bits := i6 }
 
 /-- [fraktor_remote_kernel_domain::envelope_header::wire_type::{fraktor_remote_kernel_domain::envelope_header::wire_type::WireType}::bits]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/wire_type.rs', lines 47:2-54:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/wire_type.rs', lines 53:2-62:3
     Visibility: public -/
 def envelope_header.wire_type.WireType.bits
   (self : envelope_header.wire_type.WireType) : Result Std.U64 := do
@@ -778,6 +778,8 @@ def envelope_header.wire_type.WireType.bits
   | envelope_header.wire_type.WireType.Varint => ok 0#u64
   | envelope_header.wire_type.WireType.Fixed64 => ok 1#u64
   | envelope_header.wire_type.WireType.LengthDelimited => ok 2#u64
+  | envelope_header.wire_type.WireType.StartGroup => ok 3#u64
+  | envelope_header.wire_type.WireType.EndGroup => ok 4#u64
   | envelope_header.wire_type.WireType.Fixed32 => ok 5#u64
 
 /-- [fraktor_remote_kernel_domain::envelope_header::proto_key::{fraktor_remote_kernel_domain::envelope_header::proto_key::ProtoKey}::raw]:
@@ -816,6 +818,13 @@ def envelope_header.key_set.KeySet.contains_all
   := do
   let i ← lift (self.bits &&& required.bits)
   ok (i = required.bits)
+
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::MAX_GROUP_DEPTH]
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 42:2-42:41
+    Visibility: public -/
+@[global_simps, irreducible]
+def envelope_header.proto_field.ProtoField.MAX_GROUP_DEPTH : Std.Usize :=
+  100#usize
 
 /-- [fraktor_remote_kernel_domain::envelope_header::varint::{fraktor_remote_kernel_domain::envelope_header::varint::Varint}::MAX_WIDTH]
     Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 27:2-27:34
@@ -884,7 +893,7 @@ def envelope_header.varint.Varint.decode
   envelope_header.varint.Varint.decode_loop bytes 0#u64 0#u32 start 0#usize
 
 /-- [fraktor_remote_kernel_domain::envelope_header::wire_type::{fraktor_remote_kernel_domain::envelope_header::wire_type::WireType}::from_bits]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/wire_type.rs', lines 35:2-43:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/wire_type.rs', lines 39:2-49:3
     Visibility: public -/
 def envelope_header.wire_type.WireType.from_bits
   (bits : Std.U64) : Result (Option envelope_header.wire_type.WireType) := do
@@ -892,6 +901,8 @@ def envelope_header.wire_type.WireType.from_bits
   | 0#uscalar => ok (some envelope_header.wire_type.WireType.Varint)
   | 1#uscalar => ok (some envelope_header.wire_type.WireType.Fixed64)
   | 2#uscalar => ok (some envelope_header.wire_type.WireType.LengthDelimited)
+  | 3#uscalar => ok (some envelope_header.wire_type.WireType.StartGroup)
+  | 4#uscalar => ok (some envelope_header.wire_type.WireType.EndGroup)
   | 5#uscalar => ok (some envelope_header.wire_type.WireType.Fixed32)
   | _ => ok none
 
@@ -933,7 +944,7 @@ def envelope_header.proto_key.ProtoKey.impl.wire_type
   ok self.wire_type
 
 /-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::fixed]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 74:2-79:3 -/
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 154:2-159:3 -/
 def envelope_header.proto_field.ProtoField.fixed
   (bytes : Slice Std.U8) (key : envelope_header.proto_key.ProtoKey)
   (start : Std.Usize) (width : Std.Usize) :
@@ -949,7 +960,7 @@ def envelope_header.proto_field.ProtoField.fixed
     ok (some { key, value := i2, value_start := start, value_end := i3 })
 
 /-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::delimited]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 66:2-72:3 -/
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 146:2-152:3 -/
 def envelope_header.proto_field.ProtoField.delimited
   (bytes : Slice Std.U8) (key : envelope_header.proto_key.ProtoKey)
   (length : Std.U64) (start : Std.Usize) :
@@ -966,9 +977,9 @@ def envelope_header.proto_field.ProtoField.delimited
     ok (some
       { key, value := length, value_start := start, value_end := «end» })
 
-/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::value]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 51:2-64:3 -/
-def envelope_header.proto_field.ProtoField.impl.value
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::scalar]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 130:2-144:3 -/
+def envelope_header.proto_field.ProtoField.scalar
   (bytes : Slice Std.U8) (key : envelope_header.proto_key.ProtoKey)
   (after_key : Std.Usize) :
   Result (Option envelope_header.proto_field.ProtoField)
@@ -996,11 +1007,150 @@ def envelope_header.proto_field.ProtoField.impl.value
     | some length =>
       envelope_header.proto_field.ProtoField.delimited bytes key length.value
         length.next
+  | envelope_header.wire_type.WireType.StartGroup => ok none
+  | envelope_header.wire_type.WireType.EndGroup => ok none
   | envelope_header.wire_type.WireType.Fixed32 =>
     envelope_header.proto_field.ProtoField.fixed bytes key after_key 4#usize
 
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_key::{fraktor_remote_kernel_domain::envelope_header::proto_key::ProtoKey}::field]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_key.rs', lines 62:2-64:3
+    Visibility: public -/
+def envelope_header.proto_key.ProtoKey.impl.field
+  (self : envelope_header.proto_key.ProtoKey) : Result Std.U32 := do
+  ok self.field
+
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::group_key]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 100:2-128:3 -/
+def envelope_header.proto_field.ProtoField.group_key
+  (bytes : Slice Std.U8) («open» : Array Std.U32 100#usize)
+  (depth : Std.Usize) (inner : envelope_header.proto_key.ProtoKey)
+  (after_key : Std.Usize) :
+  Result ((Option (Std.Usize × Std.Usize)) × (Array Std.U32 100#usize))
+  := do
+  let wt ← envelope_header.proto_key.ProtoKey.impl.wire_type inner
+  match wt with
+  | envelope_header.wire_type.WireType.Varint =>
+    let o ←
+      envelope_header.proto_field.ProtoField.scalar bytes inner after_key
+    match o with
+    | none => ok (none, «open»)
+    | some field => ok (some (depth, field.value_end), «open»)
+  | envelope_header.wire_type.WireType.Fixed64 =>
+    let o ←
+      envelope_header.proto_field.ProtoField.scalar bytes inner after_key
+    match o with
+    | none => ok (none, «open»)
+    | some field => ok (some (depth, field.value_end), «open»)
+  | envelope_header.wire_type.WireType.LengthDelimited =>
+    let o ←
+      envelope_header.proto_field.ProtoField.scalar bytes inner after_key
+    match o with
+    | none => ok (none, «open»)
+    | some field => ok (some (depth, field.value_end), «open»)
+  | envelope_header.wire_type.WireType.StartGroup =>
+    if depth = envelope_header.proto_field.ProtoField.MAX_GROUP_DEPTH
+    then ok (none, «open»)
+    else
+      let i ← envelope_header.proto_key.ProtoKey.impl.field inner
+      let open1 ← Array.update «open» depth i
+      let i1 ← depth + 1#usize
+      ok (some (i1, after_key), open1)
+  | envelope_header.wire_type.WireType.EndGroup =>
+    let i ← depth - 1#usize
+    let i1 ← Array.index_usize «open» i
+    let i2 ← envelope_header.proto_key.ProtoKey.impl.field inner
+    if i1 = i2
+    then ok (some (i, after_key), «open»)
+    else ok (none, «open»)
+  | envelope_header.wire_type.WireType.Fixed32 =>
+    let o ←
+      envelope_header.proto_field.ProtoField.scalar bytes inner after_key
+    match o with
+    | none => ok (none, «open»)
+    | some field => ok (some (depth, field.value_end), «open»)
+
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::group_step]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 85:2-98:3 -/
+def envelope_header.proto_field.ProtoField.group_step
+  (bytes : Slice Std.U8) («open» : Array Std.U32 100#usize)
+  (depth : Std.Usize) (position : Std.Usize) :
+  Result ((Option (Std.Usize × Std.Usize)) × (Array Std.U32 100#usize))
+  := do
+  let o ← envelope_header.varint.Varint.decode bytes position
+  match o with
+  | none => ok (none, «open»)
+  | some read =>
+    let o1 ← envelope_header.proto_key.ProtoKey.decode read.value
+    match o1 with
+    | none => ok (none, «open»)
+    | some inner =>
+      envelope_header.proto_field.ProtoField.group_key bytes «open» depth
+        inner read.next
+
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::group]: loop 0:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 72:4-77:5 -/
+@[rust_loop]
+def envelope_header.proto_field.ProtoField.group_loop
+  (state : Option (Std.Usize × Std.Usize)) (bytes : Slice Std.U8)
+  («open» : Array Std.U32 100#usize) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  match state with
+  | none => ok none
+  | some p =>
+    let (depth, position) := p
+    if depth = 0#usize
+    then ok state
+    else
+      let (state1, open1) ←
+        envelope_header.proto_field.ProtoField.group_step bytes «open» depth
+          position
+      envelope_header.proto_field.ProtoField.group_loop state1 bytes open1
+partial_fixpoint
+
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::group]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 68:2-82:3 -/
+def envelope_header.proto_field.ProtoField.group
+  (bytes : Slice Std.U8) (key : envelope_header.proto_key.ProtoKey)
+  (start : Std.Usize) :
+  Result (Option envelope_header.proto_field.ProtoField)
+  := do
+  let «open» := Array.repeat 100#usize 0#u32
+  let i ← envelope_header.proto_key.ProtoKey.impl.field key
+  let a ← Array.update «open» 0#usize i
+  let state ←
+    envelope_header.proto_field.ProtoField.group_loop (some (1#usize, start))
+      bytes a
+  match state with
+  | none => ok none
+  | some p =>
+    let (_, «end») := p
+    ok (some
+      { key, value := 0#u64, value_start := start, value_end := «end» })
+
+/-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::value]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 58:2-64:3 -/
+def envelope_header.proto_field.ProtoField.impl.value
+  (bytes : Slice Std.U8) (key : envelope_header.proto_key.ProtoKey)
+  (after_key : Std.Usize) :
+  Result (Option envelope_header.proto_field.ProtoField)
+  := do
+  let wt ← envelope_header.proto_key.ProtoKey.impl.wire_type key
+  match wt with
+  | envelope_header.wire_type.WireType.Varint =>
+    envelope_header.proto_field.ProtoField.scalar bytes key after_key
+  | envelope_header.wire_type.WireType.Fixed64 =>
+    envelope_header.proto_field.ProtoField.scalar bytes key after_key
+  | envelope_header.wire_type.WireType.LengthDelimited =>
+    envelope_header.proto_field.ProtoField.scalar bytes key after_key
+  | envelope_header.wire_type.WireType.StartGroup =>
+    envelope_header.proto_field.ProtoField.group bytes key after_key
+  | envelope_header.wire_type.WireType.EndGroup => ok none
+  | envelope_header.wire_type.WireType.Fixed32 =>
+    envelope_header.proto_field.ProtoField.scalar bytes key after_key
+
 /-- [fraktor_remote_kernel_domain::envelope_header::proto_field::{fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField}::read]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 41:2-49:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 48:2-56:3
     Visibility: public -/
 def envelope_header.proto_field.ProtoField.read
   (bytes : Slice Std.U8) (start : Std.Usize) :
@@ -1029,13 +1179,6 @@ def envelope_header.proto_key.ProtoKey.new
     if field > envelope_header.proto_key.ProtoKey.MAX_FIELD
     then ok none
     else ok (some { field, wire_type })
-
-/-- [fraktor_remote_kernel_domain::envelope_header::proto_key::{fraktor_remote_kernel_domain::envelope_header::proto_key::ProtoKey}::field]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_key.rs', lines 62:2-64:3
-    Visibility: public -/
-def envelope_header.proto_key.ProtoKey.impl.field
-  (self : envelope_header.proto_key.ProtoKey) : Result Std.U32 := do
-  ok self.field
 
 /-- [fraktor_remote_kernel_domain::envelope_header::varint::{fraktor_remote_kernel_domain::envelope_header::varint::Varint}::encode]: loop 0:
     Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 61:4-65:5
@@ -1324,30 +1467,28 @@ def handshake.handshake_acceptance.HandshakeAcceptance.registers
   ok (¬ uid_retired)
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::renews]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 64:2-66:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 64:2-69:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.renews
-  (registered_uid : Std.U64) (any_retired : Bool) (uid : Std.U64) :
+  (registered_uid : Option Std.U64) (any_retired : Bool) (uid : Std.U64) :
   Result Bool
   := do
-  if uid != registered_uid
-  then if registered_uid != 0#u64
-       then ok true
-       else ok any_retired
-  else ok false
+  match registered_uid with
+  | none => ok any_retired
+  | some registered => ok (registered != uid)
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::delivers]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 71:2-73:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 74:2-79:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.delivers
-  (origin_uid : Std.U64) (peer_uid : Std.U64) (origin_retired : Bool) :
+  (origin_uid : Std.U64) (peer_uid : Option Std.U64) (origin_retired : Bool) :
   Result Bool
   := do
-  if peer_uid != 0#u64
-  then if origin_uid = peer_uid
-       then ok (¬ origin_retired)
-       else ok false
-  else ok false
+  match peer_uid with
+  | none => ok false
+  | some peer => if origin_uid = peer
+                 then ok (¬ origin_retired)
+                 else ok false
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::deadline_armed]:
     Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 38:2-40:3

@@ -111,24 +111,27 @@ impl Harness {
         self.read = unit("NoRead");
       },
       | "retryAdvertisement" => {
-        let _resend_is_observed_in_the_tables = self.compression.inbound_mut().on_resend_tick();
+        let resend = self.compression.inbound_mut().on_resend_tick();
+        assert_eq!(
+          resend,
+          self.compression.inbound_mut().versions().is_advertising(),
+          "{action}: a resend is reported exactly while the advertisement goes on"
+        );
         self.read = unit("NoRead");
       },
-      | "readFrame" => {
+      | "readFrame" | "readWith" => {
         let query = args[0];
         let (uid, table_version, index) =
           (peer(field(query, "uid")), field(query, "version").parse().expect("version"), field(query, "index"));
         let index: i64 = index.parse().expect("index");
-        let value = u16::try_from(index)
-          .ok()
-          .and_then(|index| self.compression.inbound_mut().decompress(uid, version(table_version), index));
-        self.read = value.map_or_else(
-          || unit("Missing"),
-          |value| {
-            json!({ "tag": "Resolved", "value": {
-              "query": { "uid": uid, "version": table_version, "index": index }, "value": value } })
-          },
-        );
+        // The wire carries a u16 id; a negative model id stands for one past every table.
+        let wire_index = u16::try_from(index).unwrap_or(u16::MAX);
+        self.read = match self.compression.inbound_mut().decompress(uid, version(table_version), wire_index) {
+          | Ok(Some(value)) => json!({ "tag": "Resolved", "value": {
+            "query": { "uid": uid, "version": table_version, "index": index }, "value": value } }),
+          | Ok(None) => json!({ "tag": "Missing", "value": { "uid": uid, "version": table_version, "index": index } }),
+          | Err(_) => json!({ "tag": "Unknown", "value": { "uid": uid, "version": table_version, "index": index } }),
+        };
       },
       | "beginInstall" => {
         let record = args[2];
@@ -151,7 +154,7 @@ impl Harness {
         self.written =
           json!({ "tag": "Written", "value": { "symbol": symbol, "version": version.value(), "index": index } });
       },
-      | "changePeer" => {
+      | "changePeer" | "changePeerWith" => {
         self.compression.on_new_incarnation(peer(args[0]));
         self.read = unit("NoRead");
         self.written = unit("NoWrite");
@@ -219,10 +222,27 @@ fn divergence(fixture: &str, run: &str) -> (usize, String, Value, Value) {
 #[test]
 fn remote_compression_rejects_each_mutant() {
   let (step, action, actual, expected) =
+    divergence(include_str!("remote_compression_bug_decode_unknown_index_traces.json"), "bugDecodeUnknownIndexTest");
+  assert_eq!((step, action.as_str()), (1, "readWith({ uid: uidA, version: 126, index: 2 }, true, false, true)"));
+  assert_eq!((actual["read"]["tag"].clone(), expected["read"]["tag"].clone()), (json!("Unknown"), json!("Resolved")));
+
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_compression_bug_keep_tables_when_peer_changes_traces.json"),
+    "bugKeepTablesWhenPeerChangesTest",
+  );
+  assert_eq!((step, action.as_str()), (2, "changePeerWith(uidB, false)"));
+  assert_eq!((actual["tablesUid"].clone(), expected["tablesUid"].clone()), (json!(20), json!(10)));
+
+  let (step, action, actual, expected) =
     divergence(include_str!("remote_compression_keep_fourth_table_traces.json"), "retainedTablesAndWrapTest");
   assert_eq!((step, action.as_str()), (2, "acknowledge(127)"));
   assert_eq!(actual["inbound"]["old"].as_array().map(Vec::len), Some(3));
   assert_eq!(expected["inbound"]["old"].as_array().map(Vec::len), Some(4));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_compression_unknown_as_missing_traces.json"), "retainedTablesAndWrapTest");
+  assert_eq!((step, action.as_str()), (9, "readFrame({ uid: uidA, version: 0, index: -1 })"));
+  assert_eq!((actual["read"]["tag"].clone(), expected["read"]["tag"].clone()), (json!("Unknown"), json!("Missing")));
 
   let (step, action, actual, expected) =
     divergence(include_str!("remote_compression_skip_wrap_traces.json"), "retainedTablesAndWrapTest");
@@ -243,7 +263,7 @@ fn remote_compression_rejects_each_mutant() {
   let (step, action, actual, expected) =
     divergence(include_str!("remote_compression_decode_old_uid_traces.json"), "newPeerClearsTablesTest");
   assert_eq!((step, action.as_str()), (7, "readFrame({ uid: uidA, version: 1, index: 0 })"));
-  assert_eq!((actual["read"].clone(), expected["read"]["tag"].clone()), (unit("Missing"), json!("Resolved")));
+  assert_eq!((actual["read"]["tag"].clone(), expected["read"]["tag"].clone()), (json!("Missing"), json!("Resolved")));
 
   let (step, action, actual, expected) =
     divergence(include_str!("remote_compression_mix_version_and_dictionary_traces.json"), "installSnapshotTest");

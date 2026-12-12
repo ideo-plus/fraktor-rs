@@ -85,6 +85,13 @@ struct SchedulerClock {
   installed: Arc<LockCell<Option<InstalledClock>>>,
 }
 
+impl Clock for SchedulerClock {
+  fn monotonic(&self) -> Duration {
+    let (now, correction) = self.sample();
+    Duration::from_nanos(correction.apply(now) as u64)
+  }
+}
+
 impl SchedulerClock {
   fn new(base: ClockBase) -> Self {
     Self { base, installed: Arc::new(LockCell::new(SpinLockFactory.new_lock(), "SchedulerClock::installed", None)) }
@@ -703,6 +710,18 @@ impl LightArrayRevolverScheduler {
   pub(crate) fn set_timer_task_log(&self, log: TimerTaskLog) {
     let previous = self.inner.timer_task_log.with(|slot| slot.replace(log));
     drop(previous);
+  }
+
+  /// Shares the clock used for timers, including subsequent clock replacements.
+  pub(crate) fn monotonic_clock(&self) -> Option<Arc<dyn Clock>> {
+    let clock = &self.inner.clock;
+    let installed = clock.installed.with(|clock| clock.is_some());
+    let available = installed
+      || match &clock.base {
+        | ClockBase::Standalone(_) => true,
+        | ClockBase::System(boundary) => boundary.monotonic_time().is_some(),
+      };
+    available.then(|| Arc::from(Box::new(clock.clone()) as Box<dyn Clock>))
   }
 
   /// Returns the wheel origin in the clock's duration coordinates for Executor timers.

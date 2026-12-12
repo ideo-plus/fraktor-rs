@@ -67,8 +67,8 @@ impl TestCompressor {
       manifest_table_version: self.manifests.version().value(),
       origin_uid: uid,
       serializer,
-      sender: Self::reference(&self.actor_refs, &path(sender)),
-      recipient: Self::reference(&self.actor_refs, &path(recipient)),
+      sender: Some(Self::reference(&self.actor_refs, &path(sender))),
+      recipient: Some(Self::reference(&self.actor_refs, &path(recipient))),
       manifest: Self::reference(&self.manifests, manifest),
       metadata: None,
     }
@@ -78,9 +78,7 @@ impl TestCompressor {
   fn resolve(table: &CompressionTable<String>, reference: &HeaderRef) -> String {
     match reference {
       | HeaderRef::Literal(text) => text.clone(),
-      | HeaderRef::Compressed(index) => {
-        table.clone().invert().expect("gapless table").get(*index).cloned().expect("known compressed id")
-      },
+      | HeaderRef::Compressed(index) => table.clone().invert().get(*index).cloned().expect("known compressed id"),
     }
   }
 }
@@ -99,10 +97,16 @@ fn be_able_to_encode_and_decode_headers_with_compressed_literals() {
   let (decoded, _) = EnvelopeHeader::decode(&buffer).expect("decodable header");
   assert_eq!((decoded.version, decoded.origin_uid, decoded.serializer), (VERSION, 42, 4));
   assert_eq!((decoded.actor_ref_table_version, decoded.manifest_table_version), (28, 35));
-  assert!(matches!(decoded.sender, HeaderRef::Compressed(_)));
-  assert_eq!(TestCompressor::resolve(&compressor.actor_refs, &decoded.sender), path("compressable0"));
-  assert!(matches!(decoded.recipient, HeaderRef::Compressed(_)));
-  assert_eq!(TestCompressor::resolve(&compressor.actor_refs, &decoded.recipient), path("compressable1"));
+  assert!(matches!(decoded.sender, Some(HeaderRef::Compressed(_))));
+  assert_eq!(
+    TestCompressor::resolve(&compressor.actor_refs, decoded.sender.as_ref().expect("a reference")),
+    path("compressable0")
+  );
+  assert!(matches!(decoded.recipient, Some(HeaderRef::Compressed(_))));
+  assert_eq!(
+    TestCompressor::resolve(&compressor.actor_refs, decoded.recipient.as_ref().expect("a reference")),
+    path("compressable1")
+  );
   assert_eq!(TestCompressor::resolve(&compressor.manifests, &decoded.manifest), "manifest1");
 }
 
@@ -120,8 +124,8 @@ fn be_able_to_encode_and_decode_headers_with_uncompressed_literals() {
   assert_eq!(buffer.len(), expected_header_length);
   let (decoded, _) = EnvelopeHeader::decode(&buffer).expect("decodable header");
   assert_eq!((decoded.version, decoded.origin_uid, decoded.serializer), (VERSION, 42, 4));
-  assert_eq!(decoded.sender, HeaderRef::Literal(path("uncompressable0")));
-  assert_eq!(decoded.recipient, HeaderRef::Literal(path("uncompressable11")));
+  assert_eq!(decoded.sender, Some(HeaderRef::Literal(path("uncompressable0"))));
+  assert_eq!(decoded.recipient, Some(HeaderRef::Literal(path("uncompressable11"))));
   assert_eq!(decoded.manifest, HeaderRef::Literal("uncompressable3333".to_owned()));
 }
 
@@ -132,9 +136,12 @@ fn be_able_to_encode_and_decode_headers_with_mixed_literals() {
   assert_eq!(buffer.len(), FixedHeader::WIDTH + 2 + path("uncompressable1").len());
   let (decoded, _) = EnvelopeHeader::decode(&buffer).expect("decodable header");
   assert_eq!((decoded.version, decoded.origin_uid, decoded.serializer), (VERSION, 42, 4));
-  assert!(matches!(decoded.sender, HeaderRef::Compressed(_)));
-  assert_eq!(TestCompressor::resolve(&compressor.actor_refs, &decoded.sender), path("reallylongcompressablestring"));
-  assert_eq!(decoded.recipient, HeaderRef::Literal(path("uncompressable1")));
+  assert!(matches!(decoded.sender, Some(HeaderRef::Compressed(_))));
+  assert_eq!(
+    TestCompressor::resolve(&compressor.actor_refs, decoded.sender.as_ref().expect("a reference")),
+    path("reallylongcompressablestring")
+  );
+  assert_eq!(decoded.recipient, Some(HeaderRef::Literal(path("uncompressable1"))));
   assert_eq!(TestCompressor::resolve(&compressor.manifests, &decoded.manifest), "manifest1");
 
   let min_uid = i64::MIN as u64;
@@ -152,9 +159,12 @@ fn be_able_to_encode_and_decode_headers_with_mixed_literals() {
   );
   let (decoded, _) = EnvelopeHeader::decode(&buffer).expect("decodable header");
   assert_eq!((decoded.version, decoded.origin_uid as i64, decoded.serializer as i32), (VERSION, i64::MIN, -1));
-  assert_eq!(decoded.sender, HeaderRef::Literal(path("uncompressable0")));
-  assert!(matches!(decoded.recipient, HeaderRef::Compressed(_)));
-  assert_eq!(TestCompressor::resolve(&compressor.actor_refs, &decoded.recipient), path("reallylongcompressablestring"));
+  assert_eq!(decoded.sender, Some(HeaderRef::Literal(path("uncompressable0"))));
+  assert!(matches!(decoded.recipient, Some(HeaderRef::Compressed(_))));
+  assert_eq!(
+    TestCompressor::resolve(&compressor.actor_refs, decoded.recipient.as_ref().expect("a reference")),
+    path("reallylongcompressablestring")
+  );
   assert_eq!(decoded.manifest, HeaderRef::Literal("longlonglongliteralmanifest".to_owned()));
 }
 
@@ -171,8 +181,11 @@ fn be_able_to_encode_and_decode_headers_with_mixed_literals_and_payload() {
     assert_eq!(decoded, header);
     assert_eq!((decoded.version, decoded.origin_uid, decoded.serializer), (VERSION, 42, 4));
     assert_eq!(offset, expected_payload_offset);
-    assert_eq!(TestCompressor::resolve(&compressor.actor_refs, &decoded.sender), path("reallylongcompressablestring"));
-    assert_eq!(decoded.recipient, HeaderRef::Literal(path("uncompressable1")));
+    assert_eq!(
+      TestCompressor::resolve(&compressor.actor_refs, decoded.sender.as_ref().expect("a reference")),
+      path("reallylongcompressablestring")
+    );
+    assert_eq!(decoded.recipient, Some(HeaderRef::Literal(path("uncompressable1"))));
     assert_eq!(TestCompressor::resolve(&compressor.manifests, &decoded.manifest), "manifest1");
     assert_eq!(&buffer[offset..], payload);
   }

@@ -86,13 +86,15 @@ structure envelope_header.fixed_header.FixedHeader where
   manifest_tag : Std.U32
 
 /-- [fraktor_remote_kernel_domain::envelope_header::wire_type::WireType]
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/wire_type.rs', lines 21:0-30:1
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/wire_type.rs', lines 21:0-34:1
     Visibility: public -/
 @[discriminant isize]
 inductive envelope_header.wire_type.WireType where
 | Varint : envelope_header.wire_type.WireType
 | Fixed64 : envelope_header.wire_type.WireType
 | LengthDelimited : envelope_header.wire_type.WireType
+| StartGroup : envelope_header.wire_type.WireType
+| EndGroup : envelope_header.wire_type.WireType
 | Fixed32 : envelope_header.wire_type.WireType
 
 /-- [fraktor_remote_kernel_domain::envelope_header::proto_key::ProtoKey]
@@ -103,7 +105,7 @@ structure envelope_header.proto_key.ProtoKey where
   wire_type : envelope_header.wire_type.WireType
 
 /-- [fraktor_remote_kernel_domain::envelope_header::proto_field::ProtoField]
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 26:0-35:1
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/proto_field.rs', lines 28:0-37:1
     Visibility: public -/
 structure envelope_header.proto_field.ProtoField where
   key : envelope_header.proto_key.ProtoKey

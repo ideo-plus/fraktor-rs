@@ -40,9 +40,9 @@ impl<T: Send + 'static> StashedInput<T> {
   /// sends a message through the kernel.
   pub(crate) fn into_dropped_message(self) -> Message {
     match self {
-      | Self::Message(message) => Message::new(CarriedMessage::new(message)),
-      | Self::Signal(signal) => Message::new(CarriedMessage::new(signal)),
-      | Self::Bypassed(message) => Message::new(CarriedMessage::new(message)),
+      | Self::Message(message) => CarriedMessage::new(message).into_message(),
+      | Self::Signal(signal) => CarriedMessage::new(signal).into_message(),
+      | Self::Bypassed(message) => CarriedMessage::new(message).into_message(),
     }
   }
 }

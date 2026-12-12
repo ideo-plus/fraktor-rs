@@ -78,7 +78,7 @@ impl AssociationState {
   /// timestamp.
   #[must_use]
   pub fn is_replaced_by(&self, uid: u64) -> bool {
-    HandshakeAcceptance::renews(self.peer_uid.unwrap_or(0), !self.retired.is_empty(), uid)
+    HandshakeAcceptance::renews(self.peer_uid, !self.retired.is_empty(), uid)
   }
 
   /// Quarantines the current peer: its UID is retired and the next handshake must find a new one.
@@ -91,6 +91,6 @@ impl AssociationState {
   /// Whether a user message from `origin_uid` comes from the registered peer (`isKnownOrigin`).
   #[must_use]
   pub fn is_known_origin(&self, origin_uid: u64) -> bool {
-    HandshakeAcceptance::delivers(origin_uid, self.peer_uid.unwrap_or(0), self.retired.contains(&origin_uid))
+    HandshakeAcceptance::delivers(origin_uid, self.peer_uid, self.retired.contains(&origin_uid))
   }
 }

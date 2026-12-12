@@ -132,7 +132,7 @@ module remote_envelope {
     decoder' = { ...decoder, phase: Decoding, ownsBuffer: true, wire: wire, result: Unread },
   }
 
-  action decodeWithLiterals(checkFixed: bool, checkPayload: bool, preserveUid: bool, checkLiterals: bool): bool = {
+  action decodeWith(checkFixed: bool, checkPayload: bool, preserveUid: bool): bool = {
     val wire = decoder.wire
     val header = readFixed(wire.fixed)
     val decoded = if (preserveUid) header else { ...header, originUid: read32(wire.fixed, 4) }
@@ -140,15 +140,25 @@ module remote_envelope {
       decoder.phase == Decoding,
       decoder' =
         if (checkFixed and not(readableFixed(wire)) or
-            checkPayload and (payloadOffset(wire) > wire.available or not(validPayload(header, wire))) or
-            checkPayload and checkLiterals and not(readableLiterals(wire)))
+            checkPayload and (not(readableBody(wire)) or not(validPayload(header, wire))))
           { ...decoder, phase: Idle, ownsBuffer: false, result: Rejected }
         else { ...decoder, phase: Publishing, inCallback: true, result: Decoded(decoded) },
     }
   }
 
-  action decodeWith(checkFixed: bool, checkPayload: bool, preserveUid: bool): bool =
-    decodeWithLiterals(checkFixed, checkPayload, preserveUid, true)
+  // The mutant that reads a literal length of 0x8000 or more as unsigned; only the negative
+  // control uses it, so `step` keeps the decoder of `decodeWith`.
+  action decodeIgnoringLiterals = {
+    val wire = decoder.wire
+    val header = readFixed(wire.fixed)
+    all {
+      decoder.phase == Decoding,
+      decoder' =
+        if (not(readableFixed(wire)) or payloadOffset(wire) > wire.available or not(validPayload(header, wire)))
+          { ...decoder, phase: Idle, ownsBuffer: false, result: Rejected }
+        else { ...decoder, phase: Publishing, inCallback: true, result: Decoded(header) },
+    }
+  }
 
   action decode = decodeWith(true, true, true)
 
@@ -217,7 +227,7 @@ module remote_envelope {
   action mutantReentryStep = any { step, callbackInputWith(false, controlWire("d", request)) }
   // Not in `step`: the signed literal length bound is checked by this mutant only (#2505).
   action mutantNegativeLiteralStep = any {
-    step, acquire(longLiteralWire), decodeWithLiterals(true, true, true, false),
+    step, acquire(longLiteralWire), decodeIgnoringLiterals,
   }
 
   run fixedOffsetsAndMixedTagsTest =
@@ -299,7 +309,7 @@ module remote_envelope {
     init.then(acquire(invalidRequest)).then(decodeWith(true, false, true)).expect(not(payloadAdmitted))
 
   run bugAcceptNegativeLiteralLengthTest =
-    init.then(acquire(longLiteralWire)).then(decodeWithLiterals(true, true, true, false)).expect(not(payloadAdmitted))
+    init.then(acquire(longLiteralWire)).then(decodeIgnoringLiterals).expect(not(payloadAdmitted))
 
   run bugKeepDecodeBufferTest =
     init.then(acquire(exampleWire)).then(closeWith(false)).expect(not(stoppedBufferReleased))

@@ -14,30 +14,22 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Handshake timing (`reference.conf` `handshake-timeout`, `handshake-retry-interval`,
-//! `inject-handshake-interval`, `quarantine-idle-outbound-after`-driven liveness probes).
+//! The parameters of one outbound lane's handshake stage (`OutboundHandshake`,
+//! `Handshake.scala:63-70`).
 
 use core::time::Duration;
 
-/// The intervals of the outbound handshake.
+/// The intervals the `OutboundHandshake` stage of one lane takes. The transport computes them
+/// from its settings with [`super::HandshakeTransportSettings::lane`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandshakeSettings {
-  /// `handshake-timeout`: the lane fails when the handshake does not complete in time.
+  /// `timeout`: the lane fails when the handshake does not complete in time.
   pub timeout: Duration,
-  /// `handshake-retry-interval`: the resend interval while waiting for the reply.
+  /// `retryInterval`: the resend interval while waiting for the reply.
   pub retry_interval: Duration,
-  /// `inject-handshake-interval`: a `HandshakeReq` precedes the next user message after this.
+  /// `injectHandshakeInterval`: a `HandshakeReq` precedes the next user message after this.
   pub inject_interval: Duration,
-  /// The idle time after which the control lane probes the peer's liveness.
-  pub liveness_probe_interval: Duration,
-}
-
-impl HandshakeSettings {
-  /// The defaults of `reference.conf`: 20 s, 1 s, 1 s, and the 1-hour liveness probe.
-  pub const DEFAULT: Self = Self {
-    timeout: Duration::from_secs(20),
-    retry_interval: Duration::from_secs(1),
-    inject_interval: Duration::from_secs(1),
-    liveness_probe_interval: Duration::from_secs(3600),
-  };
+  /// `livenessProbeInterval`: the idle time after which the lane probes the peer's liveness;
+  /// `None` is `Duration.Undefined`, a lane without probes (`Handshake.scala:98-103`).
+  pub liveness_probe_interval: Option<Duration>,
 }

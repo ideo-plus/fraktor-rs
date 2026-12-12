@@ -29,7 +29,8 @@ fn testkit_dead_letter_warning_uses_recipient_log_class() {
 
   for (recipient, log_class) in [(sender.clone(), -1), (actor, -2), (missing, 0)] {
     let letter = DeadLetter::new("boom", sender.clone(), recipient.clone());
-    let warning = registry.unfiltered_dead_letter_warning(&letter, DeadLetterKind::WithoutSender).unwrap();
+    let warning =
+      registry.unfiltered_dead_letter_warning(&letter, DeadLetterKind::WithoutSender, CountSource::Sink).unwrap();
     assert_eq!(warning.log_source(), recipient.path().to_string());
     assert_eq!(warning.log_class(), log_class);
   }

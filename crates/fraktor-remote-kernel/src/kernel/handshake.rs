@@ -19,14 +19,20 @@
 
 mod artery_association;
 mod association_state;
+mod control_sender;
 mod handshake_message;
 mod handshake_outlet;
+mod handshake_reply;
 mod handshake_settings;
+mod handshake_transport_settings;
 mod outbound_item;
 
 pub use artery_association::ArteryAssociation;
 pub use association_state::AssociationState;
+pub use control_sender::ControlSender;
 pub use handshake_message::HandshakeMessage;
 pub use handshake_outlet::HandshakeOutlet;
+pub use handshake_reply::HandshakeReply;
 pub use handshake_settings::HandshakeSettings;
+pub use handshake_transport_settings::HandshakeTransportSettings;
 pub use outbound_item::OutboundItem;

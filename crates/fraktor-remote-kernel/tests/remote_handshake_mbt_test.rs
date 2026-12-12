@@ -31,14 +31,15 @@ use std::{
   time::Duration,
 };
 
-use fraktor_actor_kernel::kernel::actor::address::Address;
+use fraktor_actor_kernel_domain::actor::Address;
 use fraktor_remote_kernel::kernel::{
   control::{HandshakeReq, HandshakeRsp, UniqueAddress},
   handshake::{
-    ArteryAssociation, AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeSettings, OutboundItem,
+    ArteryAssociation, AssociationState, ControlSender, HandshakeMessage, HandshakeOutlet, HandshakeReply,
+    HandshakeTransportSettings, OutboundItem,
   },
 };
-use fraktor_remote_kernel_domain::handshake::HandshakePhase;
+use fraktor_remote_kernel_domain::{framing::StreamId, handshake::HandshakePhase};
 use fraktor_remote_port::{RemoteClockPort, RemoteTimerPort, TimerKey};
 use serde_json::{json, Value};
 use support::{call, load, mismatch};
@@ -69,8 +70,11 @@ impl HandshakeOutlet<u32> for Outlet {
       },
     }
   }
+}
 
-  fn reply(&mut self, response: HandshakeRsp) {
+impl ControlSender for Outlet {
+  fn send_control(&mut self, reply: HandshakeReply) {
+    let response = reply.into_response();
     let mut recorded = self.0.borrow_mut();
     recorded.replies += 1;
     recorded.reply = peer(response.from());
@@ -133,6 +137,9 @@ fn handshake(arg: &str) -> HandshakeMessage {
   let remote = UniqueAddress::new(address("remote"), REMOTE_UID);
   match arg {
     | "ResponseFrom(remote)" => HandshakeMessage::Response(HandshakeRsp::new(remote)),
+    | "ResponseFrom(zeroPeer)" => {
+      HandshakeMessage::Response(HandshakeRsp::new(UniqueAddress::new(address("remote"), 0)))
+    },
     | "ResponseFrom({ ...remote, uid: local.uid })" => {
       HandshakeMessage::Response(HandshakeRsp::new(UniqueAddress::new(address("remote"), LOCAL_UID)))
     },
@@ -152,6 +159,11 @@ fn handshake(arg: &str) -> HandshakeMessage {
     },
     | other => panic!("unexpected handshake message: {other}"),
   }
+}
+
+/// The model's `unregistered` (-1) for no peer UID, the UID otherwise.
+fn model_uid(uid: Option<u64>) -> i64 {
+  uid.map_or(-1, |uid| i64::try_from(uid).expect("a model UID"))
 }
 
 fn uid(arg: &str) -> u64 {
@@ -179,8 +191,11 @@ struct Harness {
   incoming: Value,
   requests_at_callback: u64,
   idle_at_callback: bool,
-  peer_at_callback: u64,
+  peer_at_callback: i64,
+  renewed_at_callback: bool,
   responded_since_idle: bool,
+  inject_ticked: bool,
+  admissible_receipt: bool,
 }
 
 impl Harness {
@@ -189,7 +204,7 @@ impl Harness {
     let association = Association::new(
       UniqueAddress::new(address("local"), LOCAL_UID),
       address("remote"),
-      HandshakeSettings::DEFAULT,
+      HandshakeTransportSettings::DEFAULT.lane(StreamId::Control),
       state,
       outlet.clone(),
       timers.clone(),
@@ -203,8 +218,11 @@ impl Harness {
       incoming: Value::Null,
       requests_at_callback: 0,
       idle_at_callback: false,
-      peer_at_callback: 0,
+      peer_at_callback: -1,
+      renewed_at_callback: false,
       responded_since_idle: false,
+      inject_ticked: false,
+      admissible_receipt: false,
     };
     harness.fresh_lane();
     harness
@@ -217,8 +235,10 @@ impl Harness {
     self.incoming = unit("NoIncoming");
     self.requests_at_callback = 0;
     self.idle_at_callback = false;
-    self.peer_at_callback = 0;
+    self.peer_at_callback = -1;
+    self.renewed_at_callback = false;
     self.responded_since_idle = false;
+    self.inject_ticked = false;
   }
 
   fn apply(&mut self, action: &str) -> Value {
@@ -226,33 +246,51 @@ impl Harness {
     match name {
       | "init" => *self = Self::new(AssociationState::new()),
       | "initKnown" => *self = Self::new(AssociationState::with_peer(REMOTE_UID)),
-      | "firstPull" | "nextPull" | "reentrantPull" => self.association.pull(),
+      | "firstPull" | "nextPull" | "reentrantPull" | "reenterWith" => self.association.pull(),
       | "retryTick" => self.association.on_timer(TimerKey::HandshakeRetry),
       | "offerUser" => self.association.offer(7).expect("the lane takes the offer"),
-      | "sendUser" => self.association.push_next(),
-      | "injectTick" => self.association.on_timer(TimerKey::InjectHandshake),
+      | "sendUser" | "sendUserWith" => self.association.push_next(),
+      | "injectTick" => {
+        self.association.on_timer(TimerKey::InjectHandshake);
+        self.inject_ticked = true;
+      },
       | "idleElapsed" => {
-        let interval = HandshakeSettings::DEFAULT.liveness_probe_interval.as_nanos();
+        let interval = HandshakeTransportSettings::DEFAULT.liveness_probe_interval().as_nanos();
         self.clock.0.set(self.clock.0.get() + u64::try_from(interval).expect("interval"));
         self.responded_since_idle = false;
       },
       | "livenessTick" => self.association.on_timer(TimerKey::LivenessProbe),
-      | "receiveHandshake" => {
+      | "receiveHandshake" | "receiveWith" => {
         let message = handshake(args[0]);
         let control = args[1] == "true";
         let responded = control
           && matches!(&message, HandshakeMessage::Response(response) if response.from().address() == &address("remote"));
-        let _admission_is_observed_in_deferred = self.association.receive_handshake(message, control);
+        self.admissible_receipt = self.association.receive_handshake(message, control);
         self.responded_since_idle |= responded;
       },
-      | "completeHandshake" => {
-        self.requests_at_callback = self.outlet.0.borrow().requests;
-        self.idle_at_callback = self.association.idle_long_enough();
-        self.peer_at_callback = self.association.state().peer_uid().unwrap_or(0);
-        self.association.complete_handshake();
+      | "completeHandshake" | "completeKeepingDeferred" => {
+        let requests = self.outlet.0.borrow().requests;
+        let idle = self.association.idle_long_enough();
+        let peer = model_uid(self.association.state().peer_uid());
+        let from = self.association.deferred().map(|message| match message {
+          | HandshakeMessage::Request(request) => request.from().uid(),
+          | HandshakeMessage::Response(response) => response.from().uid(),
+        });
+        let reply = self.association.complete_handshake();
+        // The model takes these snapshots when a completion registers its UID.
+        if from.is_some() && self.association.state().peer_uid() == from {
+          self.requests_at_callback = requests;
+          self.idle_at_callback = idle;
+          self.peer_at_callback = peer;
+          self.renewed_at_callback = idle && !self.association.idle_long_enough();
+        }
+        if let Some(reply) = reply {
+          self.association.outlet_mut().send_control(reply);
+        }
+        self.admissible_receipt = false;
       },
       | "finishCallback" => self.association.finish_callback(),
-      | "receiveUser" => {
+      | "receiveUser" | "receiveUserWith" => {
         let origin = uid(args[0]);
         self.incoming =
           if self.association.admit_user(origin) { tagged("Delivered", json!(origin)) } else { unit("Dropped") };
@@ -268,6 +306,11 @@ impl Harness {
         self.fresh_lane();
       },
       | other => panic!("unexpected Quint action: {other}"),
+    }
+    // The model clears its marker with the injection it marks (sendRequest); a liveness probe
+    // sends a request but leaves the injection due (Handshake.scala:176-178).
+    if !self.association.injection_due() {
+      self.inject_ticked = false;
     }
     self.observe()
   }
@@ -290,7 +333,7 @@ impl Harness {
     json!({
       "association": {
         "phase": unit(phase),
-        "peerUid": association.state().peer_uid().unwrap_or(0),
+        "peerUid": model_uid(association.state().peer_uid()),
         "retired": { "#set": retired },
         "timeoutArmed": timers.contains(&TimerKey::HandshakeTimeout),
         "retryArmed": timers.contains(&TimerKey::HandshakeRetry),
@@ -310,7 +353,10 @@ impl Harness {
         "incoming": self.incoming,
         "idleAtCallback": self.idle_at_callback,
         "peerAtCallback": self.peer_at_callback,
+        "renewedAtCallback": self.renewed_at_callback,
         "respondedSinceIdle": self.responded_since_idle,
+        "injectTicked": self.inject_ticked,
+        "admissibleReceipt": self.admissible_receipt,
       }
     })
   }
@@ -342,6 +388,65 @@ fn with(actual: &Value, changes: Value) -> Value {
 
 #[test]
 fn remote_handshake_rejects_each_mutant() {
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_handshake_bug_deliver_to_unregistered_zero_traces.json"),
+    "bugDeliverToUnregisteredZeroTest",
+  );
+  assert_eq!((step, action.as_str()), (1, "receiveUserWith(0, true)"));
+  assert_eq!(
+    (actual["incoming"].clone(), expected["incoming"].clone()),
+    (unit("Dropped"), tagged("Delivered", json!(0)))
+  );
+
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_handshake_bug_keep_deferred_after_completion_traces.json"),
+    "bugKeepDeferredAfterCompletionTest",
+  );
+  assert_eq!((step, action.as_str()), (3, "completeKeepingDeferred"));
+  assert_eq!(
+    (actual["deferred"]["tag"].clone(), expected["deferred"]["tag"].clone()),
+    (json!("NoCompletion"), json!("Completing"))
+  );
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_ignore_while_stopped_traces.json"), "stoppedLaneAdmitsRequestTest");
+  assert_eq!((step, action.as_str()), (3, "receiveHandshake(RequestFrom(inboundRequest), false)"));
+  assert_eq!(expected, with(&actual, json!({ "deferred": unit("NoCompletion") })));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_notify_stopped_lane_traces.json"), "stoppedLaneCompletionTest");
+  assert_eq!((step, action.as_str()), (4, "completeHandshake"));
+  assert_eq!(expected, with(&actual, json!({ "inCallback": true })));
+
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_handshake_bug_send_user_before_response_traces.json"),
+    "bugSendUserBeforeResponseTest",
+  );
+  assert_eq!(
+    (step, action.as_str(), actual["users"].clone(), expected["users"].clone()),
+    (4, "sendUserWith(false)", json!(0), json!(1))
+  );
+
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_handshake_bug_accept_wrong_destination_traces.json"),
+    "bugAcceptWrongDestinationTest",
+  );
+  assert_eq!(
+    (step, action.as_str()),
+    (1, "receiveWith(RequestFrom({ ...inboundRequest, to: \"wrong\" }), true, false)")
+  );
+  assert_eq!(
+    (actual["deferred"]["tag"].clone(), expected["deferred"]["tag"].clone()),
+    (json!("NoCompletion"), json!("Completing"))
+  );
+
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_handshake_bug_send_request_from_callback_traces.json"),
+    "bugSendRequestFromCompletionCallbackTest",
+  );
+  assert_eq!((step, action.as_str()), (4, "reenterWith(false)"));
+  assert_eq!(expected, with(&actual, json!({ "requests": 2, "output": expected["output"].clone() })));
+
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_skip_known_peer_request_traces.json"), "firstPullSendsRequestTest");
   assert_eq!((step, action.as_str()), (3, "firstPull"));
@@ -350,7 +455,11 @@ fn remote_handshake_rejects_each_mutant() {
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_restore_retired_uid_traces.json"), "lateResponseCannotRestoreOldUidTest");
   assert_eq!((step, action.as_str(), actual["peerUid"].clone()), (8, "completeHandshake", json!(REPLACEMENT_UID)));
-  assert_eq!(expected, with(&actual, json!({ "peerUid": REMOTE_UID })));
+  assert_eq!(
+    (actual["inCallback"].clone(), expected["peerUid"].clone(), expected["inCallback"].clone()),
+    (json!(false), json!(REMOTE_UID), json!(true)),
+    "the retired UID is registered and runs the listener only in the mutant"
+  );
 
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_keep_deadline_traces.json"), "waitAndRetryTest");
@@ -358,7 +467,7 @@ fn remote_handshake_rejects_each_mutant() {
   assert_eq!(expected, with(&actual, json!({ "timeoutArmed": true })));
 
   let (step, action, actual, expected) =
-    divergence(include_str!("remote_handshake_keep_deferred_at_timeout_traces.json"), "timeoutAndCancellationTest");
+    divergence(include_str!("remote_handshake_keep_lane_state_at_timeout_traces.json"), "timeoutAndCancellationTest");
   assert_eq!((step, action.as_str()), (4, "timeout"));
   assert_eq!(expected["phase"], unit("TimedOut"));
   assert_eq!(actual["timeoutArmed"], json!(false));
@@ -367,7 +476,12 @@ fn remote_handshake_rejects_each_mutant() {
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_renew_every_registration_traces.json"), "requestTimestampsTest");
   assert_eq!((step, action.as_str(), actual["idleLongEnough"].clone()), (3, "completeHandshake", json!(true)));
-  assert_eq!(expected, with(&actual, json!({ "idleLongEnough": false })));
+  assert_eq!(expected, with(&actual, json!({ "idleLongEnough": false, "renewedAtCallback": true })));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_drop_early_inject_traces.json"), "injectBeforeCompletionTest");
+  assert_eq!((step, action.as_str(), actual["injectionDue"].clone()), (2, "injectTick", json!(true)));
+  assert_eq!(expected, with(&actual, json!({ "injectionDue": false })));
 
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_skip_response_touch_traces.json"), "lateResponseCannotRestoreOldUidTest");

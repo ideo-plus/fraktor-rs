@@ -204,7 +204,137 @@ scenarios:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-326
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:203-209
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:211-221
+  SCN-RHS-011:
+    quint_runs:
+    - injectBeforeCompletionTest
+    - injectDuringCallbackTest
+    - injectThenLivenessProbeTest
+    quint_invariants:
+    - tickMarksInjection
+    quint_actions:
+    - firstPull
+    - injectTick
+    - offerUser
+    - nextPull
+    - receiveHandshake
+    - completeHandshake
+    - finishCallback
+    - sendUser
+    mbt_replays:
+    - mbt-replays/remote-handshake.json
+    - mbt-replays/remote-handshake-mutants.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_rejects_each_mutant
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:116-130
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:167-172
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:206-215
+  SCN-RHS-012:
+    quint_runs:
+    - stoppedLaneStillRegistersTest
+    - stoppedLaneAdmitsRequestTest
+    - stoppedLaneCompletionTest
+    quint_invariants:
+    - terminalLaneClean
+    - receiptDeferred
+    quint_actions:
+    - firstPull
+    - timeout
+    - receiveHandshake
+    - completeHandshake
+    - restartLane
+    mbt_replays:
+    - mbt-replays/remote-handshake.json
+    - mbt-replays/remote-handshake-mutants.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_rejects_each_mutant
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:82-88
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:106-108
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:232-287
+  SCN-RHS-013:
+    quint_runs: []
+    quint_invariants: []
+    quint_actions: []
+    quint_excluded_reason: 応答のストリームは remote_handshake.qnt の状態に無い（応答は replies と reply だけで表す）。GAP-RHS-002 で追う
+    mbt_excluded_reason: Quint の run が無い。Rust の試験と ControlConnection の compile_fail が受ける
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::a_request_on_an_ordinary_lane_is_answered_on_the_control_stream
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:278-285
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:750-752
+  SCN-RHS-014:
+    quint_runs:
+    - zeroUidPeerTest
+    quint_invariants:
+    - deliveredFromPeer
+    - renewsOnlyOnReplacement
+    quint_actions:
+    - receiveUser
+    - firstPull
+    - receiveHandshake
+    - completeHandshake
+    - finishCallback
+    - idleElapsed
+    mbt_replays:
+    - mbt-replays/remote-handshake.json
+    - mbt-replays/remote-handshake-mutants.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_rejects_each_mutant
+    - crates/fraktor-remote-kernel-domain/src/handshake_test.rs::inbound_admission
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-330
 negative_control_runs:
+  bugDeliverToUnregisteredZeroTest:
+    ears_ids:
+    - EARS-RHS-017
+    breaks:
+    - deliveredFromPeer
+    mbt_replays:
+    - mbt-replays/remote-handshake-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
+  bugKeepDeferredAfterCompletionTest:
+    ears_ids:
+    - EARS-RHS-015
+    breaks:
+    - receiptDeferred
+    mbt_replays:
+    - mbt-replays/remote-handshake-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:283-289
+  bugIgnoreWhileStoppedTest:
+    ears_ids:
+    - EARS-RHS-015
+    breaks:
+    - receiptDeferred
+    mbt_replays:
+    - mbt-replays/remote-handshake-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:232-287
+  bugNotifyStoppedLaneTest:
+    ears_ids:
+    - EARS-RHS-005
+    breaks:
+    - terminalLaneClean
+    mbt_replays:
+    - mbt-replays/remote-handshake-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:82-88
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:106-108
+  bugDropEarlyInjectTest:
+    ears_ids:
+    - EARS-RHS-014
+    breaks:
+    - tickMarksInjection
+    mbt_replays:
+    - mbt-replays/remote-handshake-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:206-210
   bugRenewEveryRegistrationTest:
     ears_ids:
     - EARS-RHS-012
@@ -271,7 +401,7 @@ negative_control_runs:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:165-219
     - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
-  bugKeepDeferredAtTimeoutTest:
+  bugKeepLaneStateAtTimeoutTest:
     ears_ids:
     - EARS-RHS-005
     breaks:
@@ -333,6 +463,11 @@ source_cases:
   scenarios:
   - SCN-RHS-008
 gaps:
+- id: GAP-RHS-002
+  issue: '#2505'
+  reason: 応答を制御ストリームで送ることは、remote_handshake.qnt の状態にストリームが無いので Quint の負の対照を持たない。型が保証するのは次の 2 つだけ：InboundConnection::receive の応答の口は ReplyRoute で、閉包を渡すと compile_fail になる（応答を黙って捨てる書き方は通らない）。kernel の接続のうち ControlSender なのは ControlConnection だけで、通常レーンの OutboundConnection を応答の口（OwnControlLane や &mut impl ControlSender）に渡すと compile_fail になる。ControlSender は公開の trait のままで、crate の外の実装は拒めない（MBT の再生が応答を観測するために実装する）。通常レーンで始めた相手が制御ストリームの応答で完了することは Rust の試験が受ける。接続の段で応答が制御ストリームに出ることの Quint と MBT を #2505 で追う。
+  ears_ids:
+  - EARS-RHS-016
 - id: GAP-RHS-001
   issue: '#179'
   reason: OutboundHandshakeSpec と InboundHandshakeSpec は段 1B（#2404）で移植し、実経路 MBT と変異の負の対照を mbt-replays/remote-handshake*.json に登録した。これらの EARS を破る Quint の負の対照 run は段 1A の仕様に無く、追加と隔離台帳・多ノード経路の接続を段 2 と #179 で追跡する。

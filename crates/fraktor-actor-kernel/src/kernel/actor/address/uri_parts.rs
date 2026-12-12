@@ -17,7 +17,11 @@
 //! Parsed components of an absolute or relative URI as understood by
 //! `java.net.URI`.
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
+
+use fraktor_actor_kernel_domain::actor::Address;
+
+use crate::kernel::text::JavaUtf8Decoder;
 
 #[cfg(test)]
 #[path = "uri_parts_test.rs"]
@@ -27,7 +31,7 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UriParts<'a> {
   scheme: &'a str,
-  user_info: Option<&'a str>,
+  user_info: Option<Cow<'a, str>>,
   host: &'a str,
   port: Option<u16>,
   raw_path: &'a str,
@@ -49,15 +53,10 @@ impl<'a> UriParts<'a> {
       | Some(index) => (&rest[..index], &rest[index..]),
       | None => (rest, ""),
     };
-    let (user_info, host_port) = match authority.rfind('@') {
-      | Some(index) => (Some(&authority[..index]), &authority[index + 1..]),
+    let (user_info, host_port) = match authority.rsplit_once('@') {
+      | Some((info, host_port)) => (Some(parse_user_info(info)?), host_port),
       | None => (None, authority),
     };
-    if let Some(info) = user_info {
-      if !is_user_info(info) {
-        return None;
-      }
-    }
     let (host, port) = split_host_port(host_port)?;
     if !is_host(host) {
       return None;
@@ -68,24 +67,9 @@ impl<'a> UriParts<'a> {
     Some(Self { scheme, user_info, host, port, raw_path, raw_fragment })
   }
 
-  /// Returns the URI scheme.
-  pub(crate) fn scheme(&self) -> &'a str {
-    self.scheme
-  }
-
-  /// Returns the user information preceding the host, if any.
-  pub(crate) fn user_info(&self) -> Option<&'a str> {
-    self.user_info
-  }
-
-  /// Returns the host authority component.
-  pub(crate) fn host(&self) -> &'a str {
-    self.host
-  }
-
-  /// Returns the port, if the authority carried one.
-  pub(crate) fn port(&self) -> Option<u16> {
-    self.port
+  /// Interprets the checked URI authority as an actor system address.
+  pub(crate) fn address(&self) -> Option<Address> {
+    Address::from_authority(self.scheme, self.host, self.user_info.as_deref(), self.port)
   }
 
   /// Returns the raw path beginning with `/`, or an empty string.
@@ -207,8 +191,24 @@ fn is_scheme(scheme: &str) -> bool {
   bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'-' || byte == b'.')
 }
 
-fn is_user_info(info: &str) -> bool {
-  info.bytes().all(is_user_info_byte)
+fn parse_user_info(info: &str) -> Option<Cow<'_, str>> {
+  if !all_chars_or_escaped(info, is_user_info_byte) {
+    return None;
+  }
+  if !info.contains('%') {
+    return Some(Cow::Borrowed(info));
+  }
+
+  let mut bytes = Vec::with_capacity(info.len());
+  let mut remaining = info;
+  while let Some((plain, escaped)) = remaining.split_once('%') {
+    bytes.extend_from_slice(plain.as_bytes());
+    let (hex, tail) = escaped.split_at(2);
+    bytes.push(u8::from_str_radix(hex, 16).ok()?);
+    remaining = tail;
+  }
+  bytes.extend_from_slice(remaining.as_bytes());
+  Some(Cow::Owned(JavaUtf8Decoder::decode(&bytes)))
 }
 
 fn is_user_info_byte(byte: u8) -> bool {
@@ -227,7 +227,16 @@ fn is_host(host: &str) -> bool {
 }
 
 fn is_hostname(host: &str) -> bool {
-  host.split('.').all(is_hostname_label)
+  let labels = host.strip_suffix('.').unwrap_or(host);
+  // In a multi-label hostname, java.net.URI requires the final label to start with a letter.
+  match labels.rsplit_once('.') {
+    | Some((prefix, top)) => {
+      top.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && is_hostname_label(top)
+        && prefix.split('.').all(is_hostname_label)
+    },
+    | None => is_hostname_label(labels),
+  }
 }
 
 fn is_hostname_label(label: &str) -> bool {
@@ -366,8 +375,8 @@ fn is_unreserved(byte: u8) -> bool {
 /// of `%` followed by two hexadecimal digits, as RFC 2396 defines `escaped`,
 /// or of the characters `java.net.URI` calls "other".
 ///
-/// `java.net.URI` accepts, in a path, a query and a fragment, the Unicode
-/// characters outside US-ASCII that are neither controls
+/// `java.net.URI` accepts Unicode characters outside US-ASCII in user
+/// information, paths, queries, and fragments if they are neither controls
 /// (`Character.isISOControl`) nor space separators (`Character.isSpaceChar`).
 fn all_chars_or_escaped(s: &str, allowed: fn(u8) -> bool) -> bool {
   let bytes = s.as_bytes();

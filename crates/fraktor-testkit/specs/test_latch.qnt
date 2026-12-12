@@ -165,4 +165,92 @@ module test_latch {
 
   run zeroCountIsOpenTest =
     initWith(0).then(startReady).then(readyCheck).expect(waiter == Returned)
+
+  // Negative controls (not connected to `step`): broken transitions that must
+  // violate `invariant` and its individual conjuncts.
+  action readLatchDeciding(nextWaiter: Waiter): bool = all {
+    waiter == Checking,
+    observed' = openedAt,
+    openedAtDecision' = openedAt,
+    waiter' = nextWaiter,
+    seenNow' = seenNow, openedAt' = openedAt,
+    count' = count, remaining' = remaining, before' = before, lastOp' = Other, now' = now,
+    deadline' = deadline,
+  }
+
+  // Uses strict `<` on the deadline, falsely timing out when opened right at the deadline.
+  action readLatchAndDecideBugStrictDeadline = readLatchDeciding(
+    if (openedAt >= 0 and openedAt < deadline) Returned
+    else if (openedAt >= 0 or seenNow >= deadline) TimedOut
+    else Waiting
+  )
+
+  // Returns whenever opened, ignoring that it opened past the deadline.
+  action readLatchAndDecideBugReturnsLate = readLatchDeciding(
+    if (openedAt >= 0) Returned
+    else if (seenNow >= deadline) TimedOut
+    else Waiting
+  )
+
+  // Checks only `seenNow >= deadline` for timeout, staying Waiting after a late opening.
+  action readLatchAndDecideBugWaitsAfterLateOpening = readLatchDeciding(
+    if (openedAt >= 0 and openedAt <= deadline) Returned
+    else if (seenNow >= deadline) TimedOut
+    else Waiting
+  )
+
+  action countDownBugGoesNegative = latchOp(CountedDown, remaining - 1)
+  action openLatchBugKeepsRemaining = latchOp(Opened, remaining)
+  // The behavior before #979: reset opens the latch instead of restoring count.
+  action resetBugOpensLatch = latchOp(ResetOp, 0)
+
+  action openLatchBugForgetsOpenedAt = all {
+    remaining' = 0,
+    openedAt' = -1,
+    before' = remaining,
+    lastOp' = Opened,
+    count' = count,
+    waiter' = waiter,
+    now' = now,
+    deadline' = deadline,
+    observed' = observed,
+    seenNow' = seenNow,
+    openedAtDecision' = openedAtDecision,
+  }
+
+  run bugTimeoutWhenOpenedAtDeadlineTest =
+    initWith(1).then(startReady).then(tick).then(tick).then(tick).then(countDown)
+      .then(readClock).then(readLatchAndDecideBugStrictDeadline)
+      .expect(
+        waiter == TimedOut
+          and not(timedOutOnlyWhenNotOpenedInTime)
+          and not(noTimeoutWhenOpenedInTime)
+          and not(invariant)
+      )
+
+  run bugCountDownGoesNegativeTest =
+    initWith(0).then(countDownBugGoesNegative)
+      .expect(remaining == -1 and not(counterInRange) and not(countDownSaturates) and not(invariant))
+
+  run bugOpenLeavesCounterNonZeroTest =
+    initWith(1).then(openLatchBugKeepsRemaining)
+      .expect(remaining == 1 and not(openMeansZero) and not(invariant))
+
+  run bugResetOpensLatchTest =
+    initWith(2).then(countDown).then(resetBugOpensLatch)
+      .expect(remaining == 0 and not(resetRestoresCount) and not(invariant))
+
+  run bugOpenForgetsOpenedAtTest =
+    initWith(1).then(openLatchBugForgetsOpenedAt)
+      .expect(remaining == 0 and openedAt == -1 and not(openedAtMatchesCounter) and not(invariant))
+
+  run bugReturnsWhenOpenedAfterDeadlineTest =
+    initWith(1).then(startReady).then(tick).then(tick).then(tick).then(tick).then(countDown)
+      .then(readClock).then(readLatchAndDecideBugReturnsLate)
+      .expect(waiter == Returned and not(returnedOnlyWhenOpenedInTime) and not(invariant))
+
+  run bugWaitsAfterLateOpeningTest =
+    initWith(1).then(startReady).then(tick).then(tick).then(readClock).then(tick).then(tick)
+      .then(countDown).then(readLatchAndDecideBugWaitsAfterLateOpening)
+      .expect(waiter == Waiting and observed > deadline and not(noWaitingAfterLateOpening) and not(invariant))
 }

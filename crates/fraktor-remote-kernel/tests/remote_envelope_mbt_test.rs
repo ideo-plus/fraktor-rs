@@ -187,25 +187,39 @@ fn bytes(wire: &Wire) -> Vec<u8> {
 
 struct Harness {
   decoder: EnvelopeDecoder,
+  /// The bytes handed to `acquire`, which delivery must give back unchanged.
+  held: Option<Vec<u8>>,
 }
 
 impl Harness {
   fn new() -> Self {
-    Self { decoder: EnvelopeDecoder::new() }
+    Self { decoder: EnvelopeDecoder::new(), held: None }
   }
 
   fn apply(&mut self, action: &str, next_wire: &Wire) -> State {
     match call(action).0 {
       | "init" | "reopen" => *self = Self::new(),
-      | "acquire" => self.decoder.acquire(bytes(next_wire)).expect("an idle stage takes the buffer"),
-      | "decode" => {
+      | "acquire" => {
+        let buffer = bytes(next_wire);
+        self.held = Some(buffer.clone());
+        self.decoder.acquire(buffer).expect("an idle stage takes the buffer");
+      },
+      | "decode" | "decodeWith" => {
         let _rejection_is_observed_in_the_result = self.decoder.decode();
       },
-      | "finishDelivery" => assert!(self.decoder.finish_delivery().is_some(), "{action}: the buffer returns"),
+      | "finishDelivery" => {
+        let returned = self.decoder.finish_delivery();
+        assert!(returned.is_some(), "{action}: the buffer returns");
+        assert_eq!(returned, self.held.take(), "{action}: delivery returns the bytes it acquired");
+      },
       | "closeDecoder" => self.decoder.close(),
-      | "callbackInput" => {
-        let refused = self.decoder.acquire(bytes(next_wire));
-        assert!(refused.is_err(), "{action}: a publishing stage defers new input");
+      | "callbackInput" | "callbackInputWith" => {
+        // Input offered from the callback differs from the held buffer, so a stage that took it
+        // would return the wrong bytes at delivery.
+        let mut other = self.held.clone().unwrap_or_default();
+        other.push(0xFF);
+        let refused = self.decoder.acquire(other.clone());
+        assert_eq!(refused, Err(other), "{action}: a publishing stage defers new input");
       },
       | other => panic!("unexpected Quint action: {other}"),
     }
@@ -291,6 +305,34 @@ fn divergence(fixture: &str, run: &str) -> (usize, String, Decoder, Decoder) {
 
 #[test]
 fn remote_envelope_rejects_each_mutant() {
+  for (fixture, run, broken) in [
+    (
+      include_str!("remote_envelope_bug_decode_short_header_traces.json"),
+      "bugDecodeShortHeaderTest",
+      "decodeWith(false, false, true)",
+    ),
+    (
+      include_str!("remote_envelope_bug_decode_wrong_wire_type_traces.json"),
+      "bugDecodeWrongWireTypeTest",
+      "decodeWith(true, false, true)",
+    ),
+  ] {
+    let (step, action, actual, expected) = divergence(fixture, run);
+    assert_eq!(
+      (step, action.as_str(), actual.phase.tag.as_str(), expected.phase.tag.as_str()),
+      (2, broken, "Idle", "Publishing")
+    );
+  }
+
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_envelope_bug_replace_input_during_callback_traces.json"),
+    "bugReplaceInputDuringCallbackTest",
+  );
+  assert_eq!(
+    (step, action.as_str(), actual.phase.tag.as_str(), expected.phase.tag.as_str()),
+    (3, "callbackInputWith(false, metadataWire)", "Publishing", "Decoding")
+  );
+
   let (step, action, actual, expected) =
     divergence(include_str!("remote_envelope_accept_future_version_traces.json"), "rejectShortOrFutureHeaderTest");
   assert_eq!((step, action.as_str(), actual.phase.tag.as_str()), (4, "decode", "Idle"));
@@ -303,13 +345,6 @@ fn remote_envelope_rejects_each_mutant() {
   assert_eq!(
     expected.result,
     Outcome::Decoded(Header { origin_uid: observed.origin_uid % 4_294_967_296, ..observed.clone() })
-  );
-
-  let (step, action, actual, expected) =
-    divergence(include_str!("remote_envelope_wrong_ack_layout_traces.json"), "protobufControlLayoutsTest");
-  assert_eq!(
-    (step, action.as_str(), actual.phase.tag.as_str(), expected.phase.tag.as_str()),
-    (11, "decode", "Publishing", "Idle")
   );
 
   let (step, action, actual, expected) =

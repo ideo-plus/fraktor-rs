@@ -25,10 +25,10 @@ use super::SupervisionSends;
 use crate::kernel::{
   actor::actor_path::{ActorPath, RootActorPath},
   actor::actor_ref::{next_actor_ref, ActorRef},
-  actor::address::Address,
   dispatch::{RestartCause, SystemMessage},
   executor::NoOpBoundary,
 };
+use fraktor_actor_kernel_domain::actor::Address;
 
 use core::slice;
 fn child(name: &str) -> ActorRef {

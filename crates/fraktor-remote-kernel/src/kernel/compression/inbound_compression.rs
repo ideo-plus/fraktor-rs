@@ -22,7 +22,7 @@ use core::mem::replace;
 
 use fraktor_remote_kernel_domain::compression_table::{InboundTableVersions, TableSlot, TableVersion};
 
-use super::DecompressionTable;
+use super::{DecompressionTable, UnknownCompressionId};
 
 /// Decompresses the frames of one peer UID: the active table, the old tables kept for frames in
 /// flight, and the advertised next table.
@@ -105,19 +105,33 @@ impl<T: Clone> InboundCompression<T> {
   }
 
   /// The entry of compressed id `index` in table `version` of a frame from `origin_uid`
-  /// (`decompressInternal`); frames of another UID or of an unknown version or id resolve to
-  /// nothing.
-  pub fn decompress(&mut self, origin_uid: u64, version: Option<TableVersion>, index: u16) -> Option<T> {
-    if origin_uid != self.origin_uid {
-      return None;
-    }
-    let (versions, slot) = self.versions.resolve(version?);
-    self.adopt(versions);
-    let entries = match slot? {
-      | TableSlot::Active => &self.active,
-      | TableSlot::Old(position) => self.old.get(position as usize)?,
+  /// (`decompressInternal`); frames of another UID or of an unknown or disabled version resolve
+  /// to nothing.
+  ///
+  /// # Errors
+  ///
+  /// [`UnknownCompressionId`] for an id a known table did not allocate: Pekko's `get` throws
+  /// (`DecompressionTable.scala:25-30`, `InboundCompressions.scala:438-442`).
+  pub fn decompress(
+    &mut self,
+    origin_uid: u64,
+    version: Option<TableVersion>,
+    index: u16,
+  ) -> Result<Option<T>, UnknownCompressionId> {
+    let Some(version) = version.filter(|_| origin_uid == self.origin_uid) else {
+      return Ok(None);
     };
-    entries.get(index as usize).cloned()
+    let (versions, slot) = self.versions.resolve(version);
+    self.adopt(versions);
+    let entries = match slot {
+      | Some(TableSlot::Active) => &self.active,
+      | Some(TableSlot::Old(position)) => match self.old.get(position as usize) {
+        | Some(entries) => entries,
+        | None => return Ok(None),
+      },
+      | None => return Ok(None),
+    };
+    entries.get(index as usize).cloned().map(Some).ok_or(UnknownCompressionId { index, allocated: entries.len() })
   }
 
   fn adopt(&mut self, versions: InboundTableVersions) {
