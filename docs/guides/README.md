@@ -1,8 +1,6 @@
 # 開発ガイド（`docs/guides/`）
 
-本ディレクトリには、`fraktor-rs` で設計・実装・試験・形式検証・GitHub 運用を行う全員が共通して守る開発ナレッジと規約を集約する。
-
-出どころ：オーナー指示（2026-12-07「docsに開発ナレッジ残さないとワーカーの動きも不安定にならない？」「ワーカーにも教えたほうがいいことはリポジトリ側においてください」）
+`fraktor-rs` の開発では [AGENTS.md](../../AGENTS.md) の規約に従う。手順と検査の詳細は次のガイドを参照する。
 
 ## ガイド一覧
 
@@ -12,12 +10,17 @@
 | [testing-and-verification.md](testing-and-verification.md) | 原典 Spec 移植時の `#[ignore]` 運用、台帳の数え方、Quint・MBT の 1:1 規則と合格基準、バグのシフトレフト、ライセンスヘッダーと帰属の確認 |
 | [lean-aeneas.md](lean-aeneas.md) | Lean 4 / Aeneas の対象範囲、Quint をマスターとする定理作成手順、抽出・証明の書き方、計算時間の上限とローカル実行時の資源保護 |
 | [github-workflow.md](github-workflow.md) | Issue テンプレート・ラベル・マイルストーン、PR の言語と作成作法、レビュー対応とスレッド解決、CI・ブランチ CI・API 制限、マージキューと auto-merge、ローカル検査と作業環境の衛生 |
+| [enforcement.md](enforcement.md) | PR 前の検査の対象範囲、実行経路、必要な道具 |
 
-## 既存の正本との関係
+## 開発ガイドの更新
 
-本ガイドは既存の正本と重複する規則を上書きしない。矛盾が生じた場合は既存の正本を優先する。
+規約が決まったら、関係する既存ガイドを更新する。実行するコマンドや判断が必要な範囲を具体的に書く。レビュー指針には、旧パスを残すためだけの再エクスポートのように避けるコードと、所有権・借用や `port`・`kernel`・`kernel-domain`・`adaptor` の境界のように守る構造を書く。
 
-- ゲート・強制手段の正本：[AGENTS.md](../../AGENTS.md)（`CLAUDE.md` はそのシンボリックリンク）
+古い説明は現行の規約に置き換える。パスの移動一覧や変更履歴は Git で確認し、文書には設計判断とその理由を残す。
+
+## チェッカーと設計判断
+
+- ゲートと運用の正本は [AGENTS.md のルールと強制手段の対応表](../../AGENTS.md#ルールと強制手段の対応表)。
 - Rust 構造規約・チェッカー定義の正本：[tools/syn-check/README.md](../../tools/syn-check/README.md)・[.takt/workflows/rules/fraktor-coding-rules.md](../../.takt/workflows/rules/fraktor-coding-rules.md)
 - 移植規約の要約：[.takt/facets/knowledge/fraktor-porting-rules.md](../../.takt/facets/knowledge/fraktor-porting-rules.md)
 - 設計判断の記録：[docs/decisions/pekko-semantics-first.md](../decisions/pekko-semantics-first.md)・[docs/decisions/scala-java-to-rust-correspondence.md](../decisions/scala-java-to-rust-correspondence.md)
@@ -26,3 +29,4 @@
 - 形式検証の未然防止件数（N/M）仕様：[docs/design/formal-verification-catches.md](../design/formal-verification-catches.md)
 - Lean 検証の試行と構成：[docs/design/lean-pilot.md](../design/lean-pilot.md)
 - MBT / Quint 登録形式：[docs/design/issue-1341-registry-split.md](../design/issue-1341-registry-split.md)
+- 公開 API の検証根拠と台帳：[公開 API の検証カバレッジ](../verification/public-api-coverage.md)
