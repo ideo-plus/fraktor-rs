@@ -27,9 +27,14 @@ mod support {
   pub(super) use test_system::TestSystem;
 }
 
-use std::sync::{
-  atomic::{AtomicUsize, Ordering},
-  Arc, Mutex, Weak,
+use std::{
+  future::Future,
+  pin::Pin,
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex, Weak,
+  },
+  task::{Context, Wake, Waker},
 };
 
 use fraktor_actor_kernel::kernel::{
@@ -307,6 +312,19 @@ impl Drop for PanicOnDrop {
   }
 }
 
+struct FeedbackWake {
+  handler: Weak<()>,
+  wakes_after_release: AtomicUsize,
+}
+
+impl Wake for FeedbackWake {
+  fn wake(self: Arc<Self>) {
+    if self.handler.upgrade().is_none() {
+      self.wakes_after_release.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+}
+
 #[test]
 fn a_panicking_lazy_message_drop_cannot_leave_the_function_ref_registered() {
   let (system, supervisor) = TestSystem::start("StageActorLifecycle-drop-panic");
@@ -321,19 +339,28 @@ fn a_panicking_lazy_message_drop_cannot_leave_the_function_ref_registered() {
 fn a_panicking_stage_actor_behaviour_drop_cannot_leave_feedback_pending() {
   let (_system, supervisor) = TestSystem::start("StageActorLifecycle-feedback-drop-panic");
   let (mut interpreter, _) = interpreter(&supervisor, Arc::new(()));
-  let feedback = interpreter
-    .with_stage_context(1, |cx| {
+  let handler = Arc::new(());
+  let wake = Arc::new(FeedbackWake { handler: Arc::downgrade(&handler), wakes_after_release: AtomicUsize::new(0) });
+  let mut feedback = interpreter
+    .with_stage_context(1, move |cx| {
       let capture = PanicOnDrop;
       cx.get_stage_actor(StageActorReceive::new(move |_, _, _| {
         let _capture = &capture;
         Ok(())
       }))
       .expect("stage actor");
-      cx.async_callback(|_, ()| Ok(())).invoke_with_feedback(())
+      cx.async_callback(move |_, ()| {
+        let _held = &handler;
+        Ok(())
+      })
+      .invoke_with_feedback(())
     })
     .expect("active stage");
+  let waker = Waker::from(wake.clone());
+  assert!(Pin::new(&mut feedback).poll(&mut Context::from_waker(&waker)).is_pending());
   let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpreter.finish()));
   assert!(result.is_err());
   let error = feedback.value().expect("feedback was settled").expect_err("stage stopped");
   assert!(error.downcast_ref::<StreamDetachedError>().is_some());
+  assert_eq!(wake.wakes_after_release.load(Ordering::SeqCst), 1);
 }

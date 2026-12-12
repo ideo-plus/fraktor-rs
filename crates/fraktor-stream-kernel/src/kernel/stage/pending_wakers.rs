@@ -29,8 +29,12 @@ pub(crate) struct PendingWakers {
 }
 
 impl PendingWakers {
-  pub(crate) const fn new(wakers: Vec<Waker>) -> Self {
-    Self { wakers }
+  pub(crate) const fn new() -> Self {
+    Self { wakers: Vec::new() }
+  }
+
+  pub(crate) fn push(&mut self, waker: Option<Waker>) {
+    self.wakers.extend(waker);
   }
 }
 
