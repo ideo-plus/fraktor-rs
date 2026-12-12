@@ -16,6 +16,7 @@ RUNS = (
     "windowOnlyDefaultsToOneRetryTest",
     "boundaryIsInclusiveTest",
     "zeroRetriesStopsImmediatelyTest",
+    "stoppedChildStopsOnlyOnceTest",
 )
 
 
@@ -46,5 +47,15 @@ FIXTURE = actor_fixture("restart_window",
         broken("window_only_unlimited", "WindowOnlyUnlimited", "windowOnlyDefaultsToOneRetryTest"),
         broken("zero_retries_allows_one", "ZeroRetriesAllowsOne", "zeroRetriesStopsImmediatelyTest"),
         broken("reset_without_window", "ResetWithoutWindow", "stopsAfterMaxRetriesWithoutWindowTest"),
+        Mutant(
+            "stop_twice",
+            (
+                ("run stoppedChildStopsOnlyOnceTest =\n    initWith(Fixed,",
+                 "run stoppedChildStopsOnlyOnceTest =\n    initWith(StopTwice,"),
+                ("initWith(Fixed, r, win)", "initWith(StopTwice, r, win)"),
+            ),
+            ("stoppedChildStopsOnlyOnceTest",),
+            violates=("deadStaysDead", "stopAgain"),
+        ),
     ),
 )

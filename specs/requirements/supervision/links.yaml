@@ -8,8 +8,8 @@ quint:
   spec: crates/fraktor-actor/specs/restart_window.qnt
   invariant_root: invariant
   step_action: step
-  # 要求に結ばない模型の補助（初期化・時刻進行・停止後の stutter 枝・step の入れ物）。
-  model_internal: [init, initWith, tick, all, step]
+  # 要求に結ばない模型の補助（初期化・時刻進行・step の入れ物）。
+  model_internal: [init, initWith, tick, step]
 pekko:
   ref: v2.0.0
   commit: 9fbd2283b1cf701c90a1223bf621942c191db61f
@@ -92,13 +92,14 @@ scenarios:
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:72-86
   SCN-SUP-007:
-    quint_runs: [zeroRetriesStopsImmediatelyTest]
+    quint_runs: [zeroRetriesStopsImmediatelyTest, stoppedChildStopsOnlyOnceTest]
     quint_invariants: [zeroRetriesNeverRestarts, deadStaysDead]
-    quint_actions: [crash]
+    quint_actions: [crash, stopAgain]
     mbt_replays: [mbt-replays/restart-window.json]
     rust_tests: []
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:56-62
+      - actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:667-677
 
 # 壊した版（Mode）で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -130,6 +131,10 @@ negative_control_runs:
     ears_ids: [EARS-SUP-007]
     breaks: [deadStaysDead]
     mbt_excluded_reason: deadRevivesViolatesInvariantTest は quint test で不変条件違反を確認する。対応する MBT の変異 fixture は未登録。
+  stopTwiceViolatesInvariantTest:
+    ears_ids: [EARS-SUP-008]
+    breaks: [deadStaysDead]
+    mbt_replays: [mbt-replays/restart-window-mutants.json]
 
 # 原典のケース。台帳のノードの id とケースの名前で名指しする（台帳を2つに割らない）。
 source_cases:
@@ -395,8 +400,3 @@ gaps:
     note: >-
       death_watch.qnt の restartSilentUntilRetryLimitTest は上限超過で外部監視者への通知を再生する。
       SupervisorHierarchySpec.scala:792-815 のように監督自身が監視する経路を Quint と MBT に追加する。
-  - id: GAP-SUP-009
-    kind: missing-negative-control
-    issue: "#2510"
-    ears_ids: [EARS-SUP-008]
-    note: deadRevivesViolatesInvariantTest は停止後の蘇生（w.alive == true）だけを破り、停止状態のまま停止回数が増える（w.stops > 1）壊した版を持たない
