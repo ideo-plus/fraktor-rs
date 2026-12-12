@@ -375,6 +375,37 @@ class ReviewBotDeadlineWorkflow(unittest.TestCase):
         event, payload = review("submitted", "coderabbitai[bot]", "Actionable comments posted: 1")
         self.assertNotEqual(held, evaluate(group, context(event, payload, 1002)))
 
+    def test_a_same_head_reopen_is_not_queued_behind_the_previous_timer(self):
+        group = self.workflow["concurrency"]["group"]
+        event, payload = pr_event("synchronize", "j5ik2o")
+        held = evaluate(group, context(event, payload, 1000))
+        event, payload = pr_event("reopened", "j5ik2o")
+        self.assertNotEqual(held, evaluate(group, context(event, payload, 1001)))
+        self.assertNotEqual(evaluate(group, context(event, payload, 1001)),
+                            evaluate(group, context(event, payload, 1002)))
+
+    def test_a_locked_recheck_that_publishes_nothing_retries_at_the_hard_limit(self):
+        retry = self.workflow["jobs"].get("review-bot-hard-deadline", {})
+        ctx = {"needs": {"review-bot-deadline": {"outputs": {"evaluate": "true"}},
+                         "refresh-after-bot-deadline": {"outputs": {"published": ""}}}}
+        condition = retry.get("if", "false").replace("!cancelled()", "true")
+        self.assertTrue(evaluate(condition, ctx), "The locked writer can see a new bot and leave the hold in place")
+        ctx["needs"]["refresh-after-bot-deadline"]["outputs"]["published"] = "failure"
+        self.assertFalse(evaluate(condition, ctx))
+        self.assertEqual(retry["env"]["WAIT_MODE"], "--wait-until-limit")
+
+    def test_only_a_published_deadline_success_can_resume_ci(self):
+        sync = self.workflow["jobs"].get("sync-after-bot-deadline", {})
+        condition = sync.get("if", "false").replace("!cancelled()", "true")
+        for writer in ("refresh-after-bot-deadline", "refresh-after-bot-hard-deadline"):
+            with self.subTest(writer=writer):
+                ctx = {"needs": {name: {"outputs": {"published": ""}} for name in
+                                 ("refresh-after-bot-deadline", "refresh-after-bot-hard-deadline")}}
+                for state in ("", "failure", "success"):
+                    ctx["needs"][writer]["outputs"]["published"] = state
+                    self.assertEqual(bool(evaluate(condition, ctx)), state == "success")
+        self.assertIn('--head "$HEAD_SHA" --allow-rerun', sync["steps"][-1]["run"])
+
     def test_a_failed_review_stays_failed_after_the_deadline(self):
         writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
         _, held, review, publish = writer["steps"]

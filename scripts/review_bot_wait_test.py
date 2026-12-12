@@ -298,6 +298,7 @@ class HeldHeadDeadline(unittest.TestCase):
              "started_at": "2026-12-11T06:31:29Z"},
         ]
         self.comments = []
+        self.previous_statuses = []
         self.after_sleep = None
 
     def github(self, *args):
@@ -306,7 +307,7 @@ class HeldHeadDeadline(unittest.TestCase):
             return json.dumps({"number": 2396, "state": "open", "base": {"ref": "main"},
                                "head": {"sha": self.current_head}})
         if path == f"repos/o/r/commits/{self.head}/statuses?per_page=100":
-            return json.dumps([self.status])
+            return json.dumps([self.status, *self.previous_statuses])
         if path == f"repos/o/r/commits/{self.head}/check-runs?per_page=100":
             return json.dumps([{"check_runs": self.runs}])
         if path == "repos/o/r/issues/2396/comments?per_page=100":
@@ -354,6 +355,29 @@ class HeldHeadDeadline(unittest.TestCase):
     def test_a_push_while_waiting_cannot_release_the_new_head(self):
         self.after_sleep = lambda: setattr(self, "current_head", "b" * 40)
         self.assertEqual(self.recheck("06:31:40", "--wait"), ("evaluate=false", [285.0]))
+
+    def test_a_temporarily_overwritten_hold_is_evaluated_when_restored(self):
+        original_hold = self.status.copy()
+        self.previous_statuses = [original_hold]
+        self.status = {**self.status, "state": "success", "created_at": "2026-12-11T06:32:00Z"}
+        self.after_sleep = lambda: setattr(self, "status", original_hold)
+        self.assertEqual(self.recheck("06:32:01", "--wait"), ("evaluate=true", [264.0]))
+
+    def test_a_late_cursor_run_defers_the_locked_recheck_to_the_original_limit(self):
+        self.assertEqual(self.recheck("06:36:25", "--wait"), ("evaluate=true", []))
+        self.runs.append({"app": {"slug": "cursor"}, "status": "in_progress",
+                          "started_at": "2026-12-11T06:36:26Z"})
+        self.assertEqual(self.recheck("06:36:27"), ("evaluate=false", []))
+        self.assertEqual(self.recheck("07:31:24", "--wait"), ("evaluate=true", [1.0]))
+
+    def test_restored_hold_and_late_check_run_keep_the_first_holds_limit(self):
+        self.previous_statuses = [
+            {**self.status, "state": "success", "created_at": "2026-12-11T06:32:00Z"}, self.status,
+        ]
+        self.status = {**self.status, "created_at": "2026-12-11T06:33:00Z"}
+        self.runs = [{"app": {"slug": "coderabbitai"}, "status": "in_progress",
+                      "started_at": "2026-12-11T06:32:30Z"}]
+        self.assertEqual(self.recheck("07:31:30", "--wait"), ("evaluate=true", [1.0]))
 
     def test_a_failed_timed_evaluation_is_not_repeated(self):
         self.status["state"] = "failure"
