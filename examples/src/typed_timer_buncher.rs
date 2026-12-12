@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Batches messages until the batch is full or its first item's timer fires.
+//! Batches messages using a timer that starts with the first item.
 
 mod command;
 
@@ -30,7 +30,8 @@ pub use command::Command;
 
 const BATCH_TIMER: &str = "flush-batch";
 
-/// Sends each batch to `target` once it fills or `after` elapses from its first item.
+/// Sends each batch to `target` when a later item brings its size to
+/// `max_size`, or when `after` elapses from its first item.
 pub fn buncher(target: ActorRef<Vec<String>>, max_size: NonZeroUsize, after: Duration) -> Behavior<Command> {
   Behaviors::with_timers(move |timers| Buncher { target: target.clone(), max_size, after, timers }.collect(Vec::new()))
 }
@@ -49,12 +50,11 @@ impl Buncher {
       | Command::Add(item) => {
         let mut next = pending.clone();
         next.push(item);
-        if next.len() == self.max_size.get() {
-          self.timers.cancel(BATCH_TIMER);
-          return self.flush(next);
-        }
         if pending.is_empty() {
           self.timers.start_single_timer(BATCH_TIMER, Command::Timeout, self.after);
+        } else if next.len() == self.max_size.get() {
+          self.timers.cancel(BATCH_TIMER);
+          return self.flush(next);
         }
         self.clone().collect(next)
       },

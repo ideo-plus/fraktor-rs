@@ -305,6 +305,8 @@ dependencies = [
  "fraktor-testkit",
  "fraktor-testkit-typed",
  "portable-atomic-util",
+ "serde",
+ "serde_json",
  "spin",
  "tokio",
 ]

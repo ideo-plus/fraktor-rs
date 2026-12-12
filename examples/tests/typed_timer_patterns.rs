@@ -37,6 +37,27 @@ fn buncher_flushes_partial_batch_at_timeout() {
 }
 
 #[test]
+fn buncher_with_max_size_one_keeps_both_items_until_the_first_deadline() {
+  let mut kit = quiet_kit("BuncherOne");
+  let batches = kit.create_test_probe::<Vec<String>>();
+  let settings = kit.test_kit_settings();
+  let after = settings.dilated(Duration::from_millis(500));
+  let before_deadline = settings.dilated(Duration::from_millis(30));
+  let buncher = kit.spawn(buncher(batches.actor_ref().clone(), NonZeroUsize::MIN, after));
+
+  buncher.tell(BuncherCommand::Add("one".to_owned()));
+  batches.expect_no_message_within(before_deadline);
+  buncher.tell(BuncherCommand::Add("two".to_owned()));
+  batches.expect_no_message_within(before_deadline);
+  batches.expect_message_within(WAIT_LIMIT, vec!["one".to_owned(), "two".to_owned()]);
+
+  buncher.tell(BuncherCommand::Add("three".to_owned()));
+  batches.expect_no_message_within(before_deadline);
+  batches.expect_message_within(WAIT_LIMIT, vec!["three".to_owned()]);
+  kit.shutdown_test_kit();
+}
+
+#[test]
 fn buncher_flushes_a_full_batch_before_its_deadline() {
   let mut kit = quiet_kit("BuncherFull");
   let batches = kit.create_test_probe::<Vec<String>>();
