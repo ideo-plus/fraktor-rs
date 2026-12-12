@@ -16,10 +16,8 @@
 
 //! What one async callback held when its stage stopped (`GraphStageLogic.afterPostStop`).
 
-use alloc::{boxed::Box, vec::Vec};
-use core::task::Waker;
-
 use super::{CallbackShared, FeedbackPromise, PendingWakers};
+use alloc::{boxed::Box, vec::Vec};
 
 /// The feedbacks still waiting, and everything else the callback held (its handler, the events
 /// that never ran, its binding).
@@ -38,19 +36,20 @@ impl StopLeftovers {
     Self { waiting, held }
   }
 
-  /// Fails the waiting feedbacks, drops what the callbacks held, then notifies the waiters
+  /// Fails the waiting feedbacks, releases the stage's remaining async resources and callback
+  /// state, then notifies the waiters
   /// (`afterPostStop`, `GraphStage.scala:1654-1667`).
-  pub(crate) fn release(all: Vec<Self>) {
-    let mut wakers: Vec<Waker> = Vec::new();
+  pub(crate) fn release(all: Vec<Self>, release_stage: impl FnOnce()) {
+    // Declare the guard before the held state so unwinding drops the state before waking.
+    let mut notify = PendingWakers::new();
     let mut held = Vec::with_capacity(all.len());
     for leftovers in all {
       for promise in &leftovers.waiting {
-        wakers.extend(promise.settle(Err(CallbackShared::<()>::detached())));
+        notify.push(promise.settle(Err(CallbackShared::<()>::detached())));
       }
       held.push(leftovers.held);
     }
-    // The waiters are woken after the drops, and also when a drop panics.
-    let notify = PendingWakers::new(wakers);
+    release_stage();
     drop(held);
     drop(notify);
   }

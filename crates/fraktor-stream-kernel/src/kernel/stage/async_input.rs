@@ -23,8 +23,15 @@ use crate::kernel::error::StreamError;
 
 pub(crate) type InputAction = Box<dyn FnOnce(&mut StageContext<'_>) -> Result<(), StreamError> + Send>;
 
-/// An event an async callback queued for one stage, bound to the callback's handler.
-pub(crate) struct AsyncInput {
-  pub(crate) stage: usize,
-  pub(crate) action: InputAction,
+pub(crate) enum AsyncInput {
+  Callback { stage: usize, action: InputAction },
+  StageActorDrain { stage: usize },
+}
+
+impl AsyncInput {
+  pub(crate) const fn stage(&self) -> usize {
+    match self {
+      | Self::Callback { stage, .. } | Self::StageActorDrain { stage } => *stage,
+    }
+  }
 }

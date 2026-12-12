@@ -38,6 +38,7 @@ mod recover_source;
 mod recover_stage;
 mod recover_with_stage;
 mod shared_core;
+mod shared_core_guard;
 mod sink_stage;
 mod source_stage;
 mod typed_flow_stage;

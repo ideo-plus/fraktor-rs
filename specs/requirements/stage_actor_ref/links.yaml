@@ -30,7 +30,11 @@ scenarios:
     - drainHandle
     mbt_replays:
     - mbt-replays/stream-stage-actor-ref.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::receive_messages
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::be_able_to_be_replied_to
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::run_non_eager_stage_actor_messages_in_the_graph_interpreter
+    - crates/fraktor-stream-kernel/src/kernel/stage_actor/stage_actor_mailbox/tests/stage_actor_ref_mbt_test.rs::stage_actor_ref_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:396-470
   SCN-SSA-002:
@@ -46,7 +50,10 @@ scenarios:
     - drainHandle
     mbt_replays:
     - mbt-replays/stream-stage-actor-ref.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::yield_the_same_self_ref_each_time
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::be_able_to_become
+    - crates/fraktor-stream-kernel/src/kernel/stage_actor/stage_actor_mailbox/tests/stage_actor_ref_mbt_test.rs::stage_actor_ref_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1589-1602
   SCN-SSA-003:
@@ -69,7 +76,11 @@ scenarios:
     - upstreamCompletes
     mbt_replays:
     - mbt-replays/stream-stage-actor-ref.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::be_watchable
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::reply_terminated_when_terminated_stage_is_watched
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::be_un_watchable
+    - crates/fraktor-stream-kernel/src/kernel/stage_actor/stage_actor_mailbox/tests/stage_actor_ref_mbt_test.rs::stage_actor_ref_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:302-308
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1650-1660
@@ -84,30 +95,39 @@ scenarios:
     - drainHandle
     mbt_replays:
     - mbt-replays/stream-stage-actor-ref.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::ignore_and_log_warnings_for_poison_pill_and_kill_messages
+    - crates/fraktor-stream-kernel/src/kernel/stage_actor/stage_actor_mailbox/tests/stage_actor_ref_mbt_test.rs::stage_actor_ref_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:255-268
   SCN-SSA-005:
     quint_runs:
     - watchedTargetTerminatedDeliveredOnceTest
+    - watchStoppedTargetDeliversTerminatedOnceTest
     - watchedTargetTerminatedReachesCurrentBehaviorTest
     - unwatchedTargetTerminatedIsDroppedTest
     quint_invariants:
     - targetTerminatedDeliveredAtMostOnce
     quint_actions:
     - stageWatchesTarget
+    - stageWatchesStoppedTarget
     - targetTerminates
     - tell
     - drainPoll
     - drainHandle
     mbt_replays:
     - mbt-replays/stream-stage-actor-ref.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/src/kernel/stage_actor/stage_actor_mailbox/tests/stage_actor_ref_mbt_test.rs::stage_actor_ref_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:283-296
+    - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:1038-1045
   SCN-SSA-006:
     quint_excluded_reason: StageActor の親のパスと処理スレッドは実行時の配線の性質で、ステージの状態遷移ではない。段 9B の Rust 試験で確かめる（GAP-SSA-002）
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::run_non_eager_stage_actor_messages_in_the_graph_interpreter
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::keep_eagerly_materialized_stage_actors_usable_before_stream_demand
+    - crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs::keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:213-249
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1612-1625
@@ -165,80 +185,57 @@ source_cases:
   case: receive messages
   scenarios:
   - SCN-SSA-001
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: be able to be replied to
   scenarios:
   - SCN-SSA-001
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: yield the same 'self' ref each time
   scenarios:
   - SCN-SSA-002
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: be watchable
   scenarios:
   - SCN-SSA-003
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: be able to become
   scenarios:
   - SCN-SSA-002
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: reply Terminated when terminated stage is watched
   scenarios:
   - SCN-SSA-003
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: be un-watchable
   scenarios:
   - SCN-SSA-003
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: ignore and log warnings for PoisonPill and Kill messages
   scenarios:
   - SCN-SSA-004
-  gaps:
-  - GAP-SSA-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: run non-eager stage actor messages in the graph interpreter
   scenarios:
   - SCN-SSA-001
   - SCN-SSA-006
   gaps:
-  - GAP-SSA-001
   - GAP-SSA-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: keep eagerly materialized stage actors usable before stream demand
   scenarios:
   - SCN-SSA-006
   gaps:
-  - GAP-SSA-001
   - GAP-SSA-002
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala
   case: keep eagerly materialized stage actors attached to the stream supervisor
   scenarios:
   - SCN-SSA-006
   gaps:
-  - GAP-SSA-001
   - GAP-SSA-002
 gaps:
-- id: GAP-SSA-001
-  kind: unported-stage9
-  issue: '#1898'
-  note: 段 9A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 9B 以降で実施
 - id: GAP-SSA-002
   kind: runtime-wiring
   issue: '#1898'
   ears_ids:
   - EARS-SSA-009
-  note: StageActor の親（ストリーム監督者）と処理するインタプリタの位置は実行時の配線で、Quint の状態遷移に落とさない。段 9B の Rust 試験で確かめる
+  note: StageActor の親（ストリーム監督者）は段 9B の Rust 試験（stage_actor_ref_spec.rs）で stageActorParent == supervisor を確かめた。fraktor のインタプリタはアクターではなくホストが駆動する（6B-1 のタイマーと同じ制約）ので、interpreter != supervisor の照合はインタプリタをアクターに載せる段まで残す

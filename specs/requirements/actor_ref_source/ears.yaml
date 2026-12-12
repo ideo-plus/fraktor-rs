@@ -5,7 +5,7 @@ requirements:
 - id: EARS-SAS-001
   parent: SRS-SAS-001
   pattern: ubiquitous
-  text: Source.actorRef は、常にバッファ内の要素数を maxBuffer 以下に保ち、受け取った順に重複なく下流の要求数の範囲で要素を放出しなければならない。
+  text: Source.actorRef は、常にバッファ内の要素数を maxBuffer 以下に保ち、受け取った順に重複なく下流の要求数の範囲で要素を元の型のまま放出しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:110-127
@@ -13,8 +13,7 @@ requirements:
 - id: EARS-SAS-002
   parent: SRS-SAS-001
   pattern: event_driven
-  text: バッファが満杯の状態で要素を受け取ったとき、Source.actorRef は DropHead・DropTail・DropBuffer では古い要素を捨てて新しい要素を入れ、Fail では BufferOverflowException、Backpressure
-    では IllegalStateException でステージを失敗させなければならない。
+  text: バッファが満杯の状態で要素を受け取ったとき、Source.actorRef は DropHead・DropTail・DropBuffer では古い要素を捨てて新しい要素を入れ、Fail では BufferOverflowException でステージを失敗させなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:128-163
@@ -76,3 +75,10 @@ requirements:
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:67-75
+- id: EARS-SAS-011
+  parent: SRS-SAS-001
+  pattern: event_driven
+  text: Backpressure を指定して Source.actorRef を生成するとき、Source.actorRef はバッファの大きさにかかわらず生成を拒否しなければならない。
+  status: reverse-draft
+  sources:
+  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala:753-761

@@ -104,3 +104,37 @@
 
 - `ask_watch.qnt` は、最初の版（応答待ちをレコードのリストで持ち、`pushNextIfPossible` の繰り返しを 1 遷移の中で 2 回入れ子に展開した形）が Apalache で 300 秒を超えた。応答待ちを固定 2 枠の値で持ち、繰り返しの続きを `pushReady` の遷移に分けた。レビュー指摘で `continuing`（繰り返しの間は外の遷移を選ばせない）を足した後は 52 秒になったので、上限の定数（`MAX_ELEM`・`MAX_REQUESTED` を 3、`MAX_LATE` を 1）と、失敗した応答の番号の集合を「成功でない応答を放出したか」の真偽値に替えて 32〜36 秒に収めた。
 - `ask_watch` は最初の版で `--max-steps=8` が 138.6s と `full_timeout_sec: 90` を超えたので、`quint-verify/ask_watch.json` の `full_max_steps` を 6 にしている。
+
+---
+
+## 7. 段 9B の実装記録（StageActor 基盤・`Source.actorRef` 2 種・`Sink.actorRef` 2 種）
+
+§5 の 9B〜9D をまとめた縦切りとして、`SSA`・`SAS`・`SAP`・`SAK` の 4 ドメインを実装した（2026-12-11 のコーディネーター判断。`ask_watch`（`SAW`）と `stream_log`（`SLG`）は後段に残し、本段は `Refs #1898`）。
+
+### 7.1 構成
+
+| 層 | 置き場 | 中身 |
+|---|---|---|
+| actor-kernel | `fraktor-actor-kernel` の `WeakActorSystem` | `add_function_ref`・`remove_function_ref`・`function_ref_watch`・`function_ref_unwatch`・`function_ref_is_watching` の 5 つ。executor の既存の `pub(crate)` を貸すだけで意味は変えない（Pekko がステージのスレッドから `cell.addFunctionRef` と `functionRef.watch` を呼ぶのに合わせる。`GraphStage.scala:255-306`、`ActorRefSource.scala:73-88`） |
+| domain | `fraktor-stream-kernel-domain::actor_interop` | `StageActorDispatch`（IDLE・SCHEDULED・STOPPED の選出）、`TerminatedRouting`、`ActorRefMessageClass`・`CompletionStrategyKind`・`DrainingCompletion`（§4 の `completion_matcher`）、`ActorRefElementDecision`（`actor_ref_overflow`）、`AckGate`（`ack_gate`）、`BackpressureSinkBuffer`（`backpressure_sink_buffer`）、`TerminalSignal`（`terminal_signal`）。Lean は `tools/lean/StreamStage9` |
+| kernel の基盤 | `kernel::stage`（`AsyncCallback<T>`・`StageAsync`・`AsyncInputQueue`）と `kernel::stage_actor`（`StreamSupervisor`・`StageActor`・`StageActorReceive`） | `getAsyncCallback`、`getStageActor`（`LazyDispatch`）、`getEagerStageActor`。ステージアクターは `StreamSupervisor`（`/system/StreamSupervisor-N` のアクター）のセルの FunctionRef |
+| 演算子 | `kernel::actor_interop` | `ActorRefSource`・`ActorRefBackpressureSource`・`ActorRefSink`・`ActorRefBackpressureSink` |
+
+### 7.2 ホスト駆動の制約
+
+fraktor の `GraphInterpreter` はアクターに載っていない（段 6B-1 のタイマーと同じ）。ステージアクターと非同期コールバックの入力は `GraphInterpreter` の `AsyncInputQueue` に積まれ、ホストが `run_async_inputs` で流す。eager の tell は `AsyncCallback<StageActorInput>` を呼び、開始前の tell は `beforePreStart` で FIFO に移る。lazy の tell は最初の 1 通がドレインを選出し、同じ FIFO にドレイン入力を積む。lazy のドレインは、設定された件数まで一つのイベント予算を共有する。保留中のポートイベントは次の tell の前に処理し、残りの配送はインタプリタが待機状態になってから FIFO 末尾に積む（`GraphStage.scala:222-249,394-475`）。試験の probe は actor system（`run_until_idle`）とインタプリタを駆動する。FunctionRef の関数は送り手のスレッドで走り、キューに積んで選出するだけで、ステージの状態には触れない。
+
+- 停止したステージ宛ての入力は、ステージの終了時に `AsyncInputQueue::discard_stage` でロックの外で捨てる（Rust 固有の異常遷移 ②）。
+- ステージの終了（`afterPostStop`）で、非同期コールバックを閉じて feedback の結果を保存し、ステージアクターの FunctionRef を外してから、キューの未処理のメッセージと振る舞いを捨てる。`stage_actor_lifecycle_test.rs` は `Drop` からの再入の tell と、`Drop` が panic する場合の登録解除と feedback を確かめる。
+- `StageActorRefSpec` の 2 件（run non-eager stage actor messages・keep eagerly materialized stage actors attached）は `stageActorParent == supervisor` を確かめる。インタプリタがアクターでないので `interpreter != supervisor` の照合には相手が無い（`GAP-SSA-002` に残す）。
+
+### 7.3 MBT（案 B）と Spec 移植
+
+| `.qnt` | 再生（正） | 負の対照（変異 `.qnt` の fixture） | 退ける段と欄 |
+|---|---|---|---|
+| `stage_actor_ref.qnt`（14 run） | `stage_actor_ref_mbt_test.rs` | `deliver_unwatched_terminated`（監視していない相手の Terminated を振る舞いへ渡す） | `unwatchedTargetTerminatedIsDroppedTest` step 6 `replies` |
+| `actor_ref_source.qnt`（13 run） | `actor_ref_source_mbt_test.rs` | `keep_head_after_push`（取り出さずに先頭を push） | `sequentialPullsPushEachElementOnceTest` step 8 `emitted`。実測 `[1, 2]` と変異の期待 `[1, 1]` |
+| `actor_ref_backpressure_source.qnt`（8 run） | `actor_ref_backpressure_source_mbt_test.rs` | `push_without_ack`（push して ack しない） | `emitAndAckEachElementTest` step 5 `acks` |
+| `actor_ref_sink.qnt`（9 run） | `actor_ref_sink_mbt_test.rs` | `other_counts_as_ack`（ack でないメッセージを ack とみなす） | `otherMessagesIgnoredTest` step 4 `pulled` |
+
+`crates/fraktor-stream-kernel/tests/` の直接移植は `ActorRefSourceSpec` 18/18、`ActorRefBackpressureSourceSpec` 5/5、`ActorRefSinkSpec` 3/3、`ActorRefBackpressureSinkSpec` 9/10、`StageActorRefSpec` 9/11。元帥項目 3046（オーナー承認 e57548）の 3 件は `ledger/nodes.yaml` の `tests_not_counted` に記録した。代替試験は入力バッファが 0 の属性を生成時に拒否することと、eager・lazy の両方で StageActor の親が StreamSupervisor になることを確かめる。

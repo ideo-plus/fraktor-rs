@@ -49,6 +49,7 @@
 // the traces, the stepped stop included.
 module function_ref {
   type Action = Init | AddRef({ parent: int }) | RemoveRef({ r: int })
+    | RecreateParentAtSamePath | RejectWrongParent({ r: int })
     | StopActor({ a: int }) | WatchByActor({ r: int }) | WatchByRef({ w: int, r: int })
     | WatchByRefDelivery({ w: int, r: int }) | UnwatchByRef({ w: int, r: int })
     | SendTo({ r: int, fromNoSender: bool }) | BeginStop({ a: int }) | StopNextRef | CallbackFails | FinishStop | Escape
@@ -230,6 +231,24 @@ module function_ref {
 
   action removeRef(r: int): bool = removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))
 
+  // Actor 2 names the live occupant of its path. The replay retains its old reference.
+  action recreateParentAtSamePath: bool = all {
+    registered == Set(),
+    aliveActors.contains(2),
+    lastAction' = RecreateParentAtSamePath,
+    keepRefVars,
+    keepStopVars,
+  }
+
+  // Children.scala:97-98 compares the registering parent's identity.
+  action rejectWrongParent(r: int): bool = all {
+    registered.contains(r),
+    parentOfRef(parentOf, r) == 2,
+    lastAction' = RejectWrongParent({ r: r }),
+    keepRefVars,
+    keepStopVars,
+  }
+
   // #475: the executor keeps an ownership key after the ref is gone.
   action removeRefBugKeepsOwnedKey(r: int): bool = removeRefWithKeys(r, ownedKeys)
 
@@ -376,8 +395,9 @@ module function_ref {
     registered.contains(w),
     lastAction' = WatchByRef({ w: w, r: r }),
     keepSenderVars,
-    watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,
-    terminatedList' = if (registered.contains(r)) terminatedList else terminatedList.append((w, r)),
+    watching' = watching.union(Set((w, r))),
+    terminatedList' = if (registered.contains(r) or watching.contains((w, r)))
+      terminatedList else terminatedList.append((w, r)),
     endNotices' = endNotices,
     registered' = registered,
     parentOf' = parentOf,
@@ -385,7 +405,7 @@ module function_ref {
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
-    mustStayWatching' = mustStayWatching,
+    mustStayWatching' = mustStayWatching.union(Set((w, r))),
     nextRef' = nextRef,
     forwarded' = forwarded,
     deadMessages' = deadMessages,
@@ -717,6 +737,13 @@ module function_ref {
       .then(removeRef(0))
       .expect(ownedKeys == Set((1, 1)) and invariant)
 
+  run aDifferentParentCannotRemoveTheRefTest =
+    init
+      .then(recreateParentAtSamePath)
+      .then(addRef(2))
+      .then(rejectWrongParent(0))
+      .expect(registered == Set(0) and ownedKeys == Set((0, 2)) and invariant)
+
   run bugRemovalKeepsAnOwnedKeyTest =
     init
       .then(addRef(2))
@@ -732,6 +759,19 @@ module function_ref {
       .expect(terminatedList == [(0, 1)] and watching == Set((0, 1)))
       .then(unwatchByRef(0, 1))
       .expect(watching == Set())
+
+  run watchingAnEndedRefRegistersUntilUnwatchTest =
+    init
+      .then(addRef(2))
+      .then(addRef(2))
+      .then(removeRef(1))
+      .then(watchByRef(0, 1))
+      .then(watchByRef(0, 1))
+      .expect(invariant and watching == Set((0, 1)) and terminatedList == [(0, 1)])
+      .then(unwatchByRef(0, 1))
+      .expect(watching == Set())
+      .then(watchByRef(0, 1))
+      .expect(invariant and watching == Set((0, 1)) and terminatedList == [(0, 1), (0, 1)])
 
   run watchedThroughBothTablesIsToldOnceTest =
     init

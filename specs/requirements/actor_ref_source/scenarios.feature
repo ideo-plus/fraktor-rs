@@ -11,9 +11,9 @@
 
   @SCN-SAS-002 @EARS-SAS-002 @status:reverse-draft
   シナリオ: バッファが満杯のときにオーバーフロー戦略に従う
-    前提 Source.actorRef は maxBuffer 2 で各 OverflowStrategy を持つ
+    前提 Source.actorRef は Backpressure 以外の各 OverflowStrategy と maxBuffer 2 で生成されている
     もし 要求なしで 3 つ目の要素を送る
-    ならば DropHead・DropTail・DropBuffer は要素を捨てて新しい要素を入れ、Fail と Backpressure はステージを失敗させる
+    ならば DropHead・DropTail・DropBuffer は要素を捨てて新しい要素を入れ、Fail はステージを失敗させる
 
   @SCN-SAS-003 @EARS-SAS-003 @status:reverse-draft
   シナリオ: バッファ 0 で要求の無い要素を捨てて動き続ける
@@ -50,3 +50,15 @@
     前提 Source.actorRef に Attributes.name を付ける
     もし 新しい ActorSystem で直ちに実体化する
     ならば ActorRef のパス名に名前が入り、実体化が失敗しない
+
+  @SCN-SAS-009 @EARS-SAS-011 @status:reverse-draft
+  シナリオ: Backpressure を指定した Source.actorRef の生成を拒否する
+    前提 バッファの大きさは 0 または正の値
+    もし Backpressure を指定して Source.actorRef を生成する
+    ならば 実体化前に生成が拒否される
+
+  @SCN-SAS-010 @EARS-SAS-001 @status:reverse-draft
+  シナリオ: 型を指定しない下流が型外のデータを元の型で読む
+    前提 Source.actorRef は型を指定しない下流へ接続されている
+    もし 型外の単独所有値または共有値を送り、下流が要求する
+    ならば 元の型の値が放出され、読み出す時点で単独所有の値は grab_any で回収でき、共有中の値は grab_with で借りて読める

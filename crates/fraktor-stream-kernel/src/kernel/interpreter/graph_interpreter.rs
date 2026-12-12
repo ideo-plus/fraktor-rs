@@ -18,6 +18,7 @@
 //! (`GraphInterpreter.scala`).
 
 use alloc::{boxed::Box, collections::VecDeque, string::String, vec::Vec};
+use core::mem;
 
 use fraktor_actor_port::execution_host;
 use fraktor_stream_kernel_domain::{
@@ -29,7 +30,8 @@ use super::{Connection, ConnectionSnapshotState, RunningInterpreterSnapshot};
 use crate::kernel::{
   error::StreamError,
   shape::{InletId, OutletId},
-  stage::{AsyncBinding, AsyncInputQueue, StageContext, StageLogic},
+  stage::{AsyncBinding, AsyncInput, AsyncInputQueue, StageContext, StageLogic},
+  stage_actor::{StageActorInput, StreamSupervisor},
   sync::Arc,
 };
 
@@ -55,6 +57,8 @@ pub struct GraphInterpreter {
   fuzzing_state: Option<u64>,
   push_hook: Option<PushInstrumentationHook>,
   async_inputs: Arc<AsyncInputQueue>,
+  deferred_stage_drains: Vec<usize>,
+  supervisor: Option<StreamSupervisor>,
 }
 
 impl GraphInterpreter {
@@ -79,7 +83,55 @@ impl GraphInterpreter {
       fuzzing_state: None,
       push_hook: None,
       async_inputs: Arc::new(AsyncInputQueue::new()),
+      deferred_stage_drains: Vec::new(),
+      supervisor: None,
     }
+  }
+
+  /// Runs the stages under `supervisor`, the materializer's supervisor actor that hosts their
+  /// stage actors (`Materializer.supervisor`).
+  #[must_use]
+  pub fn with_supervisor(mut self, supervisor: StreamSupervisor) -> Self {
+    self.supervisor = Some(supervisor);
+    self
+  }
+
+  // GraphStage.scala:425-475 — LazyDispatch.drain.
+  fn drain_stage_actor(&mut self, stage: usize, event_limit: usize) {
+    let Some(actor) = self.stages[stage].stage_actor() else {
+      return;
+    };
+    let Some(mailbox) = actor.mailbox() else {
+      return;
+    };
+    let batch = actor.drain_batch();
+    let mut remaining = event_limit;
+    if self.is_suspended() {
+      remaining -= self.execute(remaining);
+      if self.is_suspended() {
+        self.deferred_stage_drains.push(stage);
+        return;
+      }
+    }
+    let mut processed = 0;
+    while processed < batch && (processed == 0 || remaining > 0) {
+      if self.stages[stage].is_finalized() {
+        return;
+      }
+      let Some((sender, message)) = mailbox.poll() else {
+        break;
+      };
+      self.invoke_stage_callback(stage, |cx| cx.receive_stage_actor_message(StageActorInput { sender, message }));
+      if self.is_suspended() {
+        remaining -= self.execute(remaining);
+      }
+      processed += 1;
+      if self.is_suspended() && !self.stages[stage].is_finalized() {
+        self.deferred_stage_drains.push(stage);
+        return;
+      }
+    }
+    mailbox.finish_batch();
   }
 
   /// Overrides the `ChaseLimit` (e.g. `0` to disable event chasing for `PortTestSetup(false)`).
@@ -112,7 +164,8 @@ impl GraphInterpreter {
     self.chase_budget = ChaseBudget::new(0, 0);
     for stage_id in 0..self.stages.len() {
       // beforePreStart: the stage's async callbacks start before its preStart (GraphStage.scala:1647-1650).
-      self.stages[stage_id].bind_async(AsyncBinding::new(Arc::downgrade(&self.async_inputs), stage_id));
+      let binding = AsyncBinding::new(Arc::downgrade(&self.async_inputs), stage_id);
+      self.stages[stage_id].bind_async(binding, self.supervisor.clone());
       self.stages[stage_id].mark_started();
       self.initialized_stages = stage_id + 1;
       if let Some(hook) = self.stages[stage_id].take_pre_start() {
@@ -125,14 +178,14 @@ impl GraphInterpreter {
     }
   }
 
-  /// Returns the queue of the async inputs that the stages' async callbacks delivered.
+  /// Returns the queue of the async inputs that the stages' callbacks and lazy stage actors delivered.
   #[must_use]
   pub fn async_inputs(&self) -> &AsyncInputQueue {
     &self.async_inputs
   }
 
   /// Takes up to `input_limit` queued async inputs in arrival order, runs each in its stage followed
-  /// by up to `event_limit` events of the work it caused, and returns how many handlers ran
+  /// by up to `event_limit` events of the work it caused, and returns how many inputs ran
   /// (`ActorGraphInterpreter`'s `AsyncInput`, `GraphInterpreter.runAsyncInput`). An input of a stage
   /// that has stopped is dropped without running and is not counted.
   pub fn run_async_inputs(&mut self, input_limit: usize, event_limit: usize) -> usize {
@@ -143,14 +196,19 @@ impl GraphInterpreter {
         break;
       };
       taken += 1;
-      let stage = input.stage;
+      let stage = input.stage();
       if !self.initialized || self.finished || self.stages[stage].is_finalized() {
         drop(input);
         continue;
       }
       ran += 1;
-      self.invoke_stage_callback(stage, input.action);
-      self.execute(event_limit);
+      match input {
+        | AsyncInput::Callback { action, .. } => {
+          self.invoke_stage_callback(stage, action);
+          self.execute(event_limit);
+        },
+        | AsyncInput::StageActorDrain { .. } => self.drain_stage_actor(stage, event_limit),
+      }
     }
     ran
   }
@@ -178,6 +236,13 @@ impl GraphInterpreter {
       self.drain_chased_events();
     }
     self.chase_budget = self.chase_budget.abort();
+    if !self.is_suspended() {
+      for stage in mem::take(&mut self.deferred_stage_drains) {
+        if let Some(mailbox) = self.stages[stage].stage_actor().and_then(|actor| actor.mailbox()) {
+          mailbox.finish_batch();
+        }
+      }
+    }
     budget.processed as usize
   }
 
@@ -188,6 +253,7 @@ impl GraphInterpreter {
       return;
     }
     self.finished = true;
+    self.deferred_stage_drains.clear();
     for stage_id in 0..self.stages.len() {
       self.stages[stage_id].force_finalize();
     }

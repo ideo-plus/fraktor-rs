@@ -59,3 +59,16 @@ fn try_into_inner_keeps_message_on_type_mismatch_or_shared_clone() {
   assert_eq!(returned.downcast_ref::<UniquePayload>(), Some(&UniquePayload(7)));
   assert_eq!(shared.downcast_ref::<UniquePayload>(), Some(&UniquePayload(7)));
 }
+
+#[test]
+fn try_into_erased_payload_preserves_a_shared_message() {
+  let message = Message::new(UniquePayload(7));
+  let shared = message.clone();
+  let returned = message.try_into_erased_payload().expect_err("shared clone must return Err(self)");
+
+  assert_eq!(returned.downcast_ref::<UniquePayload>(), Some(&UniquePayload(7)));
+  assert_eq!(shared.downcast_ref::<UniquePayload>(), Some(&UniquePayload(7)));
+  drop(shared);
+  let owned = returned.try_into_erased_payload().expect("message is owned once the other handle is dropped");
+  assert_eq!(*owned.downcast::<UniquePayload>().expect("the original payload type"), UniquePayload(7));
+}

@@ -80,6 +80,9 @@
     },
     "stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala": {
       "lines": 203
+    },
+    "stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala": {
+      "lines": 1152
     }
   },
   "ref": "v2.0.0"

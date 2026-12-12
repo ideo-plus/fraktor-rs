@@ -18,12 +18,14 @@ ledger:
 scenarios:
   SCN-SAP-001:
     quint_runs:
+    - ownedOutOfTypeElementFollowsDemandTest
     - emitAndAckEachElementTest
     - drainWaitsForPendingPushTest
     - noAckForElementsAfterCompletionTest
     - reentrantTellAfterAckIsAcceptedTest
     quint_invariants:
     - ackExactlyOncePerEmittedElement
+    - firstDispatchPushesBeforeAck
     - emittedWithinDemand
     - emittedInSendOrderWithoutDuplicates
     - drainingCompletesOnlyWithoutPending
@@ -37,7 +39,13 @@ scenarios:
     - reentrantTell
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
-    rust_tests: []
+    - mbt-replays/stream-actor-ref-backpressure-source-ack-before-push.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_backpressure_source_delivers_owned_out_of_type_value
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::emit_received_messages_to_the_stream_and_ack
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::complete_after_receiving_status_success
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::not_buffer_elements_after_receiving_status_success
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_mbt_test.rs::actor_ref_backpressure_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:62-97
   SCN-SAP-002:
@@ -52,7 +60,9 @@ scenarios:
     - handleCurrent
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::fail_when_consumer_does_not_await_ack
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_mbt_test.rs::actor_ref_backpressure_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:73-76
   SCN-SAP-003:
@@ -69,7 +79,9 @@ scenarios:
     - requestDemand
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::fail_after_receiving_status_failure
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_mbt_test.rs::actor_ref_backpressure_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:62-72
   SCN-SAP-004:
@@ -85,9 +97,26 @@ scenarios:
     - cancelDownstream
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
-    rust_tests: []
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_mbt_test.rs::actor_ref_backpressure_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1650-1660
+  SCN-SAP-005:
+    quint_runs:
+    - sharedOutOfTypeElementFollowsDemandTest
+    quint_invariants:
+    - emittedWithinDemand
+    - emittedInSendOrderWithoutDuplicates
+    mbt_replays:
+    - mbt-replays/stream-actor-ref-backpressure-source.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::untyped_downstream_reads_the_original_type_in_send_order
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::untyped_downstream_borrows_the_shared_string_in_send_order
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::integer_map_rejects_the_wrong_type_before_calling_the_mapper
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_backpressure_source_delivers_owned_out_of_type_value
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::both_sources_deliver_owned_strings_before_and_after_sharing
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:62-97
 negative_control_runs:
   bugAckBeforeClearingPendingTest:
     ears_ids:
@@ -131,34 +160,20 @@ source_cases:
   case: emit received messages to the stream and ack
   scenarios:
   - SCN-SAP-001
-  gaps:
-  - GAP-SAP-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSourceSpec.scala
   case: fail when consumer does not await ack
   scenarios:
   - SCN-SAP-002
-  gaps:
-  - GAP-SAP-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSourceSpec.scala
   case: complete after receiving Status.Success
   scenarios:
   - SCN-SAP-001
-  gaps:
-  - GAP-SAP-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSourceSpec.scala
   case: fail after receiving Status.Failure
   scenarios:
   - SCN-SAP-003
-  gaps:
-  - GAP-SAP-001
 - node: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSourceSpec.scala
   case: not buffer elements after receiving Status.Success
   scenarios:
   - SCN-SAP-001
-  gaps:
-  - GAP-SAP-001
-gaps:
-- id: GAP-SAP-001
-  kind: unported-stage9
-  issue: '#1898'
-  note: 段 9A は順方向仕様鎖と Quint のみ。Rust 実装と Spec 移植は段 9B 以降で実施
+gaps: []

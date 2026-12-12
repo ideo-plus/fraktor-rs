@@ -26,3 +26,9 @@
     前提 Source.actorRefWithBackpressure は保留中の要素と処理中のメッセージを持つ
     もし 下流が取り消す
     ならば 保留と処理中のメッセージは ack なしで捨てられる
+
+  @SCN-SAP-005 @EARS-SAP-001 @status:reverse-draft
+  シナリオ: 型を指定しない下流が型外のデータを元の型で読む
+    前提 Source.actorRefWithBackpressure は型を指定しない下流へ接続されている
+    もし 型外の単独所有値または共有値を送り、下流が要求する
+    ならば 元の型の値が放出され、読み出す時点で単独所有の値は grab_any で回収でき、共有中の値は grab_with で借りて読める。背圧付き Source は各配送後に ack を1件返す

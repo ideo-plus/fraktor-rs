@@ -19,6 +19,7 @@
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::any::Any;
 
+use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
 use fraktor_stream_kernel_domain::{
   interpreter::ChaseBudget,
   lifecycle::{CancelCauseKind, EmittingLifecycleState, ShutdownCounter, StageOutcome},
@@ -28,12 +29,13 @@ use fraktor_stream_kernel_domain::{
 use super::{
   deferred_cancel::DeferredCancel,
   stage_logic::{EmitIter, StagePartsMut},
-  AsyncCallback, CancellationStrategy, StageAsync,
+  AsyncCallback, CancellationStrategy, SharedSourceMessage, StageAsync,
 };
 use crate::kernel::{
   error::{NoMoreElementsNeededError, StreamError},
   interpreter::Connection,
   shape::{InletId, OutletId},
+  stage_actor::{StageActor, StageActorInput, StageActorReceive, StreamSupervisor},
 };
 
 /// Context lent to [`InHandler`](super::InHandler) and [`OutHandler`](super::OutHandler) calls.
@@ -104,6 +106,54 @@ impl<'a> StageContext<'a> {
     handler: impl FnMut(&mut StageContext<'_>, T) -> Result<(), StreamError> + Send + 'static,
   ) -> AsyncCallback<T> {
     self.async_parts.callback(Box::new(handler))
+  }
+
+  /// Returns the stream supervisor of the materializer running this stage (`Materializer.supervisor`).
+  #[must_use]
+  pub fn supervisor(&self) -> Option<&StreamSupervisor> {
+    self.async_parts.supervisor()
+  }
+
+  /// Returns this stage's actor, creating it on the first call and replacing its behaviour on
+  /// later ones (`getStageActor`, `GraphStage.scala:1589-1602`). Messages are queued and drained
+  /// inside the interpreter (`StageActor.LazyDispatch`).
+  ///
+  /// # Errors
+  ///
+  /// Returns an error when the interpreter runs without a [`StreamSupervisor`].
+  pub fn get_stage_actor(&mut self, receive: StageActorReceive) -> Result<ActorRef, StreamError> {
+    self.async_parts.get_stage_actor(None, receive, false)
+  }
+
+  /// Like [`get_stage_actor`](Self::get_stage_actor), but each message is delivered through its
+  /// own async callback (`getEagerStageActor`, `GraphStage.scala:1609-1617`).
+  ///
+  /// # Errors
+  ///
+  /// Returns an error when the interpreter runs without a [`StreamSupervisor`].
+  pub fn get_eager_stage_actor(&mut self, receive: StageActorReceive) -> Result<ActorRef, StreamError> {
+    self.async_parts.get_stage_actor(None, receive, true)
+  }
+
+  /// Returns this stage's actor once created (`stageActor`).
+  #[must_use]
+  pub fn stage_actor(&self) -> Option<&StageActor> {
+    self.async_parts.stage_actor()
+  }
+
+  pub(crate) fn receive_stage_actor_message(&mut self, input: StageActorInput) -> Result<(), StreamError> {
+    let Some(actor) = self.async_parts.stage_actor_mut() else {
+      return Ok(());
+    };
+    let Some(mut behaviour) = actor.take_behaviour(&input.message) else {
+      return Ok(());
+    };
+    let result = StreamError::catching(|| behaviour.call(self, input.sender, input.message)).and_then(|result| result);
+    if let Some(actor) = self.async_parts.stage_actor_mut() {
+      let replaced = actor.restore_behaviour(behaviour);
+      drop(replaced);
+    }
+    result
   }
 
   /// Requests an element on `inlet` (`GraphStage.scala:735-752`, `GraphInterpreter.scala:877-882`).
@@ -462,10 +512,28 @@ impl<'a> StageContext<'a> {
     self.deferred_cancels.iter().any(|cancellation| cancellation.inlet() == inlet.index() && cancellation.is_pending())
   }
 
+  /// Consumes the delivered element and calls `inspect` with a borrow of the original value.
+  ///
+  /// Use this when a source may carry a shared actor message whose payload cannot be moved out.
+  /// Returns `None` when no element is available on the inlet.
+  pub fn grab_with<R>(&mut self, inlet: InletId, inspect: impl FnOnce(&dyn Any) -> R) -> Option<R> {
+    let slot = self.grab_any(inlet)?;
+    match slot.downcast_ref::<SharedSourceMessage>() {
+      | Some(shared) => Some(shared.0.inspect_payload(inspect)),
+      | None => Some(inspect(slot.as_ref())),
+    }
+  }
+
   /// Grabs the type-erased delivered element from `inlet`.
   pub fn grab_any(&mut self, inlet: InletId) -> Option<Box<dyn Any + Send>> {
     let conn_id = self.in_connections[inlet.index()];
-    self.connections[conn_id].take_delivered_slot()
+    let slot = self.connections[conn_id].take_delivered_slot()?;
+    Some(match slot.downcast::<SharedSourceMessage>() {
+      | Ok(shared) => {
+        shared.0.try_into_erased_payload().unwrap_or_else(|message| Box::new(SharedSourceMessage(message)))
+      },
+      | Err(value) => value,
+    })
   }
 
   fn enqueue_connection(&mut self, conn_id: usize) {

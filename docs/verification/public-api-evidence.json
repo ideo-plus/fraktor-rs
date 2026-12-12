@@ -449,6 +449,28 @@
     ],
     "scope": "メッセージ変換の失敗を MessageAdaptionFailure の signal として behavior の監督へ渡し、既定では停止、扱う behavior では動き続ける。"
   },
+  "message-owned-payload": {
+    "scope": "単独所有の actor メッセージを型消去した所有値として配送し、下流で Clone を持たない元の型の値を取り出せる。",
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_source.qnt#handleOwnedOutOfType",
+      "crates/fraktor-stream-kernel/specs/actor_ref_backpressure_source.qnt#handleOwnedOutOfType"
+    ],
+    "mbt": [
+      "stream-actor-ref-source",
+      "stream-actor-ref-backpressure-source"
+    ]
+  },
+  "message-shared-payload": {
+    "scope": "通常・背圧付きの actorRef Source が共有された型外の値を要求に従って配送し、型を指定せず元の値を借りて読める。",
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_source.qnt#handleSharedOutOfType",
+      "crates/fraktor-stream-kernel/specs/actor_ref_backpressure_source.qnt#handleSharedOutOfType"
+    ],
+    "mbt": [
+      "stream-actor-ref-source",
+      "stream-actor-ref-backpressure-source"
+    ]
+  },
   "namespace": {
     "exclude": "reexport-facade",
     "reason": "モジュール名や再公開の宣言はパスを定める。配下で実行される公開操作は個別の台帳行で扱う。"
@@ -711,6 +733,52 @@
   "stored-value": {
     "exclude": "pure-dto-accessor",
     "reason": "保存した値をそのまま返す getter。委譲先の getter を含む。値を決めるコンストラクタと状態を更新する操作は個別の台帳行で扱う。"
+  },
+  "stream-actor-ref-backpressure-source": {
+    "lean": [
+      "tools/lean/StreamStage9/Proofs.lean#second_unacked_element_overruns",
+      "tools/lean/StreamStage9/Proofs.lean#ack_only_with_push_of_pending",
+      "tools/lean/StreamStage9/Proofs.lean#ack_gate_completes_only_without_pending"
+    ],
+    "mbt": [
+      "stream-actor-ref-backpressure-source"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_backpressure_source.qnt#invariant"
+    ],
+    "scope": "背圧付きソースは保留中の要素を push したときに ack を返す。未応答の次の要素で失敗し、draining の完了は保留中の要素を送った後に通知する。"
+  },
+  "stream-actor-ref-sink": {
+    "lean": [
+      "tools/lean/StreamStage9/Proofs.lean#validated_input_buffer_positive",
+      "tools/lean/StreamStage9/Proofs.lean#sink_sends_only_with_ack_credit",
+      "tools/lean/StreamStage9/Proofs.lean#sink_finishes_on_ack_only_when_drained",
+      "tools/lean/StreamStage9/Proofs.lean#terminal_signal_sent_at_most_once"
+    ],
+    "mbt": [
+      "stream-actor-ref-sink"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_sink.qnt#invariant"
+    ],
+    "scope": "actorRef シンクの背圧付き経路は ack に応じてバッファを進める。通常経路と背圧付き経路の双方で、完了・失敗・異常停止の終端通知を高々一度だけ送る。"
+  },
+  "stream-actor-ref-source": {
+    "lean": [
+      "tools/lean/StreamStage9/Proofs.lean#failure_matcher_wins",
+      "tools/lean/StreamStage9/Proofs.lean#draining_completes_only_when_empty",
+      "tools/lean/StreamStage9/Proofs.lean#completing_never_accepts_elements",
+      "tools/lean/StreamStage9/Proofs.lean#enqueue_only_below_max_buffer",
+      "tools/lean/StreamStage9/Proofs.lean#zero_buffer_never_enqueues",
+      "tools/lean/StreamStage9/Proofs.lean#fail_strategies_never_drop"
+    ],
+    "mbt": [
+      "stream-actor-ref-source"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_source.qnt#invariant"
+    ],
+    "scope": "通常の actorRef ソースは需要、バッファの上限、超過戦略に従って要素を配送する。Backpressure は生成時に拒否する。失敗マッチャーが一致したときは完了マッチャーを呼ばず、draining の完了はバッファを空にしてから通知する。"
   },
   "stream-async-callback": {
     "mbt": [
@@ -1186,6 +1254,21 @@
   "stream-source-stage-contract": {
     "exclude": "pending-issue:#1900",
     "reason": "属性を継承して SourceStage のロジックを組み立てる契約。ファイル以外の source と属性の組み合わせも同じ入口で照合する。"
+  },
+  "stream-stage-actor": {
+    "lean": [
+      "tools/lean/StreamStage9/Proofs.lean#only_idle_tell_schedules_drain",
+      "tools/lean/StreamStage9/Proofs.lean#stopped_dispatch_drops_tells",
+      "tools/lean/StreamStage9/Proofs.lean#drain_never_idles_with_queued_messages",
+      "tools/lean/StreamStage9/Proofs.lean#terminated_reaches_behaviour_only_while_watching"
+    ],
+    "mbt": [
+      "stream-stage-actor-ref"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/stage_actor_ref.qnt#invariant"
+    ],
+    "scope": "StageActor の再取得と振る舞いの切り替えは同じ参照を保つ。停止済みの相手を watch した場合も Terminated を一度だけ振る舞いに渡す。lazy の最初の tell がドレインを選び、ドレインは保留中のポートイベントを処理してから次の tell を配送する。終了時に FunctionRef を外す。"
   },
   "stream-tcp-port": {
     "exclude": "pending-issue:#1900",

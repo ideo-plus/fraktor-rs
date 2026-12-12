@@ -5,7 +5,7 @@ requirements:
 - id: EARS-SAP-001
   parent: SRS-SAP-001
   pattern: ubiquitous
-  text: Source.actorRefWithBackpressure は、常に保留できる要素を 1 つに限り、要素を下流へ放出して保留を空にした後にだけ送り手へ ack を送らなければならない。
+  text: Source.actorRefWithBackpressure は、常に保留できる要素を 1 つに限り、要素を元の型のまま下流へ放出して保留を空にした後にだけ送り手へ ack を送らなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:57

@@ -64,7 +64,9 @@ const PROBE_ID: i64 = 999;
 const SPEC: &str = "../../crates/fraktor-actor/specs/function_ref.qnt";
 const NAMED_RUN_SEED: &str = "0x896";
 const REMOVAL_RUN: &str = "removingARefReleasesOnlyItsOwnedKeyTest";
+const WRONG_PARENT_RUN: &str = "aDifferentParentCannotRemoveTheRefTest";
 const SIBLING_STOP_RUN: &str = "aCallbackStopsAnUnwatchedSiblingOnceTest";
+const WATCH_ENDED_RUN: &str = "watchingAnEndedRefRegistersUntilUnwatchTest";
 const NO_SENDER_RUN: &str = "noSenderReachesTheFunctionAsNoneTest";
 const NO_SENDER_DEAD_LETTER_RUN: &str = "aNoSenderDeadLetterComesFromDeadLettersTest";
 const SEND_TO: &str =
@@ -158,6 +160,15 @@ impl Actor for ParentActor {
     };
     Ok(())
   }
+}
+
+fn spawn_actor_two(executor: &Executor, actor_one: &ActorRef) -> ActorRef {
+  let child_slot = Arc::new(spin::Mutex::new(None));
+  let sender = executor.dead_letters();
+  actor_one.send_message(Message::new(SpawnChild { slot: Arc::clone(&child_slot) }), sender);
+  executor.run_until_idle();
+  let child = child_slot.lock().take();
+  child.expect("actor 1 spawned child actor 2")
 }
 
 struct ProbeActor {
@@ -260,6 +271,7 @@ struct FunctionRefDriver {
   _dead_letter_bus: EventStreamBus,
   actor1: ActorRef,
   actor2: ActorRef,
+  previous_actor2: Option<ActorRef>,
   probe: ActorRef,
   frefs: Vec<(i64, FunctionRef)>,
   delivery_watchers: BTreeSet<(i64, i64)>,
@@ -314,11 +326,7 @@ impl FunctionRefDriver {
     let forwarded = Arc::new(AtomicI64::new(0));
 
     let actor1 = executor.try_spawn_user(Props::new(|| ParentActor), Some("sup-super")).expect("spawn actor 1");
-    let child_slot = Arc::new(spin::Mutex::new(None));
-    let sender = executor.dead_letters();
-    actor1.send_message(Message::new(SpawnChild { slot: Arc::clone(&child_slot) }), sender);
-    executor.run_until_idle();
-    let actor2 = child_slot.lock().clone().expect("actor 1 spawned child actor 2");
+    let actor2 = spawn_actor_two(&executor, &actor1);
 
     let probe = executor
       .try_spawn_user(
@@ -345,6 +353,7 @@ impl FunctionRefDriver {
     self._dead_letter_bus = dead_letter_bus;
     self.actor1 = actor1;
     self.actor2 = actor2;
+    self.previous_actor2 = None;
     self.probe = probe;
     self.frefs.clear();
     self.delivery_watchers.clear();
@@ -361,6 +370,16 @@ impl FunctionRefDriver {
 
   fn executor(&self) -> &Executor {
     &self.gate
+  }
+
+  fn recreate_actor_two(&mut self) {
+    let previous = self.actor2.clone();
+    self.executor().stop(&previous);
+    self.executor().run_until_idle();
+    self.actor2 = spawn_actor_two(self.executor(), &self.actor1);
+    assert_eq!(previous.path(), self.actor2.path());
+    assert_ne!(previous, self.actor2);
+    self.previous_actor2 = Some(previous);
   }
 
   fn actor_ref(&self, id: i64) -> Result<&ActorRef> {
@@ -511,6 +530,7 @@ impl Default for FunctionRefDriver {
       _dead_letter_bus: dead_letter_bus,
       actor1: placeholder.clone(),
       actor2: placeholder.clone(),
+      previous_actor2: None,
       probe: placeholder,
       frefs: Vec::new(),
       delivery_watchers: BTreeSet::new(),
@@ -665,6 +685,16 @@ impl Driver for FunctionRefDriver {
           | None => self.remove_ref_now(r as usize)?,
         }
       },
+      | "RecreateParentAtSamePath" => self.recreate_actor_two(),
+      | "RejectWrongParent" => {
+        let parent = self.previous_actor2.as_ref().expect("the previous parent at the same path");
+        let reference = &self.frefs[pick_i64(step, "r")? as usize].1;
+        assert!(!self.executor().try_remove_function_ref(parent, &reference.as_actor_ref()));
+        let removal = panic::catch_unwind(AssertUnwindSafe(|| {
+          self.executor().remove_function_ref(parent, reference);
+        }));
+        assert!(removal.is_err(), "removal from a different parent's cell must panic");
+      },
       | "BeginStop" => {
         let a = pick_i64(step, "a")?;
         let pending: Vec<i64> = self
@@ -776,6 +806,7 @@ impl Driver for FunctionRefDriver {
         let watcher = self.frefs[w].1.clone();
         let target = self.frefs[r].1.as_actor_ref();
         let was_ended = !self.is_registered(&target);
+        let should_notify = was_ended && !self.executor().function_ref_is_watching(&watcher, &target);
         let pair = (w as i64, r as i64);
         let before = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
         self.executor().function_ref_watch(&watcher, &target);
@@ -783,10 +814,12 @@ impl Driver for FunctionRefDriver {
           let after_immediate = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
           assert_eq!(
             after_immediate,
-            before + 1,
-            "function_ref_watch on an ended ref must deliver Terminated immediately before run_until_idle"
+            before + usize::from(should_notify),
+            "a new watch of an ended ref must deliver one Terminated immediately before run_until_idle"
           );
-          self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
+          if should_notify {
+            self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
+          }
         }
         self.executor().run_until_idle();
       },
@@ -875,8 +908,20 @@ fn removing_a_ref_releases_only_its_owned_key() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_different_parent_cannot_remove_the_ref() {
+  run_test(FunctionRefDriver::default(), named_run(WRONG_PARENT_RUN)).unwrap();
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn a_callback_stops_an_unwatched_sibling_once() {
   run_test(FunctionRefDriver::default(), named_run(SIBLING_STOP_RUN)).unwrap();
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn watching_an_ended_ref_registers_until_unwatch() {
+  run_test(FunctionRefDriver::default(), named_run(WATCH_ENDED_RUN)).unwrap();
 }
 
 // #1720: a send from noSender reaches the function as `None`, and its dead
@@ -895,6 +940,27 @@ fn function_ref_rejects_each_mutant() {
     SPEC,
     NAMED_RUN_SEED,
     &[
+      RunMutant {
+        name: "no-registration-for-an-ended-ref",
+        from: "watching' = watching.union(Set((w, r))),",
+        to: "watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,",
+        run: WATCH_ENDED_RUN,
+        at: "WatchByRef",
+        differs: |model, rust| !model.watching.contains(&(0, 1)) && rust.watching.contains(&(0, 1)),
+      },
+      RunMutant {
+        name: "wrong-parent-removes-the-ref",
+        from: "lastAction' = RejectWrongParent({ r: r }),\n    keepRefVars,",
+        to: "lastAction' = RejectWrongParent({ r: r }),\n    endRefs(Set(r), ownedKeys.filter(p => p._1 != r)),",
+        run: WRONG_PARENT_RUN,
+        at: "RejectWrongParent",
+        differs: |model, rust| {
+          model.registered.is_empty()
+            && rust.registered == BTreeSet::from([0])
+            && model.owned_keys.is_empty()
+            && rust.owned_keys == BTreeSet::from([(0, 2)])
+        },
+      },
       RunMutant {
         name: "orphan-refs",
         from: "action stopActor(a: int): bool = all {",

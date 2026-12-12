@@ -28,6 +28,7 @@ module stage_actor_ref {
   pure val MSG_STOP_NOW = 5
   pure val MSG_SELF_TELL = 6
   pure val MSG_TARGET_TERMINATED = 7
+  pure val MSG_KILL = 8
   pure val NO_MSG = -9
 
   pure val BEHAVIOR_SUM = 0
@@ -118,7 +119,7 @@ module stage_actor_ref {
   action tell(m: int): bool = all {
     s.tells < MAX_TELLS,
     s.queue.length() < MAX_QUEUE,
-    s' = if (m == MSG_POISON)
+    s' = if (m == MSG_POISON or m == MSG_KILL)
            if (s.stageDone) { ...s, deadLetters: s.deadLetters + 1, tells: s.tells + 1 }
            else { ...s, warnings: s.warnings + 1, tells: s.tells + 1 }
          else { ...enqueue(s, m), tells: s.tells + 1 },
@@ -136,6 +137,14 @@ module stage_actor_ref {
     not(s.targetWatched),
     s.targetTerminatedDelivered == 0,
     s' = { ...s, targetWatched: true },
+  }
+
+  action stageWatchesStoppedTarget: bool = all {
+    not(s.stageDone),
+    not(s.targetWatched),
+    s.targetTerminatedDelivered == 0,
+    s.queue.length() < MAX_QUEUE,
+    s' = enqueue({ ...s, targetWatched: true }, MSG_TARGET_TERMINATED),
   }
 
   // GraphStage.scala:425-470 drain — poll one message (in-flight)
@@ -176,11 +185,12 @@ module stage_actor_ref {
   action idle: bool = s' = s
 
   action step: bool = any {
-    { nondet m = Set(MSG_POISON, MSG_ADD, MSG_ADD_AND_TELL, MSG_BECOME_ECHO, MSG_CALL_GET_STAGE_ACTOR,
+    { nondet m = Set(MSG_POISON, MSG_KILL, MSG_ADD, MSG_ADD_AND_TELL, MSG_BECOME_ECHO, MSG_CALL_GET_STAGE_ACTOR,
                      MSG_STOP_NOW, MSG_SELF_TELL).oneOf()
       tell(m) },
     targetTerminates,
     stageWatchesTarget,
+    stageWatchesStoppedTarget,
     drainPoll,
     drainHandle,
     upstreamCompletes,
@@ -324,7 +334,7 @@ module stage_actor_ref {
   run poisonPillAndKillIgnoredWithWarningTest =
     init
       .then(tell(MSG_POISON))
-      .then(tell(MSG_POISON))
+      .then(tell(MSG_KILL))
       .then(tell(MSG_ADD)).then(drainPoll).then(drainHandle)
       .expect(and { invariant, s.warnings == 2, not(s.stageDone), s.sum == 1 })
 
@@ -349,6 +359,12 @@ module stage_actor_ref {
       .then(targetTerminates)
       .then(drainPoll).then(drainHandle)
       .expect(and { invariant, s.targetTerminatedDelivered == 1, not(s.targetWatched) })
+
+  run watchStoppedTargetDeliversTerminatedOnceTest =
+    init
+      .then(stageWatchesStoppedTarget)
+      .then(drainPoll).then(drainHandle)
+      .expect(and { invariant, s.targetTerminatedDelivered == 1, not(s.targetWatched), s.queue == [] })
 
   run watchedTargetTerminatedReachesCurrentBehaviorTest =
     init
