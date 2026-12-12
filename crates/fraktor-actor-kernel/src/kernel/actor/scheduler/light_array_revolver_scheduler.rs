@@ -614,10 +614,12 @@ impl SchedulerTask for FixedRateTask {
 /// subsequent delays.
 ///
 /// When driving the system by hand, a queued one-shot task's positive delay
-/// starts at the tick that places it on the wheel. Drive the system once after
-/// scheduling the task, then advance the clock and drive again to deliver it.
-/// For tests that advance directly past a deadline, use the test kit's
-/// `ManualScheduler::time_passes`.
+/// starts at the tick that places it on the wheel. To test work registered with
+/// `ActorSystem::scheduler()`, install a test-controlled clock with
+/// `ActorSystem::set_clock` before scheduling. Drive the system once after
+/// scheduling, advance that clock past the deadline, then drive the system again.
+/// The test kit's `ManualScheduler::time_passes` advances only its own clock
+/// and runs due callbacks registered on that `ManualScheduler`.
 pub struct LightArrayRevolverScheduler {
   inner: Arc<SchedulerInner>,
 }
