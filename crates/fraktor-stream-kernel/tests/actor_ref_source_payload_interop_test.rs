@@ -71,6 +71,7 @@ impl Clone for CountClones {
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
   Text(String),
+  BorrowedString(String, usize),
   Number(i32),
   Complete,
   Error(String),
@@ -84,6 +85,8 @@ impl InHandler for UntypedDownstream {
       .grab_with(IN, |value| {
         if let Some(text) = value.downcast_ref::<TextElement>() {
           Event::Text(text.0.clone())
+        } else if let Some(text) = value.downcast_ref::<String>() {
+          Event::BorrowedString(text.clone(), text.as_ptr() as usize)
         } else {
           Event::Number(*value.downcast_ref::<i32>().expect("the original payload type"))
         }
@@ -215,6 +218,33 @@ fn untyped_downstream_reads_the_original_type_in_send_order() {
         assert_eq!(probe.observe(), (vec![Event::Complete], 0));
         drop(retained);
       }
+    }
+  }
+}
+
+#[test]
+fn untyped_downstream_borrows_the_shared_string_in_send_order() {
+  for backpressure in [false, true] {
+    for demand_first in [false, true] {
+      let mut probe = Probe::new(backpressure, None);
+      if demand_first {
+        probe.request();
+      }
+      let message = Message::new(String::from(TEXT));
+      let address = message.downcast_ref::<String>().expect("shared string").as_ptr() as usize;
+      probe.tell(message.clone());
+      if !demand_first {
+        assert_eq!(probe.observe(), (vec![], 0));
+        probe.request();
+      }
+      let acks = usize::from(backpressure);
+      assert_eq!(probe.observe(), (vec![Event::BorrowedString(String::from(TEXT), address)], acks));
+      probe.request();
+      probe.tell(7_i32);
+      assert_eq!(probe.observe(), (vec![Event::Number(7)], acks));
+      probe.tell(Finish);
+      assert_eq!(probe.observe(), (vec![Event::Complete], 0));
+      drop(message);
     }
   }
 }

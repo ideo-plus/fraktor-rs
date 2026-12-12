@@ -25,6 +25,7 @@ scenarios:
     - reentrantTellAfterAckIsAcceptedTest
     quint_invariants:
     - ackExactlyOncePerEmittedElement
+    - firstDispatchPushesBeforeAck
     - emittedWithinDemand
     - emittedInSendOrderWithoutDuplicates
     - drainingCompletesOnlyWithoutPending
@@ -38,6 +39,7 @@ scenarios:
     - reentrantTell
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
+    - mbt-replays/stream-actor-ref-backpressure-source-ack-before-push.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_backpressure_source_delivers_owned_out_of_type_value
     - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::emit_received_messages_to_the_stream_and_ack
@@ -109,8 +111,10 @@ scenarios:
     - mbt-replays/stream-actor-ref-backpressure-source.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::untyped_downstream_reads_the_original_type_in_send_order
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::untyped_downstream_borrows_the_shared_string_in_send_order
     - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::integer_map_rejects_the_wrong_type_before_calling_the_mapper
     - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_backpressure_source_delivers_owned_out_of_type_value
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::both_sources_deliver_owned_strings_before_and_after_sharing
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:62-97
 negative_control_runs:

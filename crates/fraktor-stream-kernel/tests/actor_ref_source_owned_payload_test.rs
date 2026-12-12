@@ -70,7 +70,13 @@ fn drive(system: &mut ActorSystem, interpreter: &mut GraphInterpreter) {
   }
 }
 
-fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_first: bool, release_share: bool) {
+fn assert_owned_value_reaches_untyped_downstream<T: Any + Send + Sync>(
+  backpressure: bool,
+  demand_first: bool,
+  release_share: bool,
+  text: T,
+  read_owned: impl FnOnce(T) -> String,
+) {
   let (mut system, supervisor) = TestSystem::start("ActorRefSourceOwnedPayload");
   let mut sender = ActorProbe::new(&mut system);
   let (source, reference) = if backpressure {
@@ -98,11 +104,19 @@ fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_firs
   }
   drive(&mut system, &mut interpreter);
 
-  let element = Message::new(TextElement(String::from("not an integer")));
+  let element = Message::new(text);
   let retained = release_share.then(|| element.clone());
   reference.tell(element, sender.reference());
+  if let Some(retained) = retained {
+    // Run the source's input before releasing the share. Leave the downstream
+    // push queued when demand was already present, so grab_any runs afterwards.
+    system.run_until_idle();
+    assert_eq!(interpreter.run_async_inputs(1, 0), 1);
+    assert!(matches!(received.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(interpreter.connection(0).has_any_payload(), demand_first);
+    drop(retained);
+  }
   drive(&mut system, &mut interpreter);
-  drop(retained);
   if !demand_first {
     assert!(matches!(received.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(sender.receive(Duration::ZERO).is_none(), "no ack without demand");
@@ -111,8 +125,8 @@ fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_firs
   }
 
   let value = received.try_recv().expect("the singly owned out-of-type value was not delivered");
-  let TextElement(owned) = *value.downcast::<TextElement>().expect("grab_any did not return the original owned type");
-  assert_eq!(owned, "not an integer");
+  let owned = *value.downcast::<T>().expect("grab_any did not return the original owned type");
+  assert_eq!(read_owned(owned), "not an integer");
   assert!(matches!(received.try_recv(), Err(mpsc::TryRecvError::Empty)), "one value per request");
   if backpressure {
     sender.expect_msg("ack");
@@ -123,20 +137,57 @@ fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_firs
 #[test]
 fn actor_ref_source_delivers_owned_out_of_type_value() {
   for demand_first in [true, false] {
-    assert_owned_value_reaches_untyped_downstream(false, demand_first, false);
+    assert_owned_value_reaches_untyped_downstream(
+      false,
+      demand_first,
+      false,
+      TextElement(String::from("not an integer")),
+      |TextElement(text)| text,
+    );
   }
 }
 
 #[test]
 fn actor_ref_backpressure_source_delivers_owned_out_of_type_value() {
   for demand_first in [true, false] {
-    assert_owned_value_reaches_untyped_downstream(true, demand_first, false);
+    assert_owned_value_reaches_untyped_downstream(
+      true,
+      demand_first,
+      false,
+      TextElement(String::from("not an integer")),
+      |TextElement(text)| text,
+    );
   }
 }
 
 #[test]
 fn both_sources_deliver_an_owned_value_after_the_sender_releases_its_share() {
   for backpressure in [false, true] {
-    assert_owned_value_reaches_untyped_downstream(backpressure, false, true);
+    for demand_first in [false, true] {
+      assert_owned_value_reaches_untyped_downstream(
+        backpressure,
+        demand_first,
+        true,
+        TextElement(String::from("not an integer")),
+        |TextElement(text)| text,
+      );
+    }
+  }
+}
+
+#[test]
+fn both_sources_deliver_owned_strings_before_and_after_sharing() {
+  for backpressure in [false, true] {
+    for demand_first in [false, true] {
+      for release_share in [false, true] {
+        assert_owned_value_reaches_untyped_downstream(
+          backpressure,
+          demand_first,
+          release_share,
+          String::from("not an integer"),
+          |text| text,
+        );
+      }
+    }
   }
 }
