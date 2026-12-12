@@ -469,6 +469,17 @@ jobs:
       ran: ${{ steps.ran.outputs.ran }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ matrix.part == 'mbt' && 2 || 1 }}
+      - name: Pin the MBT source SHA
+        if: ${{ matrix.part == 'mbt' }}
+        shell: bash
+        env:
+          MBT_SOURCE_SHA: d9bb2344446e099e9e213a7aefd911d973e86b95
+        run: |
+          install -D -m 755 .github/mbt-measure.py "$RUNNER_TEMP/mbt-measure/measure"
+          git checkout --detach "$MBT_SOURCE_SHA"
+          printf 'Measurement workflow SHA: %s\nMBT source SHA: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD)"
       # Only the MBT part builds Rust; the others would save an empty cache.
       - uses: Swatinem/rust-cache@v2
         if: ${{ matrix.part == 'mbt' }}
@@ -498,6 +509,24 @@ jobs:
       - uses: ./.github/actions/quint-evaluator
         with:
           token: ${{ github.token }}
+      - name: Prepare MBT timers
+        if: ${{ matrix.part == 'mbt' }}
+        shell: bash
+        run: |
+          measure_dir="$RUNNER_TEMP/mbt-measure"
+          ln -s "$measure_dir/measure" "$measure_dir/cargo"
+          ln -s "$measure_dir/measure" "$measure_dir/replay"
+          {
+            echo "MBT_MEASURE_REAL_CARGO=$(command -v cargo)"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$measure_dir/replay"
+          } >> "$GITHUB_ENV"
+          echo "$measure_dir" >> "$GITHUB_PATH"
+          uname -srmo
+          lscpu | awk -F: '$1 ~ /^(Architecture|CPU\(s\)|Model name|Hypervisor vendor)$/'
+          uptime
+          rustc -Vv
+          node -p 'JSON.stringify({version:process.version, cpus:require("node:os").cpus().length, parallelism:require("node:os").availableParallelism()})'
+          python3 --version
       - name: quint typecheck, test, and a short run
         if: ${{ matrix.part == 'specs' }}
         env:
@@ -516,16 +545,16 @@ jobs:
       - name: quint-connect MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
-          PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
-          PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
+          MBT_MEASURE_GROUP=kernel PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
+          MBT_MEASURE_GROUP=testkit PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
 
       - name: ActorSelection ask and resolve_one MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
-          PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "ActorSelection ask and resolve_one MBT" -- cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
+          MBT_MEASURE_GROUP=actor-selection PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "ActorSelection ask and resolve_one MBT" -- cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
       - name: MBT replays are selected
         if: ${{ !cancelled() && matrix.part == 'mbt' }}
-        run: python3 scripts/mbt_test_selection.py --job quint check
+        run: MBT_MEASURE_GROUP=selection "$RUNNER_TEMP/mbt-measure/measure" python3 scripts/mbt_test_selection.py --job quint check
       - name: Report candidate MBT replay selection
         if: ${{ !cancelled() && matrix.part == 'mbt' && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
         continue-on-error: true
