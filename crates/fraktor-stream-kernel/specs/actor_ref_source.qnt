@@ -235,7 +235,10 @@ module actor_ref_source {
   val controlMessagesNeverEmitted =
     s.emitted.indices().forall(i => s.emitted[i] > 0) and s.buffer.indices().forall(i => s.buffer[i] > 0)
 
+  val sourceUsesSupportedOverflow = supportsOverflow(s.overflow)
+
   val invariant = and {
+    sourceUsesSupportedOverflow,
     bufferWithinMaxBuffer,
     emittedInSendOrderWithoutDuplicates,
     emittedWithinDemand,
@@ -249,6 +252,9 @@ module actor_ref_source {
   }
 
   // --- Negative-control bug actions ---
+  action bugAcceptBackpressure: bool =
+    s' = initial(s.maxBuffer, OV_BACKPRESSURE)
+
   action bugEnqueueBeyondMaxBuffer: bool = all {
     s.phase == RUNNING,
     s.buffer.length() >= s.maxBuffer,
@@ -304,7 +310,7 @@ module actor_ref_source {
     s' = { ...tryPush({ ...s, completing: true, drainLimit: s.buffer.length(), failureSeen: true }), current: NO_MSG },
   }
 
-  action mutantStep: bool = any { step, bugEnqueueBeyondMaxBuffer }
+  action mutantStep: bool = any { step, bugEnqueueBeyondMaxBuffer, bugAcceptBackpressure }
 
   // --- Positive witness runs ---
   run emitReceivedMessagesTest =
@@ -473,4 +479,9 @@ module actor_ref_source {
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(bugFailStrategyDropsHead)
       .expect(not(failStrategiesNeverDrop) and not(invariant))
+
+  run bugAcceptBackpressureTest =
+    initWith(2, OV_FAIL)
+      .then(bugAcceptBackpressure)
+      .expect(not(sourceUsesSupportedOverflow) and not(invariant))
 }

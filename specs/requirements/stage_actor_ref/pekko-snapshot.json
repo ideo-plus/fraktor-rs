@@ -1,6 +1,9 @@
 {
   "commit": "9fbd2283b1cf701c90a1223bf621942c191db61f",
   "files": {
+    "actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala": {
+      "lines": 1111
+    },
     "stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/StageActorRefSpec.scala": {
       "cases": [
         {

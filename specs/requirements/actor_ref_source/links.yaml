@@ -45,7 +45,6 @@ scenarios:
     - dropHeadKeepsNewestTest
     - dropTailAndDropBufferTest
     - overflowFailTest
-    - backpressureStrategyUnsupportedTest
     quint_invariants:
     - bufferWithinMaxBuffer
     - failStrategiesNeverDrop
@@ -54,16 +53,13 @@ scenarios:
     - popMailbox
     - handleCurrent
     - requestDemand
-    - rejectBackpressureStrategy
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::buffer_when_needed
-    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::rejects_backpressure_before_materialization
     - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:128-163
-    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala:751-761
   SCN-SAS-003:
     quint_runs:
     - zeroBufferDropsWithoutDemandTest
@@ -173,7 +169,25 @@ scenarios:
     - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::materialize_even_when_the_stream_supervisor_is_not_yet_started
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:67-75
+  SCN-SAS-009:
+    quint_runs:
+    - backpressureStrategyUnsupportedTest
+    quint_invariants:
+    - sourceUsesSupportedOverflow
+    mbt_replays:
+    - mbt-replays/stream-actor-ref-source.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::rejects_backpressure_before_materialization
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala:753-761
 negative_control_runs:
+  bugAcceptBackpressureTest:
+    ears_ids:
+    - EARS-SAS-011
+    breaks:
+    - sourceUsesSupportedOverflow
+    mbt_excluded_reason: 負の対照は構築済みのモデル状態に未対応の設定を入れる。Rust の再生は公開コンストラクターへ未対応の設定を渡し、ステージ生成前の拒否を観測する。
   bugEnqueueBeyondMaxBufferTest:
     ears_ids:
     - EARS-SAS-001
