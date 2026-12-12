@@ -25,14 +25,15 @@
 | 2 | 2,215 | テストキットの状態 694、コレクション・値変換 344、イベント・ログ 253、Stream のドメイン判定 385、Actor の設定 142、Actor のドメイン判定 163、ルーティング 125、port 契約 109 |
 | 3 | 12 | 値型・定数・イベント表現 |
 
-優先度 1 は配送の欠落、二重終端、停止後の再入、タイムアウトの順序に関わる公開経路から着手する。優先度 2 は公開操作と既存の定理・独立した参照モデルを照合する。優先度 3 は型ごとに境界条件の証拠か対象外の根拠を確定する。トレース駆動 MBT・PBT・負の対照の強化は [#2306](https://github.com/ideo-plus/fraktor-rs/issues/2306) で追う。
+優先度 1 は配送の欠落、二重終端、停止後の再入、タイムアウトの順序に関わる公開経路から着手する。優先度 2 は公開操作と既存の定理・独立した参照モデルを照合する。優先度 3 は型ごとに境界条件の証拠か対象外の根拠を確定する。トレース駆動 MBT・PBT・負の対照を強化したときの検証箇所は、[PBT・MBT の検証記録](pbt-mbt-findings-2306.md)を参照する。
 
 ## 台帳の更新
 
-`bash scripts/check_fast_gates.sh` は、公開 API や証拠の入力に差分があるときに照合する。CI も同じスクリプトを呼ぶ。Mac で個別に確かめる場合は、次を実行する。
+公開モジュール・公開 API を追加したときや振る舞いを変えたときは、その公開経路で保証する振る舞いと検証の根拠を台帳に記録する。Quint・MBT・PBT を強化した場合は、壊した版を検出できる負の対照を同じ PR に入れる。MBT は Quint のトレースを再生し、PBT はシードや入力列を記録して失敗を再現できる形にする。[試験と検証のガイド](../guides/testing-and-verification.md#3-quint-と-mbt)
+
+`bash scripts/check_fast_gates.sh` は、公開 API や証拠の入力に差分があるときに照合する。CI も同じスクリプトを呼ぶ。ローカルで個別に確かめる場合は、次を実行する。
 
 ```sh
-source /Users/j5ik2o/.orca/bots/fraktor-ng-rs/scripts/kache-env.sh
 heavy-queue run -- uv run python3 scripts/check_public_api_verif_coverage.py
 heavy-queue run -- uv run python3 scripts/check_public_api_verif_coverage_test.py
 ```
@@ -51,4 +52,4 @@ heavy-queue run -- uv run python3 scripts/check_public_api_verif_coverage_test.p
 
 AST は crate のルートから公開パスをたどり、非公開の葉から再公開した項目も含める。対象はモジュール、公開型・関数、固有メソッド、公開トレイトの項目、公開フィールド、enum の変種、定数、公開マクロ宣言。機能構成ごとの AST の和を取り、同一署名は 1 件とする。マクロ展開、依存 crate の内部、トレイトの実装ごとの振る舞いは Rust コンパイラや各検証ジョブで確かめる。照合の exit 0 は参照と登録の整合を表す。変更する振る舞いと証拠の対応はレビューで確かめる。
 
-原典との境界条件は [仕様の曖昧さ・注意点台帳](spec-ambiguities-and-pitfalls.md) に記録する。
+検証中に見つけた原典の曖昧な点、`no_std` や再入時の注意点は、実装の `file:line`、Pekko v2.0.0 の根拠、具体的な再現条件とともに記録する。[仕様の曖昧さ・注意点台帳](spec-ambiguities-and-pitfalls.md)

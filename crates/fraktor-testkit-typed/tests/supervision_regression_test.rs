@@ -24,7 +24,7 @@ use std::{
   panic::panic_any,
   sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    mpsc, Arc,
   },
   time::Duration,
 };
@@ -815,6 +815,38 @@ fn live_full_restart_stash_publishes_a_message_of_another_type_as_dropped() {
   assert_eq!(event.with_message(|message: &Box<dyn Any + Send>| message.downcast_ref::<u32>().copied()), Some(Some(7)));
   // The original type reads it too, as for a message of the actor's own type.
   assert_eq!(event.with_message(|message: &u32| *message), Some(7));
+}
+
+/// A subscriber that asks a dropped boxed message for another type reads
+/// nothing at once, even while another reading has the message out, as Pekko
+/// answers a type that does not match (#2476).
+#[test]
+fn a_nested_read_of_another_type_of_a_dropped_message_returns_none_at_once() {
+  let kit = ActorTestKit::new("supervision-dropped-nested-other-type");
+  let dropped = kit.create_dropped_message_probe();
+  let inner = Behaviors::try_receive(|_ctx, message: Box<dyn Any + Send>| {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      return Err(ActorError::from(Exc1("backoff")));
+    }
+    Ok(Behaviors::same())
+  });
+  let backoff = kit.test_kit_settings().dilated(Duration::from_millis(500));
+  let actor = kit.spawn(
+    Behaviors::supervise(Behaviors::intercept(|| StrToAny, inner))
+      .on_failure::<Exc1>(SupervisorStrategy::restart_with_backoff(backoff, backoff, 0.0).with_stash_capacity(0)),
+  );
+  actor.tell("fail");
+  actor.unsafe_upcast::<u32>().tell(7);
+  let event = dropped.receive_message();
+
+  let (read_tx, read_rx) = mpsc::channel();
+  let reader = event.clone();
+  thread::spawn(move || {
+    let read = reader.with_message(|outer: &u32| (*outer, reader.with_message(|other: &String| other.len())));
+    let _receiver_gone = read_tx.send(read);
+  });
+  let read = read_rx.recv_timeout(kit.test_kit_settings().dilated(Duration::from_secs(2)));
+  assert_eq!(read.ok(), Some(Some((7, None))), "the read of another type returns None instead of waiting");
 }
 
 /// `handleExceptionOnStart` counts the first start failure itself toward the

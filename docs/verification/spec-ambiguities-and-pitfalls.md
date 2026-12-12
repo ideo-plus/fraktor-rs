@@ -79,7 +79,11 @@ kernel は作成や再起動の失敗を `ActorInitializationException`（とそ
 
 ## heavy-queue-quint-verify の終了コードだけでは検証の結果が分からない
 
-Spark が満席で Mac に戻った回で、`heavy-queue-quint-verify` は判定の行（`[ok]` も `[violation]` も）を出さずに exit 0 で終わった（wall 636 秒）。同じ仕様を直接 `quint verify` で流すと 2 手の反例が出た。検証の結果は判定の行を目で確かめる（#1397、元帥項目 3081 で原因を調べている）。
+`heavy-queue-quint-verify` がローカルに戻った際に、判定行を出さずに終了コード 0 を返したことがある。同じ仕様を検証した結果、2 手の反例が出た。正しい仕様では `[ok]`、負の対照では狙った不変条件で `[violation]` が出ることを確認する。[#1397](https://github.com/ideo-plus/fraktor-rs/issues/1397)
+
+## Quint の代入では右辺の論理式を括弧で囲む
+
+Quint は `x' = a or b` を `(x' = a) or b` と解釈する。右辺で計算した真偽値を次の状態に入れるには、`x' = (a or b)` と書く。`and` を含む右辺も同様に括弧で囲む。ストリームの設計図を検証した際、括弧がない式で共有の変異を見逃した。[設計時の再現と検証](../design/issue-2504-stream-blueprint-reuse.md#92-quint-と-fixture-の書き方の決まり)
 
 ## 起動の失敗の上限：最初の起動は自分を数え、同期の再起動の連鎖では窓を開いたままにする
 

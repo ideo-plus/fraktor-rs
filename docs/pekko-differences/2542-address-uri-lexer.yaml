@@ -1,7 +1,0 @@
-category: 一時的（原典どおりに戻す）
-topic: Address の URI パーサが末尾ドットのホストとエスケープ済みのユーザー情報を拒む
-pekko_source: 'Pekko v2.0.0 の `actor/src/main/scala/org/apache/pekko/actor/Address.scala:191-203` は `java.net.URI` の復号済みユーザー情報とホストを使う。`pekko://sys@host.:1234` と `pekko://my%5Fsys@host:1234` を受理する。'
-current_behavior: 'Rust の `UriParts` は両方の入力を字句解析で拒む。`actor_address.qnt` と MBT は現行 Rust の結果を観測する。'
-issue: '#2542'
-resolution_plan: '#2542 で kernel の字句解析を Pekko に合わせ、Quint と MBT の期待値を更新する。'
-status: open

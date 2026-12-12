@@ -13,15 +13,17 @@
 //
 // Rust-specific abnormal transitions (owner approval 2026-12-10):
 //   (1) deferred: shutdown/abort takes the listener list out under the lock and
-//       delivers outside it; `pendN` is a listener taken out but not yet called.
+//       delivers outside it; `pendN` tracks the pending delivery to a running flow.
 //   (2) Drop: a flow that stops (postStop unregister) while its notification is
 //       still queued drops it; the dropped notification must have no effect.
+//       Rust can also drop a registered stage's logic before preStart. This
+//       abandonment path has no Pekko counterpart and removes the listener.
 //   (3) re-entry: a listener callback calling shutdown/abort again sees the
 //       signal already set and is ignored; callbacks never run under the lock.
 module kill_switch {
   // signal: 0 = none, 1 = shutdown (Success), 2 = abort (Failure)
   // flow:   0 = not materialized, 1 = running, 2 = completed by switch,
-  //         3 = failed by switch, 4 = finished normally (unregistered)
+  //         3 = failed by switch, 4 = finished normally, 5 = unstarted logic
   type State = {
     signal: int,
     signalSets: int,
@@ -62,6 +64,16 @@ module kill_switch {
           else { ...st, f1: terminalFor(st.signal), term1: st.term1 + 1 },
   }
 
+  action createUnstarted0: bool = all {
+    st.f0 == 0, st.signal == 0, not(st.lockHeld),
+    st' = { ...st, f0: 5, reg0: true },
+  }
+
+  action dropUnstarted0: bool = all {
+    st.f0 == 5, not(st.lockHeld),
+    st' = { ...st, f0: 0, reg0: false },
+  }
+
   // KillSwitch.scala:94-95 — elements pass through unmodified while running.
   action passElement: bool = all {
     st.f0 == 1 or st.f1 == 1,
@@ -74,7 +86,7 @@ module kill_switch {
   action applySignal(kind: int): bool =
     st' = { ...st,
       signal: kind, signalSets: st.signalSets + 1, lockHeld: true,
-      pend0: st.reg0, pend1: st.reg1, reg0: false, reg1: false,
+      pend0: st.reg0 and st.f0 == 1, pend1: st.reg1, reg0: false, reg1: false,
     }
 
   action triggerShutdown: bool = all {
@@ -133,6 +145,8 @@ module kill_switch {
   action step: bool = any {
     materialize0,
     materialize1,
+    createUnstarted0,
+    dropUnstarted0,
     passElement,
     triggerShutdown,
     triggerAbort,
@@ -158,6 +172,10 @@ module kill_switch {
   }
   val terminalTransitionAtMostOnce = st.term0 <= 1 and st.term1 <= 1
   val noCallbackUnderLock = not(st.lockHeld and st.inCallback)
+  val registeredListenerHasStage = and {
+    st.reg0 implies (st.f0 == 1 or st.f0 == 5),
+    st.reg1 implies st.f1 == 1,
+  }
 
   val invariant = and {
     signalFirstWins,
@@ -165,6 +183,7 @@ module kill_switch {
     signaledRunningFlowIsNotified,
     terminalTransitionAtMostOnce,
     noCallbackUnderLock,
+    registeredListenerHasStage,
   }
 
   // --- Negative-control bug actions ---
@@ -196,7 +215,7 @@ module kill_switch {
   action bugSnapshotMissesListener: bool = all {
     st.signal == 0, not(st.lockHeld), not(st.inCallback),
     st' = { ...st, signal: 1, signalSets: st.signalSets + 1, lockHeld: true,
-            pend0: st.reg0, pend1: false, reg0: false, reg1: false },
+            pend0: st.reg0 and st.f0 == 1, pend1: false, reg0: false, reg1: false },
   }
 
   // A dropped notification still terminates a flow that already finished.
@@ -211,7 +230,12 @@ module kill_switch {
     st' = { ...st, pend0: false, inCallback: true, f0: terminalFor(st.signal), term0: st.term0 + 1 },
   }
 
-  action mutantStep: bool = any { step, bugLateMaterializeRuns }
+  action bugDropUnstartedKeepsListener: bool = all {
+    st.f0 == 5, not(st.lockHeld),
+    st' = { ...st, f0: 0 },
+  }
+
+  action mutantStep: bool = any { step, bugLateMaterializeRuns, bugDropUnstartedKeepsListener }
 
   // --- Positive witness runs ---
   run uniqueShutdownCompletesFlowTest =
@@ -284,6 +308,12 @@ module kill_switch {
       .then(finishNormally0)
       .expect(and { invariant, st.f0 == 4, not(st.pend0), st.term0 == 1 })
 
+  run unstartedFlowUnregistersOnDropTest =
+    init
+      .then(createUnstarted0)
+      .then(dropUnstarted0)
+      .expect(and { invariant, st.signal == 0, st.f0 == 0, not(st.reg0) })
+
   run reentrantSignalInCallbackIgnoredTest =
     init
       .then(materialize0)
@@ -351,4 +381,10 @@ module kill_switch {
       .then(triggerShutdown)
       .then(bugDeliverUnderLock)
       .expect(not(noCallbackUnderLock) and not(invariant))
+
+  run bugDropUnstartedKeepsListenerTest =
+    init
+      .then(createUnstarted0)
+      .then(bugDropUnstartedKeepsListener)
+      .expect(not(registeredListenerHasStage) and not(invariant))
 }
