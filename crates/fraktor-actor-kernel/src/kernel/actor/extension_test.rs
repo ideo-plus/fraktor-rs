@@ -25,7 +25,7 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::kernel::actor::actor_system::ActorSystem;
+use crate::kernel::actor::actor_system::{ActorSystem, WeakActorSystem};
 use crate::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
 use crate::kernel::actor::{
   ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException, Props,
@@ -73,6 +73,47 @@ fn reentrant_creation_fails_with_in_progress_and_is_not_retried() {
   let again = system.register_extension(&id).expect_err("the kept failure is returned");
   assert_eq!(again, error);
   assert_eq!(id.creations.load(Ordering::SeqCst), 1);
+}
+
+struct LookupOnDrop {
+  system: WeakActorSystem,
+  id: ReentrantId,
+  calls: Arc<AtomicUsize>,
+}
+
+impl Drop for LookupOnDrop {
+  fn drop(&mut self) {
+    self
+      .system
+      .register_extension_with(&self.id, |_| panic!("the extension is already registered"))
+      .expect("a discarded factory may reenter the registry from Drop");
+    self.calls.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+#[test]
+fn weak_extension_registration_releases_factories_and_does_not_retain_the_system() {
+  let system = new_system();
+  let weak_system = system.downgrade();
+  let calls = Arc::new(AtomicUsize::new(0));
+  let id = ReentrantId { creations: Arc::clone(&calls) };
+  let installed = weak_system.register_extension_with(&id, |_| Ok(ReentrantExtension)).unwrap();
+  let lookup = LookupOnDrop { system: system.downgrade(), id: id.clone(), calls: Arc::clone(&calls) };
+
+  let returned = weak_system
+    .register_extension_with(&id, move |_| {
+      drop(lookup);
+      panic!("the cached extension takes precedence")
+    })
+    .unwrap();
+
+  assert!(Arc::ptr_eq(&installed, &returned));
+  assert_eq!(calls.load(Ordering::SeqCst), 1);
+  let retained = Arc::downgrade(&installed);
+  drop(installed);
+  drop(returned);
+  drop(system);
+  assert!(retained.upgrade().is_none());
 }
 
 /// An id whose creation always panics.

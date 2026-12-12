@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pekko v2.0.0 sources: ActorSystem.scala:722-741,1090-1112,1199-1290
-// and ExtensionSpec.scala:71-110,123-162. IDs are resolved before registration.
-// Two callers share one lazy ID. Factory completion is a separate step from
-// admitting either caller's result. The model covers calls within CreationTimeout.
+// and ExtensionSpec.scala:71-110,123-162. Typed ExtensionsImpl.scala:88-137
+// describes the same publication and wake protocol. The classic latch and
+// CreationTimeout come from ActorSystem.scala:1208-1222. Fraktor's separate
+// re-entry check follows crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs:28-39.
 module extension_registry {
-  type Entry = Empty | Creating | Ready(int) | Failed(int)
-  type Reply = NoReply | Instance(int) | InitError(int) | Unregistered | Present | Absent
+  type Entry = Empty | Creating(str) | Ready(int) | Failed(int)
+  type Caller = Classic | KnownWeak(int) | AnonymousWeak
+  type Reply = NoReply | Instance(int) | InitError(int) | Unwound | InProgress | TimedOut | Unregistered | Present | Absent
   type Registry = {
     entry: Entry,
     factories: int,
     owner: Reply,
+    reentry: Reply,
+    joiner: str,
     queued: str,
     contender: Reply,
     observed: Reply,
@@ -19,9 +23,15 @@ module extension_registry {
 
   var state: State
 
+  pure val reentryError = 2
+  pure val coordinatorSystemMismatch = 3
+
   action init = state' = {
     mode: "fresh",
-    registry: { entry: Empty, factories: 0, owner: NoReply, queued: "none", contender: NoReply, observed: NoReply },
+    registry: {
+      entry: Empty, factories: 0, owner: NoReply, reentry: NoReply,
+      joiner: "none", queued: "none", contender: NoReply, observed: NoReply,
+    },
     startup: { attempted: [], failure: false, terminated: false },
   }
 
@@ -30,50 +40,143 @@ module extension_registry {
     state' = { ...state, mode: "live" },
   }
 
-  action begin = all {
+  action begin(creator: str): bool = all {
     state.mode == "live",
     state.registry.entry == Empty,
     state' = { ...state, registry: {
-      ...state.registry, entry: Creating, factories: state.registry.factories + 1, observed: NoReply,
+      ...state.registry, entry: Creating(creator), factories: state.registry.factories + 1, observed: NoReply,
     } },
   }
 
   pure def reply(entry: Entry, request: str): Reply = match entry {
     | Empty => if (request == "has") Absent else Unregistered
-    | Creating => NoReply
+    | Creating(_) => if (request == "has") Absent else InProgress
     | Ready(instance) => if (request == "has") Present else Instance(instance)
     | Failed(error) => InitError(error)
   }
 
-  action queue(request: str): bool = all {
-    state.registry.entry == Creating,
-    state.registry.queued == "none",
-    state' = { ...state, registry: { ...state.registry, queued: request } },
+  pure def creating(entry: Entry): bool = match entry {
+    | Creating(_) => true
+    | _ => false
+  }
+
+  pure def reenters(caller: Caller, owner: Caller): bool = match caller {
+    | Classic => owner == Classic
+    | KnownWeak(id) => owner == KnownWeak(id)
+    | AnonymousWeak => false
+  }
+
+  // The model only needs two distinct known IDs. The factory and its nested
+  // registration use 1, while an independent named waiter uses 2.
+  pure def ownerCaller(creator: str): Caller =
+    if (creator == "classic") Classic
+    else if (creator == "anonymous") AnonymousWeak
+    else KnownWeak(1)
+
+  pure def joiningCaller(caller: str): Caller =
+    if (caller == "classic") Classic
+    else if (caller == "anonymous") AnonymousWeak
+    else KnownWeak(2)
+
+  pure def mayWait(entry: Entry, caller: str): bool = match entry {
+    | Creating(creator) => and {
+        creator != "classic", caller != "classic", caller != "noSignal",
+        not(reenters(joiningCaller(caller), ownerCaller(creator))),
+      }
+    | _ => false
+  }
+
+  action queue(caller: str): bool = all {
+    creating(state.registry.entry),
+    state.registry.joiner == "none",
+    val waits = mayWait(state.registry.entry, caller)
+    state' = { ...state, registry: {
+      ...state.registry,
+      joiner: caller,
+      queued: if (waits) "waiting" else "none",
+      contender: if (waits) NoReply else InProgress,
+    } },
+  }
+
+  pure def notified(queued: str): str = if (queued == "waiting") "notified" else queued
+
+  action reenter = all {
+    match state.registry.entry {
+      | Creating(creator) => reenters(KnownWeak(1), ownerCaller(creator))
+      | _ => false
+    },
+    state.registry.reentry == NoReply,
+    val fails = state.registry.entry == Creating("namedWithReentry")
+    val queued = if (fails) notified(state.registry.queued) else state.registry.queued
+    state' = { ...state, registry: {
+      ...state.registry,
+      entry: if (fails) Failed(reentryError) else state.registry.entry,
+      reentry: if (fails) InitError(reentryError) else InProgress,
+      observed: NoReply,
+      queued: queued,
+    } },
+  }
+
+  // Publication notifies a waiter even if the factory never returns a result.
+  action finish(entry: Entry, owner: Reply): bool = {
+    val saved = state.registry.reentry == InitError(reentryError)
+    all {
+      state.registry.owner == NoReply,
+      creating(state.registry.entry) or saved,
+      state' = { ...state, registry: {
+        ...state.registry,
+        entry: if (saved) state.registry.entry else entry,
+        owner: if (saved and owner != Unwound) state.registry.reentry else owner,
+        observed: NoReply,
+        queued: notified(state.registry.queued),
+      } },
+    }
   }
 
   action complete(succeeds: bool): bool = all {
-    state.registry.entry == Creating,
     val token = state.registry.factories
     val entry = if (succeeds) Ready(token) else Failed(token)
-    state' = { ...state, registry: { ...state.registry, entry: entry, owner: reply(entry, "register") } },
+    finish(entry, reply(entry, "register")),
+  }
+
+  // Zero denotes the error recorded by unwinding the reservation.
+  action unwind = all {
+    state.registry.entry != Creating("classic"),
+    finish(Failed(0), Unwound),
   }
 
   action resolve = all {
-    state.registry.queued != "none",
-    state.registry.entry != Creating,
+    state.registry.queued == "notified",
     state' = { ...state, registry: {
       ...state.registry,
-      contender: reply(state.registry.entry, state.registry.queued),
+      contender: reply(state.registry.entry, "register"),
       queued: "none",
     } },
   }
 
+  action expire = all {
+    state.registry.queued == "waiting",
+    state' = { ...state, registry: { ...state.registry, queued: "none", contender: TimedOut } },
+  }
+
   action call(request: str): bool = all {
     state.mode == "live",
-    state.registry.entry != Creating,
-    state.registry.queued == "none",
-    request == "register" implies state.registry.entry != Empty,
+    request == "register" implies not(creating(state.registry.entry) or state.registry.entry == Empty),
     state' = { ...state, registry: { ...state.registry, observed: reply(state.registry.entry, request) } },
+  }
+
+  action registerCoordinator(owned: bool): bool = all {
+    state.mode == "fresh",
+    val entry = if (owned) Ready(1) else Failed(coordinatorSystemMismatch)
+    state' = { ...state,
+      mode: if (owned) "localCoordinator" else "foreignCoordinator",
+      registry: { ...state.registry, entry: entry, factories: 1, owner: reply(entry, "register") },
+    },
+  }
+
+  action retryCoordinator = all {
+    state.mode == "localCoordinator" or state.mode == "foreignCoordinator",
+    state' = { ...state, registry: { ...state.registry, observed: reply(state.registry.entry, "register") } },
   }
 
   // 1 is the shared ID, 2 fails, and 3 and 4 distinguish the two columns.
@@ -102,35 +205,78 @@ module extension_registry {
     state' = state,
   }
 
-  action step = {
-    nondet request = Set("register", "lookup", "has").oneOf()
-    nondet succeeds = Set(true, false).oneOf()
-    nondet plan = startupPlans.oneOf()
-    any {
-      open, begin, queue(request), complete(succeeds), resolve, call(request),
-      boot(plan._1, plan._2), bootLinked, observeStartup,
-    }
+  action step = any {
+    open,
+    {
+      nondet creator = Set("classic", "named", "namedWithReentry", "anonymous").oneOf()
+      begin(creator)
+    },
+    {
+      nondet caller = Set("classic", "other", "anonymous", "noSignal").oneOf()
+      queue(caller)
+    },
+    reenter,
+    {
+      nondet succeeds = Set(true, false).oneOf()
+      complete(succeeds)
+    },
+    unwind, resolve, expire,
+    {
+      nondet request = Set("register", "lookup", "has").oneOf()
+      call(request)
+    },
+    {
+      nondet plan = startupPlans.oneOf()
+      boot(plan._1, plan._2)
+    },
+    bootLinked, observeStartup,
+    {
+      nondet owned = Set(true, false).oneOf()
+      registerCoordinator(owned)
+    },
+    retryCoordinator,
   }
 
   val singleFactory = state.registry.factories == (if (state.registry.entry == Empty) 0 else 1)
-  val unpublishedWhileCreating = state.registry.entry == Creating implies all {
+  val unpublishedWhileCreating = creating(state.registry.entry) implies all {
     state.registry.owner == NoReply,
-    state.registry.contender == NoReply,
+    Set(NoReply, InProgress, TimedOut).contains(state.registry.contender),
   }
+  val distinctCallersWait = match state.registry.entry {
+    | Creating(creator) => (creator != "classic" and Set("other", "anonymous").contains(state.registry.joiner))
+        implies state.registry.contender != InProgress
+    | _ => true
+  }
+  val completionNotifiesWaiter =
+    state.registry.queued == "waiting" implies creating(state.registry.entry)
+  val reentryFailureIsRetained = state.registry.reentry == InitError(reentryError)
+    implies state.registry.entry == Failed(reentryError)
   val callersAgree = match state.registry.entry {
     | Empty => state.registry.owner == NoReply
-    | Creating => state.registry.owner == NoReply
+    | Creating(_) => state.registry.owner == NoReply
     | Ready(instance) => all {
       state.registry.owner == Instance(instance),
-      Set(NoReply, Present, Instance(instance)).contains(state.registry.contender),
+      Set(NoReply, InProgress, TimedOut, Instance(instance)).contains(state.registry.contender),
     }
     | Failed(error) => all {
-      state.registry.owner == InitError(error),
-      Set(NoReply, InitError(error)).contains(state.registry.contender),
+      if (error == reentryError) Set(NoReply, InitError(error), Unwound).contains(state.registry.owner)
+        else state.registry.owner == (if (error == 0) Unwound else InitError(error)),
+      Set(NoReply, InProgress, TimedOut, InitError(error)).contains(state.registry.contender),
     }
   }
-  val readsAgree = state.registry.observed == NoReply or
-    Set("register", "lookup", "has").exists(request => state.registry.observed == reply(state.registry.entry, request))
+  val readsAgree = {
+    val observed = state.registry.observed
+    observed == NoReply or match state.registry.entry {
+      | Empty => observed == Unregistered or observed == Absent
+      | Creating(_) => observed == InProgress or observed == Absent
+      | Ready(instance) => observed == Instance(instance) or observed == Present
+      | Failed(error) => observed == InitError(error)
+    }
+  }
+  val coordinatorOwnership = all {
+    state.mode == "localCoordinator" implies state.registry.entry == Ready(1),
+    state.mode == "foreignCoordinator" implies state.registry.entry == Failed(coordinatorSystemMismatch),
+  }
   val startupCreatesEachIdOnce =
     Set(1, 2, 3, 4).forall(id => countId(state.startup.attempted, id) <= 1)
   val startupStopsAtFailure = if (state.startup.failure)
@@ -139,33 +285,103 @@ module extension_registry {
   val startupResultMatchesFactory = state.startup.failure == (countId(state.startup.attempted, 2) > 0)
   val startupFailureTerminates = state.startup.failure == state.startup.terminated
   val invariant = all {
-    singleFactory, unpublishedWhileCreating, callersAgree, readsAgree,
+    singleFactory, unpublishedWhileCreating, distinctCallersWait, completionNotifiesWaiter,
+    reentryFailureIsRetained, callersAgree, readsAgree, coordinatorOwnership,
     startupCreatesEachIdOnce, startupStopsAtFailure, startupResultMatchesFactory, startupFailureTerminates,
   }
 
   run concurrentRegistrationTest = init
     .then(open).then(call("has")).expect(state.registry.observed == Absent)
     .then(call("lookup")).expect(state.registry.observed == Unregistered)
-    .then(begin).then(queue("register")).expect(unpublishedWhileCreating)
+    .then(begin("named")).then(queue("other")).expect(state.registry.queued == "waiting")
     .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
     .then(call("register")).expect(state.registry.observed == Instance(1))
     .then(call("lookup")).expect(state.registry.observed == Instance(1))
     .then(call("has")).expect(state.registry.observed == Present and invariant)
 
   run failedRegistrationTest = init
-    .then(open).then(begin).then(queue("register")).then(complete(false))
+    .then(open).then(begin("named")).then(queue("other")).then(complete(false))
     .then(resolve).expect(state.registry.contender == InitError(1) and invariant)
     .then(call("register")).expect(state.registry.observed == InitError(1) and invariant)
     .then(call("lookup")).expect(state.registry.observed == InitError(1))
     .then(call("has")).expect(state.registry.observed == InitError(1) and invariant)
 
   run concurrentLookupTest = init
-    .then(open).then(begin).then(queue("lookup")).then(complete(true))
-    .then(resolve).expect(state.registry.contender == Instance(1) and invariant)
+    .then(open).then(begin("named")).then(call("lookup")).expect(state.registry.observed == InProgress)
+    .then(complete(true)).then(call("lookup")).expect(state.registry.observed == Instance(1) and invariant)
 
   run concurrentMembershipTest = init
-    .then(open).then(begin).then(queue("has")).then(complete(false))
-    .then(resolve).expect(state.registry.contender == InitError(1) and invariant)
+    .then(open).then(begin("named")).then(call("has")).expect(state.registry.observed == Absent)
+    .then(complete(false)).then(call("has")).expect(state.registry.observed == InitError(1) and invariant)
+
+  run anonymousRegistrationTest = init
+    .then(open).then(begin("anonymous")).then(queue("anonymous")).expect(state.registry.queued == "waiting")
+    .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
+
+  run anonymousWaiterWithNamedOwnerTest = init
+    .then(open).then(begin("named")).then(queue("anonymous")).expect(state.registry.queued == "waiting")
+    .then(complete(true)).then(resolve).expect(state.registry.contender == Instance(1) and invariant)
+
+  run unwoundRegistrationTest = init
+    .then(open).then(begin("anonymous")).then(queue("other")).then(unwind)
+    .expect(state.registry.owner == Unwound and state.registry.queued == "notified")
+    .then(resolve).expect(state.registry.contender == InitError(0))
+    .then(call("register")).expect(state.registry.observed == InitError(0) and invariant)
+    .then(call("lookup")).expect(state.registry.observed == InitError(0))
+
+  run timedOutRegistrationTest = init
+    .then(open).then(begin("named")).then(queue("other")).then(expire)
+    .expect(state.registry.contender == TimedOut and state.registry.entry == Creating("named"))
+    .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run reenteredRegistrationTest = init
+    .then(open).then(begin("named")).then(reenter).expect(state.registry.reentry == InProgress)
+    .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run reentryCallerTest = all {
+    reenters(Classic, Classic),
+    reenters(KnownWeak(1), KnownWeak(1)),
+    not(reenters(KnownWeak(2), KnownWeak(1))),
+    not(reenters(AnonymousWeak, KnownWeak(1))),
+    not(reenters(KnownWeak(1), AnonymousWeak)),
+    not(reenters(AnonymousWeak, AnonymousWeak)),
+    not(reenters(KnownWeak(1), Classic)),
+    not(reenters(Classic, KnownWeak(1))),
+  }
+
+  run reentryFailureWakesWaiterTest = init
+    .then(open).then(begin("namedWithReentry")).then(queue("other")).then(reenter)
+    .expect(state.registry.reentry == InitError(reentryError) and state.registry.queued == "notified" and invariant)
+    .then(resolve).expect(state.registry.owner == NoReply and state.registry.contender == InitError(reentryError))
+    .then(call("lookup")).expect(state.registry.observed == InitError(reentryError))
+    .then(complete(true)).expect(state.registry.owner == InitError(reentryError) and invariant)
+    .then(call("register")).expect(state.registry.observed == InitError(reentryError) and invariant)
+
+  run reentryFailureSurvivesUnwindTest = init
+    .then(open).then(begin("namedWithReentry")).then(queue("other")).then(reenter).then(unwind)
+    .expect(state.registry.owner == Unwound and invariant)
+    .then(resolve).expect(state.registry.contender == InitError(reentryError))
+    .then(call("lookup")).expect(state.registry.observed == InitError(reentryError) and invariant)
+
+  run classicAgainstWeakTest = init
+    .then(open).then(begin("named")).then(queue("classic")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("lookup")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run weakAgainstClassicTest = init
+    .then(open).then(begin("classic")).then(queue("other")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("lookup")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run noWaitSignalTest = init
+    .then(open).then(begin("named")).then(queue("noSignal")).expect(state.registry.contender == InProgress)
+    .then(complete(true)).then(call("register")).expect(state.registry.observed == Instance(1) and invariant)
+
+  run localCoordinatorRegistrationTest = init
+    .then(registerCoordinator(true)).expect(state.registry.owner == Instance(1) and invariant)
+    .then(retryCoordinator).expect(state.registry.observed == Instance(1) and invariant)
+
+  run foreignCoordinatorRegistrationTest = init
+    .then(registerCoordinator(false)).expect(state.registry.owner == InitError(coordinatorSystemMismatch) and invariant)
+    .then(retryCoordinator).expect(state.registry.observed == InitError(coordinatorSystemMismatch) and invariant)
 
   run autoloadLibraryTest = init.then(bootLinked)
     .expect(state.startup == { attempted: [1], failure: false, terminated: false })

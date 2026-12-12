@@ -131,8 +131,8 @@ use crate::kernel::{
 #[path = "executor_value_test.rs"]
 mod tests;
 
-use crate::kernel::actor::actor_system::SystemUid;
 use crate::kernel::actor::actor_system::WeakActorSystem;
+use crate::kernel::actor::actor_system::{ExtensionRegistry, SystemUid};
 use crate::kernel::actor::setup::ActorSystemSetup;
 use crate::kernel::actor::supervision::GuardianSupervisorStrategy;
 use crate::kernel::actor::Actor;
@@ -1249,6 +1249,7 @@ pub(crate) struct SharedTables {
   /// The weak handle of the system's executor, wired when the system builds its
   /// `Executor`.
   pub(super) self_handle: Weak<Executor>,
+  extensions: Option<Weak<dyn ExtensionRegistry>>,
   /// Execution context ID currently between `boundary.poll()` and
   /// `manual.submit()`, serialized so concurrent `run_one`/`await_envelope`
   /// drivers preserve FIFO boundary delivery order without holding `inner`.
@@ -1299,6 +1300,7 @@ impl Executor {
     setup: &ActorSystemSetup,
     guardian: Option<Props>,
     self_handle: Weak<Executor>,
+    extensions: Option<Weak<dyn ExtensionRegistry>>,
   ) -> Self {
     let user_guardian_provided = guardian.is_some();
     let (scheduler_settings, _tick_nanos, tick_duration_warning) = scheduler_settings.verified();
@@ -1529,6 +1531,7 @@ impl Executor {
         user_guardian,
         system_guardian,
         self_handle,
+        extensions,
         termination,
         reservations: Arc::new(ReservationTracker::new()),
         inner: LockCell::new(locks.new_lock(), "SharedTables::inner", state),
@@ -1554,6 +1557,10 @@ impl Executor {
 }
 
 impl SharedTables {
+  pub(crate) fn extension_registry(&self) -> Option<Arc<dyn ExtensionRegistry>> {
+    self.extensions.as_ref().and_then(Weak::upgrade)
+  }
+
   /// Returns the root guardian's handle.
   pub(crate) fn root_guardian(&self) -> &ActorRef {
     &self.root_guardian
@@ -6050,7 +6057,7 @@ impl SharedTables {
   /// Returns the effective execution context ID, preferring the execution host
   /// and falling back to the shard boundary's reentry context ID (matching
   /// `GatedExecutor::declared_context`).
-  pub(super) fn effective_context_id(&self) -> Option<usize> {
+  pub(crate) fn effective_context_id(&self) -> Option<usize> {
     execution_host::context_id().or_else(|| self.boundary_reentry_context_id()).filter(|context| *context != usize::MAX)
   }
 

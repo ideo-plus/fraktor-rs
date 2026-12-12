@@ -30,6 +30,7 @@ pub mod actor;
 pub mod dispatch;
 pub mod event;
 pub mod executor;
+pub mod extension;
 pub mod fsm;
 pub mod pattern;
 pub mod receive_timeout;

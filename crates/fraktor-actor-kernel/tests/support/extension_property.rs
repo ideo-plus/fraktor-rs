@@ -14,22 +14,16 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-mod support {
-  mod extension_startup_probe;
-  mod split_mix64;
-
-  pub(super) use extension_startup_probe::StartupProbe;
-  pub(super) use split_mix64::SplitMix64;
-}
-
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::actor_system::ActorSystem;
 use fraktor_actor_kernel::kernel::actor::extension::{Extension, ExtensionError, ExtensionId};
-use support::{SplitMix64, StartupProbe};
+
+use super::extension_registry_host::Boundary;
+use super::extension_startup_probe::StartupProbe;
+use super::split_mix64::SplitMix64;
 
 #[derive(Debug)]
 struct Instance;
@@ -135,7 +129,7 @@ fn mixed_requests_create_at_most_once_and_agree() {
   for trial in 0..200 {
     let seed = 0x1549_0000 + trial;
     let mut rng = SplitMix64::new(seed);
-    let mut system = ActorSystem::new("extension-registry-property", Arc::new(ChannelBoundary::new()));
+    let mut system = ActorSystem::new("extension-registry-property", Arc::new(Boundary::default()));
     let mut first = Slot::<1>::new(false);
     let mut second = Slot::<2>::new(true);
     let mut third = Slot::<3>::new(rng.below(2) != 0);
@@ -200,7 +194,7 @@ fn startup_columns_deduplicate_and_stop_at_first_failure() {
     let probe = StartupProbe::default();
     let result = ActorSystem::with_extensions(
       "extension-startup-property",
-      Arc::new(ChannelBoundary::new()),
+      Arc::new(Boundary::default()),
       probe.plan(&library, &listed),
     );
     assert_eq!(probe.attempts(), expected, "startup attempts: seed {seed:#x}, library {library:?}, listed {listed:?}");

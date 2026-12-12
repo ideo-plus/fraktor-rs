@@ -9,9 +9,9 @@ publish = false
 [lints]
 workspace = true
 
-# The kernel's unit tests and MBT run only through tools/kernel-source-tests,
-# whose dev-dependency links the test host (T1', #1021). This crate defines no
-# execution host, so its own unit-test binary would not link. Its doctests stay.
+# Unit tests run through tools/kernel-source-tests, whose dev-dependency
+# links the test host (T1', #1021). Integration tests link their own host.
+# This crate defines no execution host.
 [lib]
 test = false
 

@@ -1,0 +1,23 @@
+{
+  "rust_paths": [
+    "crates/fraktor-actor-kernel-domain/src/extension.rs",
+    "crates/fraktor-actor-kernel-domain/src/extension/extension_caller.rs"
+  ],
+  "lean_paths": [
+    "tools/lean/ExtensionRegistration.lean",
+    "tools/lean/ExtensionRegistration/*"
+  ],
+  "axioms_file": "ExtensionRegistration/Axioms.lean",
+  "extract": {
+    "crate_dir": "crates/fraktor-actor-kernel-domain",
+    "start_from": "crate::extension::extension_caller::ExtensionCaller::reenters",
+    "rustc_cap_lints": true,
+    "cargo_args": ["--lib"],
+    "llbc_name": "ExtensionRegistration.llbc",
+    "aeneas_flags": ["-split-files"],
+    "generated_files": [
+      {"generated": "Types.lean", "committed": "tools/lean/ExtensionRegistration/Types.lean"},
+      {"generated": "Funs.lean", "committed": "tools/lean/ExtensionRegistration/Funs.lean"}
+    ]
+  }
+}
