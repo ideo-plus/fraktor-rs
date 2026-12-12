@@ -14,29 +14,35 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Replays the named runs of `specs/pool_routee_supervision.qnt` on a round
-//! robin pool whose parent restarts every failure that reaches it.
+//! Replays the named runs of `specs/pool_routee_supervision.qnt` on round
+//! robin pools with a restarting supervisor or the system's user guardian.
 
-use core::time::Duration;
-use fraktor_testkit::test_kit_extension::TestTimeFactor;
+use core::{any::Any, time::Duration};
 use std::sync::{
   atomic::{AtomicBool, AtomicUsize, Ordering},
-  Arc,
+  Arc, Mutex,
 };
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::{
-  actor::actor_ref::ActorRef,
-  actor::actor_system::ActorSystem,
-  actor::supervision::{Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
-  actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Terminated},
+  actor::{
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    deploy::{Deployer, DeploymentSection, NumberOfInstances, RouterSelection},
+    logging::{EventSink, LogEvent, LogLevel},
+    setup::ActorSystemSetup,
+    supervision::{ActorError, Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy},
+    Actor, ActorContext, ActorKilledException, FromConfig, Kill, PoolKind, Props, RouterConfig, Terminated,
+  },
   message::Message,
   routing::{AdjustPoolSize, GetRoutees, Routee, Routees},
 };
+use fraktor_testkit::{
+  test_kit::{ReceiveWhile, TestProbe},
+  test_kit_extension::TestTimeFactor,
+};
 use serde::Deserialize;
 
-use core::any::Any;
-use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Pool {
@@ -63,6 +69,12 @@ struct Traces {
   custom_restart_escalates_test: Vec<Step>,
   custom_stop_keeps_routee_test: Vec<Step>,
   custom_stop_keeps_router_alive_test: Vec<Step>,
+  supplied_direct_escalates_test: Vec<SuppliedStep>,
+  supplied_from_config_escalates_test: Vec<SuppliedStep>,
+  supplied_direct_default_test: Vec<SuppliedStep>,
+  supplied_from_config_default_test: Vec<SuppliedStep>,
+  supplied_direct_swallowed_test: Vec<SuppliedStep>,
+  supplied_from_config_swallowed_test: Vec<SuppliedStep>,
 }
 
 #[derive(Debug)]
@@ -285,4 +297,170 @@ fn pool_routee_supervision_rejects_custom_stop_that_keeps_router_alive() {
   assert_eq!(difference.action, "failLast");
   assert_eq!((difference.model.routees, difference.model.router_stopped), (0, false));
   assert_eq!((difference.actual.routees, difference.actual.router_stopped), (0, true));
+}
+
+#[derive(Default)]
+struct KillErrors(Mutex<Vec<(String, String)>>);
+
+impl EventSink for KillErrors {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.level() == LogLevel::Error && event.cause_name() == Some("ActorKilledException") {
+      self.0.lock().unwrap().push((event.log_source().to_string(), event.message().to_string()));
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct SuppliedObservations {
+  routees: usize,
+  strategy_calls: usize,
+  escalated: usize,
+}
+
+#[derive(Deserialize)]
+struct SuppliedStep {
+  action: String,
+  pool: SuppliedObservations,
+}
+
+fn spawn_supplied_pool(
+  system: &mut ActorSystem,
+  probe: &TestProbe,
+  action: &str,
+  directive: Option<Directive>,
+) -> ActorRef {
+  let strategy = directive.map(|directive| {
+    let recipient = probe.ref_handle();
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(
+      move |child, cause| {
+        recipient.tell((child.clone(), cause.clone()), recipient.no_sender());
+        directive
+      },
+    )
+  });
+  let recipe = Props::empty();
+  match action {
+    | "initSuppliedDirect" => {
+      let mut pool = RouterConfig::new(PoolKind::RoundRobin, 1);
+      if let Some(strategy) = strategy {
+        pool = pool.with_supervisor_strategy(strategy);
+      }
+      system.actor_of(recipe.with_router(pool))
+    },
+    | "initSuppliedFromConfig" => {
+      let mut pool = FromConfig::default();
+      if let Some(strategy) = strategy {
+        pool = pool.with_supervisor_strategy(strategy);
+      }
+      system.actor_of_named(recipe.with_from_config(pool), "router1").unwrap()
+    },
+    | action => panic!("unrecognized pool setup {action}"),
+  }
+}
+
+fn replay_supplied(
+  steps: &[SuppliedStep],
+  directive: Option<Directive>,
+) -> Result<(), (&str, SuppliedObservations, &SuppliedObservations)> {
+  let [init, kill] = steps else {
+    panic!("the run starts a pool and sends Kill once");
+  };
+  assert_eq!(kill.action, "killFirst");
+  let section = DeploymentSection {
+    router: RouterSelection::RoundRobinPool,
+    nr_of_instances: NumberOfInstances::Value(3),
+    ..DeploymentSection::default()
+  };
+  let deployer = Deployer::from_sections([("/router1".to_string(), section)]).unwrap();
+  let setup = ActorSystemSetup::empty().with_setup(deployer);
+  let mut system = ActorSystem::with_setup("RoutingSpec", Arc::new(ChannelBoundary::new()), setup);
+  let errors = Arc::<KillErrors>::default();
+  system.set_event_sink(Arc::clone(&errors) as Arc<dyn EventSink>);
+  let mut probe = TestProbe::new(&mut system);
+  let router = spawn_supplied_pool(&mut system, &probe, &init.action, directive);
+  probe.send(&router, GetRoutees);
+  let reply = probe.expect_msg_type::<Routees>();
+  let Some(Routee::ActorRef(first)) = reply.routees().first() else {
+    panic!("GetRoutees must return at least one actor routee");
+  };
+
+  for step in steps {
+    if step.action == "killFirst" {
+      probe.send(first, Kill);
+    }
+    system.run_until_idle();
+    let reports = probe.receive_while(ReceiveWhile::new().max(Duration::ZERO), |message| {
+      let (child, cause) = message.downcast_ref::<(ActorRef, FailureCause)>().expect("the decider reports the cause");
+      assert_eq!(child, first, "the strategy must receive the failure of the routee sent Kill");
+      assert!(cause.is::<ActorKilledException>(), "{cause:?}");
+      assert_eq!(cause.message(), Some("Kill"));
+      Some(())
+    });
+    let errors = errors.0.lock().unwrap();
+    for (source, message) in errors.iter() {
+      assert_eq!(source, &router.path().to_string(), "the guardian must log the router's failure");
+      assert_eq!(message, "Kill");
+    }
+    let actual =
+      SuppliedObservations { routees: reply.routees().len(), strategy_calls: reports.len(), escalated: errors.len() };
+    if actual != step.pool {
+      return Err((&step.action, actual, &step.pool));
+    }
+  }
+  Ok(())
+}
+
+const SUPPLIED_TRACES: &str = include_str!("pool_routee_supervision_traces.json");
+
+#[test]
+fn supplied_direct_pool_strategy_receives_kill_and_escalates() {
+  let traces: Traces = itf::from_str(SUPPLIED_TRACES).unwrap();
+  replay_supplied(&traces.supplied_direct_escalates_test, Some(Directive::Escalate)).unwrap();
+}
+
+#[test]
+fn supplied_from_config_pool_strategy_receives_kill_and_escalates() {
+  let traces: Traces = itf::from_str(SUPPLIED_TRACES).unwrap();
+  replay_supplied(&traces.supplied_from_config_escalates_test, Some(Directive::Escalate)).unwrap();
+}
+
+fn check_supplied_control(mutants: [&[SuppliedStep]; 2], directive: Option<Directive>, counts: (usize, usize)) {
+  let traces: Traces = itf::from_str(SUPPLIED_TRACES).unwrap();
+  let positives = [&traces.supplied_direct_escalates_test, &traces.supplied_from_config_escalates_test];
+  for (expected, mutant) in positives.into_iter().zip(mutants) {
+    let (action, actual, model) = replay_supplied(expected, directive).unwrap_err();
+    let [_, negative] = mutant else {
+      panic!("the negative trace must contain setup and Kill");
+    };
+    assert_eq!(action, "killFirst");
+    assert_eq!(action, negative.action);
+    assert_eq!((model.strategy_calls, model.escalated), (1, 1));
+    assert_eq!((actual.strategy_calls, actual.escalated), counts);
+    assert_eq!(actual, negative.pool);
+  }
+}
+
+#[test]
+fn supplied_pool_replay_rejects_default_strategy_substitution() {
+  let traces: Traces = itf::from_str(include_str!("pool_routee_supervision_supplied_default_traces.json")).unwrap();
+  check_supplied_control(
+    [&traces.supplied_direct_default_test, &traces.supplied_from_config_default_test],
+    None,
+    (0, 1),
+  );
+}
+
+#[test]
+fn supplied_pool_replay_rejects_a_strategy_that_does_not_escalate() {
+  let traces: Traces = itf::from_str(include_str!("pool_routee_supervision_supplied_swallowed_traces.json")).unwrap();
+  check_supplied_control(
+    [&traces.supplied_direct_swallowed_test, &traces.supplied_from_config_swallowed_test],
+    Some(Directive::Resume),
+    (1, 0),
+  );
 }

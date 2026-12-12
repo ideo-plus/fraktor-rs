@@ -8,7 +8,7 @@ quint:
     - spec: crates/fraktor-actor/specs/pool_routee_supervision.qnt
       invariant_root: invariant
       step_action: step
-      model_internal: [init, initWith, initRestartInPool, initGrownRestartsAlone, step]
+      model_internal: [init, initWith, initRestartInPool, initGrownRestartsAlone, suppliedDone, step]
     - spec: crates/fraktor-actor/specs/resizable_pool.qnt
       invariant_root: invariant
       step_action: step
@@ -52,7 +52,7 @@ ledger:
 scenarios:
   SCN-ROU-001:
     quint_runs: [pool_routee_supervision::poolEscalatesTest]
-    quint_invariants: [pool_routee_supervision::invariant]
+    quint_invariants: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     quint_actions: [pool_routee_supervision::grow, pool_routee_supervision::failFirst, pool_routee_supervision::failLast]
     mbt_replays: [mbt-replays/pool-routee-supervision.json]
     rust_tests:
@@ -164,7 +164,7 @@ scenarios:
     quint_runs:
       - pool_routee_supervision::customRestartTest
       - pool_routee_supervision::customStopRemovesAndStopsRouterTest
-    quint_invariants: [pool_routee_supervision::invariant]
+    quint_invariants: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     quint_actions:
       - pool_routee_supervision::grow
       - pool_routee_supervision::failFirst
@@ -226,27 +226,64 @@ scenarios:
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/routing/RoutedActorCell.scala:75-89
       - actor/src/main/scala/org/apache/pekko/routing/Router.scala:168-171
+  # RoutingSpec.scala:155 と :164 はともに Rust の
+  # RouterConfig::new(PoolKind::RoundRobin, 1).with_supervisor_strategy(...) に対応する。
+  SCN-ROU-015:
+    quint_runs: [pool_routee_supervision::suppliedDirectEscalatesTest]
+    quint_invariants: [pool_routee_supervision::poolLifecycleMatchesStrategy, pool_routee_supervision::suppliedStrategyReceivesKill, pool_routee_supervision::suppliedKillReachesParent]
+    quint_actions: [pool_routee_supervision::killFirst]
+    mbt_replays: [mbt-replays/pool-routee-supervision-supplied-direct.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/pool_routee_supervision_mbt_test.rs::supplied_direct_pool_strategy_receives_kill_and_escalates
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:147-170
+  SCN-ROU-016:
+    quint_runs: [pool_routee_supervision::suppliedFromConfigEscalatesTest]
+    quint_invariants: [pool_routee_supervision::poolLifecycleMatchesStrategy, pool_routee_supervision::suppliedStrategyReceivesKill, pool_routee_supervision::suppliedKillReachesParent]
+    quint_actions: [pool_routee_supervision::killFirst]
+    mbt_replays: [mbt-replays/pool-routee-supervision-supplied-from-config.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/pool_routee_supervision_mbt_test.rs::supplied_from_config_pool_strategy_receives_kill_and_escalates
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:33-35
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:172-183
 
 negative_control_runs:
+  pool_routee_supervision::suppliedFromConfigSwallowedTest:
+    ears_ids: [EARS-ROU-024]
+    breaks: [pool_routee_supervision::suppliedKillReachesParent]
+    mbt_replays: [mbt-replays/pool-routee-supervision-supplied-swallowed.json]
+  pool_routee_supervision::suppliedFromConfigDefaultTest:
+    ears_ids: [EARS-ROU-024]
+    breaks: [pool_routee_supervision::suppliedStrategyReceivesKill]
+    mbt_replays: [mbt-replays/pool-routee-supervision-supplied-default.json]
+  pool_routee_supervision::suppliedDirectSwallowedTest:
+    ears_ids: [EARS-ROU-023]
+    breaks: [pool_routee_supervision::suppliedKillReachesParent]
+    mbt_replays: [mbt-replays/pool-routee-supervision-supplied-swallowed.json]
+  pool_routee_supervision::suppliedDirectDefaultTest:
+    ears_ids: [EARS-ROU-023]
+    breaks: [pool_routee_supervision::suppliedStrategyReceivesKill]
+    mbt_replays: [mbt-replays/pool-routee-supervision-supplied-default.json]
   pool_routee_supervision::restartInPoolTest:
     ears_ids: [EARS-ROU-001]
-    breaks: [pool_routee_supervision::invariant]
+    breaks: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     mbt_replays: [mbt-replays/pool-routee-supervision-restart-in-pool.json]
   pool_routee_supervision::grownRestartsAloneTest:
     ears_ids: [EARS-ROU-002]
-    breaks: [pool_routee_supervision::invariant]
+    breaks: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     mbt_replays: [mbt-replays/pool-routee-supervision-grown-restarts-alone.json]
   pool_routee_supervision::customRestartEscalatesTest:
     ears_ids: [EARS-ROU-015]
-    breaks: [pool_routee_supervision::invariant]
+    breaks: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     mbt_replays: [mbt-replays/pool-routee-supervision-custom-restart-escalates.json]
   pool_routee_supervision::customStopKeepsRouteeTest:
     ears_ids: [EARS-ROU-016]
-    breaks: [pool_routee_supervision::invariant]
+    breaks: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     mbt_replays: [mbt-replays/pool-routee-supervision-custom-stop-keeps-routee.json]
   pool_routee_supervision::customStopKeepsRouterAliveTest:
     ears_ids: [EARS-ROU-016]
-    breaks: [pool_routee_supervision::invariant]
+    breaks: [pool_routee_supervision::poolLifecycleMatchesStrategy]
     mbt_replays: [mbt-replays/pool-routee-supervision-custom-stop-keeps-router-alive.json]
   resizable_pool::bugManagementCountsTest:
     ears_ids: [EARS-ROU-004]
@@ -344,10 +381,10 @@ source_cases:
     gaps: [GAP-ROUTING-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala
     case: set supplied supervisorStrategy
-    gaps: [GAP-ROUTING-011]
+    scenarios: [SCN-ROU-015]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala
     case: set supplied supervisorStrategy for FromConfig
-    gaps: [GAP-ROUTING-011]
+    scenarios: [SCN-ROU-016]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala
     case: default to all-for-one-always-escalate strategy
     scenarios: [SCN-ROU-001]
@@ -531,7 +568,3 @@ gaps:
     kind: missing-in-quint
     issue: "#1541"
     note: 停止済み routee がいる ScatterGather グループに Broadcast を ask し、生存 routee の応答を受ける経路は、Rust の group_broadcast_ask_gets_the_surviving_routees_response が検査する。router_select_reentry.qnt が扱うのは配送まで。
-  - id: GAP-ROUTING-011
-    kind: missing-in-quint
-    issue: "#2609"
-    note: RoutingSpec.scala:147-183 の直接設定と FromConfig で、利用者が渡した戦略が routee の失敗を受け取り Escalate を返す経路を検証する run がない。SCN-ROU-010 は CustomRestart と CustomStop を扱う。

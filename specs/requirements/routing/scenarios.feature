@@ -109,3 +109,21 @@
     ならば ルータに残る routee は1体で、削除した参照はロックの外で解放される
     もし ルータに Broadcast を送る
     ならば 残った1体だけが中身のメッセージを受け取る
+
+  @SCN-ROU-015 @EARS-ROU-023 @status:reverse-draft
+  シナリオ: 直接渡した戦略が先頭 routee の Kill を親へ伝える
+    前提 ActorKilledException を試験アクターへ送り Escalate を返す戦略を直接設定した Round Robin Pool がある
+    もし GetRoutees を送る
+    ならば routee が1体返る
+    もし 先頭 routee に Kill を送る
+    ならば 試験アクターがその routee の ActorKilledException を戦略から1回受け取る
+    かつ ヘッドの親がヘッドを発生元とする ActorKilledException を1件記録する
+
+  @SCN-ROU-016 @EARS-ROU-024 @status:reverse-draft
+  シナリオ: FromConfig に渡した戦略が先頭 routee の Kill を親へ伝える
+    前提 ActorKilledException を試験アクターへ送り Escalate を返す戦略を FromConfig に指定し /router1 を Round Robin Pool として設定する
+    もし GetRoutees を送る
+    ならば routee が3体返る
+    もし 先頭 routee に Kill を送る
+    ならば 試験アクターがその routee の ActorKilledException を戦略から1回受け取る
+    かつ ヘッドの親がヘッドを発生元とする ActorKilledException を1件記録する

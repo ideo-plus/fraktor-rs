@@ -8,6 +8,8 @@ FIXTURE = actor_fixture(
         "poolEscalatesTest",
         "customRestartTest",
         "customStopRemovesAndStopsRouterTest",
+        "suppliedDirectEscalatesTest",
+        "suppliedFromConfigEscalatesTest",
     ),
     fields=("pool",),
     mutants=(
@@ -16,5 +18,7 @@ FIXTURE = actor_fixture(
         Mutant("custom_restart_escalates", (), ("customRestartEscalatesTest",)),
         Mutant("custom_stop_keeps_routee", (), ("customStopKeepsRouteeTest",)),
         Mutant("custom_stop_keeps_router_alive", (), ("customStopKeepsRouterAliveTest",)),
+        Mutant("supplied_default", (), ("suppliedDirectDefaultTest", "suppliedFromConfigDefaultTest")),
+        Mutant("supplied_swallowed", (), ("suppliedDirectSwallowedTest", "suppliedFromConfigSwallowedTest")),
     ),
 )

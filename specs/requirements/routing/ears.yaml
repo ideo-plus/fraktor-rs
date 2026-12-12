@@ -186,3 +186,18 @@ requirements:
     sources:
       - actor/src/main/scala/org/apache/pekko/routing/RoutedActorCell.scala:75-89
       - actor/src/main/scala/org/apache/pekko/routing/Router.scala:168-171
+  - id: EARS-ROU-023
+    parent: SRS-ROU-007
+    pattern: event_driven
+    text: Escalate を返す監督戦略を直接指定した1体の Pool で先頭 routee が Kill を受けたとき、指定した戦略はその ActorKilledException を受け取り、その障害をヘッドの親へ伝えなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:147-170
+  - id: EARS-ROU-024
+    parent: SRS-ROU-007
+    pattern: event_driven
+    text: Escalate を返す監督戦略を FromConfig に渡し deployment で3体に設定した /router1 の先頭 routee が Kill を受けたとき、指定した戦略はその ActorKilledException を受け取り、その障害をヘッドの親へ伝えなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:33-35
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:172-183

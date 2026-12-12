@@ -32,9 +32,12 @@
 //   the failed routee, receives Terminated from its watch, removes the routee from
 //   the pool, and stops itself once the last routee is removed
 //   (RouterActor.scala / RoutedActorCell.scala).
+// - RoutingSpec.scala:147-183 supplies a strategy that sends the first routee's
+//   ActorKilledException to the test actor and escalates to the head's parent.
+//   GetRoutees returns one routee with direct configuration and three for /router1.
 //
-// The pool starts with three routees, and grow adds one through AdjustPoolSize
-// (bounded to two growths). The parent's strategy restarts whatever reaches it.
+// In the growth runs, the pool starts with three routees and grow adds one
+// through AdjustPoolSize (bounded to two growths). The parent restarts the head.
 // A failure is decided before the next input.
 //
 // The modes other than Fixed are negative controls:
@@ -49,7 +52,7 @@
 //   CustomStopKeepsRouterAlive : #1879: under CustomStop, the head removes the
 //                                last routee without stopping the router itself.
 module pool_routee_supervision {
-  type Strategy = DefaultEscalate | CustomRestart | CustomStop
+  type Strategy = DefaultEscalate | CustomRestart | CustomStop | SuppliedDirect | SuppliedFromConfig
 
   type Mode =
     | Fixed
@@ -58,6 +61,8 @@ module pool_routee_supervision {
     | CustomRestartEscalates
     | CustomStopKeepsRoutee
     | CustomStopKeepsRouterAlive
+    | SuppliedReplacedWithDefault
+    | SuppliedDoesNotEscalate
 
   pure val initialRoutees = 3
 
@@ -69,6 +74,8 @@ module pool_routee_supervision {
     // The failures of a routee so far, and those the parent's strategy decided.
     failed: int,
     escalated: int,
+    // ActorKilledException reports from the supplied strategy to the test actor.
+    strategyCalls: int,
     // How many routees ran postRestart during the last input.
     restarted: int,
     // Whether the router head stopped itself after removing the last routee.
@@ -79,11 +86,15 @@ module pool_routee_supervision {
 
   var pool: Pool
 
+  pure def suppliedEscalator(strategy: Strategy): bool =
+    strategy == SuppliedDirect or strategy == SuppliedFromConfig
+
   pure def started(strategy: Strategy, mode: Mode): Pool = {
-    routees: initialRoutees,
+    routees: if (strategy == SuppliedDirect) 1 else initialRoutees,
     grown: 0,
     failed: 0,
     escalated: 0,
+    strategyCalls: 0,
     restarted: 0,
     routerStopped: false,
     strategy: strategy,
@@ -94,7 +105,7 @@ module pool_routee_supervision {
     pool' = started(strategy, mode)
 
   action init = {
-    nondet strategy = Set(DefaultEscalate, CustomRestart, CustomStop).oneOf()
+    nondet strategy = Set(DefaultEscalate, CustomRestart, CustomStop, SuppliedDirect, SuppliedFromConfig).oneOf()
     pool' = started(strategy, Fixed)
   }
 
@@ -106,8 +117,15 @@ module pool_routee_supervision {
   action initCustomRestartEscalates = initWith(CustomRestart, CustomRestartEscalates)
   action initCustomStopKeepsRoutee = initWith(CustomStop, CustomStopKeepsRoutee)
   action initCustomStopKeepsRouterAlive = initWith(CustomStop, CustomStopKeepsRouterAlive)
+  action initSuppliedDirect = initWith(SuppliedDirect, Fixed)
+  action initSuppliedFromConfig = initWith(SuppliedFromConfig, Fixed)
+  action initSuppliedDirectDefault = initWith(SuppliedDirect, SuppliedReplacedWithDefault)
+  action initSuppliedFromConfigDefault = initWith(SuppliedFromConfig, SuppliedReplacedWithDefault)
+  action initSuppliedDirectSwallowed = initWith(SuppliedDirect, SuppliedDoesNotEscalate)
+  action initSuppliedFromConfigSwallowed = initWith(SuppliedFromConfig, SuppliedDoesNotEscalate)
 
   action grow = all {
+    not(suppliedEscalator(pool.strategy)),
     not(pool.routerStopped),
     pool.grown < 2,
     pool' = { ...pool, routees: pool.routees + 1, grown: pool.grown + 1, restarted: 0 },
@@ -146,15 +164,40 @@ module pool_routee_supervision {
             routerStopped: state.routerStopped or stopsRouter,
           }
         }
+      | SuppliedDirect => killed(state)
+      | SuppliedFromConfig => killed(state)
     }
 
+  // The routee returned first by GetRoutees receives Kill. The two outputs
+  // are the strategy's report and the error logged when the parent decides.
+  pure def killed(state: Pool): Pool = {
+    ...state,
+    failed: 1,
+    strategyCalls: if (state.mode == SuppliedReplacedWithDefault) 0 else 1,
+    escalated: if (state.mode == SuppliedDoesNotEscalate) 0 else 1,
+  }
+
+  action killFirst = all {
+    suppliedEscalator(pool.strategy),
+    pool.failed == 0,
+    pool' = routeeFails(pool, 0),
+  }
+
+  action suppliedDone = all {
+    suppliedEscalator(pool.strategy),
+    pool.failed == 1,
+    pool' = pool,
+  }
+
   action failFirst = all {
+    not(suppliedEscalator(pool.strategy)),
     not(pool.routerStopped),
     pool.routees > 0,
     pool' = routeeFails(pool, 0),
   }
 
   action failLast = all {
+    not(suppliedEscalator(pool.strategy)),
     not(pool.routerStopped),
     pool.routees > 0,
     pool' = routeeFails(pool, pool.routees - 1),
@@ -165,9 +208,12 @@ module pool_routee_supervision {
     pool' = { ...pool, restarted: 0 },
   }
 
-  action step = any { grow, failFirst, failLast, idle }
+  action step = any { grow, failFirst, failLast, idle, killFirst, suppliedDone }
 
-  val invariant = all {
+  val suppliedStrategyReceivesKill = not(suppliedEscalator(pool.strategy)) or pool.strategyCalls == pool.failed
+  val suppliedKillReachesParent = not(suppliedEscalator(pool.strategy)) or pool.escalated == pool.failed
+
+  val poolLifecycleMatchesStrategy = all {
     pool.routees >= 0,
     pool.routerStopped == (pool.routees == 0),
     match pool.strategy {
@@ -186,8 +232,12 @@ module pool_routee_supervision {
           pool.escalated == 0,
           pool.restarted == 0,
         }
+      | SuppliedDirect => pool.routees == 1
+      | SuppliedFromConfig => pool.routees == 3
     },
   }
+
+  val invariant = all { poolLifecycleMatchesStrategy, suppliedStrategyReceivesKill, suppliedKillReachesParent }
 
   run poolEscalatesTest =
     initDefaultEscalate
@@ -235,4 +285,28 @@ module pool_routee_supervision {
       .then(failFirst).expect(invariant and pool.routees == 2 and not(pool.routerStopped))
       .then(failFirst).expect(invariant and pool.routees == 1 and not(pool.routerStopped))
       .then(failLast).expect(not(invariant) and pool.routees == 0 and not(pool.routerStopped))
+
+  run suppliedDirectEscalatesTest =
+    initSuppliedDirect.expect(invariant and pool.routees == 1)
+      .then(killFirst).expect(invariant and pool.strategyCalls == 1 and pool.escalated == 1)
+
+  run suppliedFromConfigEscalatesTest =
+    initSuppliedFromConfig.expect(invariant and pool.routees == 3)
+      .then(killFirst).expect(invariant and pool.strategyCalls == 1 and pool.escalated == 1)
+
+  run suppliedDirectDefaultTest =
+    initSuppliedDirectDefault
+      .then(killFirst).expect(not(invariant) and not(suppliedStrategyReceivesKill) and suppliedKillReachesParent)
+
+  run suppliedFromConfigDefaultTest =
+    initSuppliedFromConfigDefault
+      .then(killFirst).expect(not(invariant) and not(suppliedStrategyReceivesKill) and suppliedKillReachesParent)
+
+  run suppliedDirectSwallowedTest =
+    initSuppliedDirectSwallowed
+      .then(killFirst).expect(not(invariant) and suppliedStrategyReceivesKill and not(suppliedKillReachesParent))
+
+  run suppliedFromConfigSwallowedTest =
+    initSuppliedFromConfigSwallowed
+      .then(killFirst).expect(not(invariant) and suppliedStrategyReceivesKill and not(suppliedKillReachesParent))
 }

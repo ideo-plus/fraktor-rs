@@ -77,3 +77,13 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/routing/Listeners.scala:40-60
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:127-131
       - actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala:29-52
+  - id: SRS-ROU-007
+    parent: SRS-ROU-000
+    title: Pool に渡した監督戦略による Escalate
+    description: 直接設定または FromConfig で Pool に渡した監督戦略が対象 routee の障害を受け取り、Escalate を返すと同じ障害がヘッドの親に届くこと。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:33-35
+      - actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala:147-183
+      - actor/src/main/scala/org/apache/pekko/routing/RoutedActorCell.scala:187-196
+      - actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:305-317
