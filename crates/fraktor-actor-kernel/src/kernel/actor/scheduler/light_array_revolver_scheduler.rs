@@ -612,6 +612,12 @@ impl SchedulerTask for FixedRateTask {
 /// multiples of `tick_duration` to prevent premature firing; fixed-rate
 /// schedules compensate for clock and execution drift without rounding up
 /// subsequent delays.
+///
+/// When driving the system by hand, a queued one-shot task's positive delay
+/// starts at the tick that places it on the wheel. Drive the system once after
+/// scheduling the task, then advance the clock and drive again to deliver it.
+/// For tests that advance directly past a deadline, use the test kit's
+/// `ManualScheduler::time_passes`.
 pub struct LightArrayRevolverScheduler {
   inner: Arc<SchedulerInner>,
 }
