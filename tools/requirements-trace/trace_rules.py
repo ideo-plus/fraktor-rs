@@ -59,6 +59,7 @@ class Context:
         self.run_specs: dict[str, str] = {}
         self.missing_specs: list[str] = []
         self.invalid_specs: list[str] = []
+        self.invalid_extra_invariants: set[str] = set()
         self.model_internal: set[str] = set()
         self.symbols = QuintSymbols()
         for entry in entries:
@@ -77,6 +78,18 @@ class Context:
                 self.symbols.runs.add(qualified)
                 self.run_specs[qualified] = spec
             self.symbols.invariants |= {f"{prefix}{n}" for n in parsed.invariants}
+            extra_names = entry.get("extra_invariants", [])
+            if not isinstance(extra_names, list):
+                self.invalid_extra_invariants.add(spec)
+                extra_names = []
+            for extra in extra_names:
+                if not isinstance(extra, str):
+                    self.invalid_extra_invariants.add(spec)
+                elif extra in parsed.definitions:
+                    self.symbols.invariants.add(f"{prefix}{extra}")
+                else:
+                    msg = f"extra_invariants {extra}"
+                    self.symbols.missing_roots.append(f"{prefix}{msg}" if prefix else msg)
             self.symbols.actions |= {f"{prefix}{n}" for n in parsed.actions}
             self.symbols.definitions |= {f"{prefix}{n}" for n in parsed.definitions}
             self.symbols.missing_roots.extend(f"{prefix}{r}" if prefix else r for r in parsed.missing_roots)
@@ -98,6 +111,9 @@ def check_load(ctx: Context) -> Iterator[Finding]:
         yield ctx.finding("load", error.split(" ")[0], error)
     for idx in ctx.invalid_spec_entries:
         yield ctx.finding("load", f"quint.specs[{idx}]", f"links.yaml の quint.specs の {idx} 番目の要素が対応表でない")
+    for spec in sorted(ctx.invalid_extra_invariants):
+        yield ctx.finding("load", f"{spec}.extra_invariants",
+                          f"links.yaml の {spec} の extra_invariants は文字列の一覧で指定する")
     for spec in ctx.missing_specs:
         key = f"spec.{spec}" if ctx.multi_spec else "spec"
         yield ctx.finding("quint-symbol", key, f"quint.spec {spec!r} が無い")
