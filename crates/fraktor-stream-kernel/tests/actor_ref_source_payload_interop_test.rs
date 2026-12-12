@@ -28,6 +28,7 @@ mod support {
 }
 
 use std::{
+  mem,
   sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
@@ -178,7 +179,7 @@ impl Probe {
       assert_eq!(message.downcast_ref::<&str>(), Some(&ACK));
       acks += 1;
     }
-    (std::mem::take(&mut self.events.lock().expect("events")), acks)
+    (mem::take(&mut self.events.lock().expect("events")), acks)
   }
 }
 
