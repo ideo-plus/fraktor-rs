@@ -105,7 +105,7 @@
 ### このモデルで見られないもの（抽象化による限界）
 
 1. **実時間・遅延間隔の算術（`FixedDelay` と `FixedRate` のドリフト差・初期遅延・負／ゼロ期間拒否）**：発火タイミングは非決定的な `fireTimer` に抽象化しており、ホイールタイマーの期限算術は既存の `executor_timer_deadline.qnt` / `repeating_message_scheduler.qnt` の担当範囲とする。
-2. **`NotInfluenceReceiveTimeout` の伝播**：`TimerSchedulerImpl.scala:92-96` の `NotInfluenceReceiveTimeoutTimerMsg` と `ReceiveTimeout` の相互作用は `receive_timeout.qnt` 側でモデル化されており、本モデルでは扱わない。
+2. **受信タイムアウトの設定と時刻**：本モデルは有限の期限がすでに予約され、処理中に設定が変わらない状態で、タイマー由来の包みによる張り直しを数える。設定変更・期限到来・次の予約は `receive_timeout.qnt` が扱う。
 3. **有界 Stash / 有界メールボックスの容量超過（`StashOverflowException`・DeadLetters）**：`bounded_stash.qnt`・`mailbox_dead_letter_routing.qnt` の担当範囲とし、本モデルでは `Stash` / `UnboundedStash` / `UnrestrictedStash` に共通する「アンラップ済み `currentMessage` の退避と `unstashAll` 後の再配信」に絞っている。
 4. **スレッド間のメモリ可視性・ロック再入**：スケジューラスレッドからの `Cancellable.cancel()` とアクター実行スレッドの物理競合は、メールボックスへの先行投入（`fireTimer`→`cancel`/`replace`/`restart`→`deliverNext`）として逐次インターリーブに抽象化している。
 
@@ -120,3 +120,10 @@
 - 再起動で Stash が戻ることは、witness の run `restartUnstashesStashedTimerMessageTest`（Stash.scala:88-90）で見る。負の対照は、再起動で stash を捨てる写し（`RestartDropsStash`）で、再起動のあとの配信を除いた run を再生し、系が退けることを確かめる。
 - Stash を使う run の deque のメールボックスでは、制御メッセージも、再起動がメールボックスの先頭に戻した stash を追い越せない。そこで、Stash 中に再起動する run では、アクターがタイマーのメッセージより先に、観測に入らない印のメッセージを stash する。再起動を終わらせる drive は、その印を渡す。
 - 登録：`mbt-replays/actor-timers.json`・`mbt-replays/actor-timers-mutants.json`・`quint-verify/actor_timers.json`。`ledger/mbt-targets/` は bug ごとの行なので、bug が出ていない #1540 では足さない。
+
+## 7. 単発のキュー投入と受信タイムアウト
+
+- `Timers.scala:338-347` と `TimerSchedulerImpl.scala:98-105,144-148` に従い、単発は世代ごとに 1 回だけ投入し、受理までは登録が残る。同じキーの再登録で新しい単発を予約でき、反復は受信前に再び投入できる。Rust の `TimerSchedulerImpl::start_timer` は `schedule_once_message` に予約し、`intercept_timer_msg` まで登録を保持する。
+- `ActorContext.setReceiveTimeout` の説明（`ActorCell.scala:85-98`）と `TimerSchedulerImpl.scala:92-96` に従い、包みは元の型の `NotInfluenceReceiveTimeout` 属性を引き継ぐ。`ActorCell.invoke` と `ReceiveTimeout.scala:49-67,88-92` は受信前後で包みを見て、破棄したタイマーにも同じ規則を適用する。Rust では型を最初の配送前に登録する公開契約に沿って試験する。`TimerSchedulerImpl::start_timer` が包みを選び、実行時の `receive_timeout_begin` / `receive_timeout_end` が期限を扱う。
+- 単発の負の対照 `BugRefireSingleTask` は、同じ登録の 2 回目の `fireTimer` で不変条件を破る。Rust 再生では、その行の後にメールボックスをドライブし、変異版の 2 件に対して 1 件だけ進むことを照合する。先行する `fireTimer` は時計を進めるだけで、まだ受信しない。
+- `BugLoseTimeoutMarker` は、非影響ペイロードの `fireTimer` で包みを誤分類する。Rust 再生は `deliverNext` の後に元の期限を通過させ、変異版なら延期される `ReceiveTimeout` が予定どおり届くことを確かめる。取消済みのタイマーでも同じ比較を行う。この経路では元のペイロードを受信に渡さず、包みが保持した属性によって期限が決まる。影響する包みの場合は、新しい期限の 1 tick 前と到来時で `ReceiveTimeout` を観測する。

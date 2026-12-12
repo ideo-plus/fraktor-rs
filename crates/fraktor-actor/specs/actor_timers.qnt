@@ -27,6 +27,7 @@ module actor_timers {
 
   type Payload =
     | Tick(int)
+    | TickWithoutTimeout
     | Scheduled
     | PoisonPill
 
@@ -34,15 +35,18 @@ module actor_timers {
     key: TimerKey,
     gen: int,
     owner: int,
+    influencesTimeout: bool,
   }
 
   type Envelope =
     | TimerEnv(TimerEnvelope)
     | PlainEnv(Payload)
 
+  type TimerTask = OncePending | OnceEnqueued | Repeating
+
   type TimerEntry = {
     payload: Payload,
-    repeat: bool,
+    task: TimerTask,
     gen: int,
   }
 
@@ -64,6 +68,8 @@ module actor_timers {
     | BugSkipCancelOnStop
     | BugPassWrappedOnFail
     | BugStashWrappedTimer
+    | BugRefireSingleTask
+    | BugLoseTimeoutMarker
 
   type World = {
     mode: Mode,
@@ -81,6 +87,9 @@ module actor_timers {
     autoStopped: bool,
     staleAccepted: bool,
     singleKeptActive: bool,
+    singleRefired: bool,
+    timeoutMarkerLost: bool,
+    timerDeadlineRearms: int,
     lastAction: str,
   }
 
@@ -105,6 +114,9 @@ module actor_timers {
     autoStopped: false,
     staleAccepted: false,
     singleKeptActive: false,
+    singleRefired: false,
+    timeoutMarkerLost: false,
+    timerDeadlineRearms: 0,
     lastAction: "init",
   }
 
@@ -113,6 +125,18 @@ module actor_timers {
 
   pure def tailOf(xs: List[Envelope]): List[Envelope] =
     if (xs.length() <= 1) List() else xs.slice(1, xs.length())
+
+  // Actor.scala:161-164 (`NotInfluenceReceiveTimeout`).
+  pure def influencesTimeout(payload: Payload): bool = payload != TickWithoutTimeout
+
+  // ActorCell.scala:568-584, ReceiveTimeout.scala:49-67, 88-92. With a finite deadline
+  // already scheduled and no setting change, invoke uses the incoming wrapper both
+  // before and after aroundReceive. Count rearms caused by timer envelopes, even if
+  // interception drops their payload. Other messages and deadline expiry are outside
+  // this counter; receive_timeout.qnt models the timeout state machine.
+  pure def onTimerInvoke(world: World, envelope: TimerEnvelope): World =
+    if (envelope.influencesTimeout) { ...world, timerDeadlineRearms: world.timerDeadlineRearms + 1 }
+    else world
 
   action initWith(m: Mode): bool = {
     w' = emptyWorld(m)
@@ -124,7 +148,7 @@ module actor_timers {
   action startTimer(key: TimerKey, payload: Payload, repeat: bool): bool = all {
     w.alive,
     val nextGen = w.timerGen + 1
-    val entry = { payload: payload, repeat: repeat, gen: nextGen }
+    val entry = { payload: payload, task: if (repeat) Repeating else OncePending, gen: nextGen }
     w' = {
       ...w,
       timerGen: nextGen,
@@ -139,17 +163,27 @@ module actor_timers {
   action startRepeating(key: TimerKey, payload: Payload): bool =
     startTimer(key, payload, true)
 
-  // TimerSchedulerImpl.scala:98-105: a scheduled task fires and enqueues TimerMsg into the mailbox.
+  // TimerSchedulerImpl.scala:92-105: scheduleOnce sends a single wrapper bearing its
+  // payload's timeout classification. After sending, the timer is still registered until
+  // interceptTimerMsg removes it (lines 144-148). Replacing the key starts a new task.
   action fireTimer(key: TimerKey): bool = all {
     w.alive,
     w.timers.keys().contains(key),
     w.mailbox.length() < MAX_MAILBOX,
     val entry = w.timers.get(key)
-    val env = TimerEnv({ key: key, gen: entry.gen, owner: w.owner })
-    w' = {
-      ...w,
-      mailbox: w.mailbox.append(env),
-      lastAction: "fireTimer",
+    val expected = influencesTimeout(entry.payload)
+    val marker = expected or w.mode == BugLoseTimeoutMarker
+    val env = TimerEnv({ key: key, gen: entry.gen, owner: w.owner, influencesTimeout: marker })
+    all {
+      entry.task != OnceEnqueued or w.mode == BugRefireSingleTask,
+      w' = {
+        ...w,
+        timers: if (entry.task == OncePending) w.timers.put(key, { ...entry, task: OnceEnqueued }) else w.timers,
+        mailbox: w.mailbox.append(env),
+        singleRefired: w.singleRefired or entry.task == OnceEnqueued,
+        timeoutMarkerLost: w.timeoutMarkerLost or marker != expected,
+        lastAction: "fireTimer",
+      }
     }
   }
 
@@ -187,10 +221,11 @@ module actor_timers {
             }
           }
       | TimerEnv(tm) =>
+          val incoming = onTimerInvoke(w, tm)
           if (not(w.timers.keys().contains(tm.key))) {
             // TimerSchedulerImpl.scala:135-138: removed/canceled timer
             w' = {
-              ...w,
+              ...incoming,
               mailbox: rest,
               discarded: w.discarded + 1,
               lastAction: "discardCancelled",
@@ -204,7 +239,7 @@ module actor_timers {
             if (rejectOwner or rejectGen) {
               // TimerSchedulerImpl.scala:140-143, 149-156
               w' = {
-                ...w,
+                ...incoming,
                 mailbox: rest,
                 discarded: w.discarded + 1,
                 lastAction: if (rejectOwner) "discardOldOwner" else "discardOldGen",
@@ -212,15 +247,15 @@ module actor_timers {
             } else {
               // Accepted (possibly erroneously under BugIgnoreOwner / BugIgnoreGen)
               val isStale = ownerMismatch or genMismatch
-              val removeAfter = not(t.repeat) and w.mode != BugKeepSingleActive
-              val singleKept = not(t.repeat) and not(removeAfter)
+              val removeAfter = t.task != Repeating and w.mode != BugKeepSingleActive
+              val singleKept = t.task != Repeating and not(removeAfter)
               val nextTimers = if (removeAfter) removeKey(w.timers, tm.key) else w.timers
               match t.payload {
                 | PoisonPill =>
                     // Timers.scala:55-56 (`AutoReceivedMessage` -> `autoReceiveMessage` -> `aroundPostStop`)
                     val timersAtPostStop = if (w.mode == BugSkipCancelOnStop) nextTimers else Map()
                     w' = {
-                      ...w,
+                      ...incoming,
                       alive: false,
                       timers: timersAtPostStop,
                       mailbox: rest,
@@ -235,7 +270,7 @@ module actor_timers {
                       // Timers.scala:60: currentMessage updated to unwrapped payload before stash()
                       val stashedEnv = if (w.mode == BugStashWrappedTimer) TimerEnv(tm) else PlainEnv(t.payload)
                       w' = {
-                        ...w,
+                        ...incoming,
                         timers: nextTimers,
                         mailbox: rest,
                         stash: w.stash.append(stashedEnv),
@@ -245,7 +280,7 @@ module actor_timers {
                       }
                     } else {
                       w' = {
-                        ...w,
+                        ...incoming,
                         timers: nextTimers,
                         mailbox: rest,
                         delivered: w.delivered.append(t.payload),
@@ -280,11 +315,12 @@ module actor_timers {
               t.payload != PoisonPill,
               // TimerSchedulerImpl.scala:146-147: a single timer is removed when its message
               // is accepted, before receive throws.
-              val afterAccept = if (not(t.repeat) and w.mode != BugKeepSingleActive) removeKey(w.timers, tm.key) else w.timers
+              val afterAccept = if (t.task != Repeating and w.mode != BugKeepSingleActive) removeKey(w.timers, tm.key) else w.timers
               val timersAfterCancel = if (w.mode == BugSkipCancelOnRestart) afterAccept else Map()
               val unwrappedOk = w.mode != BugPassWrappedOnFail
+              val incoming = onTimerInvoke(w, tm)
               w' = {
-                ...w,
+                ...incoming,
                 owner: w.owner + 1,
                 timerGen: 0,
                 timers: Map(),
@@ -371,7 +407,7 @@ module actor_timers {
 
   action step: bool = any {
     nondet k = oneOf(KEYS)
-    nondet p = oneOf(Set(Tick(1), Tick(2), Scheduled, PoisonPill))
+    nondet p = oneOf(Set(Tick(1), Tick(2), TickWithoutTimeout, Scheduled, PoisonPill))
     startSingle(k, p),
     nondet k = oneOf(KEYS)
     nondet p = oneOf(Set(Tick(1), Tick(2)))
@@ -414,6 +450,10 @@ module actor_timers {
   val singleTimerRemovedOnDelivery: bool =
     not(w.singleKeptActive)
 
+  val singleTaskEnqueuedAtMostOnce: bool = not(w.singleRefired)
+
+  val timerEnvelopePreservesTimeoutMarker: bool = not(w.timeoutMarkerLost)
+
   // Timers.scala:60: stashed timer messages are unwrapped PlainEnv, never raw TimerEnv.
   val stashedTimerNotWrapped: bool =
     w.stash.indices().forall(i => match w.stash[i] {
@@ -433,6 +473,8 @@ module actor_timers {
     stoppedActorHasNoTimers,
     noStaleDelivery,
     singleTimerRemovedOnDelivery,
+    singleTaskEnqueuedAtMostOnce,
+    timerEnvelopePreservesTimeoutMarker,
     stashedTimerNotWrapped,
     poisonPillNeverDeliveredToUserReceive,
   }
@@ -448,6 +490,59 @@ module actor_timers {
       .then(stopActor)
       .expect(invariant and w.delivered == List(Tick(1)) and not(w.alive) and w.postStopLog == List({ timerActive: false }))
 
+  // Timers.scala:338-347: a single task may only enqueue once per registration.
+  run singleTaskCannotFireAgainWhileQueuedTest =
+    init
+      .then(startSingle("T", Tick(1)))
+      .then(fireTimer("T"))
+      .then(fireTimer("T"))
+      .fail()
+
+  run singleTaskCanFireAfterReplacingQueuedGenerationTest =
+    init
+      .then(startSingle("T", Tick(1)))
+      .then(fireTimer("T"))
+      .expect(w.timers.get("T").task == OnceEnqueued and w.mailbox.length() == 1)
+      .then(startSingle("T", Tick(2)))
+      .then(fireTimer("T"))
+      .expect(w.timers.get("T").task == OnceEnqueued and w.mailbox.length() == 2)
+      .then(deliverNext)
+      .then(deliverNext)
+      .expect(invariant and w.discarded == 1 and w.delivered == List(Tick(2)))
+
+  // ActorContext.setReceiveTimeout (ActorCell.scala:85-98) exempts marked messages.
+  run nonInfluencingTimerKeepsDeadlineTest =
+    init
+      .then(startSingle("T", TickWithoutTimeout))
+      .then(fireTimer("T"))
+      .expect(invariant and w.timerDeadlineRearms == 0)
+      .then(deliverNext)
+      .expect(invariant and w.timerDeadlineRearms == 0 and w.delivered == List(TickWithoutTimeout))
+
+  run influencingTimerRearmsDeadlineTest =
+    init
+      .then(startSingle("T", Tick(1)))
+      .then(fireTimer("T"))
+      .expect(invariant and w.timerDeadlineRearms == 0)
+      .then(deliverNext)
+      .expect(invariant and w.timerDeadlineRearms == 1 and w.delivered == List(Tick(1)))
+
+  run discardedNonInfluencingTimerKeepsDeadlineTest =
+    init
+      .then(startSingle("T", TickWithoutTimeout))
+      .then(fireTimer("T"))
+      .then(cancelTimer("T"))
+      .then(deliverNext)
+      .expect(invariant and w.discarded == 1 and w.delivered == List() and w.timerDeadlineRearms == 0)
+
+  run discardedInfluencingTimerRearmsDeadlineTest =
+    init
+      .then(startSingle("T", Tick(1)))
+      .then(fireTimer("T"))
+      .then(cancelTimer("T"))
+      .then(deliverNext)
+      .expect(invariant and w.discarded == 1 and w.delivered == List() and w.timerDeadlineRearms == 1)
+
   // TimerSpec.scala:212 ("schedule repeated ticks")
   run repeatingTimerFiresMultipleTimesTest =
     init
@@ -458,6 +553,16 @@ module actor_timers {
       .then(deliverNext)
       .then(stopActor)
       .expect(invariant and w.delivered == List(Tick(1), Tick(1)) and w.postStopLog == List({ timerActive: false }))
+
+  run repeatingTaskCanFireAgainWhileQueuedTest =
+    init
+      .then(startRepeating("T", Tick(1)))
+      .then(fireTimer("T"))
+      .then(fireTimer("T"))
+      .expect(invariant and w.mailbox.length() == 2 and w.timers.get("T").task == Repeating)
+      .then(deliverNext)
+      .then(deliverNext)
+      .expect(invariant and w.delivered == List(Tick(1), Tick(1)) and w.timers.get("T").task == Repeating)
 
   // TimerSpec.scala:225 ("replace timer")
   run replaceTimerDiscardsEnqueuedOldGenTest =
@@ -619,4 +724,20 @@ module actor_timers {
       .then(fireTimer("T"))
       .then(deliverNext)
       .expect(not(invariant) and not(stashedTimerNotWrapped))
+
+  run bugRefireSingleTaskViolatesInvariantTest =
+    initWith(BugRefireSingleTask)
+      .then(startSingle("T", Tick(1)))
+      .then(fireTimer("T"))
+      .expect(invariant)
+      .then(fireTimer("T"))
+      .expect(not(singleTaskEnqueuedAtMostOnce) and w.mailbox.length() == 2)
+
+  run bugLoseTimeoutMarkerViolatesInvariantTest =
+    initWith(BugLoseTimeoutMarker)
+      .then(startSingle("T", TickWithoutTimeout))
+      .then(fireTimer("T"))
+      .expect(not(timerEnvelopePreservesTimeoutMarker))
+      .then(deliverNext)
+      .expect(w.timerDeadlineRearms == 1 and w.delivered == List(TickWithoutTimeout))
 }
