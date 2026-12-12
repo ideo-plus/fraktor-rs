@@ -11,8 +11,8 @@
     "observation": "各ステップの戻り値、配信先と件数、デッドレター、監視と停止状態を Quint のトレースと照合する。",
     "pending": {
       "reach": "event_bus_classification_replays_the_quint_runs が正の 7 run を再生する。",
-      "quint": "Apalache で invariant を検査し、scripts/quint_fixtures/event_bus_classification.py に登録した 6 変異を退ける。",
-      "rust": "event_bus_classification_rejects_the_quint_mutants が各変異を予測したステップの観測差で退ける。",
+      "quint": "Apalache で invariant を検査する。quint test は重複購読の成功を replyMatchesPreviousPair で、配信の欠落を deliveryMatchesPairs で検出する。",
+      "rust": "event_bus_classification_rejects_the_quint_mutants が登録した 8 変異を予測したステップの観測差で退ける。",
       "before_fix": "固定シードの PBT が、成功した部分解除に別チャネルの解除を加えた実装を、その別チャネルへの配信欠落で退ける。"
     }
   }

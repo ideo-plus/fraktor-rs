@@ -51,5 +51,7 @@ FIXTURE = actor_fixture(
             ("watched: if (removed) bus.watched.exclude(Set(s)) else bus.watched",
              "watched: if (removed and bus.members.filter(p => p._2 == s).size() == 1) bus.watched.exclude(Set(s)) else bus.watched"),
         ), ("partialUnsubscribeEndsWatchTest",)),
+        Mutant("duplicate_subscribe_reports_changed", (), ("bugDuplicateSubscribeSucceedsBreaksInvariantTest",)),
+        Mutant("publish_drops_matching_pair", (), ("bugPublishDropsMatchingPairBreaksInvariantTest",)),
     ),
 )

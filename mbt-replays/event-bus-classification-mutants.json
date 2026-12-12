@@ -16,7 +16,9 @@
     "crates/fraktor-actor/tests/event_bus_classification_unsubscribe_removes_other_channels_traces.json",
     "crates/fraktor-actor/tests/event_bus_classification_classifier_death_removes_pairs_traces.json",
     "crates/fraktor-actor/tests/event_bus_classification_subscriber_death_keeps_pairs_traces.json",
-    "crates/fraktor-actor/tests/event_bus_classification_partial_unsubscribe_keeps_watch_traces.json"
+    "crates/fraktor-actor/tests/event_bus_classification_partial_unsubscribe_keeps_watch_traces.json",
+    "crates/fraktor-actor/tests/event_bus_classification_duplicate_subscribe_reports_changed_traces.json",
+    "crates/fraktor-actor/tests/event_bus_classification_publish_drops_matching_pair_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py"
 }

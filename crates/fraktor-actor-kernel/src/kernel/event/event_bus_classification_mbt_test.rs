@@ -57,9 +57,14 @@ impl Command {
     let args = args.strip_suffix(')').expect("the end of the action arguments");
     let indexes: Vec<usize> = args.split(',').map(|arg| arg.trim().parse().expect("a Quint index")).collect();
     match (verb, indexes.as_slice()) {
-      | ("subscribe", &[s, c]) if s < SUBSCRIBERS && c < CHANNELS => Self::Subscribe(s, c),
+      | ("subscribe" | "bugDuplicateSubscribeSucceeds", &[s, c]) if s < SUBSCRIBERS && c < CHANNELS => {
+        Self::Subscribe(s, c)
+      },
       | ("unsubscribe", &[s, c]) if s < SUBSCRIBERS && c < CHANNELS => Self::Unsubscribe(s, c),
       | ("publish", &[event]) if event <= CHANNELS => Self::Publish(event),
+      | ("bugPublishDropsMatchingPair", &[event, c, s]) if event <= CHANNELS && c < CHANNELS && s < SUBSCRIBERS => {
+        Self::Publish(event)
+      },
       | ("stopSubscriber", &[s]) if s < SUBSCRIBERS => Self::StopSubscriber(s),
       | ("stopClassifier", &[c]) if c < CHANNELS => Self::StopClassifier(c),
       | other => panic!("unknown EventBus action or arguments {other:?}"),
@@ -250,7 +255,7 @@ struct Row {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Divergence {
-  Outcome { step: usize, expected: Outcome, observed: Outcome },
+  Outcome { step: usize, command: Command, expected: Outcome, observed: Outcome },
   Lifecycle { step: usize, expected: Lifecycle, observed: Lifecycle },
 }
 
@@ -269,9 +274,10 @@ fn replay(rows: Vec<Row>) -> Result<(), Box<Divergence>> {
   assert_eq!(Outcome::default(), init.outcome);
   for (index, row) in rows.enumerate() {
     let step = index + 1;
-    let observed = world.apply(Command::parse(&row.action));
+    let command = Command::parse(&row.action);
+    let observed = world.apply(command);
     if observed != row.outcome {
-      return Err(Box::new(Divergence::Outcome { step, expected: row.outcome, observed }));
+      return Err(Box::new(Divergence::Outcome { step, command, expected: row.outcome, observed }));
     }
     let observed = world.lifecycle();
     if observed != row.bus {
@@ -291,6 +297,8 @@ struct Runs {
   classifier_death_keeps_subscriptions_test: Option<Vec<Row>>,
   subscriber_death_removes_subscriptions_test: Option<Vec<Row>>,
   partial_unsubscribe_ends_watch_test: Option<Vec<Row>>,
+  bug_duplicate_subscribe_succeeds_breaks_invariant_test: Option<Vec<Row>>,
+  bug_publish_drops_matching_pair_breaks_invariant_test: Option<Vec<Row>>,
 }
 
 fn runs(fixture: &str, count: usize) -> Vec<(&'static str, Vec<Row>)> {
@@ -303,6 +311,8 @@ fn runs(fixture: &str, count: usize) -> Vec<(&'static str, Vec<Row>)> {
     ("classifierDeathKeepsSubscriptionsTest", set.classifier_death_keeps_subscriptions_test),
     ("subscriberDeathRemovesSubscriptionsTest", set.subscriber_death_removes_subscriptions_test),
     ("partialUnsubscribeEndsWatchTest", set.partial_unsubscribe_ends_watch_test),
+    ("bugDuplicateSubscribeSucceedsBreaksInvariantTest", set.bug_duplicate_subscribe_succeeds_breaks_invariant_test),
+    ("bugPublishDropsMatchingPairBreaksInvariantTest", set.bug_publish_drops_matching_pair_breaks_invariant_test),
   ]
   .into_iter()
   .filter_map(|(name, rows)| rows.map(|rows| (name, rows)))
@@ -327,32 +337,48 @@ fn event_bus_classification_rejects_the_quint_mutants() {
     (
       include_str!("../../../../fraktor-actor/tests/event_bus_classification_duplicate_subscribe_succeeds_traces.json"),
       3,
-      Divergence::Outcome { step: 4, expected: true_reply(), observed: Outcome::default() },
+      Divergence::Outcome {
+        step: 4,
+        command: Command::Subscribe(0, 0),
+        expected: true_reply(),
+        observed: Outcome::default(),
+      },
     ),
     (
       include_str!("../../../../fraktor-actor/tests/event_bus_classification_missing_unsubscribe_succeeds_traces.json"),
       3,
-      Divergence::Outcome { step: 2, expected: true_reply(), observed: Outcome::default() },
+      Divergence::Outcome {
+        step: 2,
+        command: Command::Unsubscribe(0, 0),
+        expected: true_reply(),
+        observed: Outcome::default(),
+      },
     ),
     (
       include_str!(
         "../../../../fraktor-actor/tests/event_bus_classification_unsubscribe_removes_other_channels_traces.json"
       ),
       3,
-      Divergence::Outcome { step: 12, expected: Outcome::default(), observed: delivery() },
+      Divergence::Outcome {
+        step: 12,
+        command: Command::Publish(1),
+        expected: Outcome::default(),
+        observed: delivery(),
+      },
     ),
     (
       include_str!(
         "../../../../fraktor-actor/tests/event_bus_classification_classifier_death_removes_pairs_traces.json"
       ),
       1,
-      Divergence::Outcome { step: 4, expected: Outcome::default(), observed: delivery() },
+      Divergence::Outcome { step: 4, command: Command::Publish(0), expected: Outcome::default(), observed: delivery() },
     ),
     (
       include_str!("../../../../fraktor-actor/tests/event_bus_classification_subscriber_death_keeps_pairs_traces.json"),
       1,
       Divergence::Outcome {
         step: 5,
+        command: Command::Publish(0),
         expected: Outcome { deliveries: vec![1], dead_letters: vec![0], ..Outcome::default() },
         observed: Outcome { deliveries: vec![1], ..Outcome::default() },
       },
@@ -366,6 +392,28 @@ fn event_bus_classification_rejects_the_quint_mutants() {
         step: 3,
         expected: Lifecycle { watched: vec![0], ..Lifecycle::default() },
         observed: Lifecycle::default(),
+      },
+    ),
+    (
+      include_str!(
+        "../../../../fraktor-actor/tests/event_bus_classification_duplicate_subscribe_reports_changed_traces.json"
+      ),
+      1,
+      Divergence::Outcome {
+        step: 2,
+        command: Command::Subscribe(0, 0),
+        expected: true_reply(),
+        observed: Outcome::default(),
+      },
+    ),
+    (
+      include_str!("../../../../fraktor-actor/tests/event_bus_classification_publish_drops_matching_pair_traces.json"),
+      1,
+      Divergence::Outcome {
+        step: 4,
+        command: Command::Publish(2),
+        expected: Outcome { deliveries: vec![0, 1], ..Outcome::default() },
+        observed: Outcome { deliveries: vec![0, 0, 1], ..Outcome::default() },
       },
     ),
   ];
