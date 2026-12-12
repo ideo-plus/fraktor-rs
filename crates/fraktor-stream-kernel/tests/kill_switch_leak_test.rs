@@ -97,6 +97,7 @@ fn a_dropped_stage_is_not_kept_alive_by_its_switch() {
   drop(logic);
   assert!(held.upgrade().is_none(), "the handler must be released with its stage (Weak::upgrade is None)");
   assert_eq!(probe.phase(), AsyncCallbackPhase::Stopped);
+  assert_eq!(switch.termination_signal().listener_count(), 0, "a dropped stage must not stay registered");
   probe.invoke(1);
 
   switch.shutdown();

@@ -32,8 +32,8 @@ use crate::kernel::{
 /// completes (`shutdown`) or fails (`abort`).
 ///
 /// The stage registers on the switch's [`TerminationSignal`] when it is materialized and
-/// unregisters when it stops. A stage materialized after the switch was triggered ends as soon
-/// as it starts.
+/// unregisters when it stops or its logic is dropped. A stage materialized after the switch was
+/// triggered ends as soon as it starts.
 pub struct KillSwitchFlow<T> {
   signal: Arc<TerminationSignal>,
   label: String,
@@ -73,7 +73,7 @@ impl<T: Send + 'static> FlowStage for KillSwitchFlow<T> {
       Ok(())
     });
     if let Some(listener) = listener {
-      logic.set_post_stop(move || listener.unregister());
+      logic.set_post_stop(move || drop(listener));
     }
     logic
   }

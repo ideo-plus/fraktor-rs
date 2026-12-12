@@ -21,6 +21,9 @@ use super::TerminationSignal;
 use crate::kernel::sync::Arc;
 
 /// Removes a stage's callback from its signal when the stage stops (`unregister`).
+///
+/// The registration is removed when this value is dropped: by the stage's `postStop`, or with the
+/// stage logic when it is dropped without stopping, so no dead entry stays on the switch.
 pub(crate) struct TerminationListener {
   signal: Arc<TerminationSignal>,
   id: u64,
@@ -30,9 +33,11 @@ impl TerminationListener {
   pub(crate) const fn new(signal: Arc<TerminationSignal>, id: u64) -> Self {
     Self { signal, id }
   }
+}
 
-  /// Stops waiting for the result (`postStop`, `KillSwitch.scala:311-314`).
-  pub(crate) fn unregister(self) {
+impl Drop for TerminationListener {
+  /// Stops waiting for the result (`unregister` in `postStop`, `KillSwitch.scala:311-314`).
+  fn drop(&mut self) {
     self.signal.unregister(self.id);
   }
 }
