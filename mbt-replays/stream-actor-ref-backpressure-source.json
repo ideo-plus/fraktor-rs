@@ -10,7 +10,8 @@
   "negative_controls": [
     "stream-actor-ref-backpressure-source-mutants",
     "stream-actor-ref-backpressure-source-drop-owned-out-of-type",
-    "stream-actor-ref-backpressure-source-drop-shared-out-of-type"
+    "stream-actor-ref-backpressure-source-drop-shared-out-of-type",
+    "stream-actor-ref-backpressure-source-ack-before-push"
   ],
   "package": "fraktor-stream-kernel",
   "target": "actor_ref_backpressure_source_mbt_test",

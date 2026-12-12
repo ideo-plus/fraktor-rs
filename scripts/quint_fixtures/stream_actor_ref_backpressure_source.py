@@ -42,5 +42,10 @@ FIXTURE = stream_fixture(
             edits=(('        acks: st.acks + 1, ackInFlight: true }', '        acks: st.acks, ackInFlight: true }'),),
             runs=("emitAndAckEachElementTest",),
         ),
+        Mutant(
+            name="ack_before_push",
+            edits=(("[ISSUE_PUSH, SEND_ACK] else st.firstDispatch", "[SEND_ACK, ISSUE_PUSH] else st.firstDispatch"),),
+            runs=("reentrantTellAfterAckIsAcceptedTest",),
+        ),
     ),
 )

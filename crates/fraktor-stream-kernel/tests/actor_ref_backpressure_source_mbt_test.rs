@@ -26,13 +26,11 @@ extern crate fraktor_actor;
 
 #[allow(dead_code, reason = "the actor interop tests share these helpers, and each test uses a part of them")]
 mod support {
-  mod actor_probe;
   mod event_recorder;
   mod owned_source_element;
   mod test_system;
   mod test_time;
 
-  pub(super) use actor_probe::ActorProbe;
   pub(super) use event_recorder::EventRecorder;
   pub(super) use owned_source_element::OwnedSourceElement;
   pub(super) use test_system::TestSystem;
@@ -43,11 +41,13 @@ use std::{
   collections::BTreeMap,
   panic,
   sync::{Arc, Mutex},
-  time::Duration,
 };
 
 use fraktor_actor_kernel::kernel::{
-  actor::{actor_ref::ActorRef, actor_system::ActorSystem},
+  actor::{
+    actor_ref::{ActorRef, WeakActorRef},
+    actor_system::ActorSystem,
+  },
   message::Message,
 };
 use fraktor_stream_kernel::kernel::{
@@ -59,10 +59,13 @@ use fraktor_stream_kernel::kernel::{
   stage::{InHandler, StageContext, StageLogic},
 };
 use serde::Deserialize;
-use support::{ActorProbe, EventRecorder, OwnedSourceElement, TestSystem};
+use support::{EventRecorder, OwnedSourceElement, TestSystem};
 
 const LIMIT: usize = 10_000;
 const NO_MSG: i64 = -9;
+const ISSUE_PUSH: i64 = 1;
+const SEND_ACK: i64 = 2;
+const REENTRANT_RUN: &str = "reentrantTellAfterAckIsAcceptedTest";
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +78,7 @@ struct State {
   acks: i64,
   ref_registered: bool,
   dead_letters: i64,
+  first_dispatch: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +102,33 @@ struct Observed {
   completed: bool,
   failure: Option<StreamError>,
   demand: u64,
+  acks: i64,
+  resend: Option<Resend>,
+  first_dispatch: Vec<i64>,
+}
+
+struct Resend {
+  target: WeakActorRef,
+  producer: WeakActorRef,
+  element: i64,
+}
+
+impl Resend {
+  fn send(self) {
+    let source = self.target.upgrade().expect("live source");
+    let sender = self.producer.upgrade().expect("live producer");
+    source.tell(self.element, sender);
+  }
+}
+
+// The first push replaces this marker in the connection's pending slot.
+// This observes push issuance before the interpreter calls downstream on_push.
+struct FirstPush(Arc<Mutex<Observed>>);
+
+impl Drop for FirstPush {
+  fn drop(&mut self) {
+    self.0.lock().expect("observed").first_dispatch.push(ISSUE_PUSH);
+  }
 }
 
 struct Downstream(Arc<Mutex<Observed>>);
@@ -133,9 +164,10 @@ struct Harness {
   interpreter: GraphInterpreter,
   observed: Arc<Mutex<Observed>>,
   source_ref: ActorRef,
-  producer: ActorProbe,
+  producer: ActorRef,
   events: EventRecorder,
-  acks: i64,
+  track_order: bool,
+  reentrant_pending: bool,
   next_element: i64,
   shared_messages: Vec<Message>,
   cancelled: bool,
@@ -143,11 +175,26 @@ struct Harness {
 }
 
 impl Harness {
-  fn new() -> Self {
+  fn new(track_order: bool) -> Self {
     let (mut system, supervisor) = TestSystem::start("ActorRefBackpressureSourceMbt");
     let events = EventRecorder::subscribe(&mut system);
-    let producer = ActorProbe::new(&mut system);
-    events.count_dead_letters_from(&producer.reference());
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let producer_log = observed.clone();
+    let producer = system.function_ref("backpressureSourceProducer", move |_, message| {
+      assert!(message.is::<AckMsg>(), "the producer only receives acks");
+      let reply = {
+        let mut log = producer_log.lock().expect("observed");
+        log.acks += 1;
+        if track_order && log.acks == 1 {
+          log.first_dispatch.push(SEND_ACK);
+        }
+        log.resend.take()
+      };
+      if let Some(reply) = reply {
+        reply.send();
+      }
+    });
+    events.count_dead_letters_from(&producer);
     let completion = CompletionMatcher::new(|message: &Message| {
       if message.is::<Drain>() {
         Some(CompletionStrategy::Draining)
@@ -163,12 +210,13 @@ impl Harness {
     let (source, source_ref) = ActorRefBackpressureSource::<i64>::new(None, Message::new(AckMsg), completion, failure)
       .create_logic(0, &Attributes::none(), &supervisor)
       .expect("stage actor");
-    let observed = Arc::new(Mutex::new(Observed::default()));
     let mut downstream = StageLogic::new(vec![0], vec![]);
     downstream.set_in_handler(0, Box::new(Downstream(observed.clone())));
-    let mut interpreter =
-      GraphInterpreter::new(vec![source, downstream], vec![Connection::new(Some((0, 0)), Some((1, 0)))])
-        .with_supervisor(supervisor);
+    let mut connection = Connection::new(Some((0, 0)), Some((1, 0)));
+    if track_order {
+      connection.set_slot(Some(Box::new(FirstPush(observed.clone()))));
+    }
+    let mut interpreter = GraphInterpreter::new(vec![source, downstream], vec![connection]).with_supervisor(supervisor);
     interpreter.init();
     interpreter.execute(LIMIT);
     Self {
@@ -178,7 +226,8 @@ impl Harness {
       source_ref,
       producer,
       events,
-      acks: 0,
+      track_order,
+      reentrant_pending: false,
       next_element: 1,
       shared_messages: Vec::new(),
       cancelled: false,
@@ -187,7 +236,7 @@ impl Harness {
   }
 
   fn tell(&mut self, message: Message) {
-    self.source_ref.tell(message, self.producer.reference());
+    self.source_ref.tell(message, self.producer.clone());
   }
 
   fn tell_element(&mut self) {
@@ -219,11 +268,20 @@ impl Harness {
     self.interpreter.execute(LIMIT);
   }
 
-  fn collect_acks(&mut self) {
-    while let Some(message) = self.producer.receive(Duration::ZERO) {
-      assert!(message.is::<AckMsg>(), "the producer only receives acks");
-      self.acks += 1;
-    }
+  fn arm_resend(&mut self) {
+    self.reentrant_pending = true;
+    self.observed.lock().expect("observed").resend = Some(Resend {
+      target: self.source_ref.downgrade(),
+      producer: self.producer.downgrade(),
+      element: self.next_element,
+    });
+  }
+
+  fn handle_resend(&mut self) {
+    assert!(self.observed.lock().expect("observed").resend.is_none(), "the producer sent from the real ACK");
+    self.reentrant_pending = false;
+    self.next_element += 1;
+    self.handle_current();
   }
 
   fn phase_and_cause(&self) -> (i64, Option<i64>) {
@@ -242,8 +300,10 @@ impl Harness {
 
   fn check(&mut self, at: &str, s: &State) {
     self.events.settle(&self.system, usize::try_from(s.dead_letters).unwrap_or(0), 0);
-    self.collect_acks();
-    let emitted = self.observed.lock().expect("observed").emitted.clone();
+    let (emitted, acks, first_dispatch) = {
+      let observed = self.observed.lock().expect("observed");
+      (observed.emitted.clone(), observed.acks, observed.first_dispatch.clone())
+    };
     assert!(emitted == s.emitted, "{at} emitted: got {emitted:?}, expected {:?}", s.emitted);
     let (phase, cause) = self.phase_and_cause();
     assert_eq!(phase, s.phase, "{at} phase");
@@ -252,10 +312,19 @@ impl Harness {
     } else {
       assert!(s.done_by == 1 || s.done_by == 2, "{at} completion is BY_DRAIN or BY_IMMEDIATE");
     }
-    assert!(self.acks == s.acks, "{at} acks: got {}, expected {}", self.acks, s.acks);
+    assert!(acks == s.acks, "{at} acks: got {acks}, expected {}", s.acks);
+    if self.track_order {
+      assert!(
+        first_dispatch == s.first_dispatch,
+        "{at} firstDispatch: got {first_dispatch:?}, expected {:?}",
+        s.first_dispatch
+      );
+    }
     let queued = i64::try_from(self.interpreter.async_inputs().len()).expect("small");
     let model_queued = i64::try_from(s.mailbox.len()).expect("small") + i64::from(s.current != NO_MSG);
-    assert_eq!(queued, model_queued, "{at} mailbox+current");
+    // The producer sends immediately from its ACK callback. Quint handles
+    // that already queued element in the following reentrantTell step.
+    assert_eq!(queued, model_queued + i64::from(self.reentrant_pending), "{at} mailbox+current");
     assert_eq!(self.in_flight, s.current != NO_MSG, "{at} current");
     assert_eq!(!self.system.is_actor_terminated(&self.source_ref), s.ref_registered, "{at} refRegistered");
     assert_eq!(i64::try_from(self.events.dead_letters()).expect("small"), s.dead_letters, "{at} deadLetters");
@@ -263,9 +332,12 @@ impl Harness {
 }
 
 fn replay_steps(run: &str, rows: &[Row]) {
-  let mut h = Harness::new();
+  let mut h = Harness::new(run == REENTRANT_RUN);
   for (index, row) in rows.iter().enumerate() {
     let action = row.action.as_str();
+    if rows.get(index + 1).is_some_and(|next| next.action == "reentrantTell") {
+      h.arm_resend();
+    }
     match action {
       | "init" => {},
       | "tellElement" => h.tell_element(),
@@ -286,11 +358,7 @@ fn replay_steps(run: &str, rows: &[Row]) {
       | "popMailbox" => h.in_flight = true,
       | "handleCurrent" | "handleOwnedOutOfType" | "handleSharedOutOfType" => h.handle_current(),
       | "requestDemand" => h.request_demand(),
-      // The producer answers the ack at once: its next element arrives before anything else.
-      | "reentrantTell" => {
-        h.tell_element();
-        h.handle_current();
-      },
+      | "reentrantTell" => h.handle_resend(),
       | "cancelDownstream" => h.cancel(),
       | other => panic!("{run} step {index}: unexpected Quint action: {other}"),
     }
@@ -338,6 +406,16 @@ fn actor_ref_backpressure_source_rejects_push_without_ack_mutant() {
   assert_eq!(
     replay_run(run, rows).err().as_deref(),
     Some("emitAndAckEachElementTest step 5 (handleCurrent) acks: got 1, expected 0"),
+  );
+}
+
+#[test]
+fn actor_ref_backpressure_source_rejects_ack_before_push() {
+  let mutant = load(include_str!("actor_ref_backpressure_source_ack_before_push_traces.json"));
+  assert_eq!(mutant.len(), 1);
+  assert_eq!(
+    replay_run(REENTRANT_RUN, &mutant[REENTRANT_RUN]).err().as_deref(),
+    Some("reentrantTellAfterAckIsAcceptedTest step 4 (handleCurrent) firstDispatch: got [1, 2], expected [2, 1]"),
   );
 }
 

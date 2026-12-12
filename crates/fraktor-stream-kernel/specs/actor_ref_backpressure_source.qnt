@@ -33,6 +33,8 @@ module actor_ref_backpressure_source {
   pure val BY_CANCEL = 3
   pure val BY_FAILURE_MSG = 4
   pure val BY_OVERRUN = 5
+  pure val ISSUE_PUSH = 1
+  pure val SEND_ACK = 2
 
   type BpState = {
     mailbox: List[int],
@@ -52,6 +54,7 @@ module actor_ref_backpressure_source {
     deadLetters: int,
     ackInFlight: bool,
     clearAfterAck: bool,
+    firstDispatch: List[int],
   }
 
   var s: BpState
@@ -68,6 +71,7 @@ module actor_ref_backpressure_source {
   pure def tryPush(st: BpState): BpState =
     val pushed = if (st.demand > 0 and st.pending != NO_MSG)
       { ...st, emitted: st.emitted.append(st.pending), demand: st.demand - 1, pending: NO_MSG,
+        firstDispatch: if (st.firstDispatch.length() == 0) [ISSUE_PUSH, SEND_ACK] else st.firstDispatch,
         acks: st.acks + 1, ackInFlight: true }
     else st
     if (pushed.completing and pushed.pending == NO_MSG) stopStage(pushed, COMPLETED, BY_DRAIN)
@@ -85,6 +89,7 @@ module actor_ref_backpressure_source {
     mailbox: List(), current: NO_MSG, pending: NO_MSG, emitted: List(), demand: 0, requested: 0,
     nextElem: 1, completing: false, phase: RUNNING, doneBy: BY_NONE, received: 0, acks: 0,
     emittedAtStop: 0, refRegistered: true, deadLetters: 0, ackInFlight: false, clearAfterAck: false,
+    firstDispatch: List(),
   }
 
   action init: bool = s' = initial
@@ -180,6 +185,8 @@ module actor_ref_backpressure_source {
                                 and s.pending == NO_MSG)
   val drainingCompletesOnlyWithoutPending =
     s.doneBy == BY_DRAIN implies s.received == s.acks
+  val firstDispatchPushesBeforeAck =
+    s.firstDispatch == List() or s.firstDispatch == [ISSUE_PUSH, SEND_ACK]
 
   val invariant = and {
     ackExactlyOncePerEmittedElement,
@@ -190,6 +197,7 @@ module actor_ref_backpressure_source {
     noEmissionAfterStop,
     stopReleasesRefAndQueuedWork,
     drainingCompletesOnlyWithoutPending,
+    firstDispatchPushesBeforeAck,
   }
 
   // --- Negative-control bug actions ---
