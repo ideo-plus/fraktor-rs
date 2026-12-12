@@ -328,10 +328,13 @@ impl Harness {
 
   fn observe_watcher(&mut self, expect_terminated: bool) {
     let wait = if expect_terminated { Duration::from_secs(3) } else { Duration::from_millis(5) };
-    if let Some(message) = self.watcher.receive(wait) {
-      assert!(message.is::<Terminated>(), "the watcher only gets Terminated");
+    let mut received = self.watcher.receive(wait);
+    while let Some(message) = received {
+      let notice = message.downcast_ref::<Terminated>().expect("the watcher only gets Terminated");
+      assert_eq!(notice.target(), &self.stage_ref, "Terminated must name the watched stage");
       self.watcher_terminated += 1;
       self.watcher_state = 3;
+      received = self.watcher.receive(Duration::ZERO);
     }
   }
 

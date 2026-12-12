@@ -527,7 +527,13 @@ impl<'a> StageContext<'a> {
   /// Grabs the type-erased delivered element from `inlet`.
   pub fn grab_any(&mut self, inlet: InletId) -> Option<Box<dyn Any + Send>> {
     let conn_id = self.in_connections[inlet.index()];
-    self.connections[conn_id].take_delivered_slot()
+    let slot = self.connections[conn_id].take_delivered_slot()?;
+    Some(match slot.downcast::<SharedSourceMessage>() {
+      | Ok(shared) => {
+        shared.0.try_into_erased_payload().unwrap_or_else(|message| Box::new(SharedSourceMessage(message)))
+      },
+      | Err(value) => value,
+    })
   }
 
   fn enqueue_connection(&mut self, conn_id: usize) {

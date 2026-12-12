@@ -92,11 +92,20 @@ enum Queued {
   Terminated,
 }
 
-struct Upstream(Arc<Mutex<bool>>);
+struct Upstream {
+  pulled: Arc<Mutex<bool>>,
+  cancellations: Arc<Mutex<Vec<Option<StreamError>>>>,
+}
 
 impl OutHandler for Upstream {
   fn on_pull(&mut self, _cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    *self.0.lock().expect("pulled") = true;
+    *self.pulled.lock().expect("pulled") = true;
+    Ok(())
+  }
+
+  fn on_downstream_finish(&mut self, cx: &mut StageContext<'_>, cause: Option<StreamError>) -> Result<(), StreamError> {
+    self.cancellations.lock().expect("cancellations").push(cause.clone());
+    cx.cancel_stage(cause);
     Ok(())
   }
 }
@@ -119,6 +128,8 @@ impl Received {
       self.complete += 1;
     } else if message == "failed" {
       self.failure += 1;
+    } else {
+      panic!("unexpected sink target message: {message:?}");
     }
   }
 }
@@ -129,6 +140,7 @@ struct Harness {
   target: ActorProbe,
   stage_ref: ActorRef,
   pulled: Arc<Mutex<bool>>,
+  cancellations: Arc<Mutex<Vec<Option<StreamError>>>>,
   received: Received,
   dead: Arc<Mutex<VecDeque<Message>>>,
   queued: VecDeque<Queued>,
@@ -172,8 +184,9 @@ impl Harness {
     };
     let attributes = Attributes::input_buffer(max_buffer, max_buffer).expect("valid input buffer");
     let pulled = Arc::new(Mutex::new(false));
+    let cancellations = Arc::new(Mutex::new(Vec::new()));
     let mut upstream = StageLogic::new(vec![], vec![0]);
-    upstream.set_out_handler(0, Box::new(Upstream(pulled.clone())));
+    upstream.set_out_handler(0, Box::new(Upstream { pulled: pulled.clone(), cancellations: cancellations.clone() }));
     let logic = sink.create_logic(0, &attributes);
     let mut interpreter =
       GraphInterpreter::new(vec![upstream, logic], vec![Connection::new(Some((0, 0)), Some((1, 0)))])
@@ -187,6 +200,7 @@ impl Harness {
       target,
       stage_ref,
       pulled,
+      cancellations,
       received: Received::default(),
       dead,
       queued: VecDeque::new(),
@@ -305,6 +319,10 @@ impl Harness {
     assert_eq!(i64::try_from(self.received.failure).expect("small"), s.failure_sent, "{at} failureSent");
     let phase = if stopped { self.ending.unwrap_or(COMPLETED) } else { RUNNING };
     assert_eq!(phase, s.phase, "{at} phase");
+    if s.phase == TARGET_TERMINATED {
+      let result = self.cancellations.lock().expect("cancellations");
+      assert!(matches!(result.as_slice(), [None]), "{at} expected one cancellation without an error, got {result:?}");
+    }
   }
 }
 

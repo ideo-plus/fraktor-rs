@@ -59,6 +59,15 @@ const ACK: &str = "ack";
 struct TextElement(String);
 struct Finish;
 
+struct CountClones(Arc<AtomicUsize>);
+
+impl Clone for CountClones {
+  fn clone(&self) -> Self {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    Self(self.0.clone())
+  }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
   Text(String),
@@ -246,4 +255,23 @@ fn integer_map_rejects_the_wrong_type_before_calling_the_mapper() {
       }
     }
   }
+}
+
+#[test]
+fn source_does_not_clone_an_element_it_drops_without_demand() {
+  let (mut system, supervisor) = TestSystem::start("ActorRefSourceNoDemand");
+  let (source, reference) =
+    ActorRefSource::<CountClones>::new(CompletionMatcher::empty(), FailureMatcher::empty(), 0, OverflowStrategy::Fail)
+      .create_logic(0, &Attributes::none(), &supervisor);
+  let downstream = StageLogic::new(vec![0], vec![]);
+  let mut interpreter =
+    GraphInterpreter::new(vec![source, downstream], vec![Connection::new(Some((0, 0)), Some((1, 0)))])
+      .with_supervisor(supervisor);
+  interpreter.init();
+  let clones = Arc::new(AtomicUsize::new(0));
+  reference.tell(CountClones(clones.clone()), reference.no_sender());
+  system.run_until_idle();
+  assert_eq!(interpreter.run_async_inputs(usize::MAX, EVENT_LIMIT), 1);
+  assert_eq!(clones.load(Ordering::SeqCst), 0);
+  assert!(!interpreter.stage(0).is_finalized());
 }

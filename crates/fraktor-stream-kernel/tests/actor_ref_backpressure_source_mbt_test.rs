@@ -252,7 +252,7 @@ impl Harness {
     } else {
       assert!(s.done_by == 1 || s.done_by == 2, "{at} completion is BY_DRAIN or BY_IMMEDIATE");
     }
-    assert_eq!(self.acks, s.acks, "{at} acks");
+    assert!(self.acks == s.acks, "{at} acks: got {}, expected {}", self.acks, s.acks);
     let queued = i64::try_from(self.interpreter.async_inputs().len()).expect("small");
     let model_queued = i64::try_from(s.mailbox.len()).expect("small") + i64::from(s.current != NO_MSG);
     assert_eq!(queued, model_queued, "{at} mailbox+current");
@@ -315,10 +315,6 @@ fn load(json: &str) -> BTreeMap<String, Vec<Row>> {
   serde_json::from_str(json).expect("decode actor_ref_backpressure_source traces")
 }
 
-/// The step and field where each mutant run leaves the implementation.
-const EXPECTED_REJECTIONS: &[(&str, &str)] =
-  &[("emitAndAckEachElementTest", "emitAndAckEachElementTest step 5 (handleCurrent) acks")];
-
 #[test]
 fn actor_ref_backpressure_source_runs_replay_on_interpreter() {
   let traces = load(include_str!("actor_ref_backpressure_source_traces.json"));
@@ -336,12 +332,13 @@ fn actor_ref_backpressure_source_rejects_push_without_ack_mutant() {
   // (`bugAckWithoutPush` mirrored); the stage acks every pushed element, so the replay must
   // reject it.
   let mutant = load(include_str!("actor_ref_backpressure_source_push_without_ack_traces.json"));
-  assert!(!mutant.is_empty());
-  for (run, rows) in &mutant {
-    let expected =
-      EXPECTED_REJECTIONS.iter().find(|(name, _)| name == run).map(|(_, mismatch)| (*mismatch).to_string());
-    assert_eq!(replay_run(run, rows).err(), expected, "{run}: the mutant must fail on its own step and field");
-  }
+  let run = "emitAndAckEachElementTest";
+  assert_eq!(mutant.len(), 1);
+  let rows = &mutant[run];
+  assert_eq!(
+    replay_run(run, rows).err().as_deref(),
+    Some("emitAndAckEachElementTest step 5 (handleCurrent) acks: got 1, expected 0"),
+  );
 }
 
 #[test]

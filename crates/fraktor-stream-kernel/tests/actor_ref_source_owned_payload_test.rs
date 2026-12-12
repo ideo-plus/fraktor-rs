@@ -70,7 +70,7 @@ fn drive(system: &mut ActorSystem, interpreter: &mut GraphInterpreter) {
   }
 }
 
-fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_first: bool) {
+fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_first: bool, release_share: bool) {
   let (mut system, supervisor) = TestSystem::start("ActorRefSourceOwnedPayload");
   let mut sender = ActorProbe::new(&mut system);
   let (source, reference) = if backpressure {
@@ -98,8 +98,11 @@ fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_firs
   }
   drive(&mut system, &mut interpreter);
 
-  reference.tell(TextElement(String::from("not an integer")), sender.reference());
+  let element = Message::new(TextElement(String::from("not an integer")));
+  let retained = release_share.then(|| element.clone());
+  reference.tell(element, sender.reference());
   drive(&mut system, &mut interpreter);
+  drop(retained);
   if !demand_first {
     assert!(matches!(received.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(sender.receive(Duration::ZERO).is_none(), "no ack without demand");
@@ -120,13 +123,20 @@ fn assert_owned_value_reaches_untyped_downstream(backpressure: bool, demand_firs
 #[test]
 fn actor_ref_source_delivers_owned_out_of_type_value() {
   for demand_first in [true, false] {
-    assert_owned_value_reaches_untyped_downstream(false, demand_first);
+    assert_owned_value_reaches_untyped_downstream(false, demand_first, false);
   }
 }
 
 #[test]
 fn actor_ref_backpressure_source_delivers_owned_out_of_type_value() {
   for demand_first in [true, false] {
-    assert_owned_value_reaches_untyped_downstream(true, demand_first);
+    assert_owned_value_reaches_untyped_downstream(true, demand_first, false);
+  }
+}
+
+#[test]
+fn both_sources_deliver_an_owned_value_after_the_sender_releases_its_share() {
+  for backpressure in [false, true] {
+    assert_owned_value_reaches_untyped_downstream(backpressure, false, true);
   }
 }
