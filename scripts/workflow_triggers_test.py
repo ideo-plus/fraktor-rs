@@ -408,22 +408,30 @@ class ReviewBotDeadlineWorkflow(unittest.TestCase):
 
     def test_a_failed_review_stays_failed_after_the_deadline(self):
         writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
-        _, held, review, publish = writer["steps"]
-        self.assertEqual(review["uses"], "j5ik2o/ci/actions/review-thread-resolution@v1")
+        steps = {step.get("id"): step for step in writer["steps"]}
+        held, review, publish = (steps[name] for name in ("held", "review", "publish"))
+        self.assertRegex(review["uses"], r"^j5ik2o/ci/actions/review-thread-resolution@[0-9a-f]{40}$")
         self.assertEqual(review["with"]["wait_for_other_checks"], "false")
         self.assertEqual(review["with"]["publish_status"], "false")
         self.assertEqual(review["with"]["extra_ignored_auto_report_author_patterns"], held["env"]["DECLINED_MARKS"])
-        for outcome in ("success", "failure", "skipped"):
-            with self.subTest(outcome=outcome):
-                ctx = {"steps": {"review": {"outcome": outcome}}}
-                if evaluate(publish["if"].replace("!cancelled()", "true"), ctx):
-                    self.assertEqual(evaluate(publish["env"]["STATE"], ctx), outcome)
-                else:
-                    self.assertEqual(outcome, "skipped")
+
+    def test_deadline_evaluation_retries_a_read_failure_without_an_event(self):
+        for job in ("refresh-after-bot-deadline", "refresh-after-bot-hard-deadline"):
+            steps = {step.get("id"): step for step in self.workflow["jobs"][job]["steps"]}
+            retry = steps.get("retry-ready", {})
+            condition = retry.get("if", "false").replace("!cancelled()", "true")
+            ctx = {"steps": {"held": {"outputs": {"evaluate": "true"}},
+                             "review": {"outputs": {"evaluation": "unavailable"}}}}
+            self.assertTrue(evaluate(condition, ctx), job)
+            self.assertIn("sleep 15", retry["run"])
+            self.assertEqual(steps["retry"]["uses"], steps["review"]["uses"])
+            self.assertTrue(evaluate(steps["retry"]["if"], {"steps": {"retry-ready": {"outputs": {"evaluate": "true"}}}}))
+            ctx["steps"]["review"]["outputs"]["evaluation"] = "blocked"
+            self.assertFalse(evaluate(condition, ctx), job)
 
     def test_deadline_publication_and_ci_resume_stay_on_the_evaluated_head(self):
         writer = self.workflow["jobs"]["refresh-after-bot-deadline"]
-        publish = writer["steps"][-1]["run"]
+        publish = next(step for step in writer["steps"] if step.get("id") == "publish")
         fake_gh = """
 gh() {
   if [[ "$2" == "repos/o/r/pulls/42" ]]; then
@@ -433,21 +441,37 @@ gh() {
   fi
 }
 """
-        for head in (PR_HEAD, "b" * 40):
-            for state in ("success", "failure"):
-                with self.subTest(head=head, state=state), tempfile.TemporaryDirectory() as tmp:
-                    output, posts = Path(tmp) / "output", Path(tmp) / "posts"
-                    env = {**os.environ, "PR_NUMBER": str(PR), "HEAD_SHA": PR_HEAD, "STATE": state,
-                           "CURRENT_HEAD": head, "POSTS": str(posts), "GITHUB_OUTPUT": str(output),
-                           "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com",
-                           "GITHUB_RUN_ID": "1000"}
-                    subprocess.run(["bash", "-eu", "-c", fake_gh + publish], env=env, check=True)
-                    if head == PR_HEAD:
-                        self.assertIn(f"statuses/{head} -f state={state}", posts.read_text())
-                        self.assertEqual(output.read_text().strip(), f"published={state}")
-                    else:
-                        self.assertFalse(posts.exists())
-                        self.assertFalse(output.exists())
+        cases = [
+            ("clear", "", PR_HEAD, PR_HEAD, "success"),
+            ("blocked", "", PR_HEAD, PR_HEAD, "failure"),
+            ("unavailable", "clear", PR_HEAD, PR_HEAD, "success"),
+            ("unavailable", "blocked", PR_HEAD, PR_HEAD, "failure"),
+            ("unavailable", "unavailable", "", PR_HEAD, ""),
+            ("unavailable", "", "", PR_HEAD, ""),
+            ("unavailable", "clear", PR_HEAD, "b" * 40, ""),
+            ("unavailable", "clear", "b" * 40, PR_HEAD, ""),
+        ]
+        for review, retry, evaluated, current, state in cases:
+            with self.subTest(review=review, retry=retry, evaluated=evaluated, current=current), \
+                    tempfile.TemporaryDirectory() as tmp:
+                output, posts = Path(tmp) / "output", Path(tmp) / "posts"
+                ctx = {"steps": {
+                    "review": {"outputs": {"evaluation": review, "evaluated-head": evaluated if not retry else ""}},
+                    "retry": {"outputs": {"evaluation": retry, "evaluated-head": evaluated if retry else ""}},
+                }}
+                step_env = {name: evaluate(expr, ctx) for name, expr in publish["env"].items()
+                            if name in ("EVALUATION", "EVALUATED_HEAD")}
+                env = {**os.environ, **step_env, "PR_NUMBER": str(PR), "HEAD_SHA": PR_HEAD,
+                       "CURRENT_HEAD": current, "POSTS": str(posts), "GITHUB_OUTPUT": str(output),
+                       "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com",
+                       "GITHUB_RUN_ID": "1000"}
+                subprocess.run(["bash", "-eu", "-c", fake_gh + publish["run"]], env=env, check=True)
+                if state:
+                    self.assertIn(f"statuses/{PR_HEAD} -f state={state}", posts.read_text())
+                    self.assertEqual(output.read_text().strip(), f"published={state}")
+                else:
+                    self.assertFalse(posts.exists())
+                    self.assertFalse(output.exists())
 
 
 class BugPrMbtTriggers(unittest.TestCase):
