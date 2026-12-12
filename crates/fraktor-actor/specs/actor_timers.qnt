@@ -134,9 +134,10 @@ module actor_timers {
   // before and after aroundReceive. Count rearms caused by timer envelopes, even if
   // interception drops their payload. Other messages and deadline expiry are outside
   // this counter; receive_timeout.qnt models the timeout state machine.
-  pure def onTimerInvoke(world: World, envelope: TimerEnvelope): World =
-    if (envelope.influencesTimeout) { ...world, timerDeadlineRearms: world.timerDeadlineRearms + 1 }
-    else world
+  pure def onTimerInvoke(world: World, envelope: TimerEnvelope): World = {
+    ...world,
+    timerDeadlineRearms: world.timerDeadlineRearms + (if (envelope.influencesTimeout) 1 else 0),
+  }
 
   action initWith(m: Mode): bool = {
     w' = emptyWorld(m)
@@ -203,33 +204,28 @@ module actor_timers {
     w.mailbox.length() > 0,
     val front = w.mailbox[0]
     val rest = tailOf(w.mailbox)
-    match front {
+    // Assign once so Apalache checks these delivery outcomes in one transition.
+    w' = match front {
       | PlainEnv(p) =>
           if (w.stashing) {
-            w' = {
-              ...w,
-              mailbox: rest,
-              stash: w.stash.append(PlainEnv(p)),
-              lastAction: "deliverPlainStashed",
-            }
+            ...w,
+            mailbox: rest,
+            stash: w.stash.append(PlainEnv(p)),
+            lastAction: "deliverPlainStashed",
           } else {
-            w' = {
-              ...w,
-              mailbox: rest,
-              delivered: w.delivered.append(p),
-              lastAction: "deliverPlain",
-            }
+            ...w,
+            mailbox: rest,
+            delivered: w.delivered.append(p),
+            lastAction: "deliverPlain",
           }
       | TimerEnv(tm) =>
           val incoming = onTimerInvoke(w, tm)
           if (not(w.timers.keys().contains(tm.key))) {
             // TimerSchedulerImpl.scala:135-138: removed/canceled timer
-            w' = {
-              ...incoming,
-              mailbox: rest,
-              discarded: w.discarded + 1,
-              lastAction: "discardCancelled",
-            }
+            ...incoming,
+            mailbox: rest,
+            discarded: w.discarded + 1,
+            lastAction: "discardCancelled",
           } else {
             val t = w.timers.get(tm.key)
             val ownerMismatch = tm.owner != w.owner
@@ -238,12 +234,10 @@ module actor_timers {
             val rejectGen = genMismatch and w.mode != BugIgnoreGen
             if (rejectOwner or rejectGen) {
               // TimerSchedulerImpl.scala:140-143, 149-156
-              w' = {
-                ...incoming,
-                mailbox: rest,
-                discarded: w.discarded + 1,
-                lastAction: if (rejectOwner) "discardOldOwner" else "discardOldGen",
-              }
+              ...incoming,
+              mailbox: rest,
+              discarded: w.discarded + 1,
+              lastAction: if (rejectOwner) "discardOldOwner" else "discardOldGen",
             } else {
               // Accepted (possibly erroneously under BugIgnoreOwner / BugIgnoreGen)
               val isStale = ownerMismatch or genMismatch
@@ -254,7 +248,7 @@ module actor_timers {
                 | PoisonPill =>
                     // Timers.scala:55-56 (`AutoReceivedMessage` -> `autoReceiveMessage` -> `aroundPostStop`)
                     val timersAtPostStop = if (w.mode == BugSkipCancelOnStop) nextTimers else Map()
-                    w' = {
+                    {
                       ...incoming,
                       alive: false,
                       timers: timersAtPostStop,
@@ -269,7 +263,7 @@ module actor_timers {
                     if (w.stashing) {
                       // Timers.scala:60: currentMessage updated to unwrapped payload before stash()
                       val stashedEnv = if (w.mode == BugStashWrappedTimer) TimerEnv(tm) else PlainEnv(t.payload)
-                      w' = {
+                      {
                         ...incoming,
                         timers: nextTimers,
                         mailbox: rest,
@@ -279,15 +273,13 @@ module actor_timers {
                         lastAction: "deliverTimerStashed",
                       }
                     } else {
-                      w' = {
-                        ...incoming,
-                        timers: nextTimers,
-                        mailbox: rest,
-                        delivered: w.delivered.append(t.payload),
-                        staleAccepted: w.staleAccepted or isStale,
-                        singleKeptActive: w.singleKeptActive or singleKept,
-                        lastAction: "deliverTimer",
-                      }
+                      ...incoming,
+                      timers: nextTimers,
+                      mailbox: rest,
+                      delivered: w.delivered.append(t.payload),
+                      staleAccepted: w.staleAccepted or isStale,
+                      singleKeptActive: w.singleKeptActive or singleKept,
+                      lastAction: "deliverTimer",
                     }
               }
             }

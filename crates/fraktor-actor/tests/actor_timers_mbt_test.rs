@@ -612,21 +612,18 @@ fn actor_timers_rejects_each_mutant() {
     let runs = runs(json);
     assert!(!runs.is_empty(), "{mutant}: the fixture holds runs of the mutant");
     for (run, rows) in runs {
-      match replay(run, rows) {
-        | Err(departure) if departure.1 == step => match mutant {
-          | "BugRefireSingleTask" => {
-            assert_eq!((departure.2, departure.3), (Observation::Queued(2), Observation::Queued(1)));
-          },
-          | "BugLoseTimeoutMarker" => {
-            assert_eq!(
-              (departure.2, departure.3),
-              (Observation::DeadlineRearmed(true), Observation::DeadlineRearmed(false))
-            );
-          },
-          | _ => {},
-        },
-        | Err(departure) => panic!("{mutant} {run}: departs elsewhere: {departure:?}"),
-        | Ok(()) => panic!("{mutant} {run}: the system follows the mutant"),
+      let Err(departure) = replay(run, rows) else {
+        panic!("{mutant} {run}: the system follows the mutant");
+      };
+      assert_eq!(departure.1, step, "{mutant} {run}: departs elsewhere: {departure:?}");
+      if mutant == "BugRefireSingleTask" {
+        assert_eq!((departure.2, departure.3), (Observation::Queued(2), Observation::Queued(1)), "{mutant} {run}");
+      } else if mutant == "BugLoseTimeoutMarker" {
+        assert_eq!(
+          (departure.2, departure.3),
+          (Observation::DeadlineRearmed(true), Observation::DeadlineRearmed(false)),
+          "{mutant} {run}"
+        );
       }
     }
   }
