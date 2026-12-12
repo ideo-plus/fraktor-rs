@@ -5,7 +5,9 @@ module remote_compression {
   type Table = { version: int, entries: List[int] }
   type Tables = { active: Table, old: List[Table], nextVersion: int, advertising: bool, next: Table, resends: int }
   type Lookup = { uid: int, version: int, index: int }
-  type Read = NoRead | Missing | Resolved({ query: Lookup, value: int })
+  // Missing: another UID or an unknown version. Unknown: an id a known table did not allocate,
+  // which DecompressionTable.scala:25-30 rejects with IllegalArgumentException.
+  type Read = NoRead | Missing(Lookup) | Unknown(Lookup) | Resolved({ query: Lookup, value: int })
   type Write = NoWrite | Written({ symbol: int, version: int, index: int })
   type Compression = {
     uid: int, tablesUid: int, inbound: Tables, outbound: Table, installing: bool, offered: Table,
@@ -102,7 +104,8 @@ module remote_compression {
   }
 
   pure def decompress(table: Table, query: Lookup, checkIndex: bool): Read =
-    if (table.version == -1 or (checkIndex and (query.index < 0 or query.index >= table.entries.length()))) Missing
+    if (table.version == -1) Missing(query)
+    else if (checkIndex and (query.index < 0 or query.index >= table.entries.length())) Unknown(query)
     else Resolved({ query: query,
       value: if (0 <= query.index and query.index < table.entries.length()) table.entries.nth(query.index) else -1,
     })
@@ -115,7 +118,7 @@ module remote_compression {
     val table = if (isEarly) tables.next else selectTable(current, query.version)
     compression' = {
       ...compression, inbound: current,
-      read: if (sameUid) decompress(table, query, checkIndex) else Missing,
+      read: if (sameUid) decompress(table, query, checkIndex) else Missing(query),
     }
   }
 
@@ -194,6 +197,21 @@ module remote_compression {
       | _ => true
     }
 
+  // A failed lookup names its query: Missing for another UID or a table not held, Unknown for an
+  // id a held table did not allocate.
+  val failureMatchesQuery =
+    match compression.read {
+      | Missing(query) =>
+          query.uid != compression.uid or query.version == -1 or
+            selectTable(compression.inbound, query.version).version != query.version
+      | Unknown(query) => {
+          val selected = selectTable(compression.inbound, query.version)
+          query.uid == compression.uid and query.version != -1 and selected.version == query.version and
+            (query.index < 0 or query.index >= selected.entries.length())
+        }
+      | _ => true
+    }
+
   val tablesBelongToPeer = compression.tablesUid == compression.uid
 
   val outboundSnapshot =
@@ -209,7 +227,7 @@ module remote_compression {
 
   val invariant = and {
     tableWindow, cyclicVersions, lookupMatchesTable, currentUidOnly, tablesBelongToPeer,
-    outboundSnapshot, ackAfterInstall,
+    outboundSnapshot, ackAfterInstall, failureMatchesQuery,
   }
 
   action mutantRetainStep = any { step, confirmWith(compression.inbound.nextVersion, retain + 1, true) }
@@ -264,10 +282,10 @@ module remote_compression {
       .expect(compression.read == Resolved({ query: { uid: uidA, version: 127, index: 0 }, value: 47 }))
       .then(readFrame({ uid: uidA, version: 125, index: 0 }))
       .expect(compression.read == Resolved({ query: { uid: uidA, version: 125, index: 0 }, value: 45 }))
-      .then(readFrame({ uid: uidA, version: 124, index: 0 })).expect(compression.read == Missing)
-      .then(readFrame({ uid: uidA, version: -1, index: 0 })).expect(compression.read == Missing)
-      .then(readFrame({ uid: uidA, version: 0, index: -1 })).expect(compression.read == Missing)
-      .then(readFrame({ uid: uidA, version: 0, index: 1 })).expect(compression.read == Missing)
+      .then(readFrame({ uid: uidA, version: 124, index: 0 })).expect(compression.read == Missing({ uid: uidA, version: 124, index: 0 }))
+      .then(readFrame({ uid: uidA, version: -1, index: 0 })).expect(compression.read == Missing({ uid: uidA, version: -1, index: 0 }))
+      .then(readFrame({ uid: uidA, version: 0, index: -1 })).expect(compression.read == Unknown({ uid: uidA, version: 0, index: -1 }))
+      .then(readFrame({ uid: uidA, version: 0, index: 1 })).expect(compression.read == Unknown({ uid: uidA, version: 0, index: 1 }))
 
   run advertisementRetryTest =
     initFresh.then(advertise(List(40)))
@@ -292,7 +310,7 @@ module remote_compression {
       .then(finishInstall).then(changePeer(uidB))
       .expect(compression == initial(uidB))
       .then(advertise(List(49))).then(acknowledge(1))
-      .then(readFrame({ uid: uidA, version: 1, index: 0 })).expect(compression.read == Missing)
+      .then(readFrame({ uid: uidA, version: 1, index: 0 })).expect(compression.read == Missing({ uid: uidA, version: 1, index: 0 }))
       .then(readFrame({ uid: uidB, version: 1, index: 0 }))
       .expect(compression.read == Resolved({ query: { uid: uidB, version: 1, index: 0 }, value: 49 }))
 

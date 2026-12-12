@@ -4,6 +4,8 @@ module remote_framing {
   // A magic token represents four UTF-8 bytes. Body chunks retain their byte counts.
   type Phase = Magic | StreamId | Length | Body | Ready | Emitting | Closed | Failed
   type Frame = { lane: int, declared: int, received: int }
+  // Bytes of the same chunk queued behind a complete frame. The next body declares 2 bytes.
+  type Behind = NothingBehind | PrefixBehind | BodyBehind | CompleteBehind
   type Connection = {
     phase: Phase,
     accepted: List[str],
@@ -16,6 +18,9 @@ module remote_framing {
     emitting: bool,
     count: int,
     lastFrame: Frame,
+    behind: Behind,
+    inputEnded: bool,
+    receivedByEof: int,
   }
 
   var connection: Connection
@@ -30,7 +35,7 @@ module remote_framing {
   pure def open(accepted: List[str]): Connection = {
     phase: Magic, accepted: accepted, magicBytes: 0, magic: "", lane: 0,
     prefix: List(), frame: emptyFrame, ownsInput: false, emitting: false,
-    count: 0, lastFrame: emptyFrame,
+    count: 0, lastFrame: emptyFrame, behind: NothingBehind, inputEnded: false, receivedByEof: 0,
   }
 
   pure def frameLimit(lane: int): int =
@@ -44,7 +49,7 @@ module remote_framing {
 
   pure def stop(c: Connection, phase: Phase): Connection = {
     ...c, phase: phase, magicBytes: 0, prefix: List(), frame: emptyFrame,
-    ownsInput: false, emitting: false,
+    ownsInput: false, emitting: false, behind: NothingBehind,
   }
 
   action init = connection' = open(defaultMagic)
@@ -65,14 +70,10 @@ module remote_framing {
 
   action readMagic(n: int, magic: str): bool = readMagicWith(n, magic, true)
 
-  action routeWith(lane: int, check: bool): bool = all {
+  action readStreamId(lane: int): bool = all {
     connection.phase == StreamId,
-    connection' =
-      if (not(check) or lanes.contains(lane)) { ...connection, phase: Length, lane: lane }
-      else stop(connection, Failed),
+    connection' = { ...connection, phase: Length, lane: lane },
   }
-
-  action readStreamId(lane: int): bool = routeWith(lane, true)
 
   pure def recordLength(c: Connection, declared: int, limit: int): Connection =
     if (declared < 0 or declared > limit) stop(c, Failed)
@@ -95,6 +96,16 @@ module remote_framing {
   action readLength(chunk: List[int]): bool =
     readLengthWith(chunk, frameLimit(connection.lane))
 
+  // The last body bytes of a frame and `behind` arrive in one chunk.
+  action readBodyThen(n: int, behind: Behind): bool = {
+    val frame = connection.frame
+    all {
+      connection.phase == Body,
+      n > 0 and frame.received + n == frame.declared,
+      connection' = { ...connection, phase: Ready, frame: { ...frame, received: frame.declared }, behind: behind },
+    }
+  }
+
   action readBody(n: int): bool = {
     val frame = connection.frame
     val received = frame.received + n
@@ -108,22 +119,41 @@ module remote_framing {
     }
   }
 
-  action beginEmitWith(requireReady: bool): bool = all {
+  action beginEmitWith(requireReady: bool, requireKnownLane: bool): bool = all {
     connection.phase == Ready or (not(requireReady) and connection.phase == Body),
-    connection' = {
-      ...connection, phase: Emitting, emitting: true,
-      lastFrame: connection.frame, count: connection.count + 1,
-    },
+    connection' =
+      if (requireKnownLane and not(lanes.contains(connection.lane))) stop(connection, Failed)
+      else {
+        ...connection, phase: Emitting, emitting: true,
+        lastFrame: connection.frame, count: connection.count + 1,
+      },
   }
 
-  action beginEmit = beginEmitWith(true)
+  action beginEmit = beginEmitWith(true, true)
 
-  action finishEmit = all {
-    connection.phase == Emitting,
-    connection' = {
-      ...connection, phase: Length, frame: emptyFrame, ownsInput: false, emitting: false,
-    },
+  // ByteStringParser.scala:84-102: once input ended, the bytes left behind a delivered frame
+  // yield another complete frame, finish the stage, or fail it as truncated.
+  action finishEmitWith(settleBody: bool, preserveComplete: bool): bool = {
+    val c = connection
+    val released = { ...c, phase: Length, frame: emptyFrame, ownsInput: false, emitting: false, behind: NothingBehind }
+    val parsed = match c.behind {
+      | NothingBehind => released
+      | PrefixBehind => { ...released, prefix: List(2) }
+      | BodyBehind => { ...released, phase: Body, frame: { lane: c.lane, declared: 2, received: 1 }, ownsInput: true }
+      | CompleteBehind =>
+          { ...released, phase: Ready, frame: { lane: c.lane, declared: 2, received: 2 }, ownsInput: true }
+    }
+    all {
+      c.phase == Emitting,
+      connection' =
+        if (c.inputEnded and parsed.phase == Ready and not(preserveComplete)) stop(parsed, Closed)
+        else if (c.inputEnded and parsed.phase != Ready and (settleBody or parsed.phase == Length))
+          stop(parsed, if (isTruncated(parsed)) Failed else Closed)
+        else parsed,
+    }
   }
+
+  action finishEmit = finishEmitWith(true, true)
 
   action readDuringEmitWith(deferRead: bool): bool = all {
     connection.phase == Emitting,
@@ -147,9 +177,19 @@ module remote_framing {
 
   action endInput = endInputWith(true)
 
+  // The input ends while a frame waits for downstream; it is applied when the frame is released.
+  action endInputLater = all {
+    Set(Ready, Emitting).contains(connection.phase) and not(connection.inputEnded),
+    connection' = {
+      ...connection, inputEnded: true,
+      receivedByEof: connection.count +
+        (if (connection.phase == Ready) 1 else 0) + (if (connection.behind == CompleteBehind) 1 else 0),
+    },
+  }
+
   action cancelConnection = all {
     connection.phase != Closed and connection.phase != Failed,
-    connection' = stop(connection, Closed),
+    connection' = stop({ ...connection, receivedByEof: 0 }, Closed),
   }
 
   action reopen = {
@@ -170,9 +210,10 @@ module remote_framing {
       List(1, 0, 4, 0), List(0, 0, 32, 0), List(1, 0, 32, 0)
     ).oneOf()
     nondet n = Set(1, connection.frame.declared - connection.frame.received).oneOf()
+    nondet behind = Set(NothingBehind, PrefixBehind, BodyBehind, CompleteBehind).oneOf()
     any {
-      readMagic(magicSize, magic), readStreamId(lane), readLength(chunk), readBody(n),
-      beginEmit, finishEmit, readDuringEmit, endInput, cancelConnection, reopen,
+      readMagic(magicSize, magic), readStreamId(lane), readLength(chunk), readBody(n), readBodyThen(n, behind),
+      beginEmit, finishEmit, readDuringEmit, endInput, endInputLater, cancelConnection, reopen,
     }
   }
 
@@ -181,7 +222,7 @@ module remote_framing {
       connection.accepted.indices().exists(i => connection.accepted.nth(i) == connection.magic)
 
   val recognizedStream =
-    Set(Length, Body, Ready, Emitting).contains(connection.phase) implies lanes.contains(connection.lane)
+    connection.count > 0 implies lanes.contains(connection.lastFrame.lane)
 
   val boundedFrame =
     connection.ownsInput implies
@@ -198,17 +239,25 @@ module remote_framing {
   val emissionIsExclusive =
     connection.emitting implies connection.phase == Emitting and connection.prefix.length() == 0
 
+  val endedInputSettles =
+    connection.inputEnded implies Set(Ready, Emitting, Closed, Failed).contains(connection.phase)
+
+  val endDrainsCompleteFrames =
+    connection.phase == Closed implies connection.count >= connection.receivedByEof
+
   val invariant = and {
     acceptedConnectionMagic, recognizedStream, boundedFrame, completeFramesOnly,
-    closedInputReleased, emissionIsExclusive,
+    closedInputReleased, emissionIsExclusive, endedInputSettles, endDrainsCompleteFrames,
   }
 
   action mutantMagicStep = any { step, readMagicWith(4 - connection.magicBytes, "WRON", false) }
-  action mutantStreamStep = any { step, routeWith(4, false) }
+  action mutantStreamStep = any { step, beginEmitWith(true, false) }
   action mutantLimitStep = any { step, readLengthWith(List(1, 0, 4, 0), largeMax) }
-  action mutantPartialStep = any { step, beginEmitWith(false) }
+  action mutantPartialStep = any { step, beginEmitWith(false, true) }
   action mutantCloseStep = any { step, endInputWith(false) }
   action mutantReentryStep = any { step, readDuringEmitWith(false) }
+  action mutantSettleAtLengthOnlyStep = any { step, finishEmitWith(false, true) }
+  action mutantDiscardCompleteAtEofStep = any { step, finishEmitWith(true, false) }
 
   action ordinaryConnection = init.then(readMagic(4, "PEKK")).then(readStreamId(2))
 
@@ -225,8 +274,17 @@ module remote_framing {
 
   run rejectsWrongHeaderTest =
     init.then(readMagic(4, "WRON")).expect(connection.phase == Failed)
-      .then(init).then(readMagic(4, "PEKK")).then(readStreamId(4))
-      .expect(connection.phase == Failed)
+
+  action unknownConnection = init.then(readMagic(4, "PEKK")).then(readStreamId(4))
+
+  run unknownStreamWaitsForFrameTest =
+    unknownConnection.expect(connection.phase == Length and connection.lane == 4)
+      .then(endInput).expect(connection.phase == Closed and connection.count == 0)
+      .then(unknownConnection).then(readLength(List(2, 0, 0, 0))).then(readBody(1))
+      .then(endInput).expect(connection.phase == Failed and connection.count == 0)
+      .then(unknownConnection).then(readLength(List(2, 0, 0, 0))).then(readBody(2))
+      .expect(connection.phase == Ready and connection.lane == 4)
+      .then(beginEmit).expect(connection.phase == Failed and connection.count == 0)
 
   run chunkedFramesTest =
     init.then(readMagic(4, "PEKK")).then(readStreamId(3))
@@ -258,18 +316,35 @@ module remote_framing {
       .then(ordinaryConnection).then(readLength(List(5, 0, 0, 0))).then(cancelConnection)
       .expect(connection.phase == Closed and closedInputReleased)
 
+  run endAfterDeliveredFrameTest =
+    ordinaryConnection.then(readLength(List(1, 0, 0, 0))).then(readBodyThen(1, NothingBehind))
+      .then(endInputLater).then(beginEmit).then(finishEmit).expect(connection.phase == Closed and closedInputReleased)
+      .then(ordinaryConnection).then(readLength(List(1, 0, 0, 0))).then(readBodyThen(1, PrefixBehind))
+      .then(endInputLater).then(beginEmit).then(finishEmit).expect(connection.phase == Failed and closedInputReleased)
+      .then(ordinaryConnection).then(readLength(List(1, 0, 0, 0))).then(readBodyThen(1, BodyBehind))
+      .then(beginEmit).then(endInputLater).then(finishEmit).expect(connection.phase == Failed and closedInputReleased)
+
+  run endDrainsCompleteFramesTest =
+    ordinaryConnection.then(readLength(List(1, 0, 0, 0))).then(readBodyThen(1, CompleteBehind))
+      .then(endInputLater).expect(connection.count == 0 and connection.receivedByEof == 2)
+      .then(beginEmit).expect(connection.count == 1 and connection.lastFrame.declared == 1)
+      .then(finishEmit).expect(connection.phase == Ready and connection.count == 1)
+      .then(beginEmit).expect(connection.count == 2 and connection.lastFrame.declared == 2)
+      .then(finishEmit).expect(connection.phase == Closed and endDrainsCompleteFrames)
+
   run bugAcceptUnconfiguredMagicTest =
     init.then(readMagicWith(4, "WRON", false)).expect(not(acceptedConnectionMagic))
 
   run bugRouteUnknownStreamTest =
-    init.then(readMagic(4, "PEKK")).then(routeWith(4, false)).expect(not(recognizedStream))
+    unknownConnection.then(readLength(List(0, 0, 0, 0)))
+      .then(beginEmitWith(true, false)).expect(not(recognizedStream))
 
   run bugUseLargeLimitForOrdinaryTest =
     ordinaryConnection.then(readLengthWith(List(1, 0, 4, 0), largeMax)).expect(not(boundedFrame))
 
   run bugEmitPartialFrameTest =
     ordinaryConnection.then(readLength(List(5, 0, 0, 0))).then(readBody(2))
-      .then(beginEmitWith(false)).expect(not(completeFramesOnly))
+      .then(beginEmitWith(false, true)).expect(not(completeFramesOnly))
 
   run bugKeepInputAfterTruncationTest =
     ordinaryConnection.then(readLength(List(5, 0, 0, 0))).then(endInputWith(false))
@@ -278,4 +353,12 @@ module remote_framing {
   run bugReadDuringEmissionTest =
     ordinaryConnection.then(readLength(List(0, 0, 0, 0))).then(beginEmit)
       .then(readDuringEmitWith(false)).expect(not(emissionIsExclusive))
+
+  run bugSettleAtLengthOnlyTest =
+    ordinaryConnection.then(readLength(List(1, 0, 0, 0))).then(readBodyThen(1, BodyBehind))
+      .then(endInputLater).then(beginEmit).then(finishEmitWith(false, true)).expect(not(endedInputSettles))
+
+  run bugDiscardCompleteAtEofTest =
+    ordinaryConnection.then(readLength(List(1, 0, 0, 0))).then(readBodyThen(1, CompleteBehind))
+      .then(endInputLater).then(beginEmit).then(finishEmitWith(true, false)).expect(not(endDrainsCompleteFrames))
 }

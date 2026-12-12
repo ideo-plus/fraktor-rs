@@ -25034,7 +25034,7 @@ nodes:
     module: remote
     class: CompressionTableSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -25045,14 +25045,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-remote-kernel
+    test_file: crates/fraktor-remote-kernel/tests/compression_table_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: remote/src/test/scala/org/apache/pekko/remote/serialization/DaemonMsgCreateSerializerAllowJavaSerializationSpec.scala
   name: remote:DaemonMsgCreateSerializerAllowJavaSerializationSpec
   kind: test
@@ -25228,7 +25229,7 @@ nodes:
     module: remote
     class: EnvelopeBufferSpec
     test_cases_approx: 5
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -25239,14 +25240,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 5
+    ported: 5
+    passing: 5
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-remote-kernel
+    test_file: crates/fraktor-remote-kernel/tests/envelope_buffer_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: remote/src/test/scala/org/apache/pekko/remote/FailureDetectorRegistrySpec.scala
   name: remote:FailureDetectorRegistrySpec
   kind: test
@@ -25541,7 +25543,7 @@ nodes:
     module: remote
     class: InboundHandshakeSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -25552,14 +25554,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-remote-kernel
+    test_file: crates/fraktor-remote-kernel/tests/inbound_handshake_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: remote/src/test/scala/org/apache/pekko/remote/artery/jfr/JFRRemotingFlightRecorderSpec.scala
   name: remote:JFRRemotingFlightRecorderSpec
   kind: test
@@ -25891,7 +25894,7 @@ nodes:
     module: remote
     class: OutboundCompressionSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -25902,14 +25905,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-remote-kernel
+    test_file: crates/fraktor-remote-kernel/tests/outbound_compression_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundControlJunctionSpec.scala
   name: remote:OutboundControlJunctionSpec
   kind: test
@@ -25943,7 +25947,7 @@ nodes:
     module: remote
     class: OutboundHandshakeSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -25954,14 +25958,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 7
+    ported: 7
+    passing: 7
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-remote-kernel
+    test_file: crates/fraktor-remote-kernel/tests/outbound_handshake_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: remote/src/test/scala/org/apache/pekko/remote/artery/OutboundIdleShutdownSpec.scala
   name: remote:OutboundIdleShutdownSpec
   kind: test
@@ -27178,7 +27183,7 @@ nodes:
     module: remote
     class: TcpFramingSpec
     test_cases_approx: 16
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -27189,14 +27194,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 16
+    ported: 16
+    passing: 16
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-remote-kernel
+    test_file: crates/fraktor-remote-kernel/tests/tcp_framing_spec.rs
   goal: null
+  verified_against: v2.0.0
 - id: remote/src/test/scala/org/apache/pekko/remote/classic/transport/TestTransportSpec.scala
   name: remote:TestTransportSpec
   kind: test

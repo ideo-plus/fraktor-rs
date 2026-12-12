@@ -200,6 +200,7 @@ class CrateDependenciesTest(unittest.TestCase):
             "fraktor-remote-kernel",
             ("fraktor-remote-kernel-domain", None),
             ("fraktor-remote-port", None),
+            ("fraktor-actor-kernel-domain", None),
             ("fraktor-actor-kernel", None),
             ("fraktor-actor-port", None),
         )

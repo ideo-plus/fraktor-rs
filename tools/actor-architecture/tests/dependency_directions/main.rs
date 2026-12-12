@@ -20,7 +20,9 @@ const BUNDLE: &str = "fraktor-actor";
 const TYPED: &str = "fraktor-actor-typed";
 const TYPED_DOMAIN: &str = "fraktor-actor-typed-domain";
 const TESTKIT_TYPED: &str = "fraktor-testkit-typed";
-const ACTOR_CRATES: &[&str] = &[PORT, KERNEL, KERNEL_DOMAIN, STD, TOKIO, BUNDLE, TYPED, TYPED_DOMAIN, TESTKIT_TYPED];
+const REMOTE_KERNEL: &str = "fraktor-remote-kernel";
+const ACTOR_CRATES: &[&str] =
+  &[PORT, KERNEL, KERNEL_DOMAIN, STD, TOKIO, BUNDLE, TYPED, TYPED_DOMAIN, TESTKIT_TYPED, REMOTE_KERNEL];
 
 const FOUNDATIONS: &[&str] = &[
   "bytes",
@@ -95,6 +97,9 @@ fn forbidden_direction(reference: &DependencyReference, production: bool) -> Opt
     if to == KERNEL_DOMAIN && matches!(from, TYPED | TESTKIT_TYPED) && crosses_kernel_value_object_boundary(reference) {
       return Some("typed crates may only use public kernel domain value objects");
     }
+    if to == KERNEL_DOMAIN && from == REMOTE_KERNEL && crosses_kernel_value_object_boundary(reference) {
+      return Some("remote kernel may only use public kernel domain value objects");
+    }
     return None;
   }
   if !production {
@@ -118,6 +123,7 @@ fn allowed_crates(from: &str) -> &'static [&'static str] {
     | BUNDLE => &[PORT, KERNEL, STD, TOKIO],
     | TYPED => &[PORT, KERNEL, KERNEL_DOMAIN, TYPED_DOMAIN],
     | TESTKIT_TYPED => &[PORT, KERNEL, KERNEL_DOMAIN, TYPED, BUNDLE],
+    | REMOTE_KERNEL => &[PORT, KERNEL, KERNEL_DOMAIN],
     | _ => &[PORT],
   }
 }

@@ -78,3 +78,20 @@ requirements:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:421-428
   - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:512-538
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
+- id: EARS-REN-009
+  parent: SRS-REN-001
+  pattern: unwanted
+  text: もし 65535 バイトまで書かれうるリテラルの長さの欄が 0x8000 以上の場合、デコーダはそのエンベロープを拒否しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:528-536
+  - remote/src/main/scala/org/apache/pekko/remote/artery/EnvelopeBufferPool.scala:547-560
+- id: EARS-REN-010
+  parent: SRS-REN-003
+  pattern: unwanted
+  text: もし受信したフレームのエンベロープのデコードか制御メッセージの復元に失敗した場合、受信側はそのエンベロープだけを捨てたことを観測できる形で残し、同じ接続の後続のフレームを処理し続けなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:420-425
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:560-564
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:671-711
