@@ -5052,10 +5052,10 @@ nodes:
     module: actor-tests
     class: PatternsTest
     test_cases_approx: 34
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を patterns_test.rs へ移植・通過済み、#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。残る18件は未移植のまま red を維持する。'
+    reason: '原典35件のうち #1776 で askWithReplyTo の6件（L129, L145, L161, L178, L191, L205）を、#2544 で残る18件のうち17件を patterns_test.rs へ移植・通過済み。#2268（元帥項目 2339・項目 2830）で Java CompletionStage 重複オーバーロード 11件を、元帥項目 3157 e59640 で testCompletedWithTimeout（java.time.Duration の書式）1件を承認除外記録済み（うち testCSAfterDuration の遅延競合検証の穴は java_api_exclusion_equivalents_test.rs で補完）。'
   needs:
     testkit:
     - pekko-spec
@@ -5069,8 +5069,8 @@ nodes:
     coverage: approx
   cases:
     total: 35
-    ported: 6
-    passing: 6
+    ported: 23
+    passing: 23
     excluded:
     - name: testCSAsk
       reason: v2.0.0 PatternsTest.java:104-112。目的：ActorRef への ask が返信値を返すこと（Java CompletionStage オーバーロード）。Rust
@@ -5139,10 +5139,20 @@ nodes:
       alternative: crates/fraktor-actor/tests/pattern_spec.rs:98（graceful_stop_provides_a_future_for_stopping_an_actor）
       approved_by: j5ik2o（オーナー。2026-12-07「外してもPekko互換になるようにしてね」、元帥項目 2339・項目 2830）
       approved_at: '2026-12-07'
+    - name: testCompletedWithTimeout
+      reason: v2.0.0 PatternsTest.java:605-615。目的：未完了の stage に Patterns.timeout をかけると TimeoutException で失敗し、その文が "Timeout of PT0.2S expired" であること（L613）。原典の文は Scala・Java の API とも s"Timeout of $duration expired"（FutureTimeoutSupport.scala:109・129-145）で、PT0.2S は Java の java.time.Duration#toString() の書式（Java 固有）。Rust での達成：Rust の API は1つで、Scala の API の FiniteDuration と同じ "Timeout of 200 milliseconds expired" を出す（crates/fraktor-actor-kernel/src/kernel/pattern/timeout.rs:71）。差を追っていた #2562 はこの承認で閉じる
+      alternative: crates/fraktor-actor/tests/patterns_test.rs（completed_with_timeout_reports_the_scala_api_text）
+      approved_by: j5ik2o（オーナー。元帥項目 3157 e59640、案 A）
+      approved_at: '2026-12-12'
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/patterns_test.rs
+    tests_not_counted:
+    - test: completed_with_timeout_reports_the_scala_api_text
+      kind: auxiliary
+      reason: "#2544 で足した、承認除外の testCompletedWithTimeout（PatternsTest.java:605-615、元帥項目 3157 e59640、#2562）の代わりの試験。Rust の timeout が Scala の API と同じ文を出すことを固定する。原典のケースではない。"
   goal: null
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/PekkoExceptionSpec.scala
   name: actor-tests:PekkoExceptionSpec
   kind: test
