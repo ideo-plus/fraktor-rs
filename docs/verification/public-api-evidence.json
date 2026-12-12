@@ -695,7 +695,7 @@
       "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#nestedReadsTest",
       "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#takeLentHeadTest"
     ],
-    "scope": "Rust の観測。exists で先頭を読んでいる間、その先頭に達する再読と 1 件の unstash は panic する。拒否された呼び出しは先頭を消さず配送もしない。外側の読みが戻ると、その先頭を取り出せる。原典との差異の承認は未確定。"
+    "scope": "Rust の再生では、先頭を読む exists のコールバックから同じバッファを呼ぶ。内側の exists は先頭を再読する（追跡先 https://github.com/ideo-plus/fraktor-rs/issues/2587）。貸出中の先頭に達した再読は位置 0 で panic する。配送は 0 件。外側の exists が戻ると [1, 2] が残る。内側の unstash(1) は先頭を取り出す操作（追跡先 https://github.com/ideo-plus/fraktor-rs/issues/2587）。貸出中の先頭を取り出そうとすると位置 0 で panic する。配送は 0 件。外側の exists が戻ると [1, 2] が残り、次の unstash(1) は 1 を配送して [2] を残す。両操作の承認は pending で、承認済み公開契約と Pekko 互換・移植件数の集計対象外。"
   },
   "stash-buffer-overflow": {
     "mbt": [
