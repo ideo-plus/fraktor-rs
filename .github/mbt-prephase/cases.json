@@ -1,0 +1,394 @@
+{
+  "clock": {
+    "trial": "01-off",
+    "call": "8817-1797057619450587305",
+    "model": "temporary_reply.qnt",
+    "input_id": "15c00f6f7d0b87dbea22087f1bb2aecc99b2c4a5d4e23ad6a5dc4b4ec581a94c",
+    "entry_sha256": "47ae77f57eeba4d366dc745cdaf12de5aac6ff1253dd500773be17e2cb5ead7e",
+    "sources": [
+      [
+        "checkout/crates/fraktor-actor/specs/temporary_reply.qnt",
+        "47ae77f57eeba4d366dc745cdaf12de5aac6ff1253dd500773be17e2cb5ead7e"
+      ]
+    ],
+    "deps": [],
+    "mode": "off",
+    "cache_present_at_start": null,
+    "argv": [
+      "test",
+      "../../crates/fraktor-actor/specs/temporary_reply.qnt",
+      "--seed",
+      "0x269671",
+      "--match",
+      "^clockExpiresTest$",
+      "--max-samples",
+      "1",
+      "--out-itf",
+      "/tmp/quint-connect-EQ03J4/test_{seq}.itf.json",
+      "--verbosity",
+      "0"
+    ],
+    "logical_argv": [
+      "test",
+      "temporary_reply.qnt",
+      "--seed",
+      "0x269671",
+      "--match",
+      "^clockExpiresTest$",
+      "--max-samples",
+      "1",
+      "--out-itf",
+      "test_{seq}.itf.json",
+      "--verbosity",
+      "0"
+    ],
+    "case": "clockExpiresTest",
+    "rust_ok": true,
+    "rust_visits": [
+      1,
+      7
+    ],
+    "cli_exit": 0,
+    "evaluator_args": [
+      "test-from-stdin"
+    ],
+    "evaluator_exit": 0,
+    "files": 1,
+    "states": 7,
+    "itf": "6ad70cd167fdb46e4fe5a9103954e5c0cda720584dfddf7e00abf561b2766016",
+    "spawned_ns": 1797057619450615097,
+    "preload_ns": 1797057619487000000,
+    "evaluator_request_ns": 1797057623857629696,
+    "preload_cpu_s": 0.024772,
+    "pre_cpu_s": 4.589832,
+    "pre_wall_s": 4.407014599,
+    "preload_wall_s": 0.036384903
+  },
+  "watch": {
+    "trial": "01-off",
+    "call": "9076-1797057620516051995",
+    "model": "temporary_reply.qnt",
+    "input_id": "15c00f6f7d0b87dbea22087f1bb2aecc99b2c4a5d4e23ad6a5dc4b4ec581a94c",
+    "entry_sha256": "47ae77f57eeba4d366dc745cdaf12de5aac6ff1253dd500773be17e2cb5ead7e",
+    "sources": [
+      [
+        "checkout/crates/fraktor-actor/specs/temporary_reply.qnt",
+        "47ae77f57eeba4d366dc745cdaf12de5aac6ff1253dd500773be17e2cb5ead7e"
+      ]
+    ],
+    "deps": [],
+    "mode": "off",
+    "cache_present_at_start": null,
+    "argv": [
+      "test",
+      "../../crates/fraktor-actor/specs/temporary_reply.qnt",
+      "--seed",
+      "0x269671",
+      "--match",
+      "^watchReplyTest$",
+      "--max-samples",
+      "1",
+      "--out-itf",
+      "/tmp/quint-connect-3dwoh1/test_{seq}.itf.json",
+      "--verbosity",
+      "0"
+    ],
+    "logical_argv": [
+      "test",
+      "temporary_reply.qnt",
+      "--seed",
+      "0x269671",
+      "--match",
+      "^watchReplyTest$",
+      "--max-samples",
+      "1",
+      "--out-itf",
+      "test_{seq}.itf.json",
+      "--verbosity",
+      "0"
+    ],
+    "case": "watchReplyTest",
+    "rust_ok": true,
+    "rust_visits": [
+      1,
+      6
+    ],
+    "cli_exit": 0,
+    "evaluator_args": [
+      "test-from-stdin"
+    ],
+    "evaluator_exit": 0,
+    "files": 1,
+    "states": 6,
+    "itf": "dcde6cc021a6ce47c9e7678b701f47b38da135fa5233dd1764090dfbc38dbbc0",
+    "spawned_ns": 1797057620516081409,
+    "preload_ns": 1797057620555000000,
+    "evaluator_request_ns": 1797057625507768576,
+    "preload_cpu_s": 0.024296,
+    "pre_cpu_s": 4.615048,
+    "pre_wall_s": 4.991687167,
+    "preload_wall_s": 0.038918591
+  },
+  "watch-mutant": {
+    "trial": "01-off",
+    "call": "9432-1797057645387546913",
+    "model": "temporary_reply.qnt",
+    "input_id": "6d156df1b231bebb2939fdd455f26b9f1d051446427a47a923a97cd42a43b69f",
+    "entry_sha256": "32ceeda00b68d0331cf3ecba96da8818359ad192546402c9ee5d858f1c902918",
+    "sources": [
+      [
+        "entry/temporary_reply.qnt",
+        "32ceeda00b68d0331cf3ecba96da8818359ad192546402c9ee5d858f1c902918"
+      ]
+    ],
+    "deps": [],
+    "mode": "off",
+    "cache_present_at_start": null,
+    "argv": [
+      "test",
+      "/tmp/fraktor-actor-run-mutant-watch-after-end-silent-3690-0/temporary_reply.qnt",
+      "--seed",
+      "0x269671",
+      "--match",
+      "^watchReplyTest$",
+      "--max-samples",
+      "1",
+      "--out-itf",
+      "/tmp/quint-connect-iX1Dfd/test_{seq}.itf.json",
+      "--verbosity",
+      "0"
+    ],
+    "logical_argv": [
+      "test",
+      "temporary_reply.qnt",
+      "--seed",
+      "0x269671",
+      "--match",
+      "^watchReplyTest$",
+      "--max-samples",
+      "1",
+      "--out-itf",
+      "test_{seq}.itf.json",
+      "--verbosity",
+      "0"
+    ],
+    "case": "watchReplyTest watch-after-end-silent",
+    "rust_ok": false,
+    "rust_visits": [
+      1,
+      6
+    ],
+    "cli_exit": 0,
+    "evaluator_args": [
+      "test-from-stdin"
+    ],
+    "evaluator_exit": 0,
+    "files": 1,
+    "states": 6,
+    "itf": "0138a1da8fd152645a6cf2bbee9ee69cf35b238675221fe40a3df5d28f18b202",
+    "spawned_ns": 1797057645387585802,
+    "preload_ns": 1797057645433000000,
+    "evaluator_request_ns": 1797057648941169408,
+    "preload_cpu_s": 0.025795,
+    "pre_cpu_s": 3.710313,
+    "pre_wall_s": 3.553583606,
+    "preload_wall_s": 0.045414198
+  },
+  "import": {
+    "trial": "01-off",
+    "call": "5142-1797057434194636803",
+    "model": "double_linked_list_test.qnt",
+    "input_id": "e7482492ab9816bc1e4d13c291b55d08846d1dfc52be9339c9bd755f3beda3c6",
+    "entry_sha256": "f2e2f8e43777bb2fca365eed49d30b7c315963f3034d86b00376925906819c85",
+    "sources": [
+      [
+        "checkout/crates/fraktor-actor/specs/double_linked_list.qnt",
+        "a02a0913066d49d2e3f0d77afb528ebcb081866bb443dd815e954c0c60d3c047"
+      ],
+      [
+        "checkout/crates/fraktor-actor/specs/double_linked_list_test.qnt",
+        "f2e2f8e43777bb2fca365eed49d30b7c315963f3034d86b00376925906819c85"
+      ]
+    ],
+    "deps": [
+      "a02a0913066d49d2e3f0d77afb528ebcb081866bb443dd815e954c0c60d3c047"
+    ],
+    "mode": "off",
+    "cache_present_at_start": null,
+    "argv": [
+      "run",
+      "../../crates/fraktor-actor/specs/double_linked_list_test.qnt",
+      "--seed",
+      "0x29",
+      "--max-samples",
+      "1",
+      "--n-traces",
+      "1",
+      "--out-itf",
+      "/tmp/quint-connect-04M6Ff/run_{seq}.itf.json",
+      "--mbt",
+      "--verbosity",
+      "0",
+      "--main",
+      "fixed",
+      "--step",
+      "foreignHandleProbe",
+      "--max-steps",
+      "3"
+    ],
+    "logical_argv": [
+      "run",
+      "double_linked_list_test.qnt",
+      "--seed",
+      "0x29",
+      "--max-samples",
+      "1",
+      "--n-traces",
+      "1",
+      "--out-itf",
+      "run_{seq}.itf.json",
+      "--mbt",
+      "--verbosity",
+      "0",
+      "--main",
+      "fixed",
+      "--step",
+      "foreignHandleProbe",
+      "--max-steps",
+      "3"
+    ],
+    "case": "double_linked_list_foreign_handle_fixed",
+    "rust_ok": true,
+    "rust_visits": [
+      1,
+      4
+    ],
+    "cli_exit": 0,
+    "evaluator_args": [
+      "simulate-from-stdin"
+    ],
+    "evaluator_exit": 0,
+    "files": 1,
+    "states": 4,
+    "itf": "8e4cc55b0a40a2adc4a37c6a39c0f7f59a522a7d80386a73239fd076abc90620",
+    "spawned_ns": 1797057434194655982,
+    "preload_ns": 1797057434221000000,
+    "evaluator_request_ns": 1797057437979207424,
+    "preload_cpu_s": 0.024091,
+    "pre_cpu_s": 4.275952,
+    "pre_wall_s": 3.784551442,
+    "preload_wall_s": 0.026344018
+  },
+  "history": {
+    "trial": "01-off",
+    "call": "8097-1797057608453531567",
+    "model": "child_order.qnt",
+    "input_id": "d56b3485f0f95f70e46bc6575dec613b963115985c8852a5aca2dc4aed4269a7",
+    "entry_sha256": "6a48048f7f508caee44f547e5d54e2b54516cd0269ae61127e27ece090cc6856",
+    "sources": [
+      [
+        "checkout/crates/fraktor-actor/specs/child_order.qnt",
+        "6a48048f7f508caee44f547e5d54e2b54516cd0269ae61127e27ece090cc6856"
+      ]
+    ],
+    "deps": [],
+    "mode": "off",
+    "cache_present_at_start": null,
+    "argv": [
+      "run",
+      "/home/runner/work/_temp/mbt-same-host/current/source/tools/kernel-source-tests/../../crates/fraktor-actor/specs/child_order.qnt",
+      "--main",
+      "child_order",
+      "--invariant=history",
+      "--max-steps=2",
+      "--max-samples=1",
+      "--seed=333",
+      "--verbosity=0"
+    ],
+    "logical_argv": [
+      "run",
+      "child_order.qnt",
+      "--main",
+      "child_order",
+      "--invariant=history",
+      "--max-steps=2",
+      "--max-samples=1",
+      "--seed=333",
+      "--verbosity=0"
+    ],
+    "case": "",
+    "rust_ok": null,
+    "rust_visits": null,
+    "cli_exit": 0,
+    "evaluator_args": [
+      "simulate-from-stdin"
+    ],
+    "evaluator_exit": 0,
+    "files": 0,
+    "states": 0,
+    "itf": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "spawned_ns": 1797057608453566089,
+    "preload_ns": 1797057608478000000,
+    "evaluator_request_ns": 1797057609574068480,
+    "preload_cpu_s": 0.023515,
+    "pre_cpu_s": 1.154395,
+    "pre_wall_s": 1.120502391,
+    "preload_wall_s": 0.024433911
+  },
+  "history-mutant": {
+    "trial": "01-off",
+    "call": "8129-1797057609761884237",
+    "model": "child_order.qnt",
+    "input_id": "2175529ac3708a82bd8e78132eb1523f26d0437dd64910e562c943435f0e13ff",
+    "entry_sha256": "85330ed360dd68e4084b02eb4fdf65ff79fc1f196496f92363c8e416bed959da",
+    "sources": [
+      [
+        "entry/child_order.qnt",
+        "85330ed360dd68e4084b02eb4fdf65ff79fc1f196496f92363c8e416bed959da"
+      ]
+    ],
+    "deps": [],
+    "mode": "off",
+    "cache_present_at_start": null,
+    "argv": [
+      "run",
+      "/tmp/fraktor-child-order-3690-0-reversed/child_order.qnt",
+      "--main",
+      "child_order",
+      "--invariant=history",
+      "--max-steps=2",
+      "--max-samples=1",
+      "--seed=333",
+      "--verbosity=0"
+    ],
+    "logical_argv": [
+      "run",
+      "child_order.qnt",
+      "--main",
+      "child_order",
+      "--invariant=history",
+      "--max-steps=2",
+      "--max-samples=1",
+      "--seed=333",
+      "--verbosity=0"
+    ],
+    "case": "",
+    "rust_ok": null,
+    "rust_visits": null,
+    "cli_exit": 1,
+    "evaluator_args": [
+      "simulate-from-stdin"
+    ],
+    "evaluator_exit": 0,
+    "files": 0,
+    "states": 0,
+    "itf": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "spawned_ns": 1797057609761912510,
+    "preload_ns": 1797057609797000000,
+    "evaluator_request_ns": 1797057611069566720,
+    "preload_cpu_s": 0.024145,
+    "pre_cpu_s": 1.183839,
+    "pre_wall_s": 1.30765421,
+    "preload_wall_s": 0.03508749
+  }
+}
