@@ -82,8 +82,7 @@ impl PartialEq for ErasedWatchMessage {
     if ptr::eq(self, other) {
       return true;
     }
-    let mine = LentMessage::lend(&self.payload);
-    let theirs = LentMessage::lend(&other.payload);
+    let (mine, theirs) = LentMessage::lend_both(&self.payload, &other.payload);
     match (mine.message(), theirs.message()) {
       | (Some(left), Some(right)) => (self.eq_fn)(&**left, &**right),
       | _ => false,

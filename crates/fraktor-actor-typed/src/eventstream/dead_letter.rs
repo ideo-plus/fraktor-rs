@@ -60,6 +60,17 @@ impl DeadLetter {
 
   /// Borrows the payload as `&T` — whether stored directly as `T` or wrapped in
   /// a typed actor's envelope — and invokes `f` with no lock held.
+  ///
+  /// Every subscriber of the same event reads the message, as in Pekko, even
+  /// at once from several threads: a typed message only has to be `Send`, so
+  /// the readers of one event take turns, and a reader waits with no lock
+  /// held while another one runs `f`.
+  /// While `f` runs, the event counts as locked: waiting inside `f` for
+  /// another reading of the same event to end never returns. That covers
+  /// calling `with_message` again on the same event from inside `f`, waiting
+  /// inside `f` for another thread that reads the same event, and two threads
+  /// that each read one event inside a reading of another, in opposite
+  /// orders (an environment difference, `docs/pekko-differences/2476.yaml`).
   pub fn with_message<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
     let raw = self.classic.message();
     if let Some(direct) = raw.downcast_ref::<T>() {
