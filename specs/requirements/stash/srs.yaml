@@ -66,3 +66,12 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:83-91
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-226
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:149-184
+  - id: SRS-STASH-007
+    parent: SRS-STASH-000
+    title: 通常時の退避解除と振る舞いの切り替え
+    description: unstashAll と同じ受信処理で振る舞いを切り替えた場合、アクターは戻したメッセージを待機中のメッセージより先に、切り替え後の振る舞いで処理すること。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:30-45
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:62-77
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:121-139

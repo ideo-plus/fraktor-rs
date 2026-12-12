@@ -64,3 +64,19 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:83-91
       - actor/src/main/scala/org/apache/pekko/actor/Stash.scala:217-226
       - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:149-184
+  - id: EARS-STASH-008
+    parent: SRS-STASH-007
+    pattern: event_driven
+    text: アクターが bye を退避し、hello を受けて unstashAll と become を呼んだとき、切り替え後の振る舞いは bye を処理しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:30-45
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:121-127
+  - id: EARS-STASH-009
+    parent: SRS-STASH-007
+    pattern: event_driven
+    text: 開いた振る舞いが close を受けて unstashAll と unbecome を呼んだとき、閉じた振る舞いは退避された open を待機中の write より先に処理しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:62-77
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala:129-139

@@ -45,3 +45,17 @@
     もし アクターの再起動時に preRestart が呼ばれる
     ならば Stash は空になる
     かつ 再起動後のアクターはメッセージ 0・1・2 をこの順で処理する
+
+  @SCN-STASH-007 @EARS-STASH-008 @status:reverse-draft
+  シナリオ: hello で振る舞いを切り替えてから退避した bye を処理する
+    前提 アクターが挨拶を待っている
+    もし bye・hello を順に送る
+    ならば 挨拶を待つ振る舞いは bye を退避し、hello で退避を解除して振る舞いを切り替える
+    かつ 切り替え後の振る舞いが bye を処理する
+
+  @SCN-STASH-008 @EARS-STASH-009 @status:reverse-draft
+  シナリオ: close から戻した open が次の write より先に処理される
+    前提 アクターが閉じた振る舞いで待っている
+    もし open・write・open・close・write・close・done を順に送る
+    ならば 1 回目の close で閉じた振る舞いに戻り、退避した open が待機中の write に先立って処理される
+    かつ 2 回目の write は開いた振る舞いで処理され、2 回目の close の後に閉じた振る舞いで done が処理される
