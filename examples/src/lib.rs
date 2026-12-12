@@ -15,6 +15,8 @@ pub mod typed_iot_tutorial;
 #[cfg(feature = "std")]
 mod typed_logging;
 #[cfg(feature = "std")]
+mod typed_mailbox_selection;
+#[cfg(feature = "std")]
 pub mod typed_mini_bank_account;
 #[cfg(feature = "std")]
 pub mod typed_mini_chatroom;
@@ -30,6 +32,8 @@ use std::io::{self, Write};
 
 #[cfg(feature = "std")]
 pub use typed_logging::logging_actor;
+#[cfg(feature = "std")]
+pub use typed_mailbox_selection::{mailbox_selection_parent, mailbox_selection_setup};
 
 /// Runs an example entry point against locked standard output without using `println!`.
 ///
