@@ -368,7 +368,9 @@ impl Harness {
         self.replies += 1;
       }
     }
-    assert!(self.replies == current.replies, "{at} replies: got {}, expected {}", self.replies, current.replies);
+    let observed = (self.replies, self.counters.terminated_delivered.load(Ordering::SeqCst));
+    let expected = (current.replies, current.target_terminated_delivered);
+    assert!(observed == expected, "{at} replies/targetTerminatedDelivered: got {observed:?}, expected {expected:?}");
   }
 
   fn check(&mut self, at: &str, s: &State) {
@@ -404,11 +406,6 @@ impl Harness {
       .stage_actor()
       .is_some_and(|actor| !self.stage_done() && actor.is_watching(&self.target));
     assert_eq!(watching, s.target_watched, "{at} targetWatched");
-    assert_eq!(
-      c.terminated_delivered.load(Ordering::SeqCst),
-      s.target_terminated_delivered,
-      "{at} targetTerminatedDelivered"
-    );
   }
 }
 
@@ -482,6 +479,8 @@ fn stage_actor_ref_rejects_deliver_unwatched_terminated_mutant() {
   assert_eq!((rows[6].s.replies, rows[6].s.target_terminated_delivered), (1, 1));
   assert_eq!(
     replay_run(run, rows).err().as_deref(),
-    Some("unwatchedTargetTerminatedIsDroppedTest step 6 (drainHandle) replies: got 0, expected 1"),
+    Some(
+      "unwatchedTargetTerminatedIsDroppedTest step 6 (drainHandle) replies/targetTerminatedDelivered: got (0, 0), expected (1, 1)",
+    ),
   );
 }
