@@ -24,6 +24,7 @@ ledger:
   nodes:
     - actor-tests/src/test/scala/org/apache/pekko/pattern/AskSpec.scala
     - actor-tests/src/test/scala/org/apache/pekko/pattern/PipeToSpec.scala
+    - actor-tests/src/test/scala/org/apache/pekko/actor/ForwardActorSpec.scala
 
 scenarios:
   SCN-ASK-001:
@@ -369,7 +370,9 @@ scenarios:
       - pipe_to_and_forward::stopActorStep
       - pipe_to_and_forward::pipeAskReply
     mbt_replays: [mbt-replays/pipe-to-and-forward.json]
-    rust_tests: []
+    rust_tests:
+      - crates/fraktor-actor/tests/forward_actor_spec.rs::forward_actor_reference_when_invoking_forward_on_tell
+      - crates/fraktor-actor/tests/forward_actor_spec.rs::forward_actor_reference_when_invoking_forward_on_ask
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:155-162
       - actor/src/main/scala/org/apache/pekko/pattern/PipeToSupport.scala:31-36
@@ -452,9 +455,8 @@ scenarios:
     quint_invariants: [temporary_reply::timerInvariant]
     quint_actions: [temporary_reply::advance]
     mbt_replays: [mbt-replays/temporary-reply-no-routee.json]
-    # Fraktor の no_routee_mbt は非空の1要素だけを再生する。開始時点から
-    # NoRoutees、結果1件、予約表は空。Pekko は非空リストを走査し、
-    # 対応する routee が全く無ければ promise を未完了のまま残す。
+    # Fraktor の no_routee_mbt は Several または NoRoutee だけを含む非空のリストを再生する。
+    # 即時の NoRoutees と Pekko の未完了の差は GAP-ASK-009（#2597）。
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/routing/ScatterGatherFirstCompleted.scala:65-75
   SCN-ASK-024:
@@ -734,6 +736,14 @@ source_cases:
     case: work in Java form with sender()
     line: 96
     scenarios: [SCN-ASK-016]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ForwardActorSpec.scala
+    case: forward actor reference when invoking forward on tell
+    line: 45
+    scenarios: [SCN-ASK-017]
+  - node: actor-tests/src/test/scala/org/apache/pekko/actor/ForwardActorSpec.scala
+    case: forward actor reference when invoking forward on ask
+    line: 56
+    scenarios: [SCN-ASK-017]
 
 gaps:
   - id: GAP-ASK-001
@@ -786,3 +796,14 @@ gaps:
       StopFromSystem で通知を欠く既存の対照は EARS-ASK-009 の明示停止を扱う。
       temporary_reply_mbt_test.rs:925-932 の Rust 変異 reply-skips-watcher-notice は
       Gather の watchReplyTest を使い、通常 ask の対照は #2593 で追跡する。
+  - id: GAP-ASK-009
+    kind: implementation-gap
+    ears_ids: [EARS-ASK-017]
+    issue: "#2597"
+    note: >-
+      SCN-ASK-023 の非空リストについて、Pekko v2.0.0 の
+      ScatterGatherFirstCompleted.scala:65-75 は直下の ActorRefRoutee と ActorSelectionRoutee だけに
+      問い合わせる。該当する要素がなければ集約用 promise は未完了のままで、結果配送は0件。
+      Fraktor の scatter_gather_routees.rs:55-69 は Several または NoRoutee だけのリストに
+      期限予約を作る前に失敗を返す。temporary_reply_mbt_test.rs:446-454,585-599,639-649,791-795 の
+      no_routee_mbt は即時の NoRoutees 1件と予約0件を現状の観測として照合する。
