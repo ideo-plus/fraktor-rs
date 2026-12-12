@@ -110,6 +110,7 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 47 | `typed_mini_rate_limiter` | 固定遅延タイマーで許可を1件ずつ補充し、待機順に渡す。待機枠が満杯なら拒否する | 中級 | typed | Pekko 原典なし（fraktor の拡張） |
 | 48 | `typed_logging` | メッセージを受け取ったアクターが `ActorContext::log().info` で出したログを `LoggingTestKit::info(...).expect(...)` で確認する | 初級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/LoggingDocExamples.scala`（`#context-log`, `#test-logging`） |
 | 49 | `typed_mailbox_selection` | `spawn_with_props` で子のメールボックスを容量または設定名で選び、各子が受け取ったメッセージを表示する | 初級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/MailboxDocSpec.scala`（`#select-mailbox`） |
+| 50 | `typed_dispatcher_selection` | 子のディスパッチャーを選び、暗黙と明示の既定、親と同じ指定、名前付き設定でメッセージを処理するワーカーを比較する | 初級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/DispatchersDocSpec.scala`（`#spawn-dispatcher`） |
 
 ### テスト例（`examples/tests/`）
 
@@ -118,6 +119,7 @@ uv run python3 scripts/check_examples_output.py --all-features
 - `typed_timer_patterns`: 上のタイマー3例と同じアクターを `ActorTestKit` で起動し、実際のタイマー発火と応答を確認する（`cargo test -p fraktor-examples --test typed_timer_patterns`）
 - `typed_logging`: 実行例と同じアクターに異なるメッセージを送り、それぞれの受信内容が INFO ログに含まれることを実際の `ActorSystem` で確認する（`cargo test -p fraktor-examples --test typed_logging`）
 - `typed_mailbox_selection` は実行例と同じ親子を起動する。各子が処理を始める前に 3 件ずつ送り、容量 2 の子が `[1, 2]`、名前付き設定で容量 1 を指定した子が `[1]` を受け取ることを確認する（`cargo test -p fraktor-examples --test typed_mailbox_selection`）。
+- `typed_dispatcher_selection` は実行例と同じ親子にメッセージを送り、各子の応答を既定ディスパッチャーのタスクと親の応答に照らして、どのワーカーが処理したかを確かめる（`cargo test -p fraktor-examples --test typed_dispatcher_selection`）。
 
 結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、末尾の番号の次から順に追記してください。
