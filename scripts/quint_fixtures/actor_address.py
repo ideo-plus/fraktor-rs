@@ -9,6 +9,16 @@ FIXTURE = Fixture(
     fields=("observed",),
     mutants=(
         Mutant(
+            "legacy_uri_lexer",
+            ((
+                "    val address = if (c.authority.length() == 0) List() else fromAuthority(c.authority[0])",
+                '    val address = if (name == "hostWithFinalDot" or name == "encodedUser") List()\n'
+                "    else if (c.authority.length() == 0) List() else fromAuthority(c.authority[0])",
+            ),),
+            runs=("hostWithFinalDotTest", "encodedUserTest"),
+            violates=("parseMatches", "parseAddress"),
+        ),
+        Mutant(
             "port_without_user",
             ((
                 "    if (a.userInfo.length() != a.port.length()) List()",

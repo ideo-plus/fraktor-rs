@@ -18,7 +18,7 @@
 
 use alloc::string::String;
 
-/// Decodes bytes as Java's `new String(bytes, UTF_8)` does.
+/// Decodes bytes using Java's UTF-8 replacement rules.
 ///
 /// Java replaces each malformed sequence with one U+FFFD, but chooses the
 /// length of a malformed sequence differently from Rust's
@@ -26,12 +26,12 @@ use alloc::string::String;
 /// malformed sequence of three bytes, and a sequence cut off by the end of the
 /// input ends the decoding. This mirrors `decodeUTF8_UTF16` and its helpers in
 /// `java/lang/String.java` of the JDK, which Pekko's `StringSerializer` calls.
-pub(super) struct JavaUtf8Decoder;
+pub(crate) struct JavaUtf8Decoder;
 
 impl JavaUtf8Decoder {
   const REPLACEMENT: char = '\u{FFFD}';
 
-  pub(super) fn decode(src: &[u8]) -> String {
+  pub(crate) fn decode(src: &[u8]) -> String {
     let mut out = String::with_capacity(src.len());
     let end = src.len();
     let mut sp = 0;
