@@ -173,6 +173,21 @@ class FastGatesTest(unittest.TestCase):
         self.write(source, "fn changed_again() {}\n")
         self.assert_gates("public-api", "python", "license", "hygiene", "aislop")
 
+    def test_registered_mbt_generator_selects_the_python_gate_on_change_or_deletion(self) -> None:
+        generator = "scripts/trace_generator.py"
+        self.write(generator, "pass\n")
+        self.write("mbt-replays/tick.json", '{"generator": "./%s"}\n' % generator)
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write(generator, "# updated\npass\n")
+        for change in ("edit", "delete"):
+            with self.subTest(change=change):
+                if change == "delete":
+                    self.git("rm", "-f", generator)
+                self.assert_gates("python", "ledger", "aislop")
+                calls = self.log.read_text(encoding="utf-8").splitlines()
+                self.assertIn("uv run python3 scripts/check_mbt_gate.py --io-adaptor", calls)
+
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
         self.assert_gates("python", "aislop")
@@ -302,7 +317,7 @@ class FastGatesTest(unittest.TestCase):
             },
             "tools/syn-check/Cargo.toml": {
                 "ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py",
-                "scripts/check_public_api_verif_coverage_test.py",
+                "scripts/check_public_api_verif_coverage_test.py", "scripts/select_fast_gates_audit_test.py",
             },
         }
         slow = {test.path for test in SLOW_TESTS}
@@ -425,6 +440,19 @@ class FastGatesTest(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines()
         self.assertIn("uv run --with pyyaml python3 ledger/tools/goal_complete_gate_test.py", calls)
         self.assertNotIn("uv run --with pyyaml python3 ledger/tools/verify_red_test.py", calls)
+
+    def test_io_adaptor_change_runs_io_adaptor_mbt_gate(self) -> None:
+        for path in (
+            "crates/fraktor-actor-adaptor-std/src/lib.rs",
+            "crates/fraktor-actor-adaptor-tokio/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
+                self.git("clean", "-qfd", "--exclude=node_modules")
+                self.write(path)
+                self.assert_gates("public-api", "python", "license", "hygiene", "aislop")
+                calls = self.log.read_text(encoding="utf-8").splitlines()
+                self.assertIn("uv run python3 scripts/check_mbt_gate.py --io-adaptor", calls)
 
 def local_import_closure(start: Path) -> set[str]:
     """Return the repo files a test imports, directly or not, from its own directory or scripts/."""

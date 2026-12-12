@@ -75,6 +75,7 @@ if selected python; then
     fi
   done <<< "$python_tests"
   uv run python3 scripts/mbt_registry.py check
+  uv run python3 scripts/check_mbt_gate.py --io-adaptor
   uv run python3 scripts/quint_lean_inventory.py --check docs/design/quint-lean-coverage.md --max-p 9
 fi
 

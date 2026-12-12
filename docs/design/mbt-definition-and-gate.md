@@ -87,7 +87,7 @@
 - アトミック操作: `Atomic*`（`AtomicBool`, `AtomicU8`, `AtomicU64`, `AtomicUsize` 等）
 - スレッド・並行タスク・チャネル: `thread::spawn`, `spawn_blocking`, `mpsc`
 - 可変キュー・ヒープ・スレッドローカル状態: `BinaryHeap`, `VecDeque`, `thread_local!`
-- リソース解放ライフサイクル: `impl Drop`（ジェネリック引数付き `impl<...> Drop` を含む）
+- リソース解放ライフサイクル: `impl Drop`（`core::ops::Drop`、`std::ops::Drop`、ジェネリック引数付きの実装も含む）
 
 これらのプリミティブを含むファイルが、登録済み `layer: "io-adaptor"`（`role: "positive"`）の MBT 再生によってカバーされていない場合、構造逸脱（`IO_ADAPTOR_UNCOVERED_STATEFUL_FILE`）として落とす。
 
@@ -96,6 +96,8 @@
 1. `target_files` に該当本番ファイルパスを明示している。
 2. 再生テスト `source` のファイル名ステムが `<本番ファイルステム>_mbt_test` または `<本番ファイルステム>_replay_test` に一致する。
 3. 再生テスト `source` が、該当本番ファイルで定義された `pub` / `pub(crate)` 型または関数を参照している。
+
+`--io-adaptor` では、同一クレートの複数ファイルに同じステムや公開識別子がある場合、その名前だけではカバーと判定しない。曖昧な名前のファイルは `target_files` で明示できる。
 
 逆に、上記プリミティブを一切持たないファイル（モジュール宣言・re-export のみ、エラー型定義のみ、ステートレスな薄いファクトリ・純粋計算・OS FFI のみ）は自動的に MBT 対象外となる。
 
@@ -111,7 +113,7 @@
 
 ## 5. 厳守ゲート `scripts/check_mbt_gate.py` と違反コード一覧
 
-ゲート本体は `scripts/check_mbt_gate.py` に実装し、以下の全 13 違反コードを検出する。違反が 1 件でもあれば標準エラーへ `[<CODE>] <path>: <detail>` 形式で出力し、終了コード `1` で終了する。
+ゲート本体は `scripts/check_mbt_gate.py` に実装し、以下の違反コードを検出する（第 7 節の規則は同節に挙げる）。違反が 1 件でもあれば標準エラーへ `[<CODE>] <path>: <detail>` 形式で出力し、終了コード `1` で終了する。
 
 | # | 違反コード | 検出内容 |
 |---|---|---|
@@ -129,12 +131,18 @@
 | 12 | `MISSING_STEP_VERIFICATION` | 登録済み MBT テスト `source` に `Driver` 実装もステップ反復（`for` / `while`）も存在しない |
 | 13 | `IO_ADAPTOR_UNCOVERED_STATEFUL_FILE` | `adaptor-std` / `adaptor-tokio` 配下で状態・並行プリミティブを持つ本番 `.rs` が `io-adaptor` MBT に未登録 |
 | 14 | `INVALID_SCHEMA` | `role` / `mode` の欠落・未知値、`package` と `manifest` の排他違反、または必須文字列フィールド（`spec`/`source`/`target`/`test`/`job`/`step`）の欠落・空文字 |
+| 15 | `SPEC_WITHOUT_POSITIVE_REPLAY` | 既定モードでは全再生登録で、対象の仕様に負の対照しかないと違反。`--io-adaptor` では対象の再生登録を調べ、負の対照がある仕様の正の再生に `layer: "io-adaptor"` を求める。共有仕様の runtime の正の再生は、このモードの正の再生に数えない |
+| 16 | `TARGET_REPLAY_SPEC_MISMATCH` | `--io-adaptor` の対象になった `ledger/mbt-targets` の `spec` と、指定された再生の `spec` が一致しない |
 
 ## 6. 段階適用（段 1 → 段 2 → 段 3）
 
 - **段 1（`#2174`）**: 本定義文書・`scripts/check_mbt_gate.py`・Fail-First 負の対照単体テスト `scripts/check_mbt_gate_test.py` を導入し、`scripts/select_fast_gates.py` 経由で `check_fast_gates.sh` における単体テスト実行を必須化する。
 - **段 2（`#2175`）**: 既存レジストリのゴミ一掃（死んだ登録・重複・`docs/design` `.qnt`・未登録 30 ファイル）および全 `mbt-replays/*.json` の拡張スキーマ一括移行を実施し、`scripts/check_fast_gates.sh` での `scripts/check_mbt_gate.py` 常時実行を有効化する。
-- **段 3（`#2176`）**: `adaptor-tokio` / `adaptor-std` の状態・並行プリミティブを持つ全ファイルに `layer: "io-adaptor"` の Quint 仕様・MBT・負の対照を整備し、全ゲート違反 0 を達成する。
+- **段 3（`#2176`）**: `adaptor-tokio` / `adaptor-std` の状態・並行プリミティブを持つ全ファイルに `layer: "io-adaptor"` の Quint 仕様・MBT・負の対照を整備する。`scripts/check_fast_gates.sh` で `scripts/check_mbt_gate.py --io-adaptor` を常時実行し、`io-adaptor` 層の違反を 0 件にする。
+
+`--io-adaptor` は該当層の再生と参照先の負の対照、両アダプタ配下の `.qnt`・MBT・状態ファイル、およびそれらを指す `quint-verify/`・`ledger/mbt-targets/` の登録を検査する。#2574 で移設予定の `crates/fraktor-actor/specs/` の Tokio 仕様 6 本は、再生登録の有無にかかわらず対象に含める。
+
+登録 3 ディレクトリの JSON 構文と、各ファイルの最上位がオブジェクトであることは両モードで調べる。台帳の参照先の実在と、対象層の再生が使う試験の重複は、全再生登録に照らして確認する。共有仕様に対する runtime の再生も、台帳が指定した仕様を再生するなら有効とする。
 
 ## 7. トレース読み込みと負の対照の規則（`#2306`）
 
@@ -152,3 +160,5 @@
 負の対照が正の再生と同じ fixture を読むことは違反にしない。壊した実装で正のトレースを再生して食い違いを確かめる形（例：`tokio-*-controls`）は正当な負の対照である。
 
 `scripts/check_mbt_gate_traces_test.py` が合成リポジトリでの Fail-First（トレースを読まない MBT の追加、fixture の読み込みの削除、コメントだけの言及、負の対照の削除・正への付け替え、ベースラインの扱い）と、実リポジトリでベースライン外の違反が 0 件であることを確かめる。後者は fast gates の python ゲートで毎回流れる。
+
+`--io-adaptor` はこの節の診断を対象の再生・仕様・アダプタ配下のファイルに絞る。ベースライン自体の検査と全層のトレース検査は `scripts/check_mbt_gate_traces_test.py` と `--trace-rules` が担う。

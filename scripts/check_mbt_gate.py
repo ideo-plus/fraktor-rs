@@ -13,17 +13,23 @@ import re
 import sys
 import tomllib
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from unicodedata import normalize
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bug_pr_mbt_routes import rust_test_path  # noqa: E402
+from check_mbt_gate_io import (  # noqa: E402
+    ACTOR_SIDE_TOKIO_SPECS,
+    IO_ADAPTOR_PREFIXES,
+    check_io_adaptor_coverage,
+    select_io_adaptor_replays,
+)
 from check_mbt_gate_negative import check_negative_replays  # noqa: E402
 from check_mbt_gate_scan import (  # noqa: E402
     ReplayEntry,
     Violation,
-    check_io_adaptor_coverage,
     check_mbt_source_quality,
     check_qnt_files,
     check_unregistered_mbt_files,
@@ -182,39 +188,75 @@ def check_required_schema(entry: ReplayEntry, violations: list[Violation]) -> No
         fail(violations, "INVALID_SCHEMA", entry.path, f"`mode` must be one of {sorted(VALID_MODES)}, got {mode!r}")
     has_pkg = isinstance(data.get("package"), str) and bool(data["package"].strip())
     has_manifest = isinstance(data.get("manifest"), str) and bool(data["manifest"].strip())
-    if has_pkg == has_manifest:
+    invalid_unit = any(field in data and not isinstance(data[field], str) for field in ("package", "manifest"))
+    if has_pkg == has_manifest or invalid_unit:
         fail(violations, "INVALID_SCHEMA", entry.path, "exactly one non-empty `package` or `manifest` is required")
 
 
-def check_replays(replays: dict[str, ReplayEntry], crates: set[str], root: Path, violations: list[Violation]) -> None:
-    """Validate all `mbt-replays/*.json` entries including duplicate `(unit, target, test)` detection."""
-    seen_tests: dict[tuple[str, str, str], str] = {}
-    for entry in replays.values():
-        check_required_schema(entry, violations)
-        check_layer_crate(entry, crates, violations)
-        check_replay_files_exist(entry, root, violations)
-        check_negative_controls(entry, replays, violations)
+def check_replays(
+    replays: dict[str, ReplayEntry], crates: set[str], root: Path, violations: list[Violation],
+    scope: set[str] | None,
+) -> None:
+    """Validate selected rows and compare their test identities against the whole registry."""
+    seen_tests: dict[tuple[str, str, str], ReplayEntry] = {}
+    for rid, entry in replays.items():
+        selected = scope is None or rid in scope
+        if selected:
+            check_required_schema(entry, violations)
+            check_layer_crate(entry, crates, violations)
+            check_replay_files_exist(entry, root, violations)
+            check_negative_controls(entry, replays, violations)
         unit = entry.data.get("package") or entry.data.get("manifest") or ""
         target, test = entry.data.get("target") or "", entry.data.get("test") or ""
         if unit and target and test:
             key = (str(unit), str(target), str(test))
-            if key in seen_tests:
-                fail(violations, "DUPLICATE_REPLAY_TEST", entry.path, f"duplicates `{unit}::{target}::{test}` in `{seen_tests[key]}`")
-            else:
-                seen_tests[key] = entry.path
+            previous = seen_tests.setdefault(key, entry)
+            if previous is not entry and (scope is None or rid in scope or previous.replay_id in scope):
+                fail(violations, "DUPLICATE_REPLAY_TEST", entry.path, f"duplicates `{unit}::{target}::{test}` in `{previous.path}`")
 
 
-def check_quint_and_targets(root: Path, replays: dict[str, ReplayEntry], violations: list[Violation]) -> set[str]:
+def check_specs_have_positive_replays(
+    replays: dict[str, ReplayEntry], violations: list[Violation], *, io_adaptor_only: bool = False,
+) -> None:
+    """Require a positive replay alongside controls, in the adaptor layer when checking that layer."""
+    roles_by_spec: dict[str, set[str | None]] = {}
+    for entry in replays.values():
+        spec = entry.data.get("spec")
+        if isinstance(spec, str) and spec:
+            role = entry.data.get("role")
+            if io_adaptor_only and role == "positive" and entry.data.get("layer") != "io-adaptor":
+                continue
+            roles_by_spec.setdefault(spec, set()).add(role if isinstance(role, str) else None)
+    for spec, roles in sorted(roles_by_spec.items()):
+        if roles == {"negative"}:
+            fail(violations, "SPEC_WITHOUT_POSITIVE_REPLAY", spec, "only negative-control replays; register the positive replay in `mbt-replays/`")
+
+
+def check_quint_and_targets(
+    root: Path,
+    replays: dict[str, ReplayEntry],
+    violations: list[Violation],
+    scope: set[str] | None,
+) -> set[str]:
     """Validate `quint-verify/*.json` and `ledger/mbt-targets/*.json`, returning registered quint-verify specs."""
+    io_specs = ACTOR_SIDE_TOKIO_SPECS | (replay_paths(replays[rid] for rid in scope) if scope is not None else set())
     quint_specs: set[str] = set()
     for rel, data in load_json_entries(root / "quint-verify", root, violations).values():
         spec = data.get("spec")
-        if not isinstance(spec, str) or not spec or not (root / spec).is_file():
-            fail(violations, "DEAD_REGISTRATION", rel, f"quint-verify spec does not exist: {spec!r}")
-        else:
+        if isinstance(spec, str) and spec and (root / spec).is_file():
             quint_specs.add(spec)
+        elif scope is None or (isinstance(spec, str) and (spec in io_specs or spec.startswith(IO_ADAPTOR_PREFIXES))):
+            fail(violations, "DEAD_REGISTRATION", rel, f"quint-verify spec does not exist: {spec!r}")
     for rel, data in load_json_entries(root / "ledger/mbt-targets", root, violations).values():
         spec = data.get("spec")
+        replay_id = data.get("replay")
+        if scope is not None:
+            in_scope = (
+                (isinstance(spec, str) and (spec in io_specs or spec.startswith(IO_ADAPTOR_PREFIXES)))
+                or (isinstance(replay_id, str) and replay_id in scope)
+            )
+            if not in_scope:
+                continue
         spec_path = root / spec if isinstance(spec, str) and spec else None
         if spec_path is None or not spec_path.is_file():
             fail(violations, "DEAD_REGISTRATION", rel, f"mbt-target spec does not exist: {spec!r}")
@@ -222,9 +264,13 @@ def check_quint_and_targets(root: Path, replays: dict[str, ReplayEntry], violati
             run_name = data.get("run")
             if isinstance(run_name, str) and run_name and not qnt_has_run(root, spec_path, run_name):
                 fail(violations, "DEAD_REGISTRATION", rel, f"run `{run_name}` not found in `{spec}`")
-        replay_id = data.get("replay")
-        if isinstance(replay_id, str) and replay_id and replay_id not in replays:
-            fail(violations, "DEAD_REGISTRATION", rel, f"replay `{replay_id}` does not exist")
+        if isinstance(replay_id, str) and replay_id:
+            replay = replays.get(replay_id)
+            if replay is None:
+                fail(violations, "DEAD_REGISTRATION", rel, f"replay `{replay_id}` does not exist")
+            elif scope is not None and replay.data.get("spec") != spec:
+                fail(violations, "TARGET_REPLAY_SPEC_MISMATCH", rel,
+                     f"replay `{replay_id}` covers {replay.data.get('spec')!r}, expected {spec!r}")
     return quint_specs
 
 
@@ -233,29 +279,34 @@ def load_replays(root: Path, violations: list[Violation]) -> dict[str, ReplayEnt
     return {rid: ReplayEntry(rid, rel, data) for rid, (rel, data) in raw_replays.items()}
 
 
-def check_repository(root: Path) -> list[Violation]:
+def replay_paths(entries: Iterable[ReplayEntry], field: str = "spec") -> set[str]:
+    return {path for entry in entries if isinstance(path := entry.data.get(field), str) and path}
+
+
+def check_repository(root: Path, io_adaptor_only: bool = False) -> list[Violation]:
     """Run all MBT structural quality, Option-B layer, and trace-loading checks against `root`."""
     violations: list[Violation] = []
     crates = discover_crates(root)
-    replays = load_replays(root, violations)
-    check_replays(replays, crates, root, violations)
-    quint_specs = check_quint_and_targets(root, replays, violations)
-    replay_specs = {
-        entry.data["spec"]
-        for entry in replays.values()
-        if isinstance(entry.data.get("spec"), str) and entry.data["spec"]
-    }
-    registered_sources = {
-        entry.data["source"]
-        for entry in replays.values()
-        if isinstance(entry.data.get("source"), str) and entry.data["source"]
-    }
-    check_qnt_files(root, replay_specs, quint_specs, violations)
-    check_unregistered_mbt_files(root, registered_sources, violations)
+    all_replays = load_replays(root, violations)
+    replays = select_io_adaptor_replays(all_replays) if io_adaptor_only else all_replays
+    scope = set(replays) if io_adaptor_only else None
+    check_replays(all_replays, crates, root, violations, scope)
+    check_specs_have_positive_replays(replays, violations, io_adaptor_only=io_adaptor_only)
+    quint_specs = check_quint_and_targets(root, all_replays, violations, scope)
+    replay_specs = replay_paths(replays.values())
+    registered_sources = replay_paths(replays.values(), "source")
+    qnt_scope = (replay_specs | ACTOR_SIDE_TOKIO_SPECS, IO_ADAPTOR_PREFIXES) if io_adaptor_only else None
+    only_prefixes = IO_ADAPTOR_PREFIXES if io_adaptor_only else ()
+    check_qnt_files(root, replay_specs, quint_specs, violations, scope=qnt_scope)
+    check_unregistered_mbt_files(root, registered_sources, violations, only_prefixes=only_prefixes)
     check_mbt_source_quality(root, replays, violations)
     check_negative_replays(root, replays, violations)
-    check_io_adaptor_coverage(root, replays, violations)
-    violations.extend(check_trace_rules(root, replays)[0])
+    check_io_adaptor_coverage(root, replays, violations, require_unique_names=io_adaptor_only)
+    trace_violations = check_trace_rules(root, replays)[0]
+    if io_adaptor_only:
+        in_scope = {entry.path for entry in replays.values()} | replay_specs
+        trace_violations = [v for v in trace_violations if v.path in in_scope or v.path.startswith(IO_ADAPTOR_PREFIXES)]
+    violations.extend(trace_violations)
     return violations
 
 
@@ -277,11 +328,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check MBT Option-B schema, 1:1 registry, and structural quality.")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root directory")
     parser.add_argument("--summary", action="store_true", help="print violation count summary by code")
-    parser.add_argument("--trace-rules", action="store_true", help="run only the trace-loading and negative-control rules (#2306)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--trace-rules", action="store_true", help="run only the trace-loading and negative-control rules (#2306)")
+    mode.add_argument(
+        "--io-adaptor",
+        action="store_true",
+        help="check only the io-adaptor layer (adaptor-std/adaptor-tokio coverage, replays, specs, negative controls, and trace rules)",
+    )
     args = parser.parse_args(argv)
     if args.trace_rules:
         return run_trace_rules(args.root)
-    violations = check_repository(args.root)
+    violations = check_repository(args.root, io_adaptor_only=args.io_adaptor)
     if args.summary:
         counts = Counter(v.code for v in violations)
         print(f"mbt-gate summary: {len(violations)} violations")

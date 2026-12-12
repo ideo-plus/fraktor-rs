@@ -55,6 +55,8 @@ GATE_INPUTS = {
         "scripts/check_thread_fix_commits*.py",
         "scripts/mbt_registry*.py", "scripts/check_mbt_gate*.py", "ledger/mbt-targets.json", "ledger/mbt-targets/*",
         "scripts/mbt-trace-gate-baseline.json", "*mbt*.rs", "*_replay_test.rs",
+        "crates/fraktor-actor-adaptor-std/*", "crates/fraktor-actor-adaptor-tokio/*",
+        "Cargo.toml", "*/Cargo.toml",
         "scripts/formal_verification_catches*.py", "ledger/formal-verification-catches/*",
         "ledger/formal-verification-catches.json",
         "scripts/collect_dev_metrics*.py",
@@ -174,6 +176,7 @@ PYTHON_TESTS = (
     )),
     PythonTest("scripts/select_fast_gates_audit_test.py", yaml=True, inputs=(
         *SELECTOR_MODULES, "scripts/check_fast_gates.sh", "scripts/local_rust_pause_guard.py",
+        "scripts/check_mbt_gate*.py", "Cargo.toml", "*/Cargo.toml",
         "ledger/tools/*", "scripts/check_pekko_differences.py", "scripts/check_src_hygiene.py",
         "scripts/check_ignored_tests.py", "scripts/check_typed_actor_context_tests.py",
         "scripts/check_direct_spin_mutex.py", "scripts/direct_spin_mutex_scan.py", "scripts/mbt_registry.py",

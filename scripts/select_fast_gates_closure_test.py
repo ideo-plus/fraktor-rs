@@ -37,7 +37,6 @@ PYTHON_GATE_EXCLUDED_SLOW_TEST_INPUTS: dict[str, str] = {
     "docs/baseline/*": "covered locally by the ledger gate",
     "scripts/aislop-*": "covered locally by the aislop gate; avoids cargo-backed verify_green_test",
     "package*.json": "package.json is in GATE_INPUTS['python']; package-lock.json is covered by the aislop gate",
-    "Cargo.toml": "covered locally by aislop and Rust build; avoids cargo-backed actor_internal_hook_test",
     "Cargo.lock": "covered locally by aislop and Rust build; avoids cargo-backed actor_internal_hook_test",
 }
 
