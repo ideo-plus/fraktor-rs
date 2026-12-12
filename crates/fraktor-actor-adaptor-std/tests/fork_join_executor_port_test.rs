@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::panic;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
@@ -176,7 +176,7 @@ fn occupy_every_worker(executor: &dyn DispatcherExecutor, threads: usize, exits:
   }
 }
 
-fn assert_workers_exit(exits: &std::sync::mpsc::Receiver<()>, threads: usize, how: &str) {
+fn assert_workers_exit(exits: &Receiver<()>, threads: usize, how: &str) {
   for exited in 0..threads {
     assert!(exits.recv_timeout(dilated(TIMEOUT)).is_ok(), "only {exited} of {threads} idle workers ended after {how}");
   }
