@@ -30,7 +30,7 @@
 //! The stop-once run compares liveness and lifecycle hook counts after each
 //! input to a real actor system. It settles the child's failed receive before
 //! sending `stopAgain` to the same actor reference and settling again.
-//! The negative controls first differ at a `crash` or, for `StopTwice`,
+//! The negative controls first differ at a `crash` or, for `stopTwice`,
 //! at `stopAgain`.
 
 use alloc::string::String;
@@ -345,7 +345,7 @@ fn restart_window_rejects_each_broken_mode() {
 
   let mutant = runs(include_str!("../../../../../fraktor-actor/tests/restart_window_stop_twice_traces.json"));
   let [(run, steps)] = mutant.as_slice() else {
-    panic!("StopTwice: the fixture holds the mode's run");
+    panic!("stopTwice: the fixture holds one run");
   };
   assert_eq!(*run, STOP_ONCE_RUN);
   let (index, action, expected, actual) = replay_stop_attempts(steps).expect_err("the child stopped twice");

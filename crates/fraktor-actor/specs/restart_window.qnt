@@ -38,7 +38,6 @@
 //   ResetWithoutWindow   : resets count after time advances even when withinTimeRange == None
 //   ImmortalCapsAtOne    : caps (None, None) at 1 retry instead of unlimited restarts
 //   DeadRevives          : allows a stopped child to crash again and revive
-//   StopTwice            : counts a second stop of the same terminated child
 module restart_window {
   type Retries = Unlimited | Bounded(int)
   type Window = NoWindow | Within(int)
@@ -53,7 +52,6 @@ module restart_window {
     | ResetWithoutWindow
     | ImmortalCapsAtOne
     | DeadRevives
-    | StopTwice
 
   type StepResult = {
     allowed: bool,
@@ -354,7 +352,7 @@ module restart_window {
   // (dungeon/FaultHandling.scala:247-276, dispatch/AbstractDispatcher.scala:280-286).
   action stopAgain: bool = all {
     not(w.alive),
-    w' = if (w.mode == StopTwice) { ...w, stops: w.stops + 1 } else w,
+    w' = w,
   }
 
   action step = any {
@@ -588,10 +586,15 @@ module restart_window {
       .then(crash)
       .expect(w.alive and w.stops == 1 and not(deadStaysDead) and not(invariant))
 
+  action stopTwice: bool = all {
+    not(w.alive),
+    w' = { ...w, stops: w.stops + 1 },
+  }
+
   run stopTwiceViolatesInvariantTest =
-    initWith(StopTwice, Bounded(0), Within(4))
+    initWith(Fixed, Bounded(0), Within(4))
       .then(crash)
       .expect(invariant and not(w.alive) and w.stops == 1)
-      .then(stopAgain)
+      .then(stopTwice)
       .expect(not(w.alive) and w.stops == 2 and not(deadStaysDead) and not(invariant))
 }
