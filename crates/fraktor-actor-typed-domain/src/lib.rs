@@ -17,9 +17,12 @@
 //! The value objects and side-effect-free judgments of the typed actors.
 //!
 //! The typed adapter keeps the behaviors, the context and the kernel
-//! actor, and calls the judgments here to decide. This crate has no
-//! dependency, so Charon and Aeneas translate it to Lean as it is.
+//! actor, and uses this crate to decide how to update their state.
+//! Charon and Aeneas extract the decision functions for Lean.
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod behavior;
+pub mod receptionist;

@@ -304,6 +304,11 @@ pub const fn fraktor_actor_typed::props::PropsEntry::dispatcher_code(&self) -> u
 pub const fn fraktor_actor_typed::props::PropsEntry::kind(&self) -> PropsEntryKind	data-value
 pub const fn fraktor_actor_typed_domain::behavior::CanonicalStep::of(tag: BehaviorTag) -> Self	typed-canonical-step
 pub const fn fraktor_actor_typed_domain::behavior::NextBehaviorStep::of(tag: BehaviorTag) -> Self	typed-next-behavior-step
+pub const fn fraktor_actor_typed_domain::receptionist::Membership::apply(self, action: ReceptionistAction) -> ReceptionistTransition	typed-receptionist-membership
+pub const fn fraktor_actor_typed_domain::receptionist::Membership::ends_service_watch(self) -> bool	typed-receptionist-membership
+pub const fn fraktor_actor_typed_domain::receptionist::Membership::holds_a_role(self) -> bool	typed-receptionist-membership
+pub const fn fraktor_actor_typed_domain::receptionist::Membership::merge(self, other: Self) -> Self	typed-receptionist-membership
+pub const fn fraktor_actor_typed_domain::receptionist::Membership::needs_watch(self, action: ReceptionistAction) -> bool	typed-receptionist-membership
 pub const fn fraktor_stream_adaptor_std::StdFileChannel::new(file: File) -> Self	stream-io-std-boundary
 pub const fn fraktor_stream_kernel::async_time::BackpressureTimeoutStage::new(timeout: Duration) -> Self	gap-stream-runtime
 pub const fn fraktor_stream_kernel::async_time::CompletionTimeoutStage::new(timeout: Duration) -> Self	gap-stream-runtime
@@ -920,6 +925,7 @@ pub enum fraktor_actor_typed::timer::TimerMode	gap-typed-runtime
 pub enum fraktor_actor_typed_domain::behavior::BehaviorTag	gap-actor-domain
 pub enum fraktor_actor_typed_domain::behavior::CanonicalStep	gap-actor-domain
 pub enum fraktor_actor_typed_domain::behavior::NextBehaviorStep	gap-actor-domain
+pub enum fraktor_actor_typed_domain::receptionist::ReceptionistAction	data-value
 pub enum fraktor_stream_kernel::async_time::StreamTimeoutKind	gap-stream-runtime
 pub enum fraktor_stream_kernel::async_time::ThrottleMode	gap-stream-runtime
 pub enum fraktor_stream_kernel::kernel::attributes::SubscriptionTimeoutMode	gap-stream-runtime
@@ -2568,6 +2574,7 @@ pub fn fraktor_actor_typed::actor_system::ActorSystem::guardian(&self) -> &Actor
 pub fn fraktor_actor_typed::actor_system::ActorSystem::name(&self) -> &str	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::new(guardian_behavior: Behavior<T>, name: &str, boundary: Arc<dyn ShardBoundary>) -> Self	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::path(&self) -> &ActorPath	gap-typed-runtime
+pub fn fraktor_actor_typed::actor_system::ActorSystem::receptionist(&self) -> ActorRef<ReceptionistCommand>	typed-receptionist
 pub fn fraktor_actor_typed::actor_system::ActorSystem::run_until_idle(&mut self)	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::scheduler(&self) -> Arc<dyn Scheduler>	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::ActorSystem::settings(&self) -> Settings	gap-typed-runtime
@@ -2585,6 +2592,7 @@ pub fn fraktor_actor_typed::actor_system::ActorSystemView::address(&self) -> &Ad
 pub fn fraktor_actor_typed::actor_system::ActorSystemView::is_terminated(&self) -> bool	typed-system-view
 pub fn fraktor_actor_typed::actor_system::ActorSystemView::name(&self) -> &str	stored-value
 pub fn fraktor_actor_typed::actor_system::ActorSystemView::path(&self) -> &ActorPath	stored-value
+pub fn fraktor_actor_typed::actor_system::ActorSystemView::receptionist(&self) -> ActorRef<ReceptionistCommand>	typed-receptionist
 pub fn fraktor_actor_typed::actor_system::Settings::classic_settings(&self) -> &ClassicSettings	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::Settings::name(&self) -> &str	gap-typed-runtime
 pub fn fraktor_actor_typed::actor_system::Settings::new(classic_settings: ClassicSettings) -> Self	gap-typed-runtime
@@ -2810,6 +2818,7 @@ pub fn fraktor_actor_typed::internal::context::ErasedActorContext::watch_ref(&mu
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::watch_ref_with(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>)	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::watch_ref_with_described(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>, eq: fn (&(dyn Any + Send), &(dyn Any + Send)) -> bool, _describe: fn (Option<&(dyn Any + Send)>, &mut fmt::Formatter<'_>) -> fmt::Result)	typed-watch-failure-text
 pub fn fraktor_actor_typed::internal::context::ErasedActorContext::watch_ref_with_eq(&mut self, other: &ActorRef<Infallible>, message: Box<dyn Any + Send>, _eq: fn (&(dyn Any + Send), &(dyn Any + Send)) -> bool)	gap-typed-runtime
+pub fn fraktor_actor_typed::internal::receptionist::LocalReceptionist::behavior() -> Behavior<ReceptionistCommand>	typed-receptionist
 pub fn fraktor_actor_typed::internal::timer::TimerSchedulerImpl::cancel(&self, key: &TimerKey)	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::timer::TimerSchedulerImpl::cancel_all(&self)	gap-typed-runtime
 pub fn fraktor_actor_typed::internal::timer::TimerSchedulerImpl::is_timer_active(&self, key: &TimerKey) -> bool	gap-typed-runtime
@@ -2880,6 +2889,34 @@ pub fn fraktor_actor_typed::props::Props::without_mailboxes(&self) -> Self	typed
 pub fn fraktor_actor_typed::props::PropsLookup::count_of(kinds: &[PropsEntryKind], target: PropsEntryKind) -> usize	typed-props-count-kind
 pub fn fraktor_actor_typed::props::PropsLookup::first_index_of(kinds: &[PropsEntryKind], target: PropsEntryKind) -> Option<usize>	typed-props-scan-index
 pub fn fraktor_actor_typed::props::PropsLookup::resolve_dispatcher_code(codes: &[u8]) -> u8	typed-props-dispatcher-code
+pub fn fraktor_actor_typed::receptionist::Deregistered::is_for_key<T>(&self, key: &ServiceKey<T>) -> bool	data-value
+pub fn fraktor_actor_typed::receptionist::Deregistered::key(&self) -> &ServiceKeyId	data-value
+pub fn fraktor_actor_typed::receptionist::Deregistered::new<T: Send + 'static>(key: &ServiceKey<T>, instance: ActorRef<T>) -> Self	data-value
+pub fn fraktor_actor_typed::receptionist::Deregistered::service_instance<T: Send + 'static>(&self, key: &ServiceKey<T>) -> ActorRef<T>	data-value
+pub fn fraktor_actor_typed::receptionist::Listing::all_service_instances<T: Send + 'static>(&self, key: &ServiceKey<T>) -> Vec<ActorRef<T>>	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Listing::is_for_key<T>(&self, key: &ServiceKey<T>) -> bool	data-value
+pub fn fraktor_actor_typed::receptionist::Listing::key(&self) -> &ServiceKeyId	data-value
+pub fn fraktor_actor_typed::receptionist::Listing::new<T: Send + 'static>(key: &ServiceKey<T>, instances: impl IntoIterator<Item = ActorRef<T>>) -> Self	data-value
+pub fn fraktor_actor_typed::receptionist::Listing::service_instances<T: Send + 'static>(&self, key: &ServiceKey<T>) -> Vec<ActorRef<T>>	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Listing::services_were_added_or_removed(&self) -> bool	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Listing::with_reachability<T: Send + 'static>(key: &ServiceKey<T>, reachable: impl IntoIterator<Item = ActorRef<T>>, all: impl IntoIterator<Item = ActorRef<T>>, services_were_added_or_removed: bool) -> Self	data-value
+pub fn fraktor_actor_typed::receptionist::Receptionist::actor_ref(&self) -> &ActorRef<ReceptionistCommand>	data-value
+pub fn fraktor_actor_typed::receptionist::Receptionist::deregister<T: Send + 'static>(key: &ServiceKey<T>, instance: ActorRef<T>) -> ReceptionistCommand	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Receptionist::deregister_with_reply<T: Send + 'static>(key: &ServiceKey<T>, instance: ActorRef<T>, reply_to: ActorRef<Deregistered>) -> ReceptionistCommand	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Receptionist::find<T>(key: &ServiceKey<T>, reply_to: ActorRef<Listing>) -> ReceptionistCommand	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Receptionist::get(system: &(impl ClassicActorSystemProvider + ?Sized)) -> Arc<Self>	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Receptionist::register<T: Send + 'static>(key: &ServiceKey<T>, instance: ActorRef<T>) -> ReceptionistCommand	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Receptionist::register_with_reply<T: Send + 'static>(key: &ServiceKey<T>, instance: ActorRef<T>, reply_to: ActorRef<Registered>) -> ReceptionistCommand	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Receptionist::subscribe<T>(key: &ServiceKey<T>, subscriber: ActorRef<Listing>) -> ReceptionistCommand	typed-receptionist
+pub fn fraktor_actor_typed::receptionist::Registered::is_for_key<T>(&self, key: &ServiceKey<T>) -> bool	data-value
+pub fn fraktor_actor_typed::receptionist::Registered::key(&self) -> &ServiceKeyId	data-value
+pub fn fraktor_actor_typed::receptionist::Registered::new<T: Send + 'static>(key: &ServiceKey<T>, instance: ActorRef<T>) -> Self	data-value
+pub fn fraktor_actor_typed::receptionist::Registered::service_instance<T: Send + 'static>(&self, key: &ServiceKey<T>) -> ActorRef<T>	data-value
+pub fn fraktor_actor_typed::receptionist::ServiceKey::id(&self) -> &str	data-value
+pub fn fraktor_actor_typed::receptionist::ServiceKey::identity(&self) -> &ServiceKeyId	data-value
+pub fn fraktor_actor_typed::receptionist::ServiceKey::new(id: impl AsRef<str>) -> Self	data-value
+pub fn fraktor_actor_typed::receptionist::ServiceKeyId::id(&self) -> &str	data-value
+pub fn fraktor_actor_typed::receptionist::ServiceKeyId::protocol_name(&self) -> &'static str	data-value
 pub fn fraktor_actor_typed::scheduler::Scheduler::schedule_at_fixed_rate(&self, initial_delay: Duration, interval: Duration, task: Arc<dyn SchedulerTask>, executor: Arc<dyn TaskExecutor>) -> Result<Arc<dyn Cancellable>, ScheduleError>	gap-typed-runtime
 pub fn fraktor_actor_typed::scheduler::Scheduler::schedule_once(&self, delay: Duration, task: Arc<dyn SchedulerTask>, executor: Arc<dyn TaskExecutor>) -> Result<Arc<dyn Cancellable>, ScheduleError>	gap-typed-runtime
 pub fn fraktor_actor_typed::scheduler::Scheduler::schedule_with_fixed_delay(&self, initial_delay: Duration, delay: Duration, task: Arc<dyn SchedulerTask>, executor: Arc<dyn TaskExecutor>) -> Result<Arc<dyn Cancellable>, ScheduleError>	gap-typed-runtime
@@ -2912,6 +2949,15 @@ pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_at_fixed_rate(&se
 pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_at_fixed_rate_with_initial(&self, key: impl Into<TimerKey>, msg: T, initial_delay: Duration, interval: Duration)	gap-typed-runtime
 pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_with_fixed_delay(&self, key: impl Into<TimerKey>, msg: T, delay: Duration)	gap-typed-runtime
 pub fn fraktor_actor_typed::timer::TimerScheduler::start_timer_with_fixed_delay_with_initial(&self, key: impl Into<TimerKey>, msg: T, initial_delay: Duration, delay: Duration)	gap-typed-runtime
+pub fn fraktor_actor_typed_domain::receptionist::Registry::deregister(&mut self, key: &K, actor: &A) -> Option<bool>	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::register(&mut self, key: &K, actor: A, instance: S) -> bool	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::service_terminated(&mut self, actor: &A) -> Vec<K>	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::services(&self, key: &K) -> impl Iterator<Item = & S>	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::services_of(&self, actor: &A) -> Vec<K>	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::subscribe(&mut self, key: &K, actor: A, subscriber: U) -> bool	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::subscriber_terminated(&mut self, actor: &A)	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::subscribers(&self, key: &K) -> impl Iterator<Item = & U>	typed-receptionist
+pub fn fraktor_actor_typed_domain::receptionist::Registry::subscriptions_of(&self, actor: &A) -> Vec<K>	typed-receptionist
 pub fn fraktor_stream::dsl::Compression::deflate() -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::Compression::deflate_with(level: i32, nowrap: bool) -> Box<dyn FlowStage>	stream-compression-stage
 pub fn fraktor_stream::dsl::Compression::deflate_with_auto_flush(level: i32, nowrap: bool, auto_flush: bool) -> Box<dyn FlowStage>	stream-compression-stage
@@ -4069,6 +4115,8 @@ pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::name(&self) ->
 pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::new(name: &str) -> Self	typed-stub-system-lifecycle
 pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::path(&self) -> &ActorPath	typed-system-test-harness
 pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::print_tree(&self) -> &'static str	typed-system-test-harness
+pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::receptionist(&self) -> ActorRef<ReceptionistCommand>	typed-system-test-harness
+pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::receptionist_inbox(&self) -> &TestInbox<ReceptionistCommand>	typed-system-test-harness
 pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::root_path(&self) -> &RootActorPath	typed-system-test-harness
 pub fn fraktor_testkit_typed::behavior_test_kit::ActorSystemStub::terminate(&self)	typed-stub-system-lifecycle
 pub fn fraktor_testkit_typed::behavior_test_kit::AskInitiated::adapt_response<Res: Send + 'static>(&self, response: Res) -> T	gap-testkit-state
@@ -4098,6 +4146,7 @@ pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::is_alive(&self
 pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::log_entries(&self) -> Vec<CapturedLogEvent>	gap-testkit-state
 pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::named(initial_behavior: Behavior<T>, name: &str) -> Self	gap-testkit-state
 pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::new(initial_behavior: Behavior<T>) -> Self	gap-testkit-state
+pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::receptionist_inbox(&self) -> &TestInbox<ReceptionistCommand>	typed-system-test-harness
 pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::retrieve_all_effects(&mut self) -> Vec<Effect<T>>	gap-testkit-state
 pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::retrieve_effect(&mut self) -> Effect<T>	gap-testkit-state
 pub fn fraktor_testkit_typed::behavior_test_kit::BehaviorTestKit::returned_behavior(&self) -> &Behavior<T>	gap-testkit-state
@@ -4724,6 +4773,15 @@ pub fraktor_actor_typed_domain::behavior::NextBehaviorStep::Replace	gap-actor-do
 pub fraktor_actor_typed_domain::behavior::NextBehaviorStep::Resolve	gap-actor-domain
 pub fraktor_actor_typed_domain::behavior::NextBehaviorStep::Stop	gap-actor-domain
 pub fraktor_actor_typed_domain::behavior::NextBehaviorStep::Unhandled	gap-actor-domain
+pub fraktor_actor_typed_domain::receptionist::Membership::registered: bool	data-value
+pub fraktor_actor_typed_domain::receptionist::Membership::subscribed: bool	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistAction::Deregister { has_registration: bool }	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistAction::Register	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistAction::ServiceTerminated	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistAction::Subscribe	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistAction::SubscriberTerminated	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistTransition::membership: Membership	data-value
+pub fraktor_actor_typed_domain::receptionist::ReceptionistTransition::publish: bool	data-value
 pub fraktor_stream_kernel::async_time::StreamTimeoutKind::Backpressure	gap-stream-runtime
 pub fraktor_stream_kernel::async_time::StreamTimeoutKind::Completion	gap-stream-runtime
 pub fraktor_stream_kernel::async_time::StreamTimeoutKind::Idle	gap-stream-runtime
@@ -5195,15 +5253,18 @@ pub mod fraktor_actor_typed::eventstream	namespace
 pub mod fraktor_actor_typed::internal	namespace
 pub mod fraktor_actor_typed::internal::actor_ref	namespace
 pub mod fraktor_actor_typed::internal::context	namespace
+pub mod fraktor_actor_typed::internal::receptionist	namespace
 pub mod fraktor_actor_typed::internal::supervision	namespace
 pub mod fraktor_actor_typed::internal::timer	namespace
 pub mod fraktor_actor_typed::logging	namespace
 pub mod fraktor_actor_typed::pattern	namespace
 pub mod fraktor_actor_typed::props	namespace
+pub mod fraktor_actor_typed::receptionist	namespace
 pub mod fraktor_actor_typed::scheduler	namespace
 pub mod fraktor_actor_typed::stash	namespace
 pub mod fraktor_actor_typed::timer	namespace
 pub mod fraktor_actor_typed_domain::behavior	namespace
+pub mod fraktor_actor_typed_domain::receptionist	namespace
 pub mod fraktor_stream::dsl	namespace
 pub mod fraktor_stream_kernel::async_map	namespace
 pub mod fraktor_stream_kernel::async_time	namespace
@@ -5614,14 +5675,25 @@ pub struct fraktor_actor_typed::context::SentAsk<T: 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::eventstream::DeadLetter	gap-actor-event
 pub struct fraktor_actor_typed::eventstream::Dropped	data-value
 pub struct fraktor_actor_typed::eventstream::UnhandledMessage	gap-actor-event
+pub struct fraktor_actor_typed::internal::receptionist::LocalReceptionist	data-value
 pub struct fraktor_actor_typed::logging::TraceLogEvent	gap-actor-event
 pub struct fraktor_actor_typed::pattern::StatusReply<T>	gap-typed-runtime
 pub struct fraktor_actor_typed::props::Props	gap-typed-runtime
 pub struct fraktor_actor_typed::props::PropsLookup	data-value
+pub struct fraktor_actor_typed::receptionist::Deregistered	data-value
+pub struct fraktor_actor_typed::receptionist::Listing	data-value
+pub struct fraktor_actor_typed::receptionist::Receptionist	data-value
+pub struct fraktor_actor_typed::receptionist::ReceptionistCommand	data-value
+pub struct fraktor_actor_typed::receptionist::Registered	data-value
+pub struct fraktor_actor_typed::receptionist::ServiceKey<T>	data-value
+pub struct fraktor_actor_typed::receptionist::ServiceKeyId	data-value
 pub struct fraktor_actor_typed::stash::StashBuffer<T: 'static>	gap-typed-runtime
 pub struct fraktor_actor_typed::stash::StashOverflowException	gap-typed-runtime
 pub struct fraktor_actor_typed::timer::TimerKey	gap-typed-runtime
 pub struct fraktor_actor_typed::timer::TimerScheduler<T: 'static>	gap-typed-runtime
+pub struct fraktor_actor_typed_domain::receptionist::Membership	data-value
+pub struct fraktor_actor_typed_domain::receptionist::ReceptionistTransition	data-value
+pub struct fraktor_actor_typed_domain::receptionist::Registry<K, A, S, U>	data-value
 pub struct fraktor_stream::dsl::Compression	namespace-type
 pub struct fraktor_stream::dsl::FileIO	namespace-type
 pub struct fraktor_stream::dsl::Framing	namespace-type

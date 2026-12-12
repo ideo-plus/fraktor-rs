@@ -38,6 +38,7 @@ use crate::{
   behavior::Behavior,
   internal::adapter::{ActorAdapter, ClassicRef},
   props::Props,
+  receptionist::{Receptionist, ReceptionistCommand},
   scheduler::Scheduler,
 };
 
@@ -233,6 +234,18 @@ impl<T: Send + 'static> ActorSystem<T> {
     self.classic.execution_context()
   }
 
+  /// Returns the actor that registers and discovers services in this system.
+  ///
+  /// Mirrors `ActorSystem.receptionist`. The first access creates the
+  /// system's receptionist.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the kernel cannot create the receptionist.
+  pub fn receptionist(&self) -> ActorRef<ReceptionistCommand> {
+    Receptionist::get(self).actor_ref().clone()
+  }
+
   /// Starts an actor below `/system` named `name` that runs `behavior`.
   ///
   /// Mirrors `ActorSystem.systemActorOf`, which libraries and the test kit
@@ -323,5 +336,9 @@ impl<T: Send + 'static> ActorSystemView for ActorSystem<T> {
 
   fn is_terminated(&self) -> bool {
     self.when_terminated().is_completed()
+  }
+
+  fn receptionist(&self) -> ActorRef<ReceptionistCommand> {
+    self.receptionist()
   }
 }

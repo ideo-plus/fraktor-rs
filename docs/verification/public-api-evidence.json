@@ -1456,6 +1456,38 @@
     ],
     "scope": "空の列では該当位置がなく、先頭が指定した種類なら位置ゼロを返す。"
   },
+  "typed-receptionist": {
+    "mbt": [
+      "local-receptionist"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/local_receptionist.qnt#register",
+      "crates/fraktor-actor-typed/specs/local_receptionist.qnt#deregister",
+      "crates/fraktor-actor-typed/specs/local_receptionist.qnt#find",
+      "crates/fraktor-actor-typed/specs/local_receptionist.qnt#subscribe",
+      "crates/fraktor-actor-typed/specs/local_receptionist.qnt#terminate",
+      "crates/fraktor-actor-typed/specs/local_receptionist.qnt#invariant"
+    ],
+    "scope": "実際の系で receptionist を拡張として起動し、登録・解除・検索・購読・登録者の終了の後の一覧、購読者への通知、応答を Quint のトレースと毎段照合する。"
+  },
+  "typed-receptionist-membership": {
+    "lean": [
+      "tools/lean/TypedReceptionist/Proofs.lean#register_updates_service_and_publishes",
+      "tools/lean/TypedReceptionist/Proofs.lean#deregister_preserves_subscription_and_requires_known_service",
+      "tools/lean/TypedReceptionist/Proofs.lean#deregister_refines_registry",
+      "tools/lean/TypedReceptionist/Proofs.lean#subscribe_preserves_the_service_set",
+      "tools/lean/TypedReceptionist/Proofs.lean#service_termination_removes_the_service_and_publishes",
+      "tools/lean/TypedReceptionist/Proofs.lean#subscriber_termination_removes_the_subscription_silently",
+      "tools/lean/TypedReceptionist/Proofs.lean#either_role_keeps_the_entry",
+      "tools/lean/TypedReceptionist/Proofs.lean#merge_collects_roles",
+      "tools/lean/TypedReceptionist/Proofs.lean#roles_across_keys_hold_a_role_held_under_any_key",
+      "tools/lean/TypedReceptionist/Proofs.lean#register_watches_an_actor_without_a_service",
+      "tools/lean/TypedReceptionist/Proofs.lean#subscribe_watches_an_actor_without_a_subscription",
+      "tools/lean/TypedReceptionist/Proofs.lean#other_commands_add_no_watch",
+      "tools/lean/TypedReceptionist/Proofs.lean#the_last_service_ends_the_service_watch"
+    ],
+    "scope": "1 つのキーと actor の組の登録・購読の有無が、登録・解除・購読・役ごとの終了でどう変わり、いつ購読者に知らせるかを証明する。全キーの役を merge で畳んだ結果から、Register・Subscribe が役ごとの watch を張るか、最後のサービスの解除が watch を外すかを決める判定も証明する（キーの走査は Registry の側で、証明の対象外）。"
+  },
   "typed-spawn-props": {
     "quint": [
       "crates/fraktor-actor-typed/specs/typed_props_spawn.qnt#spawnNamed",

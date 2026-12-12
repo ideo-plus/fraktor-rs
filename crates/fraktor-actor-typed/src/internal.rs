@@ -22,5 +22,6 @@ pub mod actor_ref;
 pub(crate) mod adapter;
 pub(crate) mod behavior;
 pub mod context;
+pub mod receptionist;
 pub mod supervision;
 pub mod timer;

@@ -26,6 +26,7 @@ use fraktor_actor_kernel::kernel::actor::supervision::ActorError;
 use fraktor_actor_typed::{
   actor_ref::ActorRef,
   behavior::{Behavior, Signal},
+  receptionist::ReceptionistCommand,
 };
 
 use crate::behavior_test_kit::{
@@ -207,6 +208,12 @@ impl<T: Send + 'static> BehaviorTestKit<T> {
   /// Returns the inbox of the actor's own reference.
   pub fn self_inbox(&self) -> &TestInbox<T> {
     self.context.self_inbox()
+  }
+
+  /// Returns the inbox collecting commands sent to the test system's
+  /// receptionist.
+  pub fn receptionist_inbox(&self) -> &TestInbox<ReceptionistCommand> {
+    self.context.system().receptionist_inbox()
   }
 
   /// Returns a shared reference to the context the behavior runs with.

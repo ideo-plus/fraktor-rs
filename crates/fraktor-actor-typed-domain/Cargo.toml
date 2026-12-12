@@ -6,8 +6,7 @@ edition = "2021"
 license = "Apache-2.0"
 publish = false
 
-# No dependencies, of any kind: the whole crate is translated to Lean with
-# Charon and Aeneas, and scripts/check_crate_dependencies.py keeps it so.
+# Charon and Aeneas extract decision functions directly from this crate.
 
 [lints]
 workspace = true
