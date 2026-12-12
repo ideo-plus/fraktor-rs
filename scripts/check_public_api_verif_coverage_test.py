@@ -101,6 +101,15 @@ class CoverageGateTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("1 API", result.stdout)
 
+    def test_quint_run_can_be_cited_as_evidence(self):
+        self.write(SPEC, "module counter {\n  action step = true\n  run observesZero = step\n}\n")
+        self.profile["quint"] = [f"{SPEC}#observesZero"]
+        self.write_profile(self.profile)
+        intact = self.run_gate()
+        self.assertEqual(0, intact.returncode, intact.stderr)
+        self.write(SPEC, "module counter {\n  action step = true\n  // run observesZero = step\n}\n")
+        self.assert_rejected("[BROKEN_EVIDENCE]", "Quint declaration `observesZero` not found")
+
     def test_unregistered_public_declarations_fail_with_location_and_fix(self):
         cases = (
             ("pub fn run() {}", "pub fn demo::run()"),

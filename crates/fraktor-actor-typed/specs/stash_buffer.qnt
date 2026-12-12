@@ -35,7 +35,9 @@ module stash_buffer {
   pure val MaxSteps = Capacity
   pure val Reactions = Set("none", "stash", "stashTwice", "clear", "clearThenStash")
 
-  type Buffer = { buffer: List[int], cleared: Set[int], clearedCount: int, overflows: int, nextId: int }
+  type Buffer = {
+    buffer: List[int], cleared: Set[int], clearedCount: int, overflows: int, nextId: int, preservedOnOverflow: bool,
+  }
   type Call = { store: Buffer, delivered: List[int], remaining: int, taken: int }
 
   var buffer: List[int]
@@ -46,6 +48,7 @@ module stash_buffer {
   var clearedCount: int
   var overflows: int
   var nextId: int
+  var preservedOnOverflow: bool
   // The inputs of the last call, which the replay passes on: its `n`
   // (0 for `unstashAll`) and its reactions.
   var requested: int
@@ -61,8 +64,11 @@ module stash_buffer {
   pure def add(store: Buffer): Buffer =
     if (store.buffer.length() < Capacity)
       { ...store, buffer: store.buffer.append(store.nextId), nextId: store.nextId + 1 }
-    else
-      { ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }
+    else {
+      val rejected = { ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }
+      // Check the whole queue at rejection and retain any failure after the queue drains.
+      { ...rejected, preservedOnOverflow: (store.preservedOnOverflow and rejected.buffer == store.buffer) }
+    }
 
   pure def empty(store: Buffer): Buffer =
     {
@@ -111,9 +117,13 @@ module stash_buffer {
     clearedCount' = store.clearedCount,
     overflows' = store.overflows,
     nextId' = store.nextId,
+    preservedOnOverflow' = store.preservedOnOverflow,
   }
 
-  val current: Buffer = { buffer: buffer, cleared: cleared, clearedCount: clearedCount, overflows: overflows, nextId: nextId }
+  val current: Buffer = {
+    buffer: buffer, cleared: cleared, clearedCount: clearedCount, overflows: overflows, nextId: nextId,
+    preservedOnOverflow: preservedOnOverflow,
+  }
 
   action init = all {
     buffer' = [],
@@ -122,6 +132,7 @@ module stash_buffer {
     clearedCount' = 0,
     overflows' = 0,
     nextId' = 1,
+    preservedOnOverflow' = true,
     requested' = 0,
     reactions' = [],
     startSize' = 0,
@@ -226,6 +237,7 @@ module stash_buffer {
     ids.indices().forall(i => i == 0 or ids[i - 1] < ids[i])
 
   val withinCapacity = buffer.length() <= Capacity
+  val overflowPreservesContents = preservedOnOverflow
   val firstInFirstOut = increasing(delivered) and increasing(buffer)
   val callTakesAtMostItsStartSize = taken <= startSize
   val clearedNeverDelivered = delivered.foldl(true, (ok, id) => ok and not(cleared.contains(id)))
@@ -239,7 +251,7 @@ module stash_buffer {
   val deliveredBeforeBuffered =
     delivered.length() == 0 or buffer.length() == 0 or delivered[delivered.length() - 1] < buffer.head()
   val invariant = withinCapacity and firstInFirstOut and callTakesAtMostItsStartSize and clearedNeverDelivered
-    and messagesConserved and deliveredBeforeBuffered
+    and messagesConserved and deliveredBeforeBuffered and overflowPreservesContents
 
   // StashBufferSpec "be able to stash while unstashing": the message the
   // behavior stashes again goes to the tail and stays for the next call.
@@ -273,12 +285,23 @@ module stash_buffer {
       .then(call(0, ["clearThenStash"]))
       .expect(delivered == [1, 3] and buffer == [] and cleared == Set(2))
 
-  // StashBufferSpec "enforce capacity" with this model's capacity.
+  // StashBufferSpec "enforce capacity" and StashBufferImpl.scala:73-89.
   run enforceCapacityTest =
     init
       .then(stash).then(stash).then(stash)
       .then(stash)
-      .expect(buffer == [1, 2, 3] and overflows == 1)
+      .then(call(0, []))
+      .expect(buffer == [] and delivered == [1, 2, 3] and overflows == 1 and overflowPreservesContents)
+
+  // StashBufferSpec "process elements in the right order" and
+  // "unstash to returned behaviors": a partial call delivers the head
+  // and leaves the tail for the next call.
+  run processInOrderTest =
+    init
+      .then(stash).then(stash).then(stash)
+      .then(call(1, []))
+      .then(call(0, []))
+      .expect(buffer == [] and delivered == [1, 2, 3])
 
   // A call for fewer messages than the buffer holds leaves the rest, and
   // a clear drops it.

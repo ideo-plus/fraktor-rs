@@ -15,7 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 // Replays the runs of crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt
-// on a real StashBuffer (#1312). A `lend(i)` step reads the message at
+// in a typed ActorSystem (#1312). A `lend(i)` step reads the message at
 // position `i` with `exists` and replays the next steps inside that read, up
 // to the `giveBack` that ends it. The fixtures come from
 // scripts/quint_fixtures/stash_buffer_lending.py.
@@ -31,7 +31,7 @@ use fraktor_actor_typed::{
   context::ActorContext,
   stash::StashBuffer,
 };
-use fraktor_testkit_typed::behavior_test_kit::StubbedActorContext;
+use fraktor_testkit_typed::actor_test_kit::ActorTestKit;
 use serde::Deserialize;
 
 const CAPACITY: usize = 3;
@@ -52,15 +52,23 @@ struct Row {
 }
 
 #[derive(Debug)]
+struct Actual {
+  entries: Option<Vec<u32>>,
+  size: usize,
+  loans: Vec<u32>,
+  delivered: Vec<u32>,
+  failures: u32,
+}
+
+#[derive(Debug)]
 struct Diverged {
   step: String,
   model: Observed,
-  buffer: Observed,
+  buffer: Actual,
 }
 
 struct Replay {
   buffer: StashBuffer<u32>,
-  context: StubbedActorContext<u32>,
   delivered: Arc<Mutex<Vec<u32>>>,
   next_id: u32,
   failures: u32,
@@ -71,7 +79,6 @@ impl Replay {
   fn new() -> Self {
     Self {
       buffer: StashBuffer::new(CAPACITY),
-      context: StubbedActorContext::new("StashBufferLendingMbt"),
       delivered: Arc::new(Mutex::new(Vec::new())),
       next_id: 0,
       failures: 0,
@@ -89,18 +96,15 @@ impl Replay {
 
   // What the buffer shows. While a read holds a message, the buffer cannot
   // be walked, so only its size is compared then.
-  fn observe(&self, model: &Observed) -> Observed {
-    let entries = if self.loans.is_empty() {
+  fn observe(&self) -> Actual {
+    let entries = self.loans.is_empty().then(|| {
       let mut entries = Vec::new();
       self.buffer.for_each(|id| entries.push(*id));
       entries
-    } else if self.buffer.size() == model.entries.len() {
-      model.entries.clone()
-    } else {
-      vec![0; self.buffer.size()]
-    };
-    Observed {
+    });
+    Actual {
       entries,
+      size: self.buffer.size(),
       loans: self.loans.clone(),
       delivered: self.delivered.lock().expect("delivered").clone(),
       failures: self.failures,
@@ -108,8 +112,14 @@ impl Replay {
   }
 
   fn check(&self, row: &Row) -> Result<(), Box<Diverged>> {
-    let buffer = self.observe(&row.state);
-    if buffer == row.state {
+    let buffer = self.observe();
+    let expected = &row.state;
+    if buffer.size == expected.entries.len()
+      && buffer.entries.as_ref().is_none_or(|entries| entries == &expected.entries)
+      && buffer.loans == expected.loans
+      && buffer.delivered == expected.delivered
+      && buffer.failures == expected.failures
+    {
       Ok(())
     } else {
       Err(Box::new(Diverged { step: row.action.clone(), model: row.state.clone(), buffer }))
@@ -127,7 +137,12 @@ impl Replay {
 
   // Replays rows from `next` until the run ends or a `giveBack` ends the
   // read this call runs in; returns the index after the last row it took.
-  fn replay(&mut self, rows: &[Row], mut next: usize) -> Result<usize, Box<Diverged>> {
+  fn replay(
+    &mut self,
+    context: &mut dyn ActorContext<u32>,
+    rows: &[Row],
+    mut next: usize,
+  ) -> Result<usize, Box<Diverged>> {
     while let Some(row) = rows.get(next) {
       next += 1;
       match row.action.as_str() {
@@ -139,17 +154,15 @@ impl Replay {
         | "clear" => self.buffer.clear(),
         | "takeHead" => {
           let behavior = self.recording();
-          let buffer = self.buffer.clone();
-          let context = &mut self.context;
-          if let Err(failure) = panic::catch_unwind(AssertUnwindSafe(|| buffer.unstash(context, behavior, 1, |id| id)))
-          {
+          let take = panic::catch_unwind(AssertUnwindSafe(|| self.buffer.unstash(context, behavior, 1, |id| id)));
+          if let Err(failure) = take {
             self.refused(failure, 0);
           }
         },
         | "giveBack" => return Ok(next),
         | lend if lend.starts_with("lend(") => {
           let position: usize = lend["lend(".len()..lend.len() - 1].parse().expect("a position");
-          next = self.lend(rows, row, next, position)?;
+          next = self.lend(context, rows, row, next, position)?;
           continue;
         },
         | other => panic!("unmapped Quint action {other}"),
@@ -162,7 +175,14 @@ impl Replay {
   // Reads the message at `position` and replays the following rows inside
   // the read. It checks the `lend` row itself: inside the read when it
   // succeeds, and the `giveBack` that ends it once the read returns.
-  fn lend(&mut self, rows: &[Row], row: &Row, next: usize, position: usize) -> Result<usize, Box<Diverged>> {
+  fn lend(
+    &mut self,
+    context: &mut dyn ActorContext<u32>,
+    rows: &[Row],
+    row: &Row,
+    next: usize,
+    position: usize,
+  ) -> Result<usize, Box<Diverged>> {
     let buffer = self.buffer.clone();
     let mut seen = 0;
     let mut inside: Option<Result<usize, Box<Diverged>>> = None;
@@ -173,7 +193,7 @@ impl Replay {
           return false;
         }
         self.loans.push(*id);
-        inside = Some(self.check(row).and_then(|()| self.replay(rows, next)));
+        inside = Some(self.check(row).and_then(|()| self.replay(context, rows, next)));
         self.loans.pop();
         true
       })
@@ -201,11 +221,25 @@ fn runs(json: &str) -> Vec<(String, Vec<Row>)> {
     .collect()
 }
 
-fn replay(rows: &[Row]) -> Result<(), Box<Diverged>> {
+fn replay_rows(context: &mut dyn ActorContext<u32>, rows: &[Row]) -> Result<(), Box<Diverged>> {
   let mut replay = Replay::new();
-  let end = replay.replay(rows, 0)?;
+  let end = replay.replay(context, rows, 0)?;
   assert_eq!(end, rows.len(), "every row is replayed");
   Ok(())
+}
+
+fn replay(rows: Vec<Row>) -> Result<(), Box<Diverged>> {
+  let mut kit = ActorTestKit::new("StashBufferLendingMbt");
+  let result = kit.create_test_probe::<Result<(), Box<Diverged>>>();
+  let reply = result.actor_ref().clone();
+  let actor = kit.spawn(Behaviors::receive(move |context, _: u32| {
+    reply.tell(replay_rows(context, &rows));
+    Behaviors::same()
+  }));
+  actor.tell(0);
+  let observed = result.receive_message();
+  kit.shutdown_test_kit();
+  observed
 }
 
 #[test]
@@ -213,7 +247,7 @@ fn stash_buffer_lending_replays_the_selected_runs() {
   let runs = runs(include_str!("stash_buffer_lending_traces.json"));
   assert_eq!(runs.len(), 5, "every run of the fixture is replayed");
   for (run, rows) in runs {
-    if let Err(diverged) = replay(&rows) {
+    if let Err(diverged) = replay(rows) {
       panic!("{run}: {diverged:?}");
     }
   }
@@ -221,11 +255,11 @@ fn stash_buffer_lending_replays_the_selected_runs() {
 
 // Replays the only run of a broken model's fixture, which must part from the
 // real buffer at `step`, and hands both sides of that step to `parted`.
-fn rejects(json: &str, run: &str, step: &str, parted: impl Fn(&Observed, &Observed) -> bool) {
+fn rejects(json: &str, run: &str, step: &str, parted: impl Fn(&Observed, &Actual) -> bool) {
   let runs = runs(json);
   assert_eq!(runs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), [run], "the broken run is replayed");
   for (run, rows) in runs {
-    match replay(&rows).map_err(|diverged| *diverged) {
+    match replay(rows).map_err(|diverged| *diverged) {
       | Err(Diverged { step: at, model, buffer }) if at == step && parted(&model, &buffer) => {},
       | Ok(()) => panic!("{run}: the buffer follows the broken model"),
       | Err(diverged) => panic!("{run}: the replay must part at {step}: {diverged:?}"),
@@ -241,7 +275,7 @@ fn stash_buffer_lending_rejects_a_take_that_removes_the_lent_head() {
     include_str!("stash_buffer_lending_takes_the_lent_head_traces.json"),
     "takeLentHeadTest",
     "takeHead",
-    |model, buffer| model.entries == [2] && buffer.entries.len() == 2 && buffer.failures == 1,
+    |model, buffer| model.entries == [2] && buffer.size == 2 && buffer.failures == 1,
   );
 }
 

@@ -7,5 +7,9 @@
   "job": "check",
   "step": "cargo test",
   "fixture": "crates/fraktor-testkit-typed/tests/stash_buffer_lending_delivers_the_lent_head_traces.json",
-  "generator": "scripts/quint_run_fixtures.py"
+  "generator": "scripts/quint_run_fixtures.py",
+  "layer": "runtime",
+  "target_crate": "fraktor-actor-typed",
+  "mode": "fixture",
+  "role": "negative"
 }

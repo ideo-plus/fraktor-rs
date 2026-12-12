@@ -56,13 +56,26 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 - `negative_control_runs`：壊した版（`FaultMode`）で不変条件が破れる run。Gherkin のシナリオにはせず、ここで EARS に直接結び、破れる不変条件（`breaks`）を持つ（中将の決定 1）。Gherkin に残すのは受け入れの具体例、つまり正の例と、EARS の「望ましくない振る舞い」の例だけにして、人が読む量を減らす。Quint の run は、シナリオか `negative_control_runs` のどちらかから必ずたどれる。
 - `source_cases`：原典のケースごとの結び（`node` と `case`）。`scenarios`（EARS へ）、`gaps`（issue で追う結べない理由。`scenarios` を持たないケースでは穴に数える。数え方は 4 節）、`other_domain`、`excluded`（理由と承認の場所。`approval` に `ledger/nodes.yaml` と書けば同じケースの `cases.excluded` の `approved_by` つきの行が、`docs/pekko-differences.md` と書けばそのケースの名前を書いた行が要る。場所の名前だけでは通さない）のどれかを持つ。台帳の `cases.excluded` にあるケースは、ここに書かなくても外した行として数える。外してよいのは、オーナーが承認した除外（Java・Scala 固有で、目的を Rust で達成しているもの）と承認済みの環境の違いだけである。
 - `other_domain`：別の `.qnt` に分かれた振る舞い。`domain`・`spec`・`reason` を持つ（中将の決定 2）。その領域の `specs/requirements/<domain>/` がまだ無ければ「置き場待ち」として通し、検査の出力に一覧で出す。
+- `public_contracts`：公開 API から観測する性質。契約 ID と同じ ID を[公開 API 台帳](../verification/public-api-coverage.tsv)と[証拠プロファイル](../verification/public-api-evidence.json)で使う。プロファイルの `scope` が観測値と順序を、`quint` と `mbt` が検証を示す。契約の行には `pekko_sources` を置く。原典との差異があれば `difference` で差異記録を指し、`approval` に承認状況を書く。原典ケースの `other_domain.contract` からも契約を引ける。
+- `implementation_properties`：内部で守る性質。`rule` に性質、`quint` に宣言の参照、`contract` に対応する契約 ID を置く。公開契約と実装仕様の追加で原典ケースの移植件数は増えない。
 - `gaps`：今の仕様で結べない理由。追跡の issue（`#N`）を必ず持つ。原典のケースから指すか、`ears_ids` でその EARS を破る負の対照が無いことを示す（4 節の `ears-negative-control`）。
 
 `MBT` の再生の名前は `mbt-replays/*.json` の `test` が正なので、`links.yaml` には再生の登録のパスだけを書く。検証機は、その登録の `spec` が対象の `.qnt` であることと、結んだ run が `excluded_runs` に無いことを見る。1 つのシナリオに再生される run と再生されない run が並ぶとき（`SCN-DW-003`）は、再生されない run の名前を `mbt_excluded_reason` に書けば通る。
 
+### StashBuffer の公開観測と対照
+
+[公開 API の証拠プロファイル](../verification/public-api-evidence.json)の `mbt` が下表の登録を指す。各再生は、実際の typed ActorSystem に起動したアクターへメッセージを送り、受信時の `ActorContext` で Quint のトレースを走らせる。
+
+| 契約・再生登録 | 再生試験 | Rust の内部手順を変えた正例と実測 |
+|---|---|---|
+| [stash-buffer-fifo](../../mbt-replays/stash-buffer-fifo.json) | `stash_buffer_replays_fifo` | `take_head` の `pop_front()` を `remove(0)` に替えた。1 件の取り出しで 1 を配送して [2, 3] が残り、続く取り出しで 2、3 の順に配送して空になった。試験は exit 0。 |
+| [stash-buffer-overflow](../../mbt-replays/stash-buffer-overflow.json) | `stash_buffer_replays_overflow_and_preservation` | `try_stash` の `len == capacity` を `capacity.saturating_sub(len) == 0` に替えた。4 の格納は拒否され、[1, 2, 3] が残り、続く取り出しで 1、2、3 の順に配送して空になった。試験は exit 0。 |
+
+対照を再現するには、別の作業ツリーの `crates/fraktor-actor-typed/src/stash/stash_buffer.rs` に表の置換を一つずつ適用する。各置換で `heavy-queue run -- cargo test -p fraktor-testkit-typed --test stash_buffer_mbt_test <再生試験> -- --exact` を実行する。
+
 ## 4. 検証機の規則
 
-`tools/requirements-trace/requirements_trace.py`。規則は `trace_rules.py` と `trace_refs.py` にあり、領域を読んで指摘（規則、領域、鍵）を返すだけで副作用を持たない。
+`tools/requirements-trace/requirements_trace.py`。規則は領域を読んで指摘（規則、領域、鍵）を返す。
 
 | 規則 | 落とすもの | #1826 の受け入れ条件 |
 |---|---|---|
@@ -81,6 +94,8 @@ EARS の定型は `ears-patterns.yaml` の表（データ）で持ち、行を�
 | `ears-negative-control` | EARS に、それを破る負の対照の run も、`ears_ids` で指す GAP も無い | 不変条件の強さ（案 A） |
 | `gap` | GAP に issue が無い、どのケースからも `ears_ids` からも指されない | GAP |
 | `other-domain` | ほかの領域への結びに理由か `.qnt` が無い | 中将の決定 2 |
+| `public-contract` | 原典の根拠、同じ ID の公開 API・証拠プロファイル、対応する実装仕様、差異記録・承認状況の欠落。StashBuffer は公開 API 台帳から逆引きし、台帳が指す契約の欠落も検出する | #2581 |
+| `implementation-property` | 対応する契約 ID、内部で守る性質、Quint 宣言の欠落 | #2581 |
 | `review` | 状態が 2 つのどれでもない、`reviewed` なのに `reviewed_by`・`reviewed_at` が空、`reviewed` の後に中身が変わった | 状態 |
 | `internal` | 規則が想定外の形の入力で例外を出した（検査全体と日次の issue の更新を止めず、指摘にする） | 検証機 |
 

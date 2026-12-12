@@ -676,6 +676,38 @@
     ],
     "scope": "生成した頻度列と構成について、カウンタの上限、加算とリセット、構成の検証を調べる。"
   },
+  "stash-buffer-fifo": {
+    "mbt": [
+      "stash-buffer-fifo"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#firstInFirstOut",
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#processInOrderTest"
+    ],
+    "scope": "1、2、3 の順に格納すると for_each のコールバックは [1, 2, 3] の順に呼ばれる。unstash で 1 件を要求すると Behavior が 1 を受け取り、for_each で観測する残りは [2, 3] になる。unstash_all で Behavior が 2、3 の順に受け取り、バッファは空になる。実 ActorSystem で stash_buffer_replays_fifo が照合する。内部の pop_front() を remove(0) に替えた対照でも同じ公開観測を得た（docs/design/srs-ears-gherkin-pilot.md の「StashBuffer の公開観測と対照」）。"
+  },
+  "stash-buffer-lending": {
+    "mbt": [
+      "stash-buffer-lending"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#lendAgainTest",
+      "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#nestedReadsTest",
+      "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#takeLentHeadTest"
+    ],
+    "scope": "実 ActorSystem の stash_buffer_lending_replays_the_selected_runs は、先頭を読む exists のコールバックから同じバッファを呼ぶ。内側の exists は先頭を再読する（追跡先 https://github.com/ideo-plus/fraktor-rs/issues/2587）。貸出中の先頭に達した再読は位置 0 で panic する。配送は 0 件。外側の exists が戻ると [1, 2] が残る。内側の unstash(1) は先頭を取り出す操作（追跡先 https://github.com/ideo-plus/fraktor-rs/issues/2587）。貸出中の先頭を取り出そうとすると位置 0 で panic する。配送は 0 件。外側の exists が戻ると [1, 2] が残り、次の unstash(1) は 1 を配送して [2] を残す。両操作の承認は pending で、承認済み公開契約と Pekko 互換・移植件数の集計対象外。"
+  },
+  "stash-buffer-overflow": {
+    "mbt": [
+      "stash-buffer-overflow"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#withinCapacity",
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#overflowPreservesContents",
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#enforceCapacityTest"
+    ],
+    "scope": "容量 3 を [1, 2, 3] で埋めると、try_stash(4) は Err(StashOverflowException) を返す。続く for_each の列は [1, 2, 3] のままで、unstash_all は 1、2、3 の順に配送して空にする。実 ActorSystem で stash_buffer_replays_overflow_and_preservation が照合する。内部の満杯判定を空き容量の計算に替えた対照でも同じ公開観測を得た（docs/design/srs-ears-gherkin-pilot.md の「StashBuffer の公開観測と対照」）。"
+  },
   "stored-value": {
     "exclude": "pure-dto-accessor",
     "reason": "保存した値をそのまま返す getter。委譲先の getter を含む。値を決めるコンストラクタと状態を更新する操作は個別の台帳行で扱う。"
