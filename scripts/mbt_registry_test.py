@@ -169,6 +169,23 @@ class SingleFileGateTests(unittest.TestCase):
     def test_the_entry_files_pass(self):
         self.assertEqual(self.check(), 0)
 
+    def test_each_full_budget_field_is_required(self):
+        spec = "crates/c/specs/base.qnt"
+        path = "quint-verify/base.json"
+        valid = {**quint_entry(spec), "full_max_steps": 5, "full_timeout_sec": 90}
+        for field, other in (("full_max_steps", "full_timeout_sec"), ("full_timeout_sec", "full_max_steps")):
+            with self.subTest(field=field):
+                entry = valid.copy()
+                del entry[field]
+                write(self.root, path, entry)
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    result = self.check()
+                self.assertEqual(result, 1)
+                self.assertIn(f"`{path}`", stderr.getvalue())
+                self.assertIn(f"`{field}`", stderr.getvalue())
+                self.assertNotIn(f"`{other}`", stderr.getvalue())
+
     def test_the_real_registries_pass(self):
         self.assertEqual(mbt_registry.main(["--root", str(ROOT), "check"]), 0)
         for path in LEGACY:
