@@ -189,7 +189,15 @@ fn typed_behavior_examples_are_deterministic_across_repeated_runs() {
   let root = manifest_dir();
   let workspace_root = root.parent().expect("examples crate sits under workspace root");
   let executables = build_examples(workspace_root, true);
-  let examples = ["typed_fsm_buncher", "typed_stash_buffer", "typed_lifecycle_watch", "typed_behavior_interceptor"];
+  let examples = [
+    "typed_fsm_buncher",
+    "typed_stash_buffer",
+    "typed_lifecycle_watch",
+    "typed_behavior_interceptor",
+    "typed_adapted_response",
+    "typed_actor_ask",
+    "typed_actor_ask_with_status",
+  ];
 
   for example in examples {
     let executable = executables.get(example).unwrap_or_else(|| panic!("Cargo did not build example `{example}`"));

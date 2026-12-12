@@ -98,6 +98,9 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 35 | `typed_iot_tutorial` | IoT チュートリアル（階層・`IotSupervisor`・`Device`・`DeviceGroup`・`DeviceManager`・`DeviceGroupQuery`） | 応用 | typed | `docs/src/test/scala/typed/tutorial_1/`〜`tutorial_5/` |
 | 36 | `custom_port_minimal` | `fraktor-actor-port` 自前実装（仮想時計・手動駆動ループ） | 中級 | port / extension | Pekko 原典なし（fraktor の拡張） |
 | 37 | `no_std_minimal`（結合試験） | `std` なし・`alloc` だけの組込みビルド（`thumbv7em-none-eabihf`） | 中級 | no_std / extension | Pekko 原典なし（fraktor の拡張） |
+| 38 | `typed_adapted_response` | `message_adapter` で開始・進捗・完了を受け取り、翻訳結果を依頼元へ返す | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#adapted-response`） |
+| 39 | `typed_actor_ask` | `ActorContext::ask` で応答を自分宛てのメッセージに変換し、依頼 ID を保持する | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#actor-ask`） |
+| 40 | `typed_actor_ask_with_status` | `ActorContext::ask_with_status` で `StatusReply` から成功値と拒否理由を取り出す | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#actor-ask-with-status`） |
 
 ### テスト例（`examples/tests/`）
 
