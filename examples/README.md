@@ -105,11 +105,15 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 42 | `typed_supervision_lifecycle` | 再起動時に子を作り直す場合と維持する場合を比べ、`PreRestart` と `PostStop` を受け取る | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/supervision/SupervisionCompileOnly.scala`（`#restart-stop-children`、`#restart-keep-children`、`#restart-PreRestart-signal`） |
 | 43 | `typed_supervision_backoff` | ローカルアクターで `restart_with_backoff` の再起動間隔が伸びることを確かめる | 中級 | typed | `cluster-typed/src/test/scala/docs/org/apache/pekko/cluster/typed/SingletonCompileOnlySpec.scala`（`#backoff` の監督戦略） |
 | 44 | `typed_supervision_bubbling` | `Terminated` を処理しない親が `DeathPactException` で順に失敗し、最上位のアクターが再起動する | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/FaultToleranceDocSpec.scala`（`#bubbling-example`） |
+| 45 | `typed_timer_buncher` | 最初のメッセージから単発タイマーを開始し、期限か上限件数でバッチを送る | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#timer`） |
+| 46 | `typed_tail_chopping` | 応答が来ないときに予備の宛先へ問い合わせ、最初の応答か最終タイムアウトを返す | 応用 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/TailChopping.scala`（`#behavior`） |
+| 47 | `typed_mini_rate_limiter` | 固定遅延タイマーで許可を1件ずつ補充し、待機順に渡す。待機枠が満杯なら拒否する | 中級 | typed | Pekko 原典なし（fraktor の拡張） |
 
 ### テスト例（`examples/tests/`）
 
 - `typed_sync_testing`: `BehaviorTestKit` / `TestInbox` による同期テスト例（原典: `actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/SyncTestingExampleSpec.scala`）
 - `typed_async_testing`: `ActorTestKit` / `TestProbe` による非同期テスト例（原典: `actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/AsyncTestingExampleSpec.scala`）
+- `typed_timer_patterns`: 上のタイマー3例と同じアクターを `ActorTestKit` で起動し、実際のタイマー発火と応答を確認する（`cargo test -p fraktor-examples --test typed_timer_patterns`）
 
 結合試験形式のサンプルは `cargo test -p fraktor-examples --test classic_testkit_guide` で個別に実行できます。
 後続のサンプル追加 PR では、末尾の番号の次から順に追記してください。

@@ -16,6 +16,12 @@ pub mod typed_iot_tutorial;
 pub mod typed_mini_bank_account;
 #[cfg(feature = "std")]
 pub mod typed_mini_chatroom;
+#[cfg(feature = "std")]
+pub mod typed_mini_rate_limiter;
+#[cfg(feature = "std")]
+pub mod typed_tail_chopping;
+#[cfg(feature = "std")]
+pub mod typed_timer_buncher;
 
 #[cfg(feature = "std")]
 use std::io::{self, Write};

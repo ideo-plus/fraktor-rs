@@ -201,6 +201,9 @@ fn typed_behavior_examples_are_deterministic_across_repeated_runs() {
     "typed_supervision_lifecycle",
     "typed_supervision_backoff",
     "typed_supervision_bubbling",
+    "typed_timer_buncher",
+    "typed_tail_chopping",
+    "typed_mini_rate_limiter",
   ];
 
   for example in examples {
