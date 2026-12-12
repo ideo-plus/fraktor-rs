@@ -83,12 +83,11 @@ impl StageActorMailbox {
     });
   }
 
-  /// Stops the dispatch when the stage completes and drops the queued messages unhandled.
-  pub(crate) fn stop(&self) {
-    let dropped = self.state.with(|state| {
+  /// Stops the dispatch and returns the messages to release after unregistering the actor.
+  pub(crate) fn close(&self) -> VecDeque<(ActorRef, Message)> {
+    self.state.with(|state| {
       state.dispatch = state.dispatch.after_drain(state.queue.is_empty(), true);
       mem::take(&mut state.queue)
-    });
-    drop(dropped);
+    })
   }
 }

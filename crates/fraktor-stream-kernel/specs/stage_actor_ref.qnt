@@ -138,6 +138,14 @@ module stage_actor_ref {
     s' = { ...s, targetWatched: true },
   }
 
+  action stageWatchesStoppedTarget: bool = all {
+    not(s.stageDone),
+    not(s.targetWatched),
+    s.targetTerminatedDelivered == 0,
+    s.queue.length() < MAX_QUEUE,
+    s' = enqueue({ ...s, targetWatched: true }, MSG_TARGET_TERMINATED),
+  }
+
   // GraphStage.scala:425-470 drain — poll one message (in-flight)
   action drainPoll: bool = all {
     not(s.stageDone),
@@ -181,6 +189,7 @@ module stage_actor_ref {
       tell(m) },
     targetTerminates,
     stageWatchesTarget,
+    stageWatchesStoppedTarget,
     drainPoll,
     drainHandle,
     upstreamCompletes,
@@ -349,6 +358,12 @@ module stage_actor_ref {
       .then(targetTerminates)
       .then(drainPoll).then(drainHandle)
       .expect(and { invariant, s.targetTerminatedDelivered == 1, not(s.targetWatched) })
+
+  run watchStoppedTargetDeliversTerminatedOnceTest =
+    init
+      .then(stageWatchesStoppedTarget)
+      .then(drainPoll).then(drainHandle)
+      .expect(and { invariant, s.targetTerminatedDelivered == 1, not(s.targetWatched), s.queue == [] })
 
   run watchedTargetTerminatedReachesCurrentBehaviorTest =
     init

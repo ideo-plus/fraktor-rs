@@ -215,15 +215,6 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> ActorStreamP
     self
   }
 
-  /// `expectNextOrComplete`: `Some(element)` or `None` on completion.
-  pub(crate) fn expect_next_or_complete(&mut self) -> Option<T> {
-    match self.next_signal(TestTime::dilated(Duration::from_secs(3))) {
-      | Some(Signal::Next(actual)) => Some(actual),
-      | Some(Signal::Complete) => None,
-      | other => panic!("expected onNext or onComplete, got {other:?}"),
-    }
-  }
-
   /// `expectNextOrError`: `Ok(element)` or `Err(error)`.
   pub(crate) fn expect_next_or_error(&mut self) -> Result<T, StreamError> {
     match self.next_signal(TestTime::dilated(Duration::from_secs(3))) {

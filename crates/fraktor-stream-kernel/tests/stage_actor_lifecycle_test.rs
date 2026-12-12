@@ -32,9 +32,12 @@ use std::sync::{
   Arc, Mutex, Weak,
 };
 
-use fraktor_actor_kernel::kernel::actor::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::{
+  actor::{actor_ref::ActorRef, supervision::ActorError, Actor, ActorContext, Props, Terminated},
+  message::Message,
+};
 use fraktor_stream_kernel::kernel::{
-  error::StreamError,
+  error::{StreamDetachedError, StreamError},
   interpreter::{Connection, GraphInterpreter},
   shape::{InletId, OutletId},
   stage::{InHandler, OutHandler, StageContext, StageLogic},
@@ -181,4 +184,156 @@ fn eager_callbacks_and_lazy_drains_share_the_interpreter_fifo() {
 
   assert_eq!(interpreter.run_async_inputs(usize::MAX, LIMIT), 5);
   assert_eq!(*log.lock().expect("log"), [1, 2, 3, 4, 5]);
+}
+
+struct RecordPush {
+  inlet: InletId,
+  repull: bool,
+  log: Arc<Mutex<Vec<i32>>>,
+}
+
+impl InHandler for RecordPush {
+  fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
+    self.log.lock().expect("received pushes").push(cx.grab(self.inlet)?);
+    if self.repull {
+      cx.pull(self.inlet).map_err(StreamError::from_protocol)?;
+    }
+    Ok(())
+  }
+}
+
+fn lazy_source(supervisor: StreamSupervisor, repull: bool) -> (GraphInterpreter, ActorRef, Arc<Mutex<Vec<i32>>>) {
+  let mut source = StageLogic::new(vec![], vec![0, 1]);
+  for outlet in [0, 1] {
+    source.set_out_handler(outlet, Box::new(Upstream));
+  }
+  let mut sink = StageLogic::new(vec![0, 1], vec![]);
+  let log = Arc::new(Mutex::new(Vec::new()));
+  for index in [0, 1] {
+    let inlet = InletId::new(index);
+    sink.set_in_handler(index, Box::new(RecordPush { inlet, repull, log: log.clone() }));
+  }
+  sink.set_pre_start(|cx| {
+    cx.pull(InletId::new(0)).map_err(StreamError::from_protocol)?;
+    cx.pull(InletId::new(1)).map_err(StreamError::from_protocol)
+  });
+  let mut interpreter = GraphInterpreter::new(
+    vec![source, sink],
+    vec![Connection::new(Some((0, 0)), Some((1, 0))), Connection::new(Some((0, 1)), Some((1, 1)))],
+  )
+  .with_supervisor(supervisor.with_drain_batch(2))
+  .with_chase_limit(0);
+  interpreter.init();
+  interpreter.execute(LIMIT);
+  let reference = interpreter
+    .with_stage_context(0, |cx| {
+      cx.get_stage_actor(StageActorReceive::new(|cx, _, message| {
+        let &(out, value) = message.downcast_ref::<(usize, i32)>().expect("stage message");
+        cx.push(OutletId::new(out), value).map_err(StreamError::from_protocol)
+      }))
+    })
+    .expect("active source")
+    .expect("lazy actor");
+  (interpreter, reference, log)
+}
+
+#[test]
+fn a_lazy_drain_shares_one_event_budget_across_messages() {
+  let (_system, supervisor) = TestSystem::start("StageActorLifecycle-event-budget");
+  let (mut interpreter, reference, log) = lazy_source(supervisor, false);
+  reference.tell((0_usize, 1_i32), reference.no_sender());
+  reference.tell((1_usize, 2_i32), reference.no_sender());
+  assert_eq!(interpreter.run_async_inputs(1, 1), 1);
+  assert_eq!(*log.lock().expect("log"), [1]);
+  assert_eq!(interpreter.run_async_inputs(1, 1), 1);
+  assert_eq!(*log.lock().expect("log"), [1, 2]);
+}
+
+#[test]
+fn a_lazy_drain_waits_for_the_previous_push_and_pull_before_the_next_tell() {
+  let (_system, supervisor) = TestSystem::start("StageActorLifecycle-suspended");
+  let (mut interpreter, reference, log) = lazy_source(supervisor, true);
+  reference.tell((0_usize, 1_i32), reference.no_sender());
+  reference.tell((0_usize, 2_i32), reference.no_sender());
+  interpreter.run_async_inputs(1, 1);
+  assert_eq!(*log.lock().expect("log"), [1]);
+  assert!(interpreter.is_suspended());
+  assert!(!interpreter.stage(0).is_finalized(), "the second tell ran before the pending pull");
+  interpreter.execute(1);
+  interpreter.run_async_inputs(1, 1);
+  interpreter.execute(LIMIT);
+  assert_eq!(*log.lock().expect("log"), [1, 2]);
+}
+
+struct Watchee;
+
+impl Actor for Watchee {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) -> Result<(), ActorError> {
+    Ok(())
+  }
+}
+
+#[test]
+fn a_stage_actor_watching_a_stopped_target_gets_one_terminated() {
+  let (mut system, supervisor) = TestSystem::start("StageActorLifecycle-watch-stopped");
+  let target = system.actor_of(Props::new(|| Watchee));
+  system.stop(&target);
+  supervisor.system().run_until_idle();
+  assert!(system.is_actor_terminated(&target));
+  let (mut interpreter, _) = interpreter(&supervisor, Arc::new(()));
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let received = seen.clone();
+  interpreter.with_stage_context(1, |cx| {
+    cx.get_stage_actor(StageActorReceive::new(move |_, _, message| {
+      if let Some(notice) = message.downcast_ref::<Terminated>() {
+        received.lock().expect("terminated notices").push(notice.target().clone());
+      }
+      Ok(())
+    }))
+    .expect("stage actor");
+    let actor = cx.stage_actor().expect("stage actor");
+    actor.watch(&target);
+    actor.watch(&target);
+  });
+  interpreter.run_async_inputs(LIMIT, LIMIT);
+  assert_eq!(*seen.lock().expect("terminated notices"), [target]);
+}
+
+struct PanicOnDrop;
+
+impl Drop for PanicOnDrop {
+  fn drop(&mut self) {
+    panic!("test payload dropped");
+  }
+}
+
+#[test]
+fn a_panicking_lazy_message_drop_cannot_leave_the_function_ref_registered() {
+  let (system, supervisor) = TestSystem::start("StageActorLifecycle-drop-panic");
+  let (mut interpreter, reference) = interpreter(&supervisor, Arc::new(()));
+  reference.tell(PanicOnDrop, reference.no_sender());
+  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpreter.finish()));
+  assert!(result.is_err());
+  assert!(system.is_actor_terminated(&reference), "function ref survived its stage");
+}
+
+#[test]
+fn a_panicking_stage_actor_behaviour_drop_cannot_leave_feedback_pending() {
+  let (_system, supervisor) = TestSystem::start("StageActorLifecycle-feedback-drop-panic");
+  let (mut interpreter, _) = interpreter(&supervisor, Arc::new(()));
+  let feedback = interpreter
+    .with_stage_context(1, |cx| {
+      let capture = PanicOnDrop;
+      cx.get_stage_actor(StageActorReceive::new(move |_, _, _| {
+        let _capture = &capture;
+        Ok(())
+      }))
+      .expect("stage actor");
+      cx.async_callback(|_, ()| Ok(())).invoke_with_feedback(())
+    })
+    .expect("active stage");
+  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpreter.finish()));
+  assert!(result.is_err());
+  let error = feedback.value().expect("feedback was settled").expect_err("stage stopped");
+  assert!(error.downcast_ref::<StreamDetachedError>().is_some());
 }

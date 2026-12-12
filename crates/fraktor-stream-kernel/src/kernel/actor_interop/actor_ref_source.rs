@@ -54,6 +54,10 @@ impl<T: Any + Send + Sync + Clone> OutHandler for SourceOutHandler<T> {
 impl<T: Any + Send + Sync + Clone> ActorRefSource<T> {
   /// Creates `Source.actorRef(completionMatcher, failureMatcher, bufferSize, overflowStrategy)`;
   /// `buffer_size == 0` disables the buffer.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `overflow_strategy` is `OverflowStrategy::Backpressure`.
   #[must_use]
   pub fn new(
     completion_matcher: CompletionMatcher,
@@ -61,6 +65,7 @@ impl<T: Any + Send + Sync + Clone> ActorRefSource<T> {
     buffer_size: u32,
     overflow_strategy: OverflowStrategy,
   ) -> Self {
+    assert!(overflow_strategy != OverflowStrategy::Backpressure, "Backpressure overflowStrategy not supported");
     Self {
       completion_matcher,
       failure_matcher,

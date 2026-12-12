@@ -103,12 +103,14 @@ scenarios:
   SCN-SSA-005:
     quint_runs:
     - watchedTargetTerminatedDeliveredOnceTest
+    - watchStoppedTargetDeliversTerminatedOnceTest
     - watchedTargetTerminatedReachesCurrentBehaviorTest
     - unwatchedTargetTerminatedIsDroppedTest
     quint_invariants:
     - targetTerminatedDeliveredAtMostOnce
     quint_actions:
     - stageWatchesTarget
+    - stageWatchesStoppedTarget
     - targetTerminates
     - tell
     - drainPoll
@@ -119,6 +121,7 @@ scenarios:
     - crates/fraktor-stream-kernel/src/kernel/stage_actor/stage_actor_mailbox/tests/stage_actor_ref_mbt_test.rs::stage_actor_ref_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:283-296
+    - actor/src/main/scala/org/apache/pekko/actor/ActorRef.scala:1038-1045
   SCN-SSA-006:
     quint_excluded_reason: StageActor の親のパスと処理スレッドは実行時の配線の性質で、ステージの状態遷移ではない。段 9B の Rust 試験で確かめる（GAP-SSA-002）
     rust_tests:

@@ -143,10 +143,11 @@ impl Harness {
     let mut system = ActorSystem::new("ActorRefSinkMbt", Arc::new(QueueBoundary::new()));
     let supervisor = StreamSupervisor::start(&system).expect("stream supervisor").with_drain_batch(1);
     let target = ActorProbe::new(&mut system);
+    let recipient = target.reference();
     let dead: Arc<Mutex<VecDeque<Message>>> = Arc::new(Mutex::new(VecDeque::new()));
     let sink_dead = dead.clone();
     let dead_ref = system.function_ref("deadLetterSpy", move |_sender, message| {
-      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>().filter(|letter| letter.recipient() == &recipient) {
         sink_dead.lock().expect("dead").push_back(letter.message().clone());
       }
     });
@@ -279,6 +280,7 @@ impl Harness {
     }
     self.system.downgrade().run_until_idle();
     let letters: Vec<Message> = self.dead.lock().expect("dead").drain(..).collect();
+    assert!(self.target_stopped || letters.is_empty(), "a live sink target must receive its messages directly");
     for letter in &letters {
       self.received.record(letter);
     }
@@ -330,6 +332,7 @@ fn replay_steps(run: &str, rows: &[Row]) {
         | "targetAcks" => h.tell_stage("ack", Queued::Ack),
         | "targetSendsOther" => h.tell_stage("other", Queued::Other),
         | "targetTerminates" => h.target_terminates(),
+        | "rejectZeroInputBuffer" => assert!(Attributes::input_buffer(0, 0).is_err(), "zero input buffer"),
         | "popStageQueue" => {},
         | "handleCurrent" => h.handle_current(),
         | "abruptTermination" => h.abrupt(),

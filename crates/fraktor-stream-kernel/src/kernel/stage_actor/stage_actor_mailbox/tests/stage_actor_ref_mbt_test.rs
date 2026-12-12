@@ -46,9 +46,10 @@ use crate::kernel::{
 };
 use fraktor_actor_kernel::kernel::{
   actor::{
-    actor_ref::ActorRef, actor_system::ActorSystem, supervision::ActorError, Actor, ActorContext, PoisonPill, Props,
-    Terminated,
+    actor_ref::ActorRef, actor_system::ActorSystem, supervision::ActorError, Actor, ActorContext, DeadLetter,
+    PoisonPill, Props, Terminated,
   },
+  event::EventClass,
   message::Message,
 };
 use fraktor_stream_kernel_domain::actor_interop::StageActorDispatch;
@@ -60,6 +61,11 @@ use super::{
 
 const LIMIT: usize = 10_000;
 const NO_MSG: i64 = -9;
+const MSG_ADD: i64 = 1;
+const MSG_ADD_AND_TELL: i64 = 2;
+const MSG_CALL_GET_STAGE_ACTOR: i64 = 4;
+const MSG_TARGET_TERMINATED: i64 = 7;
+const BEHAVIOR_SUM: i64 = 0;
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -111,7 +117,6 @@ impl Actor for Idle {
 #[derive(Clone, Default)]
 struct Counters {
   sum: Arc<AtomicI64>,
-  replies: Arc<AtomicI64>,
   echo: Arc<AtomicBool>,
   stopped_by_message: Arc<AtomicBool>,
   terminated_delivered: Arc<AtomicI64>,
@@ -127,7 +132,6 @@ fn echo(c: Counters) -> StageActorReceive {
     if message.is::<Terminated>() {
       c.terminated_delivered.fetch_add(1, Ordering::SeqCst);
     }
-    c.replies.fetch_add(1, Ordering::SeqCst);
     sender.tell(message, self_ref(cx));
     Ok(())
   })
@@ -141,7 +145,6 @@ fn sum(c: Counters) -> StageActorReceive {
       c.sum.fetch_add(1, Ordering::SeqCst);
     } else if message.is::<AddAndTell>() {
       let sum = c.sum.fetch_add(1, Ordering::SeqCst) + 1;
-      c.replies.fetch_add(1, Ordering::SeqCst);
       sender.tell(sum, self_ref(cx));
     } else if message.is::<BecomeEcho>() {
       c.echo.store(true, Ordering::SeqCst);
@@ -152,7 +155,6 @@ fn sum(c: Counters) -> StageActorReceive {
       if reference != before {
         c.ref_creations.fetch_add(1, Ordering::SeqCst);
       }
-      c.replies.fetch_add(1, Ordering::SeqCst);
       sender.tell(reference, self_ref(cx));
     } else if message.is::<StopNow>() {
       c.stopped_by_message.store(true, Ordering::SeqCst);
@@ -187,6 +189,8 @@ struct Harness {
   counters: Counters,
   stage_ref: ActorRef,
   test_actor: ActorProbe,
+  dead_replies: ActorProbe,
+  replies: i64,
   watcher: ActorProbe,
   spy: ActorProbe,
   target: ActorRef,
@@ -225,12 +229,16 @@ impl Harness {
     let spy = ActorProbe::new(&mut system);
     let target = system.actor_of(Props::new(|| Idle));
     spy.watch(&target);
+    let dead_replies = ActorProbe::new(&mut system);
+    system.event_stream().subscribe(Some(dead_replies.reference()), EventClass::of::<DeadLetter>());
     Self {
       system,
       interpreter,
       counters,
       stage_ref,
       test_actor,
+      dead_replies,
+      replies: 0,
       watcher,
       spy,
       target,
@@ -286,6 +294,15 @@ impl Harness {
     }
   }
 
+  fn watch_stopped_target(&mut self) {
+    self.system.stop(&self.target);
+    self.target_stopped = true;
+    self.spy.expect_terminated(&self.target);
+    let actor = self.interpreter.stage(1).stage_actor().expect("stage actor");
+    actor.watch(&self.target);
+    actor.watch(&self.target);
+  }
+
   fn drain_handle(&mut self) {
     self.interpreter.run_async_inputs(1, LIMIT);
   }
@@ -322,6 +339,33 @@ impl Harness {
     }
   }
 
+  fn observe_replies(&mut self, at: &str, previous: Option<&State>, current: &State) {
+    self.system.run_until_idle();
+    while let Some(message) = self.test_actor.receive(Duration::ZERO) {
+      assert_eq!(self.test_actor.last_sender(), self.stage_ref, "{at} reply sender");
+      let previous = previous.expect("a reply follows a message");
+      match (previous.behavior, previous.current) {
+        | (BEHAVIOR_SUM, MSG_ADD_AND_TELL) => assert_eq!(message.downcast_ref::<i64>(), Some(&current.sum)),
+        | (BEHAVIOR_SUM, MSG_CALL_GET_STAGE_ACTOR) => {
+          assert_eq!(message.downcast_ref::<ActorRef>(), Some(&self.stage_ref))
+        },
+        | (_, MSG_ADD) => assert!(message.is::<Add>(), "{at} reply payload"),
+        | _ => panic!("{at} unexpected reply: {}", message.payload_type_name()),
+      }
+      self.replies += 1;
+    }
+    while let Some(message) = self.dead_replies.receive(Duration::ZERO) {
+      let letter = message.downcast_ref::<DeadLetter>().expect("dead letter");
+      if letter.sender() == &self.stage_ref && letter.recipient() == &self.target {
+        assert!(self.target_stopped, "{at} dead letter to live watchee");
+        assert_eq!(previous.map(|state| state.current), Some(MSG_TARGET_TERMINATED));
+        assert_eq!(letter.message().downcast_ref::<Terminated>().map(Terminated::target), Some(&self.target));
+        self.replies += 1;
+      }
+    }
+    assert_eq!(self.replies, current.replies, "{at} replies");
+  }
+
   fn check(&mut self, at: &str, s: &State) {
     self.events.settle(
       &self.system,
@@ -336,7 +380,6 @@ impl Harness {
     let in_flight = i64::from(s.current != NO_MSG);
     assert_eq!(self.queued(), i64::try_from(s.queue.len()).expect("small") + in_flight, "{at} queue+current");
     assert_eq!(self.dispatch(), s.dispatch, "{at} dispatch");
-    assert_eq!(c.replies.load(Ordering::SeqCst), s.replies, "{at} replies");
     assert_eq!(self.stage_done(), s.stage_done, "{at} stageDone");
     let done_by = if !self.stage_done() {
       0
@@ -373,6 +416,7 @@ fn replay_steps(run: &str, rows: &[Row]) {
       | "drainPoll" => {},
       | "drainHandle" => h.drain_handle(),
       | "targetTerminates" => h.target_terminates(),
+      | "stageWatchesStoppedTarget" => h.watch_stopped_target(),
       | "stageWatchesTarget" => {
         if let Some(actor) = h.interpreter.stage(1).stage_actor() {
           actor.watch(&h.target);
@@ -384,7 +428,10 @@ fn replay_steps(run: &str, rows: &[Row]) {
       | tell if tell.starts_with("tell(") => h.tell(tell.trim_start_matches("tell(").trim_end_matches(')')),
       | other => panic!("{run} step {index}: unexpected Quint action: {other}"),
     }
-    h.check(&format!("{run} step {index} ({action})"), &row.s);
+    let at = format!("{run} step {index} ({action})");
+    let previous = index.checked_sub(1).map(|index| &rows[index].s);
+    h.observe_replies(&at, previous, &row.s);
+    h.check(&at, &row.s);
   }
 }
 
@@ -412,7 +459,7 @@ const EXPECTED_REJECTIONS: &[(&str, &str)] =
 #[test]
 fn stage_actor_ref_runs_replay_on_interpreter() {
   let traces = load(include_str!("../../../../../tests/stage_actor_ref_traces.json"));
-  assert_eq!(traces.len(), 13);
+  assert_eq!(traces.len(), 14);
   for (run, rows) in &traces {
     if let Err(mismatch) = replay_run(run, rows) {
       panic!("{mismatch}");

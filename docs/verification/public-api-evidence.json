@@ -702,7 +702,7 @@
     "quint": [
       "crates/fraktor-stream-kernel/specs/actor_ref_source.qnt#invariant"
     ],
-    "scope": "通常の actorRef ソースは需要、バッファの上限、超過戦略に従って要素を配送する。失敗のマッチャーを優先し、draining の完了はバッファを空にしてから通知する。"
+    "scope": "通常の actorRef ソースは需要、バッファの上限、超過戦略に従って要素を配送する。Backpressure は生成時に拒否する。失敗マッチャーが一致したときは完了マッチャーを呼ばず、draining の完了はバッファを空にしてから通知する。"
   },
   "stream-async-callback": {
     "mbt": [
@@ -1192,7 +1192,7 @@
     "quint": [
       "crates/fraktor-stream-kernel/specs/stage_actor_ref.qnt#invariant"
     ],
-    "scope": "StageActor の再取得と振る舞いの切り替えは同じ参照を保つ。監視中の Terminated を一度だけ渡し、終了時に FunctionRef を外す。lazy の最初の tell がドレインを選び、停止後は配送しない。"
+    "scope": "StageActor の再取得と振る舞いの切り替えは同じ参照を保つ。停止済みの相手を watch した場合も Terminated を一度だけ振る舞いに渡す。lazy の最初の tell がドレインを選び、ドレインは保留中のポートイベントを処理してから次の tell を配送する。終了時に FunctionRef を外す。"
   },
   "stream-tcp-port": {
     "exclude": "pending-issue:#1900",

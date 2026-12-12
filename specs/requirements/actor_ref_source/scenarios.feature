@@ -11,9 +11,10 @@
 
   @SCN-SAS-002 @EARS-SAS-002 @status:reverse-draft
   シナリオ: バッファが満杯のときにオーバーフロー戦略に従う
-    前提 Source.actorRef は maxBuffer 2 で各 OverflowStrategy を持つ
+    前提 Source.actorRef は Backpressure 以外の各 OverflowStrategy と maxBuffer 2 で生成されている
     もし 要求なしで 3 つ目の要素を送る
-    ならば DropHead・DropTail・DropBuffer は要素を捨てて新しい要素を入れ、Fail と Backpressure はステージを失敗させる
+    ならば DropHead・DropTail・DropBuffer は要素を捨てて新しい要素を入れ、Fail はステージを失敗させる
+    かつ Backpressure を指定した場合はバッファの大きさにかかわらず生成時に拒否する
 
   @SCN-SAS-003 @EARS-SAS-003 @status:reverse-draft
   シナリオ: バッファ 0 で要求の無い要素を捨てて動き続ける

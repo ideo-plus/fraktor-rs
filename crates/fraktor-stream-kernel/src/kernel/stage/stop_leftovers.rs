@@ -38,9 +38,10 @@ impl StopLeftovers {
     Self { waiting, held }
   }
 
-  /// Fails the waiting feedbacks, drops what the callbacks held, then notifies the waiters
+  /// Fails the waiting feedbacks, releases the stage's remaining async resources and callback
+  /// state, then notifies the waiters
   /// (`afterPostStop`, `GraphStage.scala:1654-1667`).
-  pub(crate) fn release(all: Vec<Self>) {
+  pub(crate) fn release(all: Vec<Self>, release_stage: impl FnOnce()) {
     let mut wakers: Vec<Waker> = Vec::new();
     let mut held = Vec::with_capacity(all.len());
     for leftovers in all {
@@ -51,6 +52,7 @@ impl StopLeftovers {
     }
     // The waiters are woken after the drops, and also when a drop panics.
     let notify = PendingWakers::new(wakers);
+    release_stage();
     drop(held);
     drop(notify);
   }

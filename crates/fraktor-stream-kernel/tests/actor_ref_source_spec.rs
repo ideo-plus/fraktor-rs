@@ -182,14 +182,6 @@ fn not_signal_buffered_elements_but_complete_immediately_the_stream_after_receiv
   }
   actor.tell("ok", actor.no_sender());
   s.request(10);
-  let mut n = 1;
-  while n <= 10 {
-    match s.expect_next_or_complete() {
-      | Some(element) => assert_eq!(element, n),
-      | None => return,
-    }
-    n += 1;
-  }
   s.expect_complete();
 }
 
@@ -323,4 +315,27 @@ fn fail_when_the_buffer_overflows_with_the_fail_strategy() {
   actor.tell(2_i32, actor.no_sender());
   let error = s.expect_error();
   assert_eq!(error.downcast_ref::<BufferOverflowError>(), Some(&BufferOverflowError::new(1)));
+}
+
+#[test]
+fn rejects_backpressure_before_materialization() {
+  for size in [0, 1] {
+    let result =
+      std::panic::catch_unwind(|| int_source(CompletionMatcher::empty(), size, OverflowStrategy::Backpressure));
+    assert!(result.is_err(), "actorRef accepted Backpressure with buffer size {size}");
+  }
+}
+
+#[test]
+fn a_matching_failure_skips_the_completion_matcher() {
+  let (_system, supervisor) = TestSystem::start("ActorRefSourceSpec-failure-before-completion");
+  let source = ActorRefSource::<i32>::new(
+    CompletionMatcher::new(|_| panic!("completion matcher ran after a failure match")),
+    FailureMatcher::new(|_| Some(StreamError::from_message("matched failure"))),
+    1,
+    OverflowStrategy::Fail,
+  );
+  let (actor, mut probe) = materialize(&supervisor, source);
+  actor.tell("failure", actor.no_sender());
+  assert_eq!(probe.expect_error().to_string(), "matched failure");
 }

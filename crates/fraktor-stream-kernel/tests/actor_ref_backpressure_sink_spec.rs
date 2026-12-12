@@ -309,3 +309,22 @@ fn signal_completion_after_last_message_has_been_acked() {
   source.pump();
   probe.expect_msg(COMPLETE_MESSAGE);
 }
+
+#[test]
+fn an_adapter_panic_still_sends_the_failure_message() {
+  let mut w = world("ActorRefBackpressureSinkSpec-adapter-panic");
+  let target = w.test_actor.reference();
+  let sink = Box::new(ActorRefBackpressureSink::<i32>::new(
+    target,
+    |_, _| panic!("message adapter panicked"),
+    |_| Message::new(INIT_MESSAGE),
+    Some(ACK_MESSAGE),
+    Message::new(COMPLETE_MESSAGE),
+    |_| Message::new(FAIL_MESSAGE),
+  ));
+  let mut publisher = ActorStreamProbe::<i32, ()>::sink(&w.supervisor, sink, &buffer(1));
+  w.test_actor.expect_msg(INIT_MESSAGE);
+  w.test_actor.last_sender().tell(ACK_MESSAGE, w.test_actor.reference());
+  publisher.expect_request().send_next(1);
+  w.test_actor.expect_msg(FAIL_MESSAGE);
+}

@@ -279,6 +279,8 @@ module actor_ref_backpressure_source {
       .expect(and { invariant, s.ackInFlight, s.acks == 1, s.pending == NO_MSG })
       .then(reentrantTell)
       .expect(and { invariant, s.phase == RUNNING, s.pending == 2, s.received == 2, s.acks == 1 })
+      .then(requestDemand)
+      .expect(and { invariant, s.emitted == [1, 2], s.acks == 2, s.pending == NO_MSG })
 
   run cancelDropsPendingWithoutAckTest =
     init

@@ -155,11 +155,10 @@ impl StageActor {
       return;
     }
     self.stopped = true;
-    if let Some(mailbox) = &self.mailbox {
-      mailbox.stop();
-    }
-    self.supervisor.remove_function_ref(&self.function_ref);
+    let queued = self.mailbox.as_ref().map(|mailbox| mailbox.close());
     let behaviour = self.behaviour.take();
+    self.supervisor.remove_function_ref(&self.function_ref);
+    drop(queued);
     drop(behaviour);
   }
 }

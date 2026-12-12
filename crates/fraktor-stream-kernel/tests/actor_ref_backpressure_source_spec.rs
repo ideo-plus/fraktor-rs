@@ -159,3 +159,15 @@ fn not_buffer_elements_after_receiving_status_success() {
   probe.expect_no_message(TestTime::dilated(Duration::from_millis(200)));
   s.expect_complete();
 }
+
+#[test]
+fn a_matching_failure_skips_the_completion_matcher() {
+  let (_system, supervisor) = TestSystem::start("ActorRefBackpressureSourceSpec-failure-before-completion");
+  let (actor, mut probe) = materialize(
+    &supervisor,
+    CompletionMatcher::new(|_| panic!("completion matcher ran after a failure match")),
+    FailureMatcher::new(|_| Some(StreamError::from_message("matched failure"))),
+  );
+  actor.tell("failure", actor.no_sender());
+  assert_eq!(probe.expect_error().to_string(), "matched failure");
+}

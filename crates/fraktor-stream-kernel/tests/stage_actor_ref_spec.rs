@@ -377,6 +377,8 @@ fn ignore_and_log_warnings_for_poison_pill_and_kill_messages() {
 fn run_non_eager_stage_actor_messages_in_the_graph_interpreter() {
   let mut f = sum_stage("StageActorRefSpec-location");
   tell(&f.stage_ref, AddAndTell(1), &f.test_actor);
+  f._system.run_until_idle();
+  f.test_actor.expect_no_message(TestTime::dilated(Duration::from_millis(100)));
   f.source.pump();
   f.test_actor.expect_msg(1_i32);
   tell(&f.stage_ref, ReportStageActorInterpreter, &f.test_actor);

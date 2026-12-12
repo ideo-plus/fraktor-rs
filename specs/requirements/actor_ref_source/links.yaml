@@ -54,13 +54,16 @@ scenarios:
     - popMailbox
     - handleCurrent
     - requestDemand
+    - rejectBackpressureStrategy
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
     rust_tests:
     - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::buffer_when_needed
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::rejects_backpressure_before_materialization
     - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:128-163
+    - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala:751-761
   SCN-SAS-003:
     quint_runs:
     - zeroBufferDropsWithoutDemandTest

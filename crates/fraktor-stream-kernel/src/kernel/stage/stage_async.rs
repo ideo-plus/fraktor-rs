@@ -61,7 +61,7 @@ impl StageAsync {
     let shared = Arc::new(CallbackShared::new(handler));
     let callback = AsyncCallback::new(&shared);
     if self.closed {
-      StopLeftovers::release(vec![shared.close_intake()]);
+      StopLeftovers::release(vec![shared.close_intake()], || {});
     } else if let Some(binding) = &self.binding {
       shared.start(binding);
     }
@@ -90,14 +90,15 @@ impl StageAsync {
     self.closed = true;
     let leftovers: Vec<StopLeftovers> = self.callbacks.iter().map(|callback| callback.close()).collect();
     let released = mem::take(&mut self.callbacks);
-    if let Some(actor) = &mut self.stage_actor {
-      actor.stop();
-    }
-    for (supervisor, function_ref) in mem::take(&mut self.owned_refs) {
-      supervisor.remove_function_ref(&function_ref);
-    }
-    StopLeftovers::release(leftovers);
-    drop(released);
+    StopLeftovers::release(leftovers, || {
+      for (supervisor, function_ref) in mem::take(&mut self.owned_refs) {
+        supervisor.remove_function_ref(&function_ref);
+      }
+      if let Some(actor) = &mut self.stage_actor {
+        actor.stop();
+      }
+      drop(released);
+    });
   }
 
   /// Keeps a function reference the stage registered itself, removed when the stage stops

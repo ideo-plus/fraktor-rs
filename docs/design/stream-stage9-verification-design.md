@@ -122,18 +122,18 @@
 
 ### 7.2 ホスト駆動の制約
 
-fraktor の `GraphInterpreter` はアクターに載っていない（段 6B-1 のタイマーと同じ）。ステージアクターと非同期コールバックの入力は `GraphInterpreter` の `AsyncInputQueue` に積まれ、ホストが `run_async_inputs` で流す。eager の tell は `AsyncCallback<StageActorInput>` を呼び、開始前の tell は `beforePreStart` で FIFO に移る。lazy の tell は最初の 1 通がドレインを選出し、コールバックを作らず同じ FIFO にドレイン入力を積む。ドレインは設定された件数までメッセージを処理し、残りがあれば FIFO の末尾へ次の入力を積む（`GraphStage.scala:222-249,394-470`）。試験の probe は actor system（`run_until_idle`）とインタプリタを駆動する。FunctionRef の関数は送り手のスレッドで走り、キューに積んで選出するだけで、ステージの状態には触れない。
+fraktor の `GraphInterpreter` はアクターに載っていない（段 6B-1 のタイマーと同じ）。ステージアクターと非同期コールバックの入力は `GraphInterpreter` の `AsyncInputQueue` に積まれ、ホストが `run_async_inputs` で流す。eager の tell は `AsyncCallback<StageActorInput>` を呼び、開始前の tell は `beforePreStart` で FIFO に移る。lazy の tell は最初の 1 通がドレインを選出し、同じ FIFO にドレイン入力を積む。lazy のドレインは、設定された件数まで一つのイベント予算を共有する。保留中のポートイベントは次の tell の前に処理し、残りの配送はインタプリタが待機状態になってから FIFO 末尾に積む（`GraphStage.scala:222-249,394-475`）。試験の probe は actor system（`run_until_idle`）とインタプリタを駆動する。FunctionRef の関数は送り手のスレッドで走り、キューに積んで選出するだけで、ステージの状態には触れない。
 
 - 停止したステージ宛ての入力は、ステージの終了時に `AsyncInputQueue::discard_stage` でロックの外で捨てる（Rust 固有の異常遷移 ②）。
-- ステージの終了（`afterPostStop`）で、非同期コールバックを閉じ、ステージアクターの FunctionRef を外し、キューの未処理のメッセージと振る舞いを捨てる。`stage_actor_lifecycle_test.rs` が `Weak::upgrade().is_none()` と、捨てるメッセージの `Drop` からの再入の tell を確かめる。
+- ステージの終了（`afterPostStop`）で、非同期コールバックを閉じて feedback の結果を保存し、ステージアクターの FunctionRef を外してから、キューの未処理のメッセージと振る舞いを捨てる。`stage_actor_lifecycle_test.rs` は `Drop` からの再入の tell と、`Drop` が panic する場合の登録解除と feedback を確かめる。
 - `StageActorRefSpec` の 2 件（run non-eager stage actor messages・keep eagerly materialized stage actors attached）は `stageActorParent == supervisor` を確かめる。インタプリタがアクターでないので `interpreter != supervisor` の照合には相手が無い（`GAP-SSA-002` に残す）。
 
 ### 7.3 MBT（案 B）と Spec 移植
 
 | `.qnt` | 再生（正） | 負の対照（変異 `.qnt` の fixture） | 退ける段と欄 |
 |---|---|---|---|
-| `stage_actor_ref.qnt`（13 run） | `stage_actor_ref_mbt_test.rs` | `deliver_unwatched_terminated`（監視していない相手の Terminated を振る舞いへ渡す） | `unwatchedTargetTerminatedIsDroppedTest` step 6 `replies` |
-| `actor_ref_source.qnt`（13 run） | `actor_ref_source_mbt_test.rs` | `keep_head_after_push`（取り出さずに先頭を push） | `sequentialPullsPushEachElementOnceTest` step 8 `emitted` |
+| `stage_actor_ref.qnt`（14 run） | `stage_actor_ref_mbt_test.rs` | `deliver_unwatched_terminated`（監視していない相手の Terminated を振る舞いへ渡す） | `unwatchedTargetTerminatedIsDroppedTest` step 6 `replies` |
+| `actor_ref_source.qnt`（13 run） | `actor_ref_source_mbt_test.rs` | `keep_head_after_push`（取り出さずに先頭を push） | `sequentialPullsPushEachElementOnceTest` step 8 `emitted`。実測 `[1, 2]` と変異の期待 `[1, 1]` |
 | `actor_ref_backpressure_source.qnt`（8 run） | `actor_ref_backpressure_source_mbt_test.rs` | `push_without_ack`（push して ack しない） | `emitAndAckEachElementTest` step 5 `acks` |
 | `actor_ref_sink.qnt`（9 run） | `actor_ref_sink_mbt_test.rs` | `other_counts_as_ack`（ack でないメッセージを ack とみなす） | `otherMessagesIgnoredTest` step 4 `pulled` |
 

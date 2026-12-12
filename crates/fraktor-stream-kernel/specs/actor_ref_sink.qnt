@@ -370,8 +370,14 @@ module actor_ref_sink {
       .then(abruptTermination)
       .expect(and { invariant, s.phase == ABORTED, s.failureSent == 1, s.stageQueue == [], s.buffer == [] })
 
+  action rejectZeroInputBuffer: bool = all {
+    not(isValidInputBuffer(0)),
+    s' = s,
+  }
+
   run zeroInputBufferRejectedTest =
     initWith(KIND_BACKPRESSURE, 1)
+      .then(rejectZeroInputBuffer)
       .expect(and { not(isValidInputBuffer(0)), isValidInputBuffer(1) })
 
   // --- Negative-control runs ---

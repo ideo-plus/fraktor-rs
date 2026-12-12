@@ -35880,12 +35880,12 @@ nodes:
     excluded:
     - name: "run non-eager stage actor messages in the graph interpreter"
       reason: "v2.0.0 StageActorRefSpec.scala:187-202。環境の違いによる条件付き除外（案 A・元帥項目 3046 e57548）。原典は stageActorParent == supervisor と interpreter != supervisor を検証するが、fraktor の GraphInterpreter は非アクター駆動（GAP-SSA-002）を維持するため interpreter の ActorPath を照合できない。代替として stageActorParent == supervisor を補助試験 run_non_eager_stage_actor_messages_in_the_graph_interpreter で検証する（#1898）。"
-      alternative: "crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs:377（run_non_eager_stage_actor_messages_in_the_graph_interpreter：stageActorParent == supervisor の補助試験）"
+      alternative: "crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs:377（run_non_eager_stage_actor_messages_in_the_graph_interpreter：GraphInterpreter が入力を処理するまでは返信せず、stageActorParent == supervisor）"
       approved_by: "j5ik2o（オーナー。元帥項目 3046 e57548・案 A）"
       approved_at: '2026-12-11'
     - name: "keep eagerly materialized stage actors attached to the stream supervisor"
       reason: "v2.0.0 StageActorRefSpec.scala:218-230。環境の違いによる条件付き除外（案 A・元帥項目 3046 e57548）。原典は stageActorParent == supervisor と stageActorParent != interpreter を検証するが、fraktor の GraphInterpreter は非アクター駆動（GAP-SSA-002）を維持するため interpreter の ActorPath を照合できない。代替として stageActorParent == supervisor を補助試験 keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor で検証する（#1898）。"
-      alternative: "crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs:410（keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor：stageActorParent == supervisor の補助試験）"
+      alternative: "crates/fraktor-stream-kernel/tests/stage_actor_ref_spec.rs:412（keep_eagerly_materialized_stage_actors_attached_to_the_stream_supervisor：stageActorParent == supervisor の補助試験）"
       approved_by: "j5ik2o（オーナー。元帥項目 3046 e57548・案 A）"
       approved_at: '2026-12-11'
   rust:

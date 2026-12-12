@@ -19,6 +19,7 @@ FIXTURE = stream_fixture(
         "stopDropsQueuedAndInFlightMessagesTest",
         "selfTellIsQueuedNotNestedTest",
         "watchedTargetTerminatedDeliveredOnceTest",
+        "watchStoppedTargetDeliversTerminatedOnceTest",
         "watchedTargetTerminatedReachesCurrentBehaviorTest",
         "unwatchedTargetTerminatedIsDroppedTest",
     ),

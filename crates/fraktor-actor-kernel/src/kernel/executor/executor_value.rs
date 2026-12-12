@@ -6231,37 +6231,26 @@ impl SharedTables {
   /// `Terminated` of `target` as a message.
   pub(crate) fn function_ref_watch(&self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
-    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
-      self.inner.with(|s| {
-        if !self.is_stopped_own_function(s, &watcher)
-          && !s
-            .function_watching
-            .iter()
-            .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
-        {
-          s.function_watching.push((watcher, target.clone()));
-        }
-      });
-    } else if !self.owns(target) {
-      let inserted = self.inner.with(|s| {
-        if self.is_stopped_own_function(s, &watcher)
-          || s
-            .function_watching
-            .iter()
-            .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
-        {
-          false
-        } else {
-          s.function_watching.push((watcher.clone(), target.clone()));
-          true
-        }
-      });
-      if inserted {
+    let await_termination = target.is_detached() || self.is_live(target) || self.is_untold_guardian(target);
+    let inserted = self.inner.with(|s| {
+      if self.is_stopped_own_function(s, &watcher)
+        || s
+          .function_watching
+          .iter()
+          .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
+      {
+        return false;
+      }
+      s.function_watching.push((watcher.clone(), target.clone()));
+      true
+    });
+    if inserted && !await_termination {
+      if self.owns(target) {
+        let notice = Terminated::new(target.clone(), false, false);
+        watcher.send_message(Message::new(notice), target.clone());
+      } else {
         self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
       }
-    } else {
-      let notice = Terminated::new(target.clone(), false, false);
-      watcher.send_message(Message::new(notice), target.clone());
     }
     target.clone()
   }

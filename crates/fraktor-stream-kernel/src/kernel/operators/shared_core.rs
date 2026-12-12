@@ -18,10 +18,13 @@
 
 use alloc::format;
 
+use self::shared_core_guard::SharedCoreGuard;
 use crate::kernel::{
   error::StreamError,
   sync::{Arc, LockCell},
 };
+
+mod shared_core_guard;
 
 /// Hands the operator state to one handler call at a time.
 ///
@@ -40,13 +43,11 @@ impl<C: Send> SharedCore<C> {
 
   /// Runs `call` on the state outside the lock.
   pub(crate) fn run<R>(&self, call: impl FnOnce(&mut C) -> Result<R, StreamError>) -> Result<R, StreamError> {
-    let Some(mut core) = self.cell.with(Option::take) else {
+    let Some(core) = self.cell.with(Option::take) else {
       return Err(StreamError::from_message(format!("{} state is re-entered", self.label)));
     };
-    let outcome = call(&mut core);
-    let previous = self.cell.with(|slot| slot.replace(core));
-    drop(previous);
-    outcome
+    let mut borrowed = SharedCoreGuard::new(&self.cell, core);
+    call(borrowed.core_mut())
   }
 }
 

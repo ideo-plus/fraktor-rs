@@ -13,11 +13,11 @@ requirements:
 - id: EARS-SAS-002
   parent: SRS-SAS-001
   pattern: event_driven
-  text: バッファが満杯の状態で要素を受け取ったとき、Source.actorRef は DropHead・DropTail・DropBuffer では古い要素を捨てて新しい要素を入れ、Fail では BufferOverflowException、Backpressure
-    では IllegalStateException でステージを失敗させなければならない。
+  text: バッファが満杯の状態で要素を受け取ったとき、Source.actorRef は DropHead・DropTail・DropBuffer では古い要素を捨てて新しい要素を入れ、Fail では BufferOverflowException でステージを失敗させなければならない。Backpressure はバッファの大きさにかかわらず生成時に拒否しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:128-163
+  - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala:751-761
 - id: EARS-SAS-003
   parent: SRS-SAS-001
   pattern: event_driven

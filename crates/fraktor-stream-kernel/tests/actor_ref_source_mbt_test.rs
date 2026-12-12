@@ -143,7 +143,6 @@ fn overflow_of(code: &str) -> OverflowStrategy {
     | "OV_DROP_TAIL" => OverflowStrategy::DropTail,
     | "OV_DROP_BUFFER" => OverflowStrategy::DropBuffer,
     | "OV_FAIL" => OverflowStrategy::Fail,
-    | "OV_BACKPRESSURE" => OverflowStrategy::Backpressure,
     | other => panic!("unknown overflow strategy {other}"),
   }
 }
@@ -226,13 +225,7 @@ impl Harness {
     if observed.completed {
       (1, None)
     } else if let Some(error) = &observed.failure {
-      let cause = if error.downcast_ref::<BufferOverflowError>().is_some() {
-        5
-      } else if error.to_string().contains("Backpressure is not supported") {
-        6
-      } else {
-        4
-      };
+      let cause = if error.downcast_ref::<BufferOverflowError>().is_some() { 5 } else { 4 };
       (2, Some(cause))
     } else if self.cancelled {
       (3, Some(3))
@@ -248,7 +241,7 @@ impl Harness {
       usize::try_from(s.warnings).unwrap_or(0),
     );
     let observed_emitted = self.observed.lock().expect("observed").emitted.clone();
-    assert_eq!(observed_emitted, s.emitted, "{at} emitted");
+    assert!(observed_emitted == s.emitted, "{at} emitted: got {observed_emitted:?}, expected {:?}", s.emitted);
     let (phase, cause) = self.phase_and_cause();
     assert_eq!(phase, s.phase, "{at} phase");
     if let Some(cause) = cause {
@@ -283,6 +276,22 @@ fn replay_steps(run: &str, rows: &[Row]) {
     } else {
       let h = harness.as_mut().expect("initWith comes first");
       match action {
+        | reject if reject.starts_with("rejectBackpressureStrategy(") => {
+          let max = reject
+            .trim_start_matches("rejectBackpressureStrategy(")
+            .trim_end_matches(')')
+            .parse()
+            .expect("buffer size");
+          let rejected = panic::catch_unwind(|| {
+            ActorRefSource::<i64>::new(
+              CompletionMatcher::new(|_| None),
+              FailureMatcher::new(|_| None),
+              max,
+              OverflowStrategy::Backpressure,
+            )
+          });
+          assert!(rejected.is_err(), "{run} step {index}: Backpressure was accepted for buffer size {max}");
+        },
         | "tellElement" => {
           let element = h.next_element;
           h.next_element += 1;
@@ -326,7 +335,7 @@ fn load(json: &str) -> BTreeMap<String, Vec<Row>> {
 /// The step and field where each mutant run leaves the implementation.
 const EXPECTED_REJECTIONS: &[(&str, &str)] = &[(
   "sequentialPullsPushEachElementOnceTest",
-  "sequentialPullsPushEachElementOnceTest step 8 (requestDemand) emitted",
+  "sequentialPullsPushEachElementOnceTest step 8 (requestDemand) emitted: got [1, 2], expected [1, 1]",
 )];
 
 #[test]

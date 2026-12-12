@@ -126,11 +126,23 @@ module actor_ref_source {
     deadLetters: 0, warnings: 0, failureSeen: false, pushInProgress: false,
   }
 
-  action initWith(mb: int, ov: int): bool = s' = initial(mb, ov)
+  // Source.scala:751-761 rejects Backpressure before materializing a source.
+  pure def supportsOverflow(ov: int): bool = ov != OV_BACKPRESSURE
+
+  action initWith(mb: int, ov: int): bool = all {
+    supportsOverflow(ov),
+    s' = initial(mb, ov),
+  }
+
+  action rejectBackpressureStrategy(mb: int): bool = all {
+    mb >= 0,
+    not(supportsOverflow(OV_BACKPRESSURE)),
+    s' = s,
+  }
 
   action init: bool = {
     nondet mb = Set(0, 2).oneOf()
-    nondet ov = Set(OV_DROP_HEAD, OV_DROP_TAIL, OV_DROP_BUFFER, OV_FAIL, OV_BACKPRESSURE).oneOf()
+    nondet ov = Set(OV_DROP_HEAD, OV_DROP_TAIL, OV_DROP_BUFFER, OV_FAIL).oneOf()
     initWith(mb, ov)
   }
 
@@ -324,11 +336,15 @@ module actor_ref_source {
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .expect(and { invariant, s.buffer == [1, 3] })
+      .then(requestDemand).then(requestDemand)
+      .expect(and { invariant, s.emitted == [1, 3], s.overflowDropped == 1 })
       .then(initWith(2, OV_DROP_BUFFER))
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .then(tellElement).then(popMailbox).then(handleCurrent)
       .expect(and { invariant, s.buffer == [3], s.overflowDropped == 2 })
+      .then(requestDemand)
+      .expect(and { invariant, s.emitted == [3], s.overflowDropped == 2 })
 
   run overflowFailTest =
     initWith(2, OV_FAIL)
@@ -338,11 +354,10 @@ module actor_ref_source {
       .expect(and { invariant, s.phase == FAILED, s.doneBy == BY_OVERFLOW })
 
   run backpressureStrategyUnsupportedTest =
-    initWith(2, OV_BACKPRESSURE)
-      .then(tellElement).then(popMailbox).then(handleCurrent)
-      .then(tellElement).then(popMailbox).then(handleCurrent)
-      .then(tellElement).then(popMailbox).then(handleCurrent)
-      .expect(and { invariant, s.phase == FAILED, s.doneBy == BY_BACKPRESSURE_UNSUPPORTED })
+    initWith(2, OV_FAIL)
+      .then(rejectBackpressureStrategy(0))
+      .then(rejectBackpressureStrategy(2))
+      .expect(invariant)
 
   run drainingCompletionEmitsBufferedThenCompletesTest =
     initWith(2, OV_DROP_BUFFER)

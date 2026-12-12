@@ -65,7 +65,7 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
     message: &Message,
   ) -> Result<(), StreamError> {
     let failure = self.failure_matcher.matches(message);
-    let completion = self.completion_matcher.matches(message);
+    let completion = if failure.is_none() { self.completion_matcher.matches(message) } else { None };
     match ActorRefMessageClass::classify(failure.is_some(), completion.map(CompletionStrategy::kind)) {
       | ActorRefMessageClass::Failure => {
         if let Some(error) = failure {
