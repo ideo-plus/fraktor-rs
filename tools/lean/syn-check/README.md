@@ -60,13 +60,19 @@ ln -s <Aeneas の release を展開した場所> .aeneas
 mkdir -p .lake && ln -s <ビルド済みの Mathlib を持つ packages> .lake/packages
 ```
 
-Lean の実行は `tools/lean/scripts/build.sh` から流す（#1697）。どの口も `heavy-queue run --kind lean --` に並べ（Lean は Mac 全体で同時1本、ほかの札とは並んで走る）、`LEAN_NUM_THREADS` を 4 にする。`lean` の札（か独占の札）の外で直接 `lake build` や `lake env lean` を流すと、`lakefile.lean` と `HeavyQueueGuard.lean` の番人が理由と正しい呼び方を出して止める。ファイル1つの検査も例外にしない（2026-12-07 のカーネルパニックを受けた元帥の決め。戻す条件は `scripts/build.sh` の冒頭）。
+Lean の実行は `tools/lean/scripts/build.sh` から流す（#1697）。このスクリプトは `lean` の札か独占の札があればその場で実行し、手元で札がなければ `heavy-queue run --kind lean --` に並べる。Mac 全体で同時に流す Lean は1本で、`LEAN_NUM_THREADS` の既定値は 4。手元では札の外のルートパッケージのビルドを `lakefile.lean` の `heavyQueueGuard` が止める。手書きの Lean ファイルを読み込むときは `HeavyQueueGuard.lean` の初期化処理が札を確認する。ファイル1つの検査にも同じ条件を適用する。
+
+エディタで手書きの Lean ファイルを開くときも、言語サーバーによる依存の準備とファイルの読み込みには、手元のビルドと同じ札が要る。`build.sh` 経由で `lake serve` を起動すると、言語サーバーが終了するまで Mac 全体で1本の Lean 枠を占有し、ほかの Lean 検査は待つ。エディタ利用に支障が出た場合は、必要な例外をその時点で検討する。[#1724 の裁定](https://github.com/ideo-plus/fraktor-rs/issues/1724#issuecomment-7608115795)
+
+手元でファイルを検査するには、エディタで保存してから下の `scripts/build.sh lake lean <ファイル>` を端末で実行する。`lake lean` は必要な import をビルドしてから指定したファイルを検査する。
+
+依存パッケージだけをビルドするときも、リポジトリのルートから `tools/lean/scripts/build.sh lake build +Aeneas` のように正規の入口を使う。Lake は対象のモジュールが属するパッケージの設定を使う。Aeneas や Mathlib は外部パッケージであり、ルートの `extraDepTargets` に登録した検査だけでは、依存側のビルドが札の中で動くことを保証できない。
 
 ```sh
 scripts/build.sh run bash syn-check/extract.sh                        # judge を Lean に訳す（syn-check/.extract/Judge.lean）
 cp syn-check/.extract/Judge.lean syn-check/SynCheck/Judge.lean        # 訳し直したときだけ
 scripts/build.sh lake build SynCheck                                  # 証明を確かめる
-scripts/build.sh lake env lean syn-check/Axioms.lean                  # 使う公理（ファイル1つでも列に並ぶ）
+scripts/build.sh lake lean syn-check/Axioms.lean                      # 使う公理（ファイル1つでも列に並ぶ）
 scripts/build.sh run python3 syn-check/mutants.py                     # 壊したエンジンが落ちること
 ```
 
