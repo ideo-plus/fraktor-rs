@@ -438,6 +438,17 @@
       "stream-actor-ref-backpressure-source"
     ]
   },
+  "message-shared-payload": {
+    "scope": "通常・背圧付きの actorRef Source が共有された型外の値を要求に従って配送し、型を指定せず元の値を借りて読める。",
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_source.qnt#handleSharedOutOfType",
+      "crates/fraktor-stream-kernel/specs/actor_ref_backpressure_source.qnt#handleSharedOutOfType"
+    ],
+    "mbt": [
+      "stream-actor-ref-source",
+      "stream-actor-ref-backpressure-source"
+    ]
+  },
   "namespace": {
     "exclude": "reexport-facade",
     "reason": "モジュール名や再公開の宣言はパスを定める。配下で実行される公開操作は個別の台帳行で扱う。"

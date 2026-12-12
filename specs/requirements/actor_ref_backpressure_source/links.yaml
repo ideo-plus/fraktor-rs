@@ -99,6 +99,20 @@ scenarios:
     - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_mbt_test.rs::actor_ref_backpressure_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/stage/GraphStage.scala:1650-1660
+  SCN-SAP-005:
+    quint_runs:
+    - sharedOutOfTypeElementFollowsDemandTest
+    quint_invariants:
+    - emittedWithinDemand
+    - emittedInSendOrderWithoutDuplicates
+    mbt_replays:
+    - mbt-replays/stream-actor-ref-backpressure-source.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::untyped_downstream_reads_the_original_type_in_send_order
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::integer_map_rejects_the_wrong_type_before_calling_the_mapper
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_backpressure_source_delivers_owned_out_of_type_value
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefBackpressureSource.scala:62-97
 negative_control_runs:
   bugAckBeforeClearingPendingTest:
     ears_ids:

@@ -56,3 +56,9 @@
     前提 バッファの大きさは 0 または正の値
     もし Backpressure を指定して Source.actorRef を生成する
     ならば 実体化前に生成が拒否される
+
+  @SCN-SAS-010 @EARS-SAS-001 @status:reverse-draft
+  シナリオ: 型を指定しない下流が型外のデータを元の型で読む
+    前提 Source.actorRef は型を指定しない下流へ接続されている
+    もし 型外の単独所有値または共有値を送り、下流が要求する
+    ならば 元の型の値が放出され、単独所有の値は grab_any で回収でき、共有値は grab_with で借りて読める

@@ -20,13 +20,10 @@ pub(crate) struct OwnedSourceElement(pub(crate) i64);
 
 impl OwnedSourceElement {
   pub(crate) fn grab(cx: &mut StageContext<'_>, inlet: InletId) -> Result<i64, StreamError> {
-    let value = cx.grab_any(inlet).expect("pushed element");
-    match value.downcast::<Self>() {
-      | Ok(value) => Ok(value.0),
-      | Err(value) => value
-        .downcast::<i64>()
-        .map(|value| *value)
-        .map_err(|_| StreamError::from_message("unexpected actor-ref source element")),
-    }
+    cx.grab_with(inlet, |value| {
+      value.downcast_ref::<Self>().map(|value| value.0).or_else(|| value.downcast_ref::<i64>().copied())
+    })
+    .flatten()
+    .ok_or_else(|| StreamError::from_message("unexpected actor-ref source element"))
   }
 }

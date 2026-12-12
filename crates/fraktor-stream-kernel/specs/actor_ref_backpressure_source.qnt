@@ -105,6 +105,11 @@ module actor_ref_backpressure_source {
 
   action handleOwnedOutOfType: bool = handleCurrent
 
+  // A Rust message shared with another handle still takes a slot and uses demand.
+  action tellSharedOutOfType: bool = tellElement
+
+  action handleSharedOutOfType: bool = handleCurrent
+
   action tellControl(m: int): bool = all {
     s.mailbox.length() < MAX_MAILBOX,
     s.deadLetters < 2,
@@ -237,6 +242,14 @@ module actor_ref_backpressure_source {
   run ownedOutOfTypeElementFollowsDemandTest =
     init
       .then(tellOwnedOutOfType).then(popMailbox).then(handleOwnedOutOfType)
+      .then(requestDemand)
+      .then(requestDemand)
+      .then(tellElement).then(popMailbox).then(handleCurrent)
+      .expect(and { invariant, s.emitted == [1, 2], s.acks == 2 })
+
+  run sharedOutOfTypeElementFollowsDemandTest =
+    init
+      .then(tellSharedOutOfType).then(popMailbox).then(handleSharedOutOfType)
       .then(requestDemand)
       .then(requestDemand)
       .then(tellElement).then(popMailbox).then(handleCurrent)

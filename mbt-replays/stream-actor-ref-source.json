@@ -9,7 +9,8 @@
   "generator": "scripts/quint_run_fixtures.py",
   "negative_controls": [
     "stream-actor-ref-source-mutants",
-    "stream-actor-ref-source-drop-owned-out-of-type"
+    "stream-actor-ref-source-drop-owned-out-of-type",
+    "stream-actor-ref-source-drop-shared-out-of-type"
   ],
   "package": "fraktor-stream-kernel",
   "target": "actor_ref_source_mbt_test",

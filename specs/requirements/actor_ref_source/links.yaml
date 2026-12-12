@@ -183,6 +183,20 @@ scenarios:
     - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter
     pekko_sources:
     - stream/src/main/scala/org/apache/pekko/stream/scaladsl/Source.scala:753-761
+  SCN-SAS-010:
+    quint_runs:
+    - sharedOutOfTypeElementFollowsDemandTest
+    quint_invariants:
+    - emittedWithinDemand
+    - emittedInSendOrderWithoutDuplicates
+    mbt_replays:
+    - mbt-replays/stream-actor-ref-source.json
+    rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::untyped_downstream_reads_the_original_type_in_send_order
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_payload_interop_test.rs::integer_map_rejects_the_wrong_type_before_calling_the_mapper
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_source_delivers_owned_out_of_type_value
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:110-127
 negative_control_runs:
   bugAcceptBackpressureTest:
     ears_ids:

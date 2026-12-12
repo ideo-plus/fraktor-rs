@@ -9,6 +9,7 @@ FIXTURE = stream_fixture(
     "actor_ref_backpressure_source",
     runs=(
         "ownedOutOfTypeElementFollowsDemandTest",
+        "sharedOutOfTypeElementFollowsDemandTest",
         "emitAndAckEachElementTest",
         "secondElementBeforeAckFailsTest",
         "failureMessageFailsStageTest",
@@ -27,6 +28,14 @@ FIXTURE = stream_fixture(
                 "  action handleOwnedOutOfType: bool = s' = { ...settle(s), current: NO_MSG }",
             ),),
             runs=("ownedOutOfTypeElementFollowsDemandTest",),
+        ),
+        Mutant(
+            name="drop_shared_out_of_type",
+            edits=((
+                "  action handleSharedOutOfType: bool = handleCurrent",
+                "  action handleSharedOutOfType: bool = s' = { ...settle(s), current: NO_MSG }",
+            ),),
+            runs=("sharedOutOfTypeElementFollowsDemandTest",),
         ),
         Mutant(
             name="push_without_ack",

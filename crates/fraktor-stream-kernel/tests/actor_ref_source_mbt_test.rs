@@ -135,6 +135,7 @@ struct Harness {
   sender: ActorProbe,
   events: EventRecorder,
   next_element: i64,
+  shared_messages: Vec<Message>,
   cancelled: bool,
   in_flight: bool,
 }
@@ -189,6 +190,7 @@ impl Harness {
       sender,
       events,
       next_element: 1,
+      shared_messages: Vec::new(),
       cancelled: false,
       in_flight: false,
     }
@@ -304,12 +306,18 @@ fn replay_steps(run: &str, rows: &[Row]) {
           h.next_element += 1;
           h.tell(Message::new(OwnedSourceElement(id)));
         },
+        | "tellSharedOutOfType" => {
+          let message = Message::new(OwnedSourceElement(h.next_element));
+          h.next_element += 1;
+          h.tell(message.clone());
+          h.shared_messages.push(message);
+        },
         | "tellControl(MSG_DRAIN)" => h.tell(Message::new(Drain)),
         | "tellControl(MSG_IMMEDIATE)" => h.tell(Message::new(Immediately)),
         | "tellControl(MSG_FAIL)" => h.tell(Message::new(Fail)),
         | "tellPoisonPill" => h.tell(Message::new(PoisonPill)),
         | "popMailbox" => h.in_flight = true,
-        | "handleCurrent" | "handleOwnedOutOfType" => h.handle_current(),
+        | "handleCurrent" | "handleOwnedOutOfType" | "handleSharedOutOfType" => h.handle_current(),
         // A pull that re-enters while a push is in flight is an ordinary pull here: `push`
         // only queues the element, so the dequeue has finished before any pull is handled.
         | "requestDemand" | "reentrantPull" => h.request_demand(),
@@ -348,7 +356,7 @@ const EXPECTED_REJECTIONS: &[(&str, &str)] = &[(
 #[test]
 fn actor_ref_source_runs_replay_on_interpreter() {
   let traces = load(include_str!("actor_ref_source_traces.json"));
-  assert_eq!(traces.len(), 14);
+  assert_eq!(traces.len(), 15);
   for (run, rows) in &traces {
     if let Err(mismatch) = replay_run(run, rows) {
       panic!("{mismatch}");
@@ -378,5 +386,16 @@ fn actor_ref_source_rejects_drop_owned_out_of_type_mutant() {
   assert_eq!(
     replay_run(run, &mutant[run]).err().as_deref(),
     Some("ownedOutOfTypeElementFollowsDemandTest step 4 (requestDemand) emitted: got [1], expected []"),
+  );
+}
+
+#[test]
+fn actor_ref_source_rejects_drop_shared_out_of_type_mutant() {
+  let mutant = load(include_str!("actor_ref_source_drop_shared_out_of_type_traces.json"));
+  let run = "sharedOutOfTypeElementFollowsDemandTest";
+  assert_eq!(mutant[run][4].s.emitted, Vec::<i64>::new());
+  assert_eq!(
+    replay_run(run, &mutant[run]).err().as_deref(),
+    Some("sharedOutOfTypeElementFollowsDemandTest step 4 (requestDemand) emitted: got [1], expected []"),
   );
 }

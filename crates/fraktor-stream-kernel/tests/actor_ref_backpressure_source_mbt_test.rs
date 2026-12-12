@@ -137,6 +137,7 @@ struct Harness {
   events: EventRecorder,
   acks: i64,
   next_element: i64,
+  shared_messages: Vec<Message>,
   cancelled: bool,
   in_flight: bool,
 }
@@ -179,6 +180,7 @@ impl Harness {
       events,
       acks: 0,
       next_element: 1,
+      shared_messages: Vec::new(),
       cancelled: false,
       in_flight: false,
     }
@@ -272,11 +274,17 @@ fn replay_steps(run: &str, rows: &[Row]) {
         h.next_element += 1;
         h.tell(Message::new(OwnedSourceElement(id)));
       },
+      | "tellSharedOutOfType" => {
+        let message = Message::new(OwnedSourceElement(h.next_element));
+        h.next_element += 1;
+        h.tell(message.clone());
+        h.shared_messages.push(message);
+      },
       | "tellControl(MSG_DRAIN)" => h.tell(Message::new(Drain)),
       | "tellControl(MSG_IMMEDIATE)" => h.tell(Message::new(Immediately)),
       | "tellControl(MSG_FAIL)" => h.tell(Message::new(Fail)),
       | "popMailbox" => h.in_flight = true,
-      | "handleCurrent" | "handleOwnedOutOfType" => h.handle_current(),
+      | "handleCurrent" | "handleOwnedOutOfType" | "handleSharedOutOfType" => h.handle_current(),
       | "requestDemand" => h.request_demand(),
       // The producer answers the ack at once: its next element arrives before anything else.
       | "reentrantTell" => {
@@ -314,7 +322,7 @@ const EXPECTED_REJECTIONS: &[(&str, &str)] =
 #[test]
 fn actor_ref_backpressure_source_runs_replay_on_interpreter() {
   let traces = load(include_str!("actor_ref_backpressure_source_traces.json"));
-  assert_eq!(traces.len(), 9);
+  assert_eq!(traces.len(), 10);
   for (run, rows) in &traces {
     if let Err(mismatch) = replay_run(run, rows) {
       panic!("{mismatch}");
@@ -345,5 +353,17 @@ fn actor_ref_backpressure_source_rejects_drop_owned_out_of_type_mutant() {
   assert_eq!(
     replay_run(run, &mutant[run]).err().as_deref(),
     Some("ownedOutOfTypeElementFollowsDemandTest step 4 (requestDemand) emitted: got [1], expected []"),
+  );
+}
+
+#[test]
+fn actor_ref_backpressure_source_rejects_drop_shared_out_of_type_mutant() {
+  let mutant = load(include_str!("actor_ref_backpressure_source_drop_shared_out_of_type_traces.json"));
+  let run = "sharedOutOfTypeElementFollowsDemandTest";
+  assert_eq!(mutant[run][4].s.emitted, Vec::<i64>::new());
+  assert_eq!(mutant[run][4].s.acks, 0);
+  assert_eq!(
+    replay_run(run, &mutant[run]).err().as_deref(),
+    Some("sharedOutOfTypeElementFollowsDemandTest step 4 (requestDemand) emitted: got [1], expected []"),
   );
 }

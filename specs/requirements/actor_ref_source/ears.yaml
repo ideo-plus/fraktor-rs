@@ -5,7 +5,7 @@ requirements:
 - id: EARS-SAS-001
   parent: SRS-SAS-001
   pattern: ubiquitous
-  text: Source.actorRef は、常にバッファ内の要素数を maxBuffer 以下に保ち、受け取った順に重複なく下流の要求数の範囲で要素を放出しなければならない。
+  text: Source.actorRef は、常にバッファ内の要素数を maxBuffer 以下に保ち、受け取った順に重複なく下流の要求数の範囲で要素を元の型のまま放出しなければならない。
   status: reverse-draft
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/ActorRefSource.scala:110-127
