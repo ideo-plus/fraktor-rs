@@ -1,7 +1,6 @@
 """The fixture of crates/fraktor-actor/specs/restart_window.qnt (#1542).
 
-The runs the replay takes are the positive runs (`initWith(Fixed, ...)`). Each
-mutant starts one of them in a broken mode of the spec instead.
+Mutants start a positive run in a broken mode or replace its stop action.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ RUNS = (
     "windowOnlyDefaultsToOneRetryTest",
     "boundaryIsInclusiveTest",
     "zeroRetriesStopsImmediatelyTest",
+    "stoppedChildStopsOnlyOnceTest",
 )
 
 
@@ -46,5 +46,12 @@ FIXTURE = actor_fixture("restart_window",
         broken("window_only_unlimited", "WindowOnlyUnlimited", "windowOnlyDefaultsToOneRetryTest"),
         broken("zero_retries_allows_one", "ZeroRetriesAllowsOne", "zeroRetriesStopsImmediatelyTest"),
         broken("reset_without_window", "ResetWithoutWindow", "stopsAfterMaxRetriesWithoutWindowTest"),
+        Mutant(
+            "stop_twice",
+            (("action stopAgain: bool = all {\n    not(w.alive),\n    w' = w,\n  }",
+              "action stopAgain: bool = stopTwice"),),
+            ("stoppedChildStopsOnlyOnceTest",),
+            violates=("deadStaysDead", "stopAgain"),
+        ),
     ),
 )

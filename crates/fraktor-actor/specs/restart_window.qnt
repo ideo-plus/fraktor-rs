@@ -348,10 +348,17 @@ module restart_window {
     w' = applyCrash(w),
   }
 
+  // Pekko's finishTerminate runs postStop before detaching the cell
+  // (dungeon/FaultHandling.scala:247-276, dispatch/AbstractDispatcher.scala:280-286).
+  action stopAgain: bool = all {
+    not(w.alive),
+    w' = w,
+  }
+
   action step = any {
     { nondet d = oneOf(Set(1, 2, 3)) tick(d) },
     crash,
-    all { not(w.alive), w' = w },
+    stopAgain,
   }
 
   // --- Invariants ---
@@ -512,6 +519,13 @@ module restart_window {
         w.stops == 1,
       })
 
+  run stoppedChildStopsOnlyOnceTest =
+    initWith(Fixed, Bounded(0), Within(4))
+      .then(crash)
+      .expect(invariant and not(w.alive) and w.stops == 1)
+      .then(stopAgain)
+      .expect(invariant and not(w.alive) and w.stops == 1)
+
   // --- Negative Controls (Broken Modes) ---
 
   // StrictWindowBoundary: `<` resets prematurely when (now - windowStart) == window.
@@ -571,4 +585,16 @@ module restart_window {
       .then(tick(3))
       .then(crash)
       .expect(w.alive and w.stops == 1 and not(deadStaysDead) and not(invariant))
+
+  action stopTwice: bool = all {
+    not(w.alive),
+    w' = { ...w, stops: w.stops + 1 },
+  }
+
+  run stopTwiceViolatesInvariantTest =
+    initWith(Fixed, Bounded(0), Within(4))
+      .then(crash)
+      .expect(invariant and not(w.alive) and w.stops == 1)
+      .then(stopTwice)
+      .expect(not(w.alive) and w.stops == 2 and not(deadStaysDead) and not(invariant))
 }
