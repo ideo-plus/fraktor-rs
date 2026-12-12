@@ -31,12 +31,14 @@ use std::{
 use fraktor_stream_kernel::{
   async_time::StageTimerRegistry,
   kernel::{
+    attributes::Attributes,
     error::{StreamDetachedError, StreamError},
+    operators::SourceStage,
     shape::{InletId, OutletId},
     stage::{AsyncCallback, AsyncFeedback, InHandler, OutHandler, StageContext, StageLogic},
   },
 };
-use fraktor_stream_testkit::testkit::{AsyncTimeChain, AsyncTimeProbe};
+use fraktor_stream_testkit::testkit::{AsyncTimeChain, AsyncTimeProbe, LinearStreamProbe};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Event {
@@ -56,6 +58,39 @@ enum Msg {
 type Log = Arc<Mutex<Vec<Event>>>;
 type Slot = Arc<Mutex<Option<AsyncCallback<Msg>>>>;
 type Early = Box<dyn FnOnce(&AsyncCallback<Msg>) + Send>;
+
+struct Reschedule {
+  callback: AsyncCallback<Reschedule>,
+  remaining: usize,
+}
+
+struct ReschedulingSource(usize);
+
+impl SourceStage for ReschedulingSource {
+  fn create_logic(self: Box<Self>, out_conn: usize, _inherited: &Attributes) -> StageLogic {
+    let mut logic = StageLogic::new(vec![], vec![out_conn]);
+    let callback = logic.async_callback(|cx: &mut StageContext<'_>, mut input: Reschedule| {
+      if input.remaining == 1 {
+        cx.complete(OutletId::new(0));
+      } else {
+        input.remaining -= 1;
+        input.callback.clone().invoke(input);
+      }
+      Ok(())
+    });
+    callback.invoke(Reschedule { callback: callback.clone(), remaining: self.0 });
+    logic
+  }
+}
+
+#[test]
+fn linear_probe_leaves_rescheduled_async_inputs_for_the_next_observation() {
+  let source = Box::new(ReschedulingSource(100_001));
+  let mut probe = LinearStreamProbe::<(), ()>::from_source_stage(source, vec![], &Attributes::none());
+
+  probe.expect_no_message();
+  probe.expect_complete();
+}
 
 fn text(message: impl Into<String>) -> Msg {
   Msg::Text(message.into())

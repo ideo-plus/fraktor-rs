@@ -1032,6 +1032,21 @@
     ],
     "scope": "開始印と読み飛ばし可否からオブジェクト開始・読み飛ばし・不正の三つに分類する。"
   },
+  "stream-kill-switch": {
+    "lean": [
+      "tools/lean/StreamStage8/Proofs.lean#first_signal_sets_the_result",
+      "tools/lean/StreamStage8/Proofs.lean#later_signal_changes_nothing",
+      "tools/lean/StreamStage8/Proofs.lean#listener_after_signal_receives_it",
+      "tools/lean/StreamStage8/Proofs.lean#listener_before_signal_is_registered"
+    ],
+    "mbt": [
+      "stream-kill-switch"
+    ],
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/kill_switch.qnt#invariant"
+    ],
+    "scope": "最初の shutdown か abort だけが結果を決め、登録中の流れをロックの外で完了か失敗に導き、結果が決まった後に materialize した流れは開始時に終わる。止まった流れは登録を外し、届いていない知らせは捨てる。"
+  },
   "stream-length-field-decision": {
     "lean": [
       "tools/lean/StreamDomain/Proofs.lean#length_field_too_large_precedes_negative",

@@ -3,7 +3,8 @@
 """原典のケースを台帳（ledger/nodes.yaml）の行を親にして結ぶ規則と、領域ごとの数（#1826）。
 
 台帳を2つに割らない（元帥 2026-12-07）。ケースは (台帳のノードの id, ケースの名前) で名指しし、
-requirements の側で別の名前に書き直さない。台帳はノードごとのケースの数と、オーナーが承認して外した
+requirements の側で別の名前に書き直さない。同じノードに同じ名前のケースが2つ以上あるときは、
+source_cases の行に line（スナップショットのケースの行）を書いて1つを名指しできる。台帳はノードごとのケースの数と、オーナーが承認して外した
 ケース（cases.excluded）を持つ。ケースの一覧そのものは原典から読むので、領域のスナップショットの
 cases を使う。
 """
@@ -39,6 +40,20 @@ def _snapshot_cases(ctx: Context, node: str) -> list[dict]:
     return (((ctx.domain.snapshot or {}).get("files") or {}).get(node) or {}).get("cases") or []
 
 
+def _bound(ctx: Context) -> dict[tuple, dict]:
+    """source_cases を (ノード, 名前) で、line を書いた行は (ノード, 名前, 行) で引く表。"""
+    table: dict[tuple, dict] = {}
+    for entry in ctx.domain.links.get("source_cases") or []:
+        key = (entry.get("node"), entry.get("case"))
+        line = entry.get("line")
+        table[key if line is None else (*key, line)] = entry
+    return table
+
+
+def _entry_for(bound: dict[tuple, dict], node_id: str, case: dict) -> dict | None:
+    return bound.get((node_id, case["name"], case["line"])) or bound.get((node_id, case["name"]))
+
+
 def _ledger_excluded(node: dict) -> dict[str, dict]:
     return {e.get("name"): e for e in (node.get("cases") or {}).get("excluded") or [] if e.get("approved_by")}
 
@@ -46,7 +61,7 @@ def _ledger_excluded(node: dict) -> dict[str, dict]:
 def check_source_cases(ctx: Context) -> Iterator[Finding]:
     nodes = ledger_nodes(ctx.tree)
     entries = ctx.domain.links.get("source_cases") or []
-    bound = {(e.get("node"), e.get("case")): e for e in entries}
+    bound = _bound(ctx)
     for node_id in claimed_nodes(ctx):
         node = nodes.get(node_id)
         if node is None:
@@ -58,7 +73,7 @@ def check_source_cases(ctx: Context) -> Iterator[Finding]:
             yield ctx.finding("ledger", node_id, f"台帳のケースの数 {total} が原典のケースの数 {len(cases)} と違う")
         excluded = _ledger_excluded(node)
         for case in cases:
-            if (node_id, case["name"]) not in bound and case["name"] not in excluded:
+            if _entry_for(bound, node_id, case) is None and case["name"] not in excluded:
                 yield ctx.finding("source-case", f"{node_id}::{case['name']}",
                                   f"原典のケース（{case['line']} 行）が EARS にも、外した行にも、GAP にも、ほかの領域にも結ばれていない")
     for entry in entries:
@@ -66,12 +81,15 @@ def check_source_cases(ctx: Context) -> Iterator[Finding]:
 
 
 def _check_entry(ctx: Context, entry: dict, nodes: dict[str, dict]) -> Iterator[Finding]:
-    node_id, name = entry.get("node"), entry.get("case")
-    key = f"{node_id}::{name}"
+    node_id, name, line = entry.get("node"), entry.get("case"), entry.get("line")
+    key = f"{node_id}::{name}" + (f"@{line}" if line is not None else "")
     if node_id not in nodes:
         yield ctx.finding("source-case", key, "ノードが ledger/nodes.yaml に無い")
-    if name not in {c["name"] for c in _snapshot_cases(ctx, node_id)}:
+    cases = _snapshot_cases(ctx, node_id)
+    if name not in {c["name"] for c in cases}:
         yield ctx.finding("source-case", key, "原典のそのノードにこの名前のケースが無い（スナップショットを見る）")
+    elif line is not None and not any(c["name"] == name and c["line"] == line for c in cases):
+        yield ctx.finding("source-case", key, f"原典のそのノードの {line} 行にこの名前のケースが無い（スナップショットを見る）")
     if not any(entry.get(b) for b in BINDINGS):
         yield ctx.finding("source-case", key, f"結び（{', '.join(BINDINGS)} のどれか）が無い")
     for scenario_id in entry.get("scenarios") or []:
@@ -134,12 +152,12 @@ class CaseCounts:
 def case_counts(ctx: Context) -> CaseCounts:
     counts = CaseCounts()
     nodes = ledger_nodes(ctx.tree)
-    bound = {(e.get("node"), e.get("case")): e for e in ctx.domain.links.get("source_cases") or []}
+    bound = _bound(ctx)
     for node_id in claimed_nodes(ctx):
         excluded = _ledger_excluded(nodes.get(node_id) or {})
         for case in _snapshot_cases(ctx, node_id):
             counts.total += 1
-            entry = bound.get((node_id, case["name"])) or {}
+            entry = _entry_for(bound, node_id, case) or {}
             if entry.get("scenarios"):
                 counts.bound += 1
             elif case["name"] in excluded or entry.get("excluded"):

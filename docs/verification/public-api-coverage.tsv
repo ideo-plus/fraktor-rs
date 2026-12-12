@@ -667,6 +667,10 @@ pub const fn fraktor_stream_kernel_domain::supervision::RecoverWithBudget::can_r
 pub const fn fraktor_stream_kernel_domain::supervision::RecoverWithBudget::new(max_retries: i32) -> Self	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::supervision::RecoverWithBudget::record_retry(self) -> Result<Self, RecoverBudgetError>	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::supervision::SupervisionOutcome::resolve(directive: SupervisionDirective) -> Self	gap-stream-domain
+pub const fn fraktor_stream_kernel_domain::termination_signal::TerminationState::new() -> Self	stream-kill-switch
+pub const fn fraktor_stream_kernel_domain::termination_signal::TerminationState::register(self) -> ListenerRegistration	stream-kill-switch
+pub const fn fraktor_stream_kernel_domain::termination_signal::TerminationState::signal(self) -> Option<SignalKind>	stream-kill-switch
+pub const fn fraktor_stream_kernel_domain::termination_signal::TerminationState::try_complete(self, kind: SignalKind) -> (Self, bool)	stream-kill-switch
 pub const fn fraktor_stream_kernel_domain::traversal::IslandCursor::exit_to_parent(self, child_consumed: u32) -> Option<Self>	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::traversal::IslandCursor::local_in_slot(self, global_offset: u32) -> Option<u32>	gap-stream-domain
 pub const fn fraktor_stream_kernel_domain::traversal::IslandCursor::new(island_id: u32, global_base: u32) -> Self	gap-stream-domain
@@ -969,6 +973,9 @@ pub enum fraktor_stream_kernel_domain::port::PortProtocolError	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::supervision::RecoverBudgetError	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::supervision::SupervisionDirective	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::supervision::SupervisionOutcome	gap-stream-domain
+pub enum fraktor_stream_kernel_domain::termination_signal::ListenerRegistration	data-value
+pub enum fraktor_stream_kernel_domain::termination_signal::SignalKind	data-value
+pub enum fraktor_stream_kernel_domain::termination_signal::TerminationState	data-value
 pub enum fraktor_stream_kernel_domain::traversal::KeepKind	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::traversal::MatOpKind	gap-stream-domain
 pub enum fraktor_stream_kernel_domain::traversal::WireLocality	gap-stream-domain
@@ -3233,6 +3240,19 @@ pub fn fraktor_stream_kernel::kernel::error::StreamError::from_panic_payload(pay
 pub fn fraktor_stream_kernel::kernel::error::StreamError::from_protocol(error: PortProtocolError) -> Self	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::error::StreamError::same_instance(&self, other: &Self) -> bool	gap-stream-runtime
 pub fn fraktor_stream_kernel::kernel::error::SubscriptionTimeoutError::new(message: impl Into<String>) -> Self	gap-stream-runtime
+pub fn fraktor_stream_kernel::kernel::flow_control::KillSwitch::abort(&self, error: StreamError)	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::KillSwitch::shutdown(&self)	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::KillSwitches::shared(name: impl Into<String>) -> SharedKillSwitch	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::KillSwitches::single<T: Send + 'static>() -> (KillSwitchFlow<T>, UniqueKillSwitch)	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::SharedKillSwitch::flow<T: Send + 'static>(&self) -> KillSwitchFlow<T>	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::SharedKillSwitch::name(&self) -> &str	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::SharedKillSwitch::termination_signal(&self) -> &TerminationSignal	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::TerminationSignal::listener_count(&self) -> usize	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::TerminationSignal::new() -> Self	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::TerminationSignal::outcome(&self) -> Option<KillSwitchOutcome>	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::TerminationSignal::state(&self) -> TerminationState	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::TerminationSignal::try_complete(&self, outcome: KillSwitchOutcome) -> bool	stream-kill-switch
+pub fn fraktor_stream_kernel::kernel::flow_control::UniqueKillSwitch::termination_signal(&self) -> &TerminationSignal	stream-kill-switch
 pub fn fraktor_stream_kernel::kernel::framing::DelimiterFramingStage::new(delimiter: ByteString, maximum_frame_length: i32, allow_truncation: bool) -> Self	stream-delimiter-runtime
 pub fn fraktor_stream_kernel::kernel::framing::FramingError::new(message: impl Into<String>) -> Self	data-value
 pub fn fraktor_stream_kernel::kernel::framing::JsonObjectParser::is_empty(&self) -> bool	stream-json-framing
@@ -3748,6 +3768,7 @@ pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::manual(operators: Vec
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::manual_to_sink(operators: Vec<Box<dyn FlowStage>>, sink: Box<dyn SinkStage>, attributes: &Attributes) -> Self	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::request(&mut self, n: u64) -> &mut Self	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::request_next(&mut self, expected: T) -> &mut Self	gap-testkit-state
+pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::run_async_inputs(&mut self) -> usize	stream-probe-test-harness
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::run_to_seq(&mut self) -> Result<Vec<T>, StreamError>	gap-testkit-state
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::run_until_idle(&mut self) -> &mut Self	stream-probe-test-harness
 pub fn fraktor_stream_testkit::testkit::LinearStreamProbe::scripted(items: Vec<Result<S, StreamError>>, operators: Vec<Box<dyn FlowStage>>, attributes: &Attributes) -> Self	gap-testkit-state
@@ -4954,6 +4975,12 @@ pub fraktor_stream_kernel_domain::supervision::SupervisionDirective::Stop	gap-st
 pub fraktor_stream_kernel_domain::supervision::SupervisionOutcome::DropAndPull	gap-stream-domain
 pub fraktor_stream_kernel_domain::supervision::SupervisionOutcome::FailStage	gap-stream-domain
 pub fraktor_stream_kernel_domain::supervision::SupervisionOutcome::ResetAndPull	gap-stream-domain
+pub fraktor_stream_kernel_domain::termination_signal::ListenerRegistration::Immediate(SignalKind)	data-value
+pub fraktor_stream_kernel_domain::termination_signal::ListenerRegistration::Registered	data-value
+pub fraktor_stream_kernel_domain::termination_signal::SignalKind::Abort	data-value
+pub fraktor_stream_kernel_domain::termination_signal::SignalKind::Shutdown	data-value
+pub fraktor_stream_kernel_domain::termination_signal::TerminationState::Open	data-value
+pub fraktor_stream_kernel_domain::termination_signal::TerminationState::Signaled(SignalKind)	data-value
 pub fraktor_stream_kernel_domain::traversal::IslandCursor::global_base: u32	gap-stream-domain
 pub fraktor_stream_kernel_domain::traversal::IslandCursor::island_id: u32	gap-stream-domain
 pub fraktor_stream_kernel_domain::traversal::IslandCursor::skipped_slots: u32	gap-stream-domain
@@ -5182,6 +5209,7 @@ pub mod fraktor_stream_kernel::kernel::buffer	namespace
 pub mod fraktor_stream_kernel::kernel::compression	namespace
 pub mod fraktor_stream_kernel::kernel::dsl	namespace
 pub mod fraktor_stream_kernel::kernel::error	namespace
+pub mod fraktor_stream_kernel::kernel::flow_control	namespace
 pub mod fraktor_stream_kernel::kernel::framing	namespace
 pub mod fraktor_stream_kernel::kernel::fusing	namespace
 pub mod fraktor_stream_kernel::kernel::graph_ops	namespace
@@ -5210,6 +5238,7 @@ pub mod fraktor_stream_kernel_domain::interpreter	namespace
 pub mod fraktor_stream_kernel_domain::lifecycle	namespace
 pub mod fraktor_stream_kernel_domain::port	namespace
 pub mod fraktor_stream_kernel_domain::supervision	namespace
+pub mod fraktor_stream_kernel_domain::termination_signal	namespace
 pub mod fraktor_stream_kernel_domain::traversal	namespace
 pub mod fraktor_stream_testkit::testkit	namespace
 pub mod fraktor_testkit::coroner	namespace
@@ -5673,6 +5702,11 @@ pub struct fraktor_stream_kernel::kernel::error::SpecViolationError	gap-stream-r
 pub struct fraktor_stream_kernel::kernel::error::StreamDetachedError	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::error::StreamError	gap-stream-runtime
 pub struct fraktor_stream_kernel::kernel::error::SubscriptionTimeoutError	gap-stream-runtime
+pub struct fraktor_stream_kernel::kernel::flow_control::KillSwitchFlow<T>	stream-kill-switch
+pub struct fraktor_stream_kernel::kernel::flow_control::KillSwitches	stream-kill-switch
+pub struct fraktor_stream_kernel::kernel::flow_control::SharedKillSwitch	stream-kill-switch
+pub struct fraktor_stream_kernel::kernel::flow_control::TerminationSignal	stream-kill-switch
+pub struct fraktor_stream_kernel::kernel::flow_control::UniqueKillSwitch	stream-kill-switch
 pub struct fraktor_stream_kernel::kernel::framing::DelimiterFramingStage	stream-delimiter-runtime
 pub struct fraktor_stream_kernel::kernel::framing::FramingError	data-value
 pub struct fraktor_stream_kernel::kernel::framing::JsonObjectParser	stream-json-framing
@@ -5970,6 +6004,7 @@ pub trait fraktor_stream_kernel::kernel::boundary::Subscriber<T>: Send + Sync	ga
 pub trait fraktor_stream_kernel::kernel::boundary::Subscription: Send + Sync	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::buffer::StreamBuffer<T>: Send	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::compression::Compressor: Send	stream-compression-stage
+pub trait fraktor_stream_kernel::kernel::flow_control::KillSwitch	stream-kill-switch
 pub trait fraktor_stream_kernel::kernel::graph_ops::GraphStage: Send + 'static	gap-stream-runtime
 pub trait fraktor_stream_kernel::kernel::io::ParseStep<T>: Send	stream-parser-recursion
 pub trait fraktor_stream_kernel::kernel::operators::FlowStage: Send	gap-stream-runtime
@@ -6009,6 +6044,7 @@ pub type fraktor_actor_typed::context::ErasedMessageAdapter<T> = Arc<dyn Fn(Box<
 pub type fraktor_actor_typed::internal::context::RewrapBehaviorFn<'a, U> = &'a dyn Fn(&Behavior<U>) -> Box<dyn Any + Send>	gap-typed-runtime
 pub type fraktor_stream_kernel::async_map::StageFuture<Out> = Pin<Box<dyn Future<Output = Result<Out, StreamError>> + Send>>	stream-map-async
 pub type fraktor_stream_kernel::async_time::SourceWithContext<T, Out, Ctx> = FlowWithContext<T, Out, Ctx>	gap-stream-runtime
+pub type fraktor_stream_kernel::kernel::flow_control::KillSwitchOutcome = Result<(), StreamError>	data-value
 pub type fraktor_stream_kernel::kernel::graph_ops::BidiFlow<I1, O1, I2, O2, M> = GraphFragment<BidiShape<I1, O1, I2, O2>, M>	stream-graph-fragment-composition
 pub type fraktor_stream_kernel::kernel::graph_ops::GraphFlow<I, O, M> = GraphFragment<FlowShape<I, O>, M>	stream-graph-fragment-composition
 pub type fraktor_stream_kernel::kernel::graph_ops::GraphStage::Shape	gap-stream-runtime

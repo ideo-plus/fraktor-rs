@@ -14,10 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Glob matching, version comparison, and text formatting helpers.
+//! Glob matching, version comparison, text formatting, and UTF-8 decoding.
 //!
-//! Groups the text-oriented modules ported from `org.apache.pekko.util`.
+//! Groups the text-oriented modules ported from `org.apache.pekko.util`
+//! and the Java-compatible decoder shared by the parser and serializers.
 
 pub mod glob;
 pub mod helpers;
+mod java_utf8_decoder;
 pub mod version;
+
+pub(crate) use java_utf8_decoder::JavaUtf8Decoder;

@@ -2,9 +2,8 @@
 // Pekko v2.0.0 Address.scala:38-116,122-145,186-211; AddressSpec.scala:26-35;
 // AddressTest.java:23-27; ActorPathSpec.scala:41-48,195-221.
 // Rust's Ord distinguishes missing host or port from an empty host or zero
-// port, so compare-equal implies Eq. Rust URI parsing keeps its u16 port
-// bound and URI lexer. The input table represents its existing acceptance
-// boundary and supplies strings to the same public parser used at runtime.
+// port, so compare-equal implies Eq. The URI cases pair raw inputs with
+// lexed authorities and expected addresses. Rust ports are bounded by u16.
 module actor_address {
   type Address = { protocol: str, system: str, host: List[str], port: List[int] }
   type Inspection = {
@@ -131,10 +130,27 @@ module actor_address {
     "invalidHost" -> malformed("pekko://sys@in_valid:2552"),
     "invalidIpv6" -> malformed("pekko://sys@[1::2::3]:2552"),
     "portOverflow" -> malformed("pekko://sys@host:65536"),
-    // Pekko v2.0.0 accepts both inputs (Address.scala:191-203).
-    // These cases preserve the current Rust lexer rejection tracked in #2542.
-    "hostWithFinalDot" -> malformed("pekko://sys@host.:1234"),
-    "encodedUser" -> malformed("pekko://my%5Fsys@host:1234")
+    "hostWithFinalDot" -> uriCase("pekko://sys@host.example.:2552", "pekko", "host.example.", List("sys"), List(2552),
+      List(remote("pekko", "sys", "host.example.", 2552)), false),
+    "localWithFinalDot" -> uriCase("pekko://sys.", "pekko", "sys.", List(), List(), List(local("pekko", "sys.")), false),
+    "encodedUser" -> uriCase("pekko://my%5Fsys@host:2552", "pekko", "host", List("my_sys"), List(2552),
+      List(remote("pekko", "my_sys", "host", 2552)), false),
+    "encodedOnce" -> uriCase("pekko://my%255Fsys@host:2552", "pekko", "host", List("my%5Fsys"), List(2552),
+      List(remote("pekko", "my%5Fsys", "host", 2552)), false),
+    "encodedUtf8" -> uriCase("pekko://caf%c3%a9@host:2552", "pekko", "host", List("café"), List(2552),
+      List(remote("pekko", "café", "host", 2552)), false),
+    "rawUtf8" -> uriCase("pekko://café@host:2552", "pekko", "host", List("café"), List(2552),
+      List(remote("pekko", "café", "host", 2552)), false),
+    "encodedSurrogate" -> uriCase("pekko://sys%ED%A0%80@host:2552", "pekko", "host", List("sys�"), List(2552),
+      List(remote("pekko", "sys�", "host", 2552)), false),
+    "encodedUserWithFinalDotPath" -> uriCase("pekko://my%5Fsys@host.example.:2552/user/a", "pekko", "host.example.",
+      List("my_sys"), List(2552), List(remote("pekko", "my_sys", "host.example.", 2552)), true),
+    "emptyRootLabel" -> malformed("pekko://sys@host..:2552"),
+    "numericTopLabel" -> malformed("pekko://sys@host.3com.:2552"),
+    "ipv4WithFinalDot" -> malformed("pekko://sys@127.0.0.1.:2552"),
+    "shortEscape" -> malformed("pekko://my%5@host:2552"),
+    "nonHexEscape" -> malformed("pekko://my%ZZ@host:2552"),
+    "escapedHost" -> malformed("pekko://sys%5F")
   )
 
   pure def fromAuthority(a: Authority): List[Address] =
@@ -232,8 +248,22 @@ module actor_address {
     .then(parseAddress("invalidIpv6")).expect(invariant)
     .then(parseAddress("portOverflow")).expect(invariant)
     .then(parseAddress("hostWithFinalDot")).expect(invariant)
+    .then(parseAddress("localWithFinalDot")).expect(invariant)
     .then(parseAddress("encodedUser")).expect(invariant)
+    .then(parseAddress("encodedOnce")).expect(invariant)
+    .then(parseAddress("encodedUtf8")).expect(invariant)
+    .then(parseAddress("rawUtf8")).expect(invariant)
+    .then(parseAddress("encodedSurrogate")).expect(invariant)
+    .then(parseAddress("encodedUserWithFinalDotPath")).expect(invariant)
+    .then(parseAddress("emptyRootLabel")).expect(invariant)
+    .then(parseAddress("numericTopLabel")).expect(invariant)
+    .then(parseAddress("ipv4WithFinalDot")).expect(invariant)
+    .then(parseAddress("shortEscape")).expect(invariant)
+    .then(parseAddress("nonHexEscape")).expect(invariant)
+    .then(parseAddress("escapedHost")).expect(invariant)
 
+  run hostWithFinalDotTest = init.then(parseAddress("hostWithFinalDot")).expect(parseMatches)
+  run encodedUserTest = init.then(parseAddress("encodedUser")).expect(parseMatches)
   run portWithoutUserTest = init.then(parseAddress("missingUser")).expect(parseMatches)
   run utf16BeforeBmpTest = init.then(compareAddresses("unicode")).expect(orderingMatches)
 }

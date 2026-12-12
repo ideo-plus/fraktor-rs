@@ -18,11 +18,11 @@
 
 use alloc::{string::String, vec::Vec};
 
-use crate::kernel::{bytes::ByteBuffer, message::Message};
+use crate::kernel::{bytes::ByteBuffer, message::Message, text::JavaUtf8Decoder};
 
 use super::{
-  java_utf8_decoder::JavaUtf8Decoder, ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType,
-  SerializationError, Serializer, SerializerId,
+  ByteBufferSerializer, DeserializeContext, NullSerializer, SerializableType, SerializationError, Serializer,
+  SerializerId,
 };
 
 /// The built-in serializer for `String`, written as its UTF-8 bytes.

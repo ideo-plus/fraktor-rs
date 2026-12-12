@@ -8,6 +8,8 @@ on it right after the named action, and hold on the spec itself.
 
 Run `python3 scripts/quint_run_fixtures.py` to write the fixtures with the
 pinned Quint CLI. Add `--check` to compare them or a fixture name to select one.
+`--shard=K/N` keeps every N-th of the selected fixtures from the K-th on, so the
+N shards of ci.yml's quint (fixtures) part check each fixture once (#2541).
 The fixtures are the modules of scripts/quint_fixtures, one per spec (#1103).
 """
 
@@ -162,10 +164,22 @@ def violation_errors(fixture: Fixture) -> list[str]:
     return errors
 
 
+def shard_of(names: list[str], shard: str) -> list[str]:
+    """Shard K of N of the names: the K-th, the (K+N)-th, and so on."""
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", shard)
+    if not match or int(match.group(1)) > int(match.group(2)):
+        raise SystemExit(f"--shard={shard} must be K/N with 1 <= K <= N")
+    index, count = int(match.group(1)), int(match.group(2))
+    return names[index - 1::count]
+
+
 def main(argv: list[str]) -> int:
     fixtures = load_fixtures()
     check = "--check" in argv
-    names = [arg for arg in argv if arg != "--check"] or list(fixtures)
+    shards = [arg.removeprefix("--shard=") for arg in argv if arg.startswith("--shard=")]
+    names = [arg for arg in argv if arg != "--check" and not arg.startswith("--shard=")] or list(fixtures)
+    if shards:
+        names = shard_of(names, shards[-1])
     unknown = [name for name in names if name not in fixtures]
     if unknown:
         print(f"unknown fixture(s): {', '.join(unknown)}; known: {', '.join(fixtures)}", file=sys.stderr)

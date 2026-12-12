@@ -218,6 +218,39 @@ fn address_replays_quint_observations() {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyUriLexer {
+  host_with_final_dot_test: Vec<Step>,
+  encoded_user_test: Vec<Step>,
+}
+
+#[test]
+fn address_rejects_legacy_uri_lexer_observations() {
+  let runs: LegacyUriLexer = from_str(include_str!("actor_address_legacy_uri_lexer_traces.json"))
+    .expect("Quint fixtures with the old URI lexer rejections");
+  for (steps, action, address) in [
+    (
+      runs.host_with_final_dot_test,
+      r#"parseAddress("hostWithFinalDot")"#,
+      Address::with_host_port("pekko", "sys", "host.example.", 2552),
+    ),
+    (
+      runs.encoded_user_test,
+      r#"parseAddress("encodedUser")"#,
+      Address::with_host_port("pekko", "my_sys", "host", 2552),
+    ),
+  ] {
+    let difference = first_difference(steps).expect("the URI must parse");
+    assert_eq!(difference.action, action);
+    let (Observation::Parsed(expected), Observation::Parsed(actual)) = (difference.expected, difference.actual) else {
+      panic!("the mismatch must come from URI parsing");
+    };
+    assert!(expected.address.is_empty());
+    assert_eq!(actual.address, vec![Parts::read(&address)]);
+  }
+}
+
+#[derive(Deserialize)]
 struct PortWithoutUser {
   #[serde(rename = "portWithoutUserTest")]
   steps: Vec<Step>,
