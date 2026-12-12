@@ -100,3 +100,38 @@ requirements:
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:700-702
       - actor/src/main/scala/org/apache/pekko/actor/FSM.scala:901-913
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:671-673
+  - id: EARS-RT-013
+    parent: SRS-RT-002
+    pattern: ubiquitous
+    text: アクターセルは、常に Identify と NotInfluenceReceiveTimeout を受信タイムアウトに影響しないメッセージとして分類しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:84-88
+  - id: EARS-RT-014
+    parent: SRS-RT-003
+    pattern: event_driven
+    text: 予約済み期限が到達したとき、受信タイムアウト通知は、その期限を予約した時点で設定されていた時間を保持しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:105-120
+  - id: EARS-RT-015
+    parent: SRS-RT-002
+    pattern: event_driven
+    text: タイマーが定期配送する Identify または NotInfluenceReceiveTimeout を設定を変えずに処理したとき、アクターセルは予約済みの受信タイムアウト期限を維持しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:220-242
+  - id: EARS-RT-016
+    parent: SRS-RT-001
+    pattern: event_driven
+    text: 一つの NotInfluenceReceiveTimeout ハンドラが受信タイムアウトを複数回設定したとき、そのハンドラ後の検査は最後の設定で期限を予約しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:297-327
+  - id: EARS-RT-017
+    parent: SRS-RT-004
+    pattern: event_driven
+    text: 再起動後の preStart が受信タイムアウトを初めて有限時間に設定したとき、アクターセルは再起動を完了する検査で期限を予約しなければならない。
+    status: reverse-draft
+    sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:330-341

@@ -17,10 +17,10 @@ ledger:
 
 scenarios:
   SCN-RT-001:
-    quint_runs: [setTimeoutMatchesTheSettingTest]
+    quint_runs: [setTimeoutMatchesTheSettingTest, nonFiniteHasNoDeadlineTest]
     quint_invariants: [setTimeoutMatchesTask, scheduledOnlyWhenFinite, unarmedHasNoState]
     quint_actions: [setTimeout]
-    mbt_replays: [mbt-replays/receive-timeout-schedule.json]
+    mbt_replays: [mbt-replays/receive-timeout-schedule.json, mbt-replays/receive-timeout-spec.json]
     rust_tests:
       - crates/fraktor-actor/tests/receive_timeout_spec.rs::gets_timeout
       - crates/fraktor-actor/tests/receive_timeout_spec.rs::can_turn_off_timeout
@@ -80,10 +80,10 @@ scenarios:
     pekko_sources:
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:39-78
   SCN-RT-007:
-    quint_runs: [stopCancelsTheTimeoutTest]
+    quint_runs: [stopCancelsTheTimeoutTest, stopDrainsAndCancelsTest]
     quint_invariants: [stoppedHasNoDeadline, droppedOnlyWhenStopped]
-    quint_actions: [setTimeout, stop]
-    mbt_excluded_reason: quint test と receive_timeout_mbt のランダム探索が見る
+    quint_actions: [setTimeout, deadlineComes, stop]
+    mbt_replays: [mbt-replays/receive-timeout-spec.json]
     rust_tests:
       - crates/fraktor-actor/tests/receive_timeout_spec.rs::cancels_receive_timeout_task_when_actor_stops
     pekko_sources:
@@ -158,6 +158,51 @@ scenarios:
       - actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala:568-585
       - actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala:39-93
       - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:244-258
+  SCN-RT-015:
+    quint_runs: [classifyDeadlineTest]
+    quint_invariants: [classifiedDeadline]
+    quint_actions: [processClassified]
+    mbt_replays: [mbt-replays/receive-timeout-spec.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/receive_timeout_spec.rs::classifies_messages_that_do_not_influence_the_timeout
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:84-88
+  SCN-RT-016:
+    quint_runs: [configuredDurationTest]
+    quint_invariants: [notificationCarriesScheduledDuration]
+    quint_actions: [childTerminated, deadlineComes, processReceiveTimeout]
+    mbt_replays: [mbt-replays/receive-timeout-spec.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/receive_timeout_spec.rs::receive_timeout_carries_the_configured_duration
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:105-120
+  SCN-RT-017:
+    quint_runs: [periodicKeepsDeadlineTest]
+    quint_invariants: [periodicKeepsDeadline]
+    quint_actions: [processPeriodic, deadlineComes, processReceiveTimeout]
+    mbt_replays: [mbt-replays/receive-timeout-spec.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/receive_timeout_spec.rs::gets_timeout_while_receiving_not_influence_messages_scheduled_with_timers
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:220-242
+  SCN-RT-018:
+    quint_runs: [lastWriteSetsDeadlineTest]
+    quint_invariants: [lastWriteSetsDeadline]
+    quint_actions: [setTwice, deadlineComes]
+    mbt_replays: [mbt-replays/receive-timeout-spec.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/receive_timeout_spec.rs::changing_timeout_multiple_times_in_not_influence_handler_uses_the_last_setting
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:297-327
+  SCN-RT-019:
+    quint_runs: [restartWithFirstSettingTest, firstRestartTimeoutDeliveredTest]
+    quint_invariants: [firstSettingOnRestartSchedules]
+    quint_actions: [restartWithFirstSetting, deadlineComes, processReceiveTimeout]
+    mbt_replays: [mbt-replays/receive-timeout-spec.json]
+    rust_tests:
+      - crates/fraktor-actor/tests/receive_timeout_spec.rs::gets_timeout_when_scheduled_immediately_on_restart
+    pekko_sources:
+      - actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala:330-341
 
 # 壊した版で不変条件が破れる run。シナリオにせず EARS に直接結ぶ。
 negative_control_runs:
@@ -221,18 +266,50 @@ negative_control_runs:
     ears_ids: [EARS-RT-009]
     breaks: [unarmedHasNoState]
     mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugClassifiesIdentifyAsInfluencingTest:
+    ears_ids: [EARS-RT-013]
+    breaks: [classifiedDeadline]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugUsesCurrentDurationTest:
+    ears_ids: [EARS-RT-014]
+    breaks: [notificationCarriesScheduledDuration]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugPeriodicReschedulesTest:
+    ears_ids: [EARS-RT-015]
+    breaks: [periodicKeepsDeadline]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugSchedulesNonFiniteTest:
+    ears_ids: [EARS-RT-002]
+    breaks: [scheduledOnlyWhenFinite]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugStopKeepsDeadlineTest:
+    ears_ids: [EARS-RT-008]
+    breaks: [stoppedHasNoDeadline]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugStopKeepsQueueTest:
+    ears_ids: [EARS-RT-008]
+    breaks: [droppedOnlyWhenStopped]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugUsesFirstWriteTest:
+    ears_ids: [EARS-RT-016]
+    breaks: [lastWriteSetsDeadline]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
+  bugRestartSkipsCheckTest:
+    ears_ids: [EARS-RT-017]
+    breaks: [firstSettingOnRestartSchedules]
+    mbt_replays: [mbt-replays/receive-timeout-mutants.json]
 
 # 原典のケース（ReceiveTimeoutSpec.scala の全 15 件）。台帳のノードの id とケース名で名指しする。
 source_cases:
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: classify messages that do not influence the timeout
-    gaps: [GAP-RT-001]
+    scenarios: [SCN-RT-015]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: get timeout
     scenarios: [SCN-RT-001, SCN-RT-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: carry the configured timeout duration
-    gaps: [GAP-RT-002]
+    scenarios: [SCN-RT-016]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: reschedule timeout after regular receive
     scenarios: [SCN-RT-002]
@@ -250,7 +327,7 @@ source_cases:
     scenarios: [SCN-RT-003]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: get timeout while receiving NotInfluenceReceiveTimeout messages scheduled with Timers
-    gaps: [GAP-RT-003]
+    scenarios: [SCN-RT-017]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: be able to turn on timeout in NotInfluenceReceiveTimeout message handler
     scenarios: [SCN-RT-001, SCN-RT-014]
@@ -262,43 +339,10 @@ source_cases:
     scenarios: [SCN-RT-001]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: work correctly if the timeout is changed multiple times while handling a NotInfluenceReceiveTimeout message
-    gaps: [GAP-RT-007]
+    scenarios: [SCN-RT-018]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: get the timeout when scheduled immediately on restart
-    gaps: [GAP-RT-008]
+    scenarios: [SCN-RT-019]
   - node: actor-tests/src/test/scala/org/apache/pekko/actor/ReceiveTimeoutSpec.scala
     case: Will cancel receive timeout task if stopped
     scenarios: [SCN-RT-007]
-
-# 結べない理由。Quint モデル補完・負の対照追加は #2436（#2306 の子）で追跡する。
-gaps:
-  - id: GAP-RT-001
-    kind: missing-in-quint
-    issue: "#2436"
-    note: Identify と NotInfluenceReceiveTimeout の分類判定（ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout）は receive_timeout.qnt に無い（Rust 側は receive_timeout_spec.rs::classifies_messages_that_do_not_influence_the_timeout が見る）。#2436（#2306 の子）で追跡する
-  - id: GAP-RT-002
-    kind: missing-in-quint
-    issue: "#2436"
-    note: ReceiveTimeout(timeout) が設定された Duration 値を保持・伝搬することは receive_timeout.qnt で抽象化されており仕様に無い（Rust 側は receive_timeout_spec.rs::receive_timeout_carries_the_configured_duration が見る）。#2436（#2306 の子）で追跡する
-  - id: GAP-RT-003
-    kind: missing-in-quint
-    issue: "#2436"
-    note: Actor with Timers で定期送信される NotInfluenceReceiveTimeout メッセージ（Identify 含む）と ReceiveTimeout 維持の組み合わせは receive_timeout.qnt にも actor_timers.qnt にも無い（Rust 側は receive_timeout_spec.rs::gets_timeout_while_receiving_not_influence_messages_scheduled_with_timers が見る）。#2436（#2306 の子）で追跡する
-  - id: GAP-RT-004
-    ears_ids: [EARS-RT-002]
-    kind: negative-control-gap
-    issue: "#2436"
-    note: 未指定または無限設定でも期限を予約してしまう壊した版（scheduledOnlyWhenFinite を破る bug action と負の対照 run）が無い。#2436（#2306 の子）で追跡する
-  - id: GAP-RT-005
-    ears_ids: [EARS-RT-008]
-    kind: negative-control-gap
-    issue: "#2436"
-    note: 停止時に予約済みタスクや残留 ReceiveTimeout を残してしまう壊した版（stoppedHasNoDeadline / droppedOnlyWhenStopped を破る bug action と負の対照 run）が無い。#2436（#2306 の子）で追跡する
-  - id: GAP-RT-007
-    kind: missing-in-quint
-    issue: "#2436"
-    note: 1 つの NotInfluenceReceiveTimeout ハンドラの中で設定を複数回変え、最後の設定で期限が予約されること（ReceiveTimeoutSpec.scala:297-327）は receive_timeout.qnt に無い。setTimeout は 1 回のハンドラで 1 回の変更だけを表し、twoDeliveriesAreAllowedTest は発火済みの通知を残した再設定と二配送を見る（Rust 側は receive_timeout_spec.rs::changing_timeout_multiple_times_in_not_influence_handler_uses_the_last_setting が見る）。#2436（#2306 の子）で追跡する
-  - id: GAP-RT-008
-    kind: missing-in-quint
-    issue: "#2436"
-    note: 再起動の preStart で初めて受信タイムアウトを設定し、finishRecreate の検査で期限が予約されること（ReceiveTimeoutSpec.scala:330-341、#28266 の再現）は receive_timeout.qnt に無い。restart は設定を変えない再起動だけを表す（Rust 側は receive_timeout_spec.rs::gets_timeout_when_scheduled_immediately_on_restart が見る）。#2436（#2306 の子）で追跡する

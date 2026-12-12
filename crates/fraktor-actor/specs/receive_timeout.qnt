@@ -17,7 +17,7 @@
 //
 // The wheel phase is modelled in executor_timer_deadline.qnt.
 // Time is not modelled here: `deadlineComes` is the scheduled deadline being
-// reached. `Finite` represents a positive duration. Two startup actions
+// reached. `Finite` carries a positive duration in seconds. Two startup actions
 // cover the zero-delay cases in #312 and end when the mailbox is idle.
 // A message other than `ReceiveTimeout` is handled in one action; the handled
 // `ReceiveTimeout` messages are a separate action, so other messages can
@@ -53,21 +53,26 @@
 // that panics leaves the record, which the restart keeps; a stopped actor
 // drops its cell with the record.
 module receive_timeout {
-  type Setting = Undefined | Infinite | Finite
-  type Task = Empty | Scheduled | Fired
+  type Setting = Undefined | Infinite | Finite(int)
+  type Task = Empty | Scheduled(int) | Fired
+  type MessageKind = IdentifyMsg | Marked | Ordinary
+  type PeriodicDeliveries = { marked: int, identitiesToActor: int, identitiesToDeadLetters: int }
   // The sender a firing puts on its `ReceiveTimeout`.
   type Sender = NoSender | SelfSender
   type StartupDelivery = StateTimeout | ReceiveTimeoutZero
   type PoisonPillSends = { before: int, after: int }
   type Action =
     Init | SetTimeout({ s: Setting }) | SetTimeoutNotInfluencing({ s: Setting })
-    | ProcessInfluencing | ProcessNotInfluencing
+    | ProcessInfluencing | ProcessNotInfluencing | ProcessClassified({ kind: MessageKind })
+    | SetTwice({ first: Setting, last: Setting }) | RestartWithFirstSetting | ProcessPeriodic
     | DeadlineComes | ProcessReceiveTimeout | Stop | Restart
     | ChildTerminated({ change: bool, hookSetting: Setting })
     | PoisonPillAtZeroTimeout | FsmWithZeroTimeouts
 
   var setting: Setting
   var task: Task
+  var lastPayload: int
+  var periodicDeliveries: PeriodicDeliveries
   // `ReceiveTimeout` messages in the mailbox, delivered, and dropped
   // with the mailbox when the actor stopped.
   var queued: int
@@ -101,7 +106,7 @@ module receive_timeout {
   // many schedulings it made.
   pure def checked(s: Setting, t: Task, reschedule: bool): (Task, int) =
     match s {
-      | Finite => if (reschedule or t == Empty) (Scheduled, 1) else (t, 0)
+      | Finite(seconds) => if (reschedule or t == Empty) (Scheduled(seconds), 1) else (t, 0)
       | Undefined => (Empty, 0)
       | Infinite => (Empty, 0)
     }
@@ -112,9 +117,14 @@ module receive_timeout {
   pure def gatedCheck(on: bool, s: Setting, t: Task, reschedule: bool): (Task, int) =
     if (on) checked(s, if (reschedule) Empty else t, reschedule) else (t, 0)
 
+  pure val noPeriodicDeliveries: PeriodicDeliveries = { marked: 0, identitiesToActor: 0, identitiesToDeadLetters: 0 }
+  pure val twoPeriodicDeliveries: PeriodicDeliveries = { marked: 2, identitiesToActor: 0, identitiesToDeadLetters: 2 }
+
   action init = all {
     setting' = Undefined,
     task' = Empty,
+    lastPayload' = 0,
+    periodicDeliveries' = noPeriodicDeliveries,
     queued' = 0,
     delivered' = 0,
     dropped' = 0,
@@ -133,7 +143,24 @@ module receive_timeout {
     armed' = false,
   }
 
-  action remember(actionTaken: Action): bool = all {
+  pure def secondsOf(s: Setting): int = match s {
+    | Finite(seconds) => seconds
+    | _ => 0
+  }
+
+  pure def scheduledSeconds(t: Task): int = match t {
+    | Scheduled(seconds) => seconds
+    | _ => 0
+  }
+
+  pure def influences(kind: MessageKind): bool = kind == Ordinary
+
+  action remember(actionTaken: Action): bool =
+    rememberPayload(actionTaken, lastPayload)
+
+  action rememberPayload(actionTaken: Action, payload: int): bool = all {
+    lastPayload' = payload,
+    periodicDeliveries' = if (actionTaken == ProcessPeriodic) twoPeriodicDeliveries else periodicDeliveries,
     lastAction' = actionTaken,
     prevTask' = task,
     prevEpoch' = epoch,
@@ -164,7 +191,10 @@ module receive_timeout {
   // for the check; a version that changed reschedules either way.
   action setTimeoutIn(s: Setting, influences: bool, actionTaken: Action): bool = {
     val cancelled = if (armed and influences) Empty else task
-    val after = checked(s, cancelled, true)
+    setTimeoutWithCheck(s, actionTaken, checked(s, cancelled, true))
+  }
+
+  action setTimeoutWithCheck(s: Setting, actionTaken: Action, after: (Task, int)): bool = {
     all {
       alive,
       setting' = s,
@@ -180,8 +210,15 @@ module receive_timeout {
 
   // A message that influences the timeout and leaves the setting alone:
   // cancel before, then `checkReceiveTimeout(reschedule = true)`.
-  action processInfluencing: bool = {
-    val after = gatedCheck(armed, setting, task, true)
+  action processInfluencing: bool = processMessage(true, ProcessInfluencing)
+
+  action processNotInfluencing: bool = processMessage(false, ProcessNotInfluencing)
+
+  action processClassified(kind: MessageKind): bool =
+    processMessage(influences(kind), ProcessClassified({ kind: kind }))
+
+  action processMessage(reschedule: bool, taken: Action): bool = {
+    val after = gatedCheck(armed, setting, task, reschedule)
     all {
       armed' = armed,
       alive,
@@ -191,34 +228,37 @@ module receive_timeout {
       setting' = setting,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember(ProcessInfluencing),
+      checkedAndRemember(taken),
     }
   }
 
-  // A `NotInfluenceReceiveTimeout` message that leaves the setting alone:
-  // nothing is cancelled, and the check schedules only when no task is set.
-  action processNotInfluencing: bool = {
-    val after = gatedCheck(armed, setting, task, false)
-    all {
-      armed' = armed,
-      alive,
-      task' = after._1,
-      epoch' = epoch + after._2,
-      firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
-      setting' = setting,
-      queued' = queued, delivered' = delivered, dropped' = dropped,
-      fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember(ProcessNotInfluencing),
-    }
+  // ReceiveTimeoutSpec.scala:220-242. Two fixed-delay rounds fit before
+  // the next receive timeout. The actor receives the marked payload, while
+  // Identify replies to the outer timer envelope's sender (dead letters).
+  action processPeriodic: bool = periodicBatch(false)
+
+  action periodicBatch(reschedule: bool): bool = all {
+    scheduledSeconds(task) > 0,
+    secondsOf(setting) > 0,
+    queued == 0,
+    periodicDeliveries == noPeriodicDeliveries,
+    processMessage(reschedule, ProcessPeriodic),
   }
+
+  // Both writes happen inside one non-influencing handler. The version
+  // changes even when the final setting equals the setting on entry.
+  action setTwice(first: Setting, last: Setting): bool =
+    setTimeoutIn(last, false, SetTwice({ first: first, last: last }))
 
   // The scheduled deadline is reached: the task fires once, and its
   // `ReceiveTimeout` goes into the mailbox.
   action deadlineComes: bool = fireWith(NoSender)
 
-  action fireWith(sender: Sender): bool = all {
+  action fireWith(sender: Sender): bool = firePayload(sender, scheduledSeconds(task))
+
+  action firePayload(sender: Sender, seconds: int): bool = all {
     alive,
-    task == Scheduled,
+    scheduledSeconds(task) > 0,
     task' = Fired,
     queued' = queued + 1,
     fires' = fires + 1,
@@ -230,7 +270,7 @@ module receive_timeout {
     startupDeliveries' = startupDeliveries,
     poisonPillSends' = poisonPillSends,
     armed' = armed,
-    remember(DeadlineComes),
+    rememberPayload(DeadlineComes, seconds),
   }
 
   // A child's stop runs the parent's child-terminated hook, which may set
@@ -273,13 +313,15 @@ module receive_timeout {
 
   // `terminate`: `cancelReceiveTimeout()` and `cancelReceiveTimeoutTask()`.
   // The mailbox, with any `ReceiveTimeout` in it, goes to dead letters.
-  action stop: bool = all {
+  action stop: bool = stopWith(true, true)
+
+  action stopWith(cancel: bool, drain: bool): bool = all {
     alive,
     alive' = false,
     setting' = Undefined,
-    task' = Empty,
-    queued' = 0,
-    dropped' = dropped + queued,
+    task' = if (cancel) Empty else task,
+    queued' = if (drain) 0 else queued,
+    dropped' = dropped + (if (drain) queued else 0),
     delivered' = delivered, fires' = fires, epoch' = epoch, firesThisEpoch' = firesThisEpoch,
     restarts' = restarts,
     armed' = false,
@@ -345,9 +387,22 @@ module receive_timeout {
   // restart, and so does the mailbox.
   action restart: bool = restartKeeping(armed)
 
-  action restartKeeping(record: bool): bool = {
+  action restartKeeping(record: bool): bool = recreate(setting, record, Restart)
+
+  action restartWithFirstSetting: bool =
+    firstSettingOnRestart(Finite(1000), true)
+
+  action firstSettingOnRestart(s: Setting, check: bool): bool = all {
+    not(armed),
+    recreateChecked(s, true, RestartWithFirstSetting, check),
+  }
+
+  action recreate(newSetting: Setting, record: bool, taken: Action): bool =
+    recreateChecked(newSetting, record, taken, true)
+
+  action recreateChecked(newSetting: Setting, record: bool, taken: Action, check: bool): bool = {
     val failed = gatedCheck(armed, setting, task, true)
-    val recreated = checked(setting, failed._1, true)
+    val recreated = if (check) checked(newSetting, failed._1, true) else (failed._1, 0)
     all {
       alive,
       armed' = record,
@@ -355,9 +410,9 @@ module receive_timeout {
       epoch' = epoch + failed._2 + recreated._2,
       firesThisEpoch' = if (failed._2 + recreated._2 > 0) 0 else firesThisEpoch,
       restarts' = restarts + 1,
-      setting' = setting,
+      setting' = newSetting,
       queued' = queued, delivered' = delivered, dropped' = dropped, fires' = fires, alive' = alive,
-      checkedAndRemember(Restart),
+      checkedAndRemember(taken),
     }
   }
 
@@ -369,7 +424,7 @@ module receive_timeout {
       alive,
       queued > 0,
       queued' = queued - 1,
-      delivered' = if (setting == Finite) delivered + 1 else delivered,
+      delivered' = if (secondsOf(setting) > 0) delivered + 1 else delivered,
       armed' = armed,
       task' = after._1,
       epoch' = epoch + after._2,
@@ -382,8 +437,8 @@ module receive_timeout {
   // Negative control for I4: firing does not clear the deadline.
   action deadlineComesBugKeeps: bool = all {
     alive,
-    task == Scheduled,
-    task' = Scheduled,
+    scheduledSeconds(task) > 0,
+    task' = task,
     queued' = queued + 1,
     fires' = fires + 1,
     firesThisEpoch' = firesThisEpoch + 1,
@@ -394,7 +449,7 @@ module receive_timeout {
     startupDeliveries' = startupDeliveries,
     poisonPillSends' = poisonPillSends,
     armed' = armed,
-    remember(DeadlineComes),
+    rememberPayload(DeadlineComes, scheduledSeconds(task)),
   }
 
   // Negative control for I5, after the executor of #283
@@ -511,18 +566,23 @@ module receive_timeout {
   action step = all {
     lastAction != FsmWithZeroTimeouts,
     any {
-      nondet s = Set(Undefined, Infinite, Finite).oneOf()
+      nondet s = Set(Undefined, Infinite, Finite(1000)).oneOf()
       setTimeout(s),
-      nondet quiet = Set(Undefined, Infinite, Finite).oneOf()
+      nondet quiet = Set(Undefined, Infinite, Finite(1000)).oneOf()
       setTimeoutNotInfluencing(quiet),
       processInfluencing,
       processNotInfluencing,
+      nondet kind = Set(IdentifyMsg, Marked, Ordinary).oneOf()
+      processClassified(kind),
+      setTwice(Finite(2000), Finite(1000)),
+      restartWithFirstSetting,
+      processPeriodic,
       deadlineComes,
       processReceiveTimeout,
       stop,
       restart,
       nondet change = Bool.oneOf()
-      nondet hookSetting = Set(Undefined, Infinite, Finite).oneOf()
+      nondet hookSetting = Set(Undefined, Infinite, Finite(1000), Finite(2000)).oneOf()
       childTerminated(change, hookSetting),
       poisonPillAtZeroTimeout,
       fsmWithZeroTimeouts,
@@ -535,7 +595,7 @@ module receive_timeout {
   // stopped actor. This is conservation, not eventual delivery. A
   // child-terminated hook that turned the timeout off leaves the deadline
   // the finite setting scheduled until the next check (I5).
-  val scheduledOnlyWhenFinite = task == Scheduled implies (setting == Finite or settingUnchecked)
+  val scheduledOnlyWhenFinite = scheduledSeconds(task) > 0 implies (secondsOf(setting) > 0 or settingUnchecked)
   val firedAreDeliveredOrQueued = delivered + queued + dropped == fires
   val droppedOnlyWhenStopped = alive or queued == 0
   val liveActorDropsNothing = alive implies dropped == 0
@@ -548,15 +608,15 @@ module receive_timeout {
   // task, while the setting is finite. (A setting a child-terminated hook
   // turned off is cancelled by that message's check.)
   val notInfluencingKeepsDeadline =
-    (lastAction == ProcessNotInfluencing and prevTask != Empty and setting == Finite)
+    (lastAction == ProcessNotInfluencing and prevTask != Empty and secondsOf(setting) > 0)
       implies (task == prevTask and epoch == prevEpoch)
   // I2: a message that influences the timeout and leaves a finite
   // setting alone makes a new deadline (`checkReceiveTimeoutIfNeeded`
   // with `reschedule = true`, ReceiveTimeout.scala:50-78; "reschedule
   // timeout after regular receive", ReceiveTimeoutSpec.scala:122-142).
   val influencingReschedules =
-    (lastAction == ProcessInfluencing and setting == Finite)
-      implies (task == Scheduled and epoch == prevEpoch + 1)
+    (lastAction == ProcessInfluencing and secondsOf(setting) > 0)
+      implies (scheduledSeconds(task) > 0 and epoch == prevEpoch + 1)
   // I3: setting the timeout changes the version, so the check after the
   // handler makes a new deadline for a finite setting and cancels any
   // other (ReceiveTimeout.scala:39-78; "get timeout" and "be able to turn
@@ -564,9 +624,9 @@ module receive_timeout {
   // ReceiveTimeoutSpec.scala:90-103, 244-258).
   val setTimeoutMatchesTask = match lastAction {
     | SetTimeout(a) =>
-      if (a.s == Finite) task == Scheduled and epoch == prevEpoch + 1 else task == Empty
+      if (secondsOf(a.s) > 0) scheduledSeconds(task) > 0 and epoch == prevEpoch + 1 else task == Empty
     | SetTimeoutNotInfluencing(a) =>
-      if (a.s == Finite) task == Scheduled and epoch == prevEpoch + 1 else task == Empty
+      if (secondsOf(a.s) > 0) scheduledSeconds(task) > 0 and epoch == prevEpoch + 1 else task == Empty
     | _ => true
   }
   // I7: an actor the cell does not record as having set a timeout has no
@@ -588,6 +648,30 @@ module receive_timeout {
   val fsmStartupStateTimeoutFirst =
     lastAction == FsmWithZeroTimeouts implies startupDeliveries == List(StateTimeout, ReceiveTimeoutZero)
 
+  val classifiedDeadline = match lastAction {
+    | ProcessClassified(a) =>
+      if (secondsOf(setting) > 0 and prevTask != Empty)
+        if (a.kind == Ordinary) epoch == prevEpoch + 1
+        else task == prevTask and epoch == prevEpoch
+      else true
+    | _ => true
+  }
+
+  val periodicKeepsDeadline =
+    lastAction == ProcessPeriodic implies (task == prevTask and epoch == prevEpoch and periodicDeliveries == twoPeriodicDeliveries)
+
+  val notificationCarriesScheduledDuration =
+    lastAction == DeadlineComes implies lastPayload == scheduledSeconds(prevTask)
+
+  val lastWriteSetsDeadline = match lastAction {
+    | SetTwice(a) => setting == a.last and scheduledSeconds(task) == secondsOf(a.last) and epoch == prevEpoch + 1
+    | _ => true
+  }
+
+  val firstSettingOnRestartSchedules =
+    lastAction == RestartWithFirstSetting implies
+      (armed and scheduledSeconds(task) == secondsOf(setting) and secondsOf(setting) > 0 and epoch == prevEpoch + 1)
+
   val invariant = scheduledOnlyWhenFinite
     and firedAreDeliveredOrQueued
     and droppedOnlyWhenStopped
@@ -602,18 +686,23 @@ module receive_timeout {
     and poisonPillDropsBothZeroTimeouts
     and fsmStartupStateTimeoutFirst
     and unarmedHasNoState
+    and classifiedDeadline
+    and periodicKeepsDeadline
+    and notificationCarriesScheduledDuration
+    and lastWriteSetsDeadline
+    and firstSettingOnRestartSchedules
 
   run deadlineHasNoSenderTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
       .expect(task == Fired and fireSenders == Set(NoSender) and invariant)
 
   run childStopKeepsDeadlineTest =
     init
-      .then(setTimeout(Finite))
-      .then(childTerminated(false, Finite))
-      .expect(task == Scheduled and epoch == 1 and invariant)
+      .then(setTimeout(Finite(1000)))
+      .then(childTerminated(false, Finite(1000)))
+      .expect(scheduledSeconds(task) > 0 and epoch == 1 and invariant)
 
   run poisonPillAtZeroTimeoutTest =
     init
@@ -629,7 +718,7 @@ module receive_timeout {
   // was turned off.
   run firedIsDeliveredAfterTurnOffTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
       .then(setTimeout(Undefined))
       .expect(task == Empty and queued == 1)
@@ -640,21 +729,21 @@ module receive_timeout {
   // task, and the `ReceiveTimeout` then rearms it.
   run notInfluencingDoesNotRearmFiredTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
       .then(processNotInfluencing)
       .expect(task == Fired and invariant)
       .then(processReceiveTimeout)
-      .expect(task == Scheduled and delivered == 1)
+      .expect(scheduledSeconds(task) > 0 and delivered == 1)
 
   // A setting changed while a `ReceiveTimeout` waits schedules a new
   // deadline; two `ReceiveTimeout` messages can then be delivered, as in
   // Pekko.
   run twoDeliveriesAreAllowedTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
       .expect(queued == 2 and invariant)
       .then(processReceiveTimeout)
@@ -664,15 +753,15 @@ module receive_timeout {
   // The setting survives a restart, and the timeout is scheduled again.
   run restartKeepsTheSettingTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
       .then(restart)
-      .expect(setting == Finite and task == Scheduled and queued == 1 and invariant)
+      .expect(secondsOf(setting) > 0 and scheduledSeconds(task) > 0 and queued == 1 and invariant)
 
   // A stopped actor never fires.
   run stopCancelsTheTimeoutTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(stop)
       .expect(task == Empty and invariant)
       .then(deadlineComes)
@@ -683,9 +772,9 @@ module receive_timeout {
   // after it cancels the timeout.
   run hookTurnOffKeepsDeadlineTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(childTerminated(true, Undefined))
-      .expect(task == Scheduled and setting == Undefined and invariant)
+      .expect(scheduledSeconds(task) > 0 and setting == Undefined and invariant)
 
   run hookTurnOffStillFiresTest =
     hookTurnOffKeepsDeadlineTest
@@ -699,22 +788,22 @@ module receive_timeout {
   // timeout, because no task is set.
   run hookSetIsScheduledByTheNextMessageTest =
     init
-      .then(childTerminated(true, Finite))
+      .then(childTerminated(true, Finite(1000)))
       .expect(task == Empty and invariant)
       .then(deadlineComes)
       .fail()
 
   run hookSetIsScheduledByANotInfluencingMessageTest =
     init
-      .then(childTerminated(true, Finite))
+      .then(childTerminated(true, Finite(1000)))
       .then(processNotInfluencing)
-      .expect(task == Scheduled and invariant)
+      .expect(scheduledSeconds(task) > 0 and invariant)
 
   // A hook that turns the timeout off, then a message that does not
   // influence it: the check cancels the old deadline.
   run hookTurnOffIsCancelledByANotInfluencingMessageTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(childTerminated(true, Infinite))
       .then(processNotInfluencing)
       .expect(task == Empty and invariant)
@@ -723,15 +812,15 @@ module receive_timeout {
   // that leaves the setting alone, so the child's stop moves the deadline.
   run bugHookReschedulesTest =
     init
-      .then(setTimeout(Finite))
-      .then(childTerminatedBugChecks(false, Finite))
-      .expect(task == Scheduled and not(childTerminatedKeepsTask))
+      .then(setTimeout(Finite(1000)))
+      .then(childTerminatedBugChecks(false, Finite(1000)))
+      .expect(scheduledSeconds(task) > 0 and not(childTerminatedKeepsTask))
 
   // Negative control for I5: the executor of #283 cancels at once a
   // deadline that a hook turned off, so it never fires.
   run bugHookCancelsTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(childTerminatedBugChecks(true, Undefined))
       .expect(task == Empty and not(childTerminatedKeepsTask))
 
@@ -739,7 +828,7 @@ module receive_timeout {
   // `ReceiveTimeout` from the actor itself.
   run bugSelfSenderTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComesBugSelfSender)
       .expect(not(receiveTimeoutHasNoSender))
 
@@ -765,7 +854,7 @@ module receive_timeout {
   // Negative control for I1.
   run bugDiscardsOnReceiptTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComes)
       .then(setTimeout(Undefined))
       .then(processReceiveTimeoutBugDiscards)
@@ -774,7 +863,7 @@ module receive_timeout {
   // Negative control for I4.
   run bugKeepsTheDeadlineOnFireTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComesBugKeeps)
       .then(deadlineComesBugKeeps)
       .expect(not(oneMessagePerFiring))
@@ -784,8 +873,8 @@ module receive_timeout {
   // are both 2, so only the count per deadline catches it.
   run bugFiresTheCurrentDeadlineTwiceTest =
     init
-      .then(setTimeout(Finite))
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
+      .then(setTimeout(Finite(1000)))
       .then(deadlineComesBugKeeps)
       .then(deadlineComesBugKeeps)
       .expect(fires == epoch and not(oneMessagePerFiring))
@@ -793,29 +882,29 @@ module receive_timeout {
   // Setting a finite timeout schedules it, and turning it off cancels it.
   run setTimeoutMatchesTheSettingTest =
     init
-      .then(setTimeout(Finite))
-      .expect(task == Scheduled and epoch == 1 and invariant)
+      .then(setTimeout(Finite(1000)))
+      .expect(scheduledSeconds(task) > 0 and epoch == 1 and invariant)
       .then(setTimeout(Infinite))
       .expect(task == Empty and invariant)
 
   // A message that influences the timeout moves the deadline.
   run influencingReschedulesTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(processInfluencing)
-      .expect(task == Scheduled and epoch == 2 and invariant)
+      .expect(scheduledSeconds(task) > 0 and epoch == 2 and invariant)
 
   // Negative control for I2 (#1802).
   run bugInfluencingKeepsTheDeadlineTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(processInfluencingBugKeeps)
-      .expect(task == Scheduled and epoch == 1 and not(influencingReschedules) and not(invariant))
+      .expect(scheduledSeconds(task) > 0 and epoch == 1 and not(influencingReschedules) and not(invariant))
 
   // Negative control for I3 (#1803).
   run bugSetTimeoutSkipsSchedulingTest =
     init
-      .then(setTimeoutBugSkips(Finite))
+      .then(setTimeoutBugSkips(Finite(1000)))
       .expect(task == Empty and not(setTimeoutMatchesTask) and not(invariant))
 
   // A `NotInfluenceReceiveTimeout` handler that sets the timeout moves the
@@ -823,50 +912,147 @@ module receive_timeout {
   // message handler", ReceiveTimeoutSpec.scala:244-258).
   run notInfluencingSetReschedulesTest =
     init
-      .then(setTimeout(Finite))
-      .then(setTimeoutNotInfluencing(Finite))
-      .expect(task == Scheduled and epoch == 2 and invariant)
+      .then(setTimeout(Finite(1000)))
+      .then(setTimeoutNotInfluencing(Finite(1000)))
+      .expect(scheduledSeconds(task) > 0 and epoch == 2 and invariant)
 
   // The first setting, made by a `NotInfluenceReceiveTimeout` handler,
   // arms the cell and is scheduled by the check after it.
   run firstSetInNotInfluencingTest =
     init
-      .then(setTimeoutNotInfluencing(Finite))
-      .expect(armed and task == Scheduled and epoch == 1 and invariant)
+      .then(setTimeoutNotInfluencing(Finite(1000)))
+      .expect(armed and scheduledSeconds(task) > 0 and epoch == 1 and invariant)
 
   // The record survives a restart, so the next message reschedules.
   run restartKeepsTheRecordTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(restart)
       .expect(armed and invariant)
       .then(processInfluencing)
-      .expect(task == Scheduled and epoch == 4 and invariant)
+      .expect(scheduledSeconds(task) > 0 and epoch == 4 and invariant)
 
   // Negative control for I3 (#2322): no version comparison.
   run bugIgnoresTheVersionTest =
     init
-      .then(setTimeout(Finite))
-      .then(setTimeoutNotInfluencingBugIgnoresVersion(Finite))
-      .expect(task == Scheduled and epoch == 1 and not(setTimeoutMatchesTask))
+      .then(setTimeout(Finite(1000)))
+      .then(setTimeoutNotInfluencingBugIgnoresVersion(Finite(1000)))
+      .expect(scheduledSeconds(task) > 0 and epoch == 1 and not(setTimeoutMatchesTask))
 
   // Negative control for I3 (#2322): the record is read only before.
   run bugGateBeforeTest =
     init
-      .then(setTimeoutBugGateBefore(Finite))
+      .then(setTimeoutBugGateBefore(Finite(1000)))
       .expect(armed and task == Empty and not(setTimeoutMatchesTask))
 
   // Negative control for I7 (#2322): the restart drops the record.
   run bugRestartForgetsTheRecordTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(restartKeeping(false))
       .expect(not(unarmedHasNoState))
 
   // Negative control for I2.
   run bugNotInfluencingCancelsTest =
     init
-      .then(setTimeout(Finite))
+      .then(setTimeout(Finite(1000)))
       .then(processNotInfluencingBugCancels)
       .expect(not(notInfluencingKeepsDeadline))
+
+  action setTimeoutRegardlessOfSetting(s: Setting): bool =
+    setTimeoutWithCheck(s, SetTimeout({ s: s }), (Scheduled(1000), 1))
+
+  run classifyDeadlineTest =
+    init.then(setTimeout(Finite(1000)))
+      .then(processClassified(IdentifyMsg)).expect(epoch == 1 and classifiedDeadline)
+      .then(processClassified(Marked)).expect(epoch == 1 and classifiedDeadline)
+      .then(processClassified(Ordinary)).expect(epoch == 2 and classifiedDeadline)
+
+  run configuredDurationTest =
+    init.then(setTimeout(Finite(1000)))
+      .then(childTerminated(true, Finite(2000)))
+      .then(deadlineComes).expect(lastPayload == 1000 and notificationCarriesScheduledDuration)
+      .then(processReceiveTimeout).expect(delivered == 1 and scheduledSeconds(task) == 2000)
+
+  run stopDrainsAndCancelsTest =
+    init.then(setTimeout(Finite(1000)))
+      .then(deadlineComes)
+      .then(setTimeout(Finite(1000)))
+      .then(stop).expect(not(alive) and task == Empty and queued == 0 and dropped == 1 and invariant)
+
+  run nonFiniteHasNoDeadlineTest =
+    init.then(processInfluencing).expect(task == Empty and scheduledOnlyWhenFinite)
+      .then(setTimeout(Infinite)).expect(task == Empty and scheduledOnlyWhenFinite)
+      .then(setTimeout(Finite(1000)))
+      .then(setTimeout(Undefined)).expect(task == Empty and scheduledOnlyWhenFinite)
+
+  run lastWriteSetsDeadlineTest =
+    init.then(setTimeout(Finite(1000)))
+      .then(setTwice(Finite(2000), Finite(1000))).expect(lastWriteSetsDeadline and epoch == 2)
+      .then(deadlineComes).expect(lastPayload == 1000)
+
+  run restartWithFirstSettingTest =
+    init.then(restartWithFirstSetting).expect(firstSettingOnRestartSchedules and restarts == 1)
+
+  run firstRestartTimeoutDeliveredTest =
+    restartWithFirstSettingTest.then(deadlineComes)
+      .then(processReceiveTimeout).expect(delivered == 1 and invariant)
+
+  run periodicKeepsDeadlineTest =
+    init.then(setTimeout(Finite(1000))).then(processPeriodic)
+      .expect(epoch == 1 and periodicKeepsDeadline)
+      .then(deadlineComes).then(processReceiveTimeout).expect(delivered == 1 and invariant)
+
+  action periodicReschedules: bool = periodicBatch(true)
+
+  run bugPeriodicReschedulesTest =
+    init.then(setTimeout(Finite(1000))).then(periodicReschedules).expect(not(periodicKeepsDeadline))
+
+  // Apalache can choose the good transitions or the single faulty
+  // transition that each negative control introduces.
+  action stepClassifiesIdentifyAsInfluencing = any { step, classifyAsInfluencing(IdentifyMsg) }
+  action stepUsesCurrentDuration = any { step, childTerminated(true, Finite(2000)), fireCurrentSetting }
+  action stepPeriodicReschedules = any { step, periodicReschedules }
+  action stepSchedulesNonFinite = any { step, setTimeoutRegardlessOfSetting(Infinite) }
+  action stepStopKeepsDeadline = any { step, keepStoppedDeadline }
+  action stepStopKeepsQueue = any { step, keepStoppedQueue }
+  action stepUsesFirstWrite = any { step, setTwiceUsingFirst(Finite(2000), Finite(1000)) }
+  action stepRestartSkipsCheck = any { step, restartWithoutChecking }
+
+  action classifyAsInfluencing(kind: MessageKind): bool =
+    processMessage(true, ProcessClassified({ kind: kind }))
+
+  action fireCurrentSetting: bool = firePayload(NoSender, secondsOf(setting))
+
+  action keepStoppedDeadline: bool = stopWith(false, true)
+
+  action keepStoppedQueue: bool = stopWith(true, false)
+
+  action setTwiceUsingFirst(first: Setting, last: Setting): bool =
+    setTimeoutWithCheck(last, SetTwice({ first: first, last: last }), checked(first, task, true))
+
+  action restartWithoutChecking: bool = firstSettingOnRestart(Finite(1000), false)
+
+  run bugClassifiesIdentifyAsInfluencingTest =
+    init.then(setTimeout(Finite(1000))).then(classifyAsInfluencing(IdentifyMsg)).expect(not(classifiedDeadline))
+
+  run bugUsesCurrentDurationTest =
+    init.then(setTimeout(Finite(1000))).then(childTerminated(true, Finite(2000)))
+      .then(fireCurrentSetting).expect(not(notificationCarriesScheduledDuration))
+
+  run bugSchedulesNonFiniteTest =
+    init.then(setTimeoutRegardlessOfSetting(Infinite)).expect(not(scheduledOnlyWhenFinite))
+
+  run bugStopKeepsDeadlineTest =
+    init.then(setTimeout(Finite(1000))).then(keepStoppedDeadline).expect(not(stoppedHasNoDeadline))
+
+  run bugStopKeepsQueueTest =
+    init.then(setTimeout(Finite(1000))).then(deadlineComes).then(keepStoppedQueue).expect(not(droppedOnlyWhenStopped))
+
+  run bugUsesFirstWriteTest =
+    init.then(setTimeout(Finite(1000))).then(setTwiceUsingFirst(Finite(2000), Finite(1000)))
+      .expect(not(lastWriteSetsDeadline))
+
+  run bugRestartSkipsCheckTest =
+    init.then(restartWithoutChecking).expect(not(firstSettingOnRestartSchedules))
 }

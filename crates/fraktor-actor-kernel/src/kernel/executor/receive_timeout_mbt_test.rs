@@ -21,9 +21,11 @@
 use alloc::{collections::BTreeSet, format, string::ToString, vec, vec::Vec};
 use core::{
   any::TypeId,
-  sync::atomic::{AtomicI64, Ordering},
+  mem, result,
+  sync::atomic::{AtomicBool, AtomicI64, Ordering},
   time::Duration,
 };
+use std::io;
 
 use fraktor_actor_port::{sync::LockFactory, Clock};
 use quint_connect::{
@@ -34,14 +36,13 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use super::{death_watch_executor, ActorKey, Executor, Guardian};
-use crate::kernel::actor::supervision::FailureCause;
 use crate::kernel::{
-  actor::actor_ref::ActorRef,
-  actor::supervision::SupervisorStrategy,
   actor::{
+    actor_ref::ActorRef,
     dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics},
-    Actor, ActorContext, DeadLetter, Fsm, FsmState, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
-    StateTimeout,
+    supervision::{ActorError, SupervisorStrategy},
+    Actor, ActorContext, ActorIdentity, DeadLetter, Fsm, FsmState, Identify, PoisonPill, Props, ReceiveTimeout,
+    ReceiveTimeoutSetting, StateTimeout,
   },
   dispatch::{ClassifiedEnvelope, Mailbox, MessageQueue, MessageQueueFactory, UnboundedQueue},
   event::{EventClass, EventStreamBus},
@@ -49,22 +50,18 @@ use crate::kernel::{
   sync::Arc,
   tests::{assert_rejects_run_mutants, pick_bool, pick_enum, run_mbt, RunMutant, UnwindCatcher},
 };
-
-use crate::kernel::actor::supervision::ActorError;
-use core::mem;
-use core::result;
-use std::io;
-const FINITE_TIMEOUT: Duration = Duration::from_secs(1_000);
+const FINITE_SECONDS: i64 = 1_000;
+const TIMER_INTERVAL: Duration = Duration::from_millis(100);
 const SPEC: &str = "../../crates/fraktor-actor/specs/receive_timeout.qnt";
 const SEED: &str = "0x2a04";
 const TIMEOUT_MAILBOX: &str = "observe-receive-timeout";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(tag = "tag")]
+#[serde(tag = "tag", content = "value")]
 enum Setting {
   Undefined,
   Infinite,
-  Finite,
+  Finite(i64),
 }
 
 impl Setting {
@@ -72,7 +69,7 @@ impl Setting {
     match self {
       | Self::Undefined => ReceiveTimeoutSetting::Undefined,
       | Self::Infinite => ReceiveTimeoutSetting::Infinite,
-      | Self::Finite => ReceiveTimeoutSetting::Finite(FINITE_TIMEOUT),
+      | Self::Finite(seconds) => ReceiveTimeoutSetting::Finite(Duration::from_secs(seconds as u64)),
     }
   }
 
@@ -80,16 +77,16 @@ impl Setting {
     match setting {
       | ReceiveTimeoutSetting::Undefined => Self::Undefined,
       | ReceiveTimeoutSetting::Infinite => Self::Infinite,
-      | ReceiveTimeoutSetting::Finite(_) => Self::Finite,
+      | ReceiveTimeoutSetting::Finite(duration) => Self::Finite(duration.as_secs() as i64),
     }
   }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(tag = "tag")]
+#[serde(tag = "tag", content = "value")]
 enum Task {
   Empty,
-  Scheduled,
+  Scheduled(i64),
   Fired,
 }
 
@@ -110,6 +107,7 @@ struct PoisonPillSends {
 #[derive(Default)]
 struct TimeoutEnqueues {
   senders: Vec<ActorKey>,
+  last_payload: i64,
   zero_count: i64,
   zero_before_poison_pill: Option<i64>,
 }
@@ -139,16 +137,17 @@ impl MessageQueue for TimeoutQueue {
   fn enqueue_classified(&self, classified: ClassifiedEnvelope) -> result::Result<(), Envelope> {
     let priority = classified.priority();
     let (recipient, message, sender) = classified.into_envelope().into_parts();
-    let timeout = message.downcast_ref::<ReceiveTimeout>().map(|timeout| (sender.key(), timeout.timeout().is_zero()));
+    let timeout = message.downcast_ref::<ReceiveTimeout>().map(|timeout| (sender.key(), timeout.timeout()));
     let envelope = match recipient {
       | Some(recipient) => Envelope::new(recipient, message, sender),
       | None => Envelope::without_recipient(message, sender),
     };
     self.queue.enqueue_classified(ClassifiedEnvelope::new(envelope, priority))?;
-    if let Some((sender, zero_delay)) = timeout {
+    if let Some((sender, duration)) = timeout {
       let mut enqueues = self.enqueues.lock();
       enqueues.senders.push(sender);
-      enqueues.zero_count += i64::from(zero_delay);
+      enqueues.last_payload = duration.as_secs() as i64;
+      enqueues.zero_count += i64::from(duration.is_zero());
     }
     Ok(())
   }
@@ -217,10 +216,48 @@ impl Clock for MbtClock {
 
 struct SetTimeoutCmd(Setting);
 struct NotInfluencingSetTimeoutCmd(Setting);
+struct SetTwiceCmd(Setting, Setting);
+struct StartPeriodic;
+struct StopPeriodic;
+
+#[derive(Deserialize)]
+#[serde(tag = "tag")]
+enum MessageKind {
+  IdentifyMsg,
+  Marked,
+  Ordinary,
+}
+
+impl MessageKind {
+  fn into_message(self) -> Message {
+    match self {
+      | Self::IdentifyMsg => Message::new(Identify::new(Option::<()>::None)),
+      | Self::Marked => Message::new(NotInfluencingMsg),
+      | Self::Ordinary => Message::new(InfluencingMsg),
+    }
+  }
+}
+
+#[derive(Default)]
+struct TimerDeliveries {
+  marked: AtomicI64,
+  identity_in_actor: AtomicI64,
+  identity_in_dead_letters: AtomicI64,
+}
 struct InfluencingMsg;
 struct NotInfluencingMsg;
 struct LateQuietMsg;
-struct FailMsg;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeriodicDeliveries {
+  marked: i64,
+  identities_to_actor: i64,
+  identities_to_dead_letters: i64,
+}
+
+struct FailMsg {
+  set_on_restart: bool,
+}
 
 struct SpawnTargetCmd {
   props: Arc<spin::Mutex<Option<Props>>>,
@@ -245,20 +282,45 @@ impl Actor for RestartSupervisor {
 }
 
 struct TargetActor {
+  set_on_restart: Arc<AtomicBool>,
+  timers: Arc<TimerDeliveries>,
   delivered: Arc<AtomicI64>,
-  restarts: Arc<AtomicI64>,
+  starts: Arc<AtomicI64>,
   pending_hook: Arc<spin::Mutex<Option<Option<Setting>>>>,
 }
 
 impl Actor for TargetActor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) -> result::Result<(), ActorError> {
+    self.starts.fetch_add(1, Ordering::SeqCst);
+    if self.set_on_restart.swap(false, Ordering::SeqCst) {
+      context.set_receive_timeout(Setting::Finite(FINITE_SECONDS).into_rust());
+    }
+    Ok(())
+  }
+
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) -> result::Result<(), ActorError> {
     if let Some(cmd) = message.downcast_ref::<SetTimeoutCmd>() {
       context.set_receive_timeout(cmd.0.into_rust());
     } else if let Some(cmd) = message.downcast_ref::<NotInfluencingSetTimeoutCmd>() {
       context.set_receive_timeout(cmd.0.into_rust());
-    } else if message.is::<InfluencingMsg>() || message.is::<NotInfluencingMsg>() {
-      // Handled without changing the receive timeout setting.
-    } else if message.is::<FailMsg>() {
+    } else if let Some(cmd) = message.downcast_ref::<SetTwiceCmd>() {
+      context.set_receive_timeout(cmd.0.into_rust());
+      context.set_receive_timeout(cmd.1.into_rust());
+    } else if message.is::<StartPeriodic>() {
+      context.timers().start_timer_with_fixed_delay("marked", Message::new(NotInfluencingMsg), TIMER_INTERVAL);
+      context.timers().start_timer_with_fixed_delay(
+        "identify",
+        Message::new(Identify::new(Option::<()>::None)),
+        TIMER_INTERVAL,
+      );
+    } else if message.is::<StopPeriodic>() {
+      context.timers().cancel_all();
+    } else if message.is::<NotInfluencingMsg>() {
+      self.timers.marked.fetch_add(1, Ordering::SeqCst);
+    } else if message.is::<ActorIdentity>() {
+      self.timers.identity_in_actor.fetch_add(1, Ordering::SeqCst);
+    } else if let Some(cmd) = message.downcast_ref::<FailMsg>() {
+      self.set_on_restart.store(cmd.set_on_restart, Ordering::SeqCst);
       panic!("mbt induced failure for restart");
     } else if message.is::<ReceiveTimeout>() {
       assert_eq!(
@@ -268,15 +330,6 @@ impl Actor for TargetActor {
       );
       self.delivered.fetch_add(1, Ordering::SeqCst);
     };
-    Ok(())
-  }
-
-  fn post_restart(
-    &mut self,
-    _context: &mut ActorContext<'_>,
-    _reason: &FailureCause,
-  ) -> result::Result<(), ActorError> {
-    self.restarts.fetch_add(1, Ordering::SeqCst);
     Ok(())
   }
 
@@ -373,6 +426,8 @@ impl Actor for ZeroTimeoutsFsm {
 struct ReceiveTimeoutModelState {
   setting: Setting,
   task: Task,
+  last_payload: i64,
+  periodic_deliveries: PeriodicDeliveries,
   queued: i64,
   delivered: i64,
   dropped: i64,
@@ -388,6 +443,8 @@ struct ReceiveTimeoutModelState {
 }
 
 struct ReceiveTimeoutDriver {
+  timers: Arc<TimerDeliveries>,
+  periodic_deliveries: PeriodicDeliveries,
   executor: Executor,
   _dead_letter_bus: EventStreamBus,
   clock: Arc<MbtClock>,
@@ -395,7 +452,7 @@ struct ReceiveTimeoutDriver {
   dead_letters_ref: ActorRef,
   delivered: Arc<AtomicI64>,
   dropped: Arc<Mutex<Vec<DroppedTimeout>>>,
-  restarts: Arc<AtomicI64>,
+  starts: Arc<AtomicI64>,
   pending_hook: Arc<spin::Mutex<Option<Option<Setting>>>>,
   timeout_enqueues: Arc<Mutex<TimeoutEnqueues>>,
   startup_deliveries: Vec<StartupDelivery>,
@@ -415,15 +472,24 @@ impl Default for ReceiveTimeoutDriver {
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     executor.register_not_influence_receive_timeout(TypeId::of::<NotInfluencingMsg>());
     executor.register_not_influence_receive_timeout(TypeId::of::<NotInfluencingSetTimeoutCmd>());
+    executor.register_not_influence_receive_timeout(TypeId::of::<SetTwiceCmd>());
+    executor.register_not_influence_receive_timeout(TypeId::of::<StartPeriodic>());
+    executor.register_not_influence_receive_timeout(TypeId::of::<StopPeriodic>());
 
+    let timers = Arc::new(TimerDeliveries::default());
+    let observed_timers = Arc::clone(&timers);
     let dropped = Arc::new(Mutex::new(Vec::new()));
     let observed_drops = dropped.clone();
     let dl_ref = executor.dead_letters();
+    let dead_letters_key = dl_ref.key();
     let collector =
       executor.function_ref("mbtReceiveTimeoutDeadLetters", move |_: Option<&ActorRef>, message: Message| {
         let Some(dl) = message.downcast_ref::<DeadLetter>() else {
           return;
         };
+        if dl.message().is::<ActorIdentity>() && dl.recipient().key() == dead_letters_key {
+          observed_timers.identity_in_dead_letters.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(timeout) = dl.message().downcast_ref::<ReceiveTimeout>() {
           observed_drops.lock().push(DroppedTimeout {
             timeout: timeout.timeout(),
@@ -435,7 +501,7 @@ impl Default for ReceiveTimeoutDriver {
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>());
 
     let delivered = Arc::new(AtomicI64::new(0));
-    let restarts = Arc::new(AtomicI64::new(0));
+    let starts = Arc::new(AtomicI64::new(0));
     let pending_hook = Arc::new(spin::Mutex::new(None));
     let timeout_enqueues = Arc::new(Mutex::new(TimeoutEnqueues::default()));
     let mut dispatch = DispatchSettings::new();
@@ -447,24 +513,30 @@ impl Default for ReceiveTimeoutDriver {
 
     let target_props = Props::new({
       let delivered = Arc::clone(&delivered);
-      let restarts = Arc::clone(&restarts);
+      let starts = Arc::clone(&starts);
       let pending_hook = Arc::clone(&pending_hook);
+      let timers = Arc::clone(&timers);
+      let set_on_restart = Arc::new(AtomicBool::new(false));
       move || TargetActor {
+        set_on_restart: Arc::clone(&set_on_restart),
+        timers: Arc::clone(&timers),
         delivered: Arc::clone(&delivered),
-        restarts: Arc::clone(&restarts),
+        starts: Arc::clone(&starts),
         pending_hook: Arc::clone(&pending_hook),
       }
     });
     let actor = Self::spawn_target(&executor, target_props.with_mailbox(TIMEOUT_MAILBOX));
     Self {
       executor,
+      timers,
+      periodic_deliveries: PeriodicDeliveries::default(),
       _dead_letter_bus: dead_letter_bus,
       clock,
       actor,
       dead_letters_ref: dl_ref,
       delivered,
       dropped,
-      restarts,
+      starts,
       pending_hook,
       timeout_enqueues,
       startup_deliveries: Vec::new(),
@@ -520,8 +592,8 @@ impl ReceiveTimeoutDriver {
     let Some(state) = self.executor.inner.with(|s| s.receive_timeouts.get(&self.actor.key()).copied()) else {
       return Task::Empty;
     };
-    if state.scheduled().is_some() {
-      return Task::Scheduled;
+    if let Some((_, duration)) = state.scheduled() {
+      return Task::Scheduled(duration.as_secs() as i64);
     }
     let debug = format!("{state:?}");
     if debug.contains("task: Fired") {
@@ -568,6 +640,29 @@ impl ReceiveTimeoutDriver {
     Ok(())
   }
 
+  fn drive_periodic_timers(&mut self) -> Result {
+    let marked_before = self.timers.marked.load(Ordering::SeqCst);
+    let live_before = self.timers.identity_in_actor.load(Ordering::SeqCst);
+    let dead_before = self.timers.identity_in_dead_letters.load(Ordering::SeqCst);
+    self.push_front_and_run_one(Message::new(StartPeriodic))?;
+    let scheduler = self.executor.revolver_scheduler();
+    scheduler.fire_due_tasks();
+    let tick = scheduler.tick_duration();
+    for _ in 0..2 {
+      self.clock.advance(TIMER_INTERVAL + tick);
+      scheduler.fire_due_tasks();
+      self.executor.run_until_idle();
+    }
+    self.push_front_and_run_one(Message::new(StopPeriodic))?;
+    self.periodic_deliveries = PeriodicDeliveries {
+      marked: self.timers.marked.load(Ordering::SeqCst) - marked_before,
+      identities_to_actor: self.timers.identity_in_actor.load(Ordering::SeqCst) - live_before,
+      identities_to_dead_letters: self.timers.identity_in_dead_letters.load(Ordering::SeqCst) - dead_before,
+    };
+    self.sync_epoch_from_deadline();
+    Ok(())
+  }
+
   fn sync_epoch_from_deadline(&mut self) {
     let cur_deadline = self.current_deadline();
     let cur_version = self.current_version();
@@ -607,6 +702,8 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
     Ok(Self {
       setting,
       task: driver.current_task(),
+      last_payload: enqueues.last_payload,
+      periodic_deliveries: driver.periodic_deliveries,
       queued: driver.queued_count(),
       delivered: driver.delivered.load(Ordering::SeqCst),
       dropped: dropped.len() as i64,
@@ -615,7 +712,7 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
       fire_senders,
       fires_this_epoch: driver.fires_this_epoch,
       alive,
-      restarts: driver.restarts.load(Ordering::SeqCst),
+      restarts: driver.starts.load(Ordering::SeqCst) - 1,
       startup_deliveries: driver.startup_deliveries.clone(),
       poison_pill_sends: enqueues.poison_pill_sends(),
       armed: driver.receive_timeout_recorded(),
@@ -655,6 +752,20 @@ impl Driver for ReceiveTimeoutDriver {
       | "ProcessNotInfluencing" => {
         self.clock.advance(Duration::from_secs(1));
         self.push_front_and_run_one(Message::new(NotInfluencingMsg))?;
+        self.sync_epoch_from_deadline();
+      },
+      | "ProcessClassified" => {
+        let kind: MessageKind = pick_enum(step, "kind")?;
+        self.clock.advance(Duration::from_secs(1));
+        self.push_front_and_run_one(kind.into_message())?;
+        self.sync_epoch_from_deadline();
+      },
+      | "ProcessPeriodic" => self.drive_periodic_timers()?,
+      | "SetTwice" => {
+        let first = pick_enum(step, "first")?;
+        let last = pick_enum(step, "last")?;
+        self.clock.advance(Duration::from_secs(1));
+        self.push_front_and_run_one(Message::new(SetTwiceCmd(first, last)))?;
         self.sync_epoch_from_deadline();
       },
       | "DeadlineComes" => {
@@ -712,13 +823,15 @@ impl Driver for ReceiveTimeoutDriver {
         }
         self.sync_epoch_from_deadline();
       },
-      | "Restart" => {
+      | "Restart" | "RestartWithFirstSetting" => {
         self.clock.advance(Duration::from_secs(1));
         let before_deadline = self.current_deadline();
         let before_version = self.current_version();
         let target_mailbox =
           self.executor.mailbox_of(&self.actor).ok_or_else(|| io::Error::other("target actor mailbox missing"))?;
-        self.push_front_and_run_one(Message::new(FailMsg))?;
+        self.push_front_and_run_one(Message::new(FailMsg {
+          set_on_restart: step.action_taken == "RestartWithFirstSetting",
+        }))?;
         // Hold off queued ReceiveTimeout messages while supervisor Restart + Recreate finish.
         target_mailbox.suspend();
         self.executor.run_until_idle();
@@ -732,7 +845,7 @@ impl Driver for ReceiveTimeoutDriver {
           // Both the failed influencing message and finish_recreate call
           // check_receive_timeout(true).
           let delta = after_version.wrapping_sub(before_version);
-          let schedules = if delta >= 2 { 2 } else { 1 };
+          let schedules = if step.action_taken == "Restart" && delta >= 2 { 2 } else { 1 };
           self.epoch += schedules;
           self.fires_this_epoch = 0;
         }
@@ -740,8 +853,14 @@ impl Driver for ReceiveTimeoutDriver {
         self.last_version = after_version;
       },
       | "Stop" => {
+        let deadline = self.current_deadline();
         self.executor.stop(&self.actor);
         self.executor.run_until_idle();
+        if let Some(deadline) = deadline {
+          self.clock.set(deadline);
+          let generation = self.executor.clock_sample().1;
+          assert!(!self.executor.fire_one_receive_timeout(deadline, generation), "stopped deadline fired");
+        }
         self.last_deadline = None;
         self.last_version = 0;
       },
@@ -816,6 +935,22 @@ fn receive_timeout_record_mbt() {
   replay_scenario("restartKeepsTheRecordTest");
 }
 
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_spec_mbt() {
+  for run in [
+    "classifyDeadlineTest",
+    "configuredDurationTest",
+    "periodicKeepsDeadlineTest",
+    "nonFiniteHasNoDeadlineTest",
+    "stopDrainsAndCancelsTest",
+    "lastWriteSetsDeadlineTest",
+    "firstRestartTimeoutDeliveredTest",
+  ] {
+    replay_scenario(run);
+  }
+}
+
 const CHILD_TERMINATED: &str = "action childTerminated(change: bool, s: Setting): bool = {";
 const CHILD_TERMINATED_MUTANT: &str =
   "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  \
@@ -828,7 +963,7 @@ const CHILD_TERMINATED_MUTANT: &str =
 fn a_late_registration_reaches_a_cell_that_already_looked() {
   let mut driver = ReceiveTimeoutDriver::default();
   driver.clock.advance(Duration::from_secs(1));
-  driver.push_front_and_run_one(Message::new(SetTimeoutCmd(Setting::Finite))).expect("set the timeout");
+  driver.push_front_and_run_one(Message::new(SetTimeoutCmd(Setting::Finite(FINITE_SECONDS)))).expect("set the timeout");
   driver.clock.advance(Duration::from_secs(1));
   driver.push_front_and_run_one(Message::new(InfluencingMsg)).expect("handle a message that influences it");
   let deadline = driver.current_deadline().expect("a deadline after the influencing message");
@@ -840,14 +975,99 @@ fn a_late_registration_reaches_a_cell_that_already_looked() {
 
 const SET_TIMEOUT: &str = "action setTimeout(s: Setting): bool = setTimeoutIn(s, true, SetTimeout({ s: s }))";
 
+#[test]
+fn observes_periodic_identify_delivery() {
+  let mut driver = ReceiveTimeoutDriver::default();
+  driver.push_front_and_run_one(Message::new(SetTimeoutCmd(Setting::Finite(1)))).unwrap();
+  driver.push_front_and_run_one(Message::new(StartPeriodic)).unwrap();
+  let deadline = driver.current_deadline().unwrap();
+  while driver.clock.get() < deadline {
+    driver.clock.set((driver.clock.get() + TIMER_INTERVAL).min(deadline));
+    driver.executor.revolver_scheduler().fire_due_tasks();
+    driver.executor.run_until_idle();
+  }
+  let marked = driver.timers.marked.load(Ordering::SeqCst);
+  let identity_in_actor = driver.timers.identity_in_actor.load(Ordering::SeqCst);
+  let identity_in_dead_letters = driver.timers.identity_in_dead_letters.load(Ordering::SeqCst);
+  let delivered = driver.delivered.load(Ordering::SeqCst);
+  assert_eq!(delivered, 1);
+  assert!(marked > 0);
+  assert_eq!(identity_in_actor, 0);
+  assert!(identity_in_dead_letters > 0);
+}
+
 const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
+  RunMutant {
+    name: "identify-influences",
+    from: "processMessage(influences(kind), ProcessClassified({ kind: kind }))",
+    to: "classifyAsInfluencing(kind)",
+    run: "classifyDeadlineTest",
+    at: "ProcessClassified",
+    differs: |model, rust| model.epoch == rust.epoch + 1,
+  },
+  RunMutant {
+    name: "uses-current-duration",
+    from: "action deadlineComes: bool = fireWith(NoSender)",
+    to: "action deadlineComes: bool = fireCurrentSetting",
+    run: "configuredDurationTest",
+    at: "DeadlineComes",
+    differs: |model, rust| (model.last_payload, rust.last_payload) == (2_000, 1_000),
+  },
+  RunMutant {
+    name: "periodic-reschedules",
+    from: "action processPeriodic: bool = periodicBatch(false)",
+    to: "action processPeriodic: bool = periodicReschedules",
+    run: "periodicKeepsDeadlineTest",
+    at: "ProcessPeriodic",
+    differs: |model, rust| model.epoch == rust.epoch + 1,
+  },
+  RunMutant {
+    name: "schedules-infinite",
+    from: SET_TIMEOUT,
+    to: "action setTimeout(s: Setting): bool = if (s == Infinite) setTimeoutRegardlessOfSetting(s) else setTimeoutIn(s, true, SetTimeout({ s: s }))",
+    run: "nonFiniteHasNoDeadlineTest",
+    at: "SetTimeout",
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled(FINITE_SECONDS), Task::Empty),
+  },
+  RunMutant {
+    name: "stop-keeps-deadline",
+    from: "action stop: bool = stopWith(true, true)",
+    to: "action stop: bool = keepStoppedDeadline",
+    run: "stopDrainsAndCancelsTest",
+    at: "Stop",
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled(FINITE_SECONDS), Task::Empty),
+  },
+  RunMutant {
+    name: "stop-keeps-queue",
+    from: "action stop: bool = stopWith(true, true)",
+    to: "action stop: bool = keepStoppedQueue",
+    run: "stopDrainsAndCancelsTest",
+    at: "Stop",
+    differs: |model, rust| (model.queued, rust.queued, model.dropped, rust.dropped) == (1, 0, 0, 1),
+  },
+  RunMutant {
+    name: "uses-first-write",
+    from: "setTimeoutIn(last, false, SetTwice({ first: first, last: last }))",
+    to: "setTwiceUsingFirst(first, last)",
+    run: "lastWriteSetsDeadlineTest",
+    at: "SetTwice",
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled(2_000), Task::Scheduled(FINITE_SECONDS)),
+  },
+  RunMutant {
+    name: "restart-skips-check",
+    from: "firstSettingOnRestart(Finite(1000), true)",
+    to: "restartWithoutChecking",
+    run: "restartWithFirstSettingTest",
+    at: "RestartWithFirstSetting",
+    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled(FINITE_SECONDS)),
+  },
   RunMutant {
     name: "keeps-the-deadline",
     from: "action deadlineComes: bool = fireWith(NoSender)",
     to: "action deadlineComes: bool = deadlineComesBugKeeps",
     run: "deadlineHasNoSenderTest",
     at: "DeadlineComes",
-    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled, Task::Fired),
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled(FINITE_SECONDS), Task::Fired),
   },
   RunMutant {
     name: "self-sender",
@@ -862,22 +1082,20 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
   },
   RunMutant {
     name: "not-influencing-cancels",
-    from: "action processNotInfluencing: bool = {",
-    to: "action processNotInfluencing: bool = processNotInfluencingBugCancels\n  \
-         action processNotInfluencingFixed: bool = {",
+    from: "action processNotInfluencing: bool = processMessage(false, ProcessNotInfluencing)",
+    to: "action processNotInfluencing: bool = processNotInfluencingBugCancels",
     run: "notInfluencingDoesNotRearmFiredTest",
     at: "ProcessNotInfluencing",
-    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled, Task::Fired) && model.epoch == rust.epoch + 1,
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled(FINITE_SECONDS), Task::Fired) && model.epoch == rust.epoch + 1,
   },
   RunMutant {
     name: "influencing-keeps-the-deadline",
-    from: "action processInfluencing: bool = {",
-    to: "action processInfluencing: bool = processInfluencingBugKeeps\n  \
-         action processInfluencingFixed: bool = {",
+    from: "action processInfluencing: bool = processMessage(true, ProcessInfluencing)",
+    to: "action processInfluencing: bool = processInfluencingBugKeeps",
     run: "influencingReschedulesTest",
     at: "ProcessInfluencing",
     differs: |model, rust| {
-      (model.task, rust.task) == (Task::Scheduled, Task::Scheduled) && model.epoch + 1 == rust.epoch
+      (model.task, rust.task) == (Task::Scheduled(FINITE_SECONDS), Task::Scheduled(FINITE_SECONDS)) && model.epoch + 1 == rust.epoch
     },
   },
   RunMutant {
@@ -886,7 +1104,7 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     to: "action setTimeout(s: Setting): bool = setTimeoutBugSkips(s)",
     run: "setTimeoutMatchesTheSettingTest",
     at: "SetTimeout",
-    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled) && model.epoch + 1 == rust.epoch,
+    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled(FINITE_SECONDS)) && model.epoch + 1 == rust.epoch,
   },
   RunMutant {
     name: "gate-read-only-before",
@@ -895,7 +1113,7 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     run: "setTimeoutMatchesTheSettingTest",
     at: "SetTimeout",
     differs: |model, rust| {
-      (model.task, rust.task) == (Task::Empty, Task::Scheduled)
+      (model.task, rust.task) == (Task::Empty, Task::Scheduled(FINITE_SECONDS))
         && model.armed
         && rust.armed
         && model.epoch + 1 == rust.epoch
@@ -909,7 +1127,7 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     run: "notInfluencingSetReschedulesTest",
     at: "SetTimeoutNotInfluencing",
     differs: |model, rust| {
-      (model.task, rust.task) == (Task::Scheduled, Task::Scheduled) && model.epoch + 1 == rust.epoch
+      (model.task, rust.task) == (Task::Scheduled(FINITE_SECONDS), Task::Scheduled(FINITE_SECONDS)) && model.epoch + 1 == rust.epoch
     },
   },
   RunMutant {
@@ -927,7 +1145,7 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     run: "childStopKeepsDeadlineTest",
     at: "ChildTerminated",
     differs: |model, rust| {
-      model.task == Task::Scheduled && rust.task == Task::Scheduled && model.epoch == rust.epoch + 1
+      model.task == Task::Scheduled(FINITE_SECONDS) && rust.task == Task::Scheduled(FINITE_SECONDS) && model.epoch == rust.epoch + 1
     },
   },
   RunMutant {
@@ -936,7 +1154,7 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     to: CHILD_TERMINATED_MUTANT,
     run: "hookTurnOffKeepsDeadlineTest",
     at: "ChildTerminated",
-    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled),
+    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled(FINITE_SECONDS)),
   },
   RunMutant {
     name: "discards-after-turn-off",
