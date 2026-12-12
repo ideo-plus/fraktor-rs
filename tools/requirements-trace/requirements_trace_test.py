@@ -324,6 +324,15 @@ class FindingsTests(unittest.TestCase):
         self.fx.save()
         self.assertFails("quint-symbol")
 
+    def test_extra_invariants_must_be_a_list_of_names(self):
+        for value in ([{}], "nonNegative", {"x": 1}, 0, None):
+            with self.subTest(value=value):
+                self.fx.links["quint"]["extra_invariants"] = value
+                self.fx.save()
+                findings = rt.findings(Tree(self.fx.root))
+                self.assertTrue(any(f.rule == "load" and "extra_invariants" in f.message for f in findings))
+                self.assertFalse(any(f.rule == "internal" for f in findings))
+
     def test_a_requirement_that_is_not_a_mapping_is_a_load_error(self):
         self.fx.ears["requirements"].append(None)
         self.fx.save()

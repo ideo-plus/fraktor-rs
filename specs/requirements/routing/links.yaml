@@ -344,10 +344,10 @@ source_cases:
     gaps: [GAP-ROUTING-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala
     case: set supplied supervisorStrategy
-    scenarios: [SCN-ROU-010]
+    gaps: [GAP-ROUTING-011]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala
     case: set supplied supervisorStrategy for FromConfig
-    scenarios: [SCN-ROU-010]
+    gaps: [GAP-ROUTING-011]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/RoutingSpec.scala
     case: default to all-for-one-always-escalate strategy
     scenarios: [SCN-ROU-001]
@@ -430,7 +430,8 @@ source_cases:
     gaps: [GAP-ROUTING-004]
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/ConfiguredLocalRoutingSpec.scala
     case: support custom router
-    scenarios: [SCN-ROU-006]
+    gaps: [GAP-ROUTING-004]
+    # Rust の configured_local_routing_spec.rs::support_custom_router は設定経由の応答を検査する。対応する Quint の run はない。
   - node: actor-tests/src/test/scala/org/apache/pekko/routing/ConfiguredLocalRoutingSpec.scala
     case: load settings from config for local child router of system actor
     gaps: [GAP-ROUTING-004]
@@ -530,3 +531,7 @@ gaps:
     kind: missing-in-quint
     issue: "#1541"
     note: 停止済み routee がいる ScatterGather グループに Broadcast を ask し、生存 routee の応答を受ける経路は、Rust の group_broadcast_ask_gets_the_surviving_routees_response が検査する。router_select_reentry.qnt が扱うのは配送まで。
+  - id: GAP-ROUTING-011
+    kind: missing-in-quint
+    issue: "#2609"
+    note: RoutingSpec.scala:147-183 の直接設定と FromConfig で、利用者が渡した戦略が routee の失敗を受け取り Escalate を返す経路を検証する run がない。SCN-ROU-010 は CustomRestart と CustomStop を扱う。
