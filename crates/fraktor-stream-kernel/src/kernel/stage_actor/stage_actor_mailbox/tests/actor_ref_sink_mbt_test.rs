@@ -72,6 +72,8 @@ struct State {
   init_sent: bool,
   stage_queue: Vec<i64>,
   current: i64,
+  acks: i64,
+  ignored_messages: i64,
   complete_sent: i64,
   failure_sent: i64,
   phase: i64,
@@ -381,6 +383,12 @@ fn actor_ref_sink_rejects_other_counts_as_ack_mutant() {
   let mutant = load(include_str!("../../../../../tests/actor_ref_sink_other_counts_as_ack_traces.json"));
   let rows = &mutant[run];
   assert_eq!(mutant.len(), 1);
+  let correct_handling = &original[run][3];
+  let mutant_handling = &rows[3];
+  assert_eq!(correct_handling.action, "handleCurrent");
+  assert_eq!(mutant_handling.action, correct_handling.action);
+  assert_eq!((correct_handling.s.acks, correct_handling.s.ignored_messages), (0, 1));
+  assert_eq!((mutant_handling.s.acks, mutant_handling.s.ignored_messages), (1, 0));
   assert_eq!((original[run][4].s.pulled, rows[4].s.pulled), (false, true));
   assert_eq!(
     replay_run(run, rows).err().as_deref(),
