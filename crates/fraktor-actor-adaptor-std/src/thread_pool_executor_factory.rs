@@ -21,7 +21,6 @@ use core::num::NonZeroUsize;
 
 use fraktor_actor_port::{DispatcherExecutor, DispatcherExecutorFactory};
 
-use crate::thread_pool_config::scaled_pool_size;
 use crate::thread_pool_executor::ThreadPoolExecutor;
 
 #[cfg(test)]
@@ -33,7 +32,9 @@ mod tests;
 /// Mirrors Pekko's `ThreadPoolExecutorConfigurator` with `fixed-pool-size`
 /// (`AbstractDispatcher.scala`); [`scaled_pool_size`](crate::scaled_pool_size)
 /// gives the number the way `ThreadPoolConfig.scaledPoolSize` does. A
-/// pinned dispatcher asks for one thread.
+/// pinned dispatcher asks for one thread. The default and internal
+/// dispatchers use a [`ForkJoinExecutorFactory`](crate::ForkJoinExecutorFactory),
+/// as Pekko's use a `fork-join-executor`.
 #[derive(Clone, Copy, Debug)]
 pub struct ThreadPoolExecutorFactory {
   threads: NonZeroUsize,
@@ -44,24 +45,6 @@ impl ThreadPoolExecutorFactory {
   #[must_use]
   pub const fn new(threads: NonZeroUsize) -> Self {
     Self { threads }
-  }
-
-  /// A factory sized by Pekko v2.0.0's `default-dispatcher`
-  /// `fork-join-executor` defaults (`reference.conf`: `parallelism-min = 8`,
-  /// `parallelism-factor = 1.0`, `parallelism-max = 64`).
-  #[must_use]
-  pub fn default_dispatcher() -> Self {
-    let size = scaled_pool_size(8, 1.0, 64);
-    Self::new(NonZeroUsize::new(size).unwrap_or(NonZeroUsize::MIN))
-  }
-
-  /// A factory sized by Pekko v2.0.0's `internal-dispatcher`
-  /// `fork-join-executor` defaults (`reference.conf:643-653`:
-  /// `parallelism-min = 4`, `parallelism-factor = 1.0`, `parallelism-max = 64`).
-  #[must_use]
-  pub fn internal_dispatcher() -> Self {
-    let size = scaled_pool_size(4, 1.0, 64);
-    Self::new(NonZeroUsize::new(size).unwrap_or(NonZeroUsize::MIN))
   }
 
   /// A factory sized by Pekko v2.0.0's `default-blocking-io-dispatcher`

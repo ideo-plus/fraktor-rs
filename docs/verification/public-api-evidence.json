@@ -291,6 +291,15 @@
     ],
     "scope": "致命的配送の失敗を記録して終了へ移す状態遷移を、Rust 抽出結果と照合する。"
   },
+  "fork-join-executor": {
+    "mbt": [
+      "std-fork-join-executor"
+    ],
+    "quint": [
+      "crates/fraktor-actor-adaptor-std/specs/std_fork_join_executor.qnt#invariant"
+    ],
+    "scope": "ForkJoinExecutorFactory の 2 ワーカーの実行器で、手元の FIFO と盗み、上限での外部投入の選択、panic 後も同じワーカーが続けること、待機と起こし、shutdown 後の排出とワーカーの終了を公開ポートから照合する。"
+  },
   "fsm-transition": {
     "lean": [
       "tools/lean/FsmTransition/Proofs.lean#termination_decision_refines",

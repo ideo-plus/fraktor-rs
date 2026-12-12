@@ -8,6 +8,8 @@ pub async fn fraktor_actor_kernel::kernel::pattern::pipe_to_selection<T, E>(futu
 pub async fn fraktor_actor_kernel::kernel::pattern::retry<T, E, F>(attempt: impl FnMut() -> Result<F, E>, additional_attempts: usize) -> Result<T, E> where F: Future<Output = Result<T, E>>	gap-actor-time
 pub async fn fraktor_actor_kernel::kernel::pattern::retry_with<T, E, F, W>(mut attempt: impl FnMut() -> Result<F, E>, additional_attempts: usize, mut should_retry: impl FnMut(&Result<T, E>) -> bool, mut wait_before_retry: impl FnMut(NonZeroUsize) -> W) -> Result<T, E> where F: Future<Output = Result<T, E>>, W: Future<Output = ()>	gap-actor-time
 pub async fn fraktor_actor_kernel::kernel::pattern::timeout<F, W>(duration: Duration, wait_for: impl FnOnce(Duration) -> W, value: impl FnOnce() -> F) -> Result<F::Output, TimeoutException> where F: Future, W: Future<Output = ()>	gap-actor-time
+pub const fn fraktor_actor_adaptor_std::ForkJoinExecutorFactory::new(threads: NonZeroUsize) -> Self	fork-join-executor
+pub const fn fraktor_actor_adaptor_std::ForkJoinExecutorFactory::threads(&self) -> NonZeroUsize	fork-join-executor
 pub const fn fraktor_actor_adaptor_std::ThreadPoolExecutorFactory::default_blocking_io_dispatcher() -> Self	gap-host-sync
 pub const fn fraktor_actor_adaptor_std::ThreadPoolExecutorFactory::new(threads: NonZeroUsize) -> Self	gap-host-sync
 pub const fn fraktor_actor_adaptor_std::ThreadPoolExecutorFactory::threads(&self) -> NonZeroUsize	gap-host-sync
@@ -1003,14 +1005,14 @@ pub fn fraktor_actor_adaptor_std::ChannelBoundary::new() -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::ChannelBoundary::wake_signal(&self) -> Arc<dyn WakeSignal>	gap-host-sync
 pub fn fraktor_actor_adaptor_std::CondvarQueueCondition::new() -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::CondvarSignal::new() -> Self	gap-host-sync
+pub fn fraktor_actor_adaptor_std::ForkJoinExecutorFactory::default_dispatcher() -> Self	fork-join-executor
+pub fn fraktor_actor_adaptor_std::ForkJoinExecutorFactory::internal_dispatcher() -> Self	fork-join-executor
 pub fn fraktor_actor_adaptor_std::RevolverSchedulerDriver::close(&self)	gap-host-sync
 pub fn fraktor_actor_adaptor_std::RevolverSchedulerDriver::start<S: SchedulerTick + 'static>(scheduler: StdArc<S>) -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::SenderThreadTrampoline::new() -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::StdThreadFactory::new(name: &str) -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::SystemClock::new() -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::ThreadPoolExecutor::new(name: &str, threads: NonZeroUsize) -> Self	gap-host-sync
-pub fn fraktor_actor_adaptor_std::ThreadPoolExecutorFactory::default_dispatcher() -> Self	gap-host-sync
-pub fn fraktor_actor_adaptor_std::ThreadPoolExecutorFactory::internal_dispatcher() -> Self	gap-host-sync
 pub fn fraktor_actor_adaptor_std::dns::SystemHostDnsConfiguration::new() -> Result<Self, UnsupportedHostDnsPlatformError>	gap-host-sync
 pub fn fraktor_actor_adaptor_std::id::RandomIdGenerator::new(policy: IdGeneratorPolicy) -> Result<Self, UnsupportedIdGeneratorPolicyError>	gap-host-sync
 pub fn fraktor_actor_adaptor_std::id::RandomIdGenerator::policy(&self) -> IdGeneratorPolicy	gap-host-sync
@@ -5235,6 +5237,7 @@ pub struct fraktor_actor_adaptor_std::CondvarQueueCondition	gap-host-sync
 pub struct fraktor_actor_adaptor_std::CondvarQueueConditionFactory	gap-host-sync
 pub struct fraktor_actor_adaptor_std::CondvarSignal	gap-host-sync
 pub struct fraktor_actor_adaptor_std::CondvarSignalFactory	gap-host-sync
+pub struct fraktor_actor_adaptor_std::ForkJoinExecutorFactory	fork-join-executor
 pub struct fraktor_actor_adaptor_std::RevolverSchedulerDriver	gap-host-sync
 pub struct fraktor_actor_adaptor_std::SenderThreadTrampoline	gap-host-sync
 pub struct fraktor_actor_adaptor_std::StdExecutionHost	gap-host-sync
