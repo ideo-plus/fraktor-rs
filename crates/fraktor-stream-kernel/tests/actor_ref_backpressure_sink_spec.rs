@@ -179,6 +179,13 @@ fn cancel_stream_when_actor_terminates() {
   w.test_actor.expect_msg(INIT_MESSAGE);
   publisher.pump();
   w.test_actor.expect_msg(1_i32);
+  let other = w.system.actor_of(Props::empty());
+  w.test_actor.watch(&other);
+  w.system.stop(&other);
+  w.test_actor.expect_terminated(&other);
+  publisher.expect_request().send_next(2);
+  publisher.pump();
+  w.test_actor.expect_msg(2_i32);
   w.system.stop(&fw);
   publisher.expect_cancellation();
 }

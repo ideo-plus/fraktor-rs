@@ -77,8 +77,13 @@ fn cancel_stream_when_actor_terminates() {
   let target = test_actor.reference();
   let fw = system.actor_of(Props::new(move || Fw { target: target.clone() }));
   let mut publisher = ActorStreamProbe::<i32, ()>::sink(&supervisor, actor_ref_sink(fw.clone()), &Attributes::none());
-  publisher.expect_request().send_next(1).expect_request().send_next(2);
+  publisher.expect_request().send_next(1);
   test_actor.expect_msg(1_i32);
+  let other = system.actor_of(Props::empty());
+  test_actor.watch(&other);
+  system.stop(&other);
+  test_actor.expect_terminated(&other);
+  publisher.expect_request().send_next(2);
   test_actor.expect_msg(2_i32);
   system.stop(&fw);
   publisher.expect_cancellation();

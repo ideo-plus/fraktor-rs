@@ -40,8 +40,9 @@ const LABEL: &str = "ActorRefBackpressureSink";
 /// `inheritedAttributes.get[InputBuffer](InputBuffer(16, 16)).max`.
 const DEFAULT_MAX_BUFFER: u32 = 16;
 
-/// A sink that sends `on_init_message` first and then one element per ack it receives back from
-/// `target`, buffering up to `InputBuffer.max` elements; it completes when `target` terminates.
+/// A sink that sends `on_init_message` to `target` and advances on matching acknowledgements.
+/// The stage classifies acknowledgements by their message value, buffers up to `InputBuffer.max`
+/// elements, and completes when `target` terminates.
 pub struct ActorRefBackpressureSink<T> {
   core: BackpressureSinkCore<T>,
 }
