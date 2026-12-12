@@ -321,7 +321,7 @@ fn a_panicking_run_does_not_end_its_fork_join_worker() {
 /// could leave it behind as the pool's only worker.
 #[test]
 fn a_run_accepted_while_the_only_worker_scans_before_a_close_still_runs() {
-  for round in 0..20_000 {
+  for round in 0..50_000 {
     let executor = fork_join("fork-join-close-scan", 1);
     let (returning, about_to_return) = channel();
     assert!(submit(&*executor, move || returning.send(()).unwrap()));
