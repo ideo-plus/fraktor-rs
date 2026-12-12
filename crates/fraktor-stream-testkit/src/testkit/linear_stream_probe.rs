@@ -36,6 +36,7 @@ use fraktor_stream_kernel::kernel::{
 use super::{ProbeSignal, UpstreamSignal};
 
 const EVENT_LIMIT: usize = 100_000;
+const ASYNC_INPUT_LIMIT: usize = 100_000;
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -305,7 +306,14 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
   }
 
   fn next_signal(&mut self) -> Option<ProbeSignal<T>> {
+    self.run_async_inputs();
     lock(&self.signals).pop_front()
+  }
+
+  /// Runs a bounded batch of queued async inputs and returns how many handlers ran.
+  /// Inputs beyond the limit stay queued for the next call or probe observation.
+  pub fn run_async_inputs(&mut self) -> usize {
+    self.interpreter.run_async_inputs(ASYNC_INPUT_LIMIT, EVENT_LIMIT)
   }
 
   /// `TestSubscriber.expectNext(element)`.
@@ -404,6 +412,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
 
   /// `TestPublisher.expectRequest()`.
   pub fn expect_request(&mut self) -> &mut Self {
+    self.run_async_inputs();
     match lock(&self.upstream_log).pop_front() {
       | Some(UpstreamSignal::Request) => {},
       | other => panic!("expected upstream request, got {other:?}"),
@@ -414,6 +423,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
   /// `TestPublisher.expectNoMessage()`: upstream has received no request or cancellation that
   /// has not been read yet.
   pub fn expect_no_upstream_message(&mut self) -> &mut Self {
+    self.run_async_inputs();
     let pending = lock(&self.upstream_log).pop_front();
     assert!(pending.is_none(), "expected no upstream message, got {pending:?}");
     self
@@ -421,6 +431,7 @@ impl<S: Send + 'static, T: fmt::Debug + PartialEq + Send + 'static> LinearStream
 
   /// `TestPublisher.expectCancellation()`: skips requests and returns the cancel cause.
   pub fn expect_cancellation(&mut self) -> Option<StreamError> {
+    self.run_async_inputs();
     let mut log = lock(&self.upstream_log);
     while let Some(signal) = log.pop_front() {
       if let UpstreamSignal::Cancel(cause) = signal {
