@@ -7,7 +7,7 @@ export MBT_PAIR_CPUS
 MBT_PAIR_CPUS=$(cat "$pair/cpus")
 
 result=0
-for id in 01-off 02-on 03-on 04-off; do
+for id in 01-regular 02-reuse 03-reuse 04-regular; do
     mode=${id#*-}
     evidence="$pair/evidence/$id"
     retained="$pair/completed-$id"
@@ -44,6 +44,9 @@ for id in 01-off 02-on 03-on 04-off; do
     fi
     if [[ -f "$pair/current/measure.env" ]]; then
         cp "$pair/current/measure.env" "$evidence/"
+    fi
+    if [[ -d "$pair/current/frontend-cache" ]]; then
+        find "$pair/current/frontend-cache" -maxdepth 1 -name '*.stage' -type f -printf '%s\n' > "$evidence/frontend-snapshot-sizes.txt"
     fi
     mv "$pair/current" "$retained"
     stat -c 'retained_device_inode=%d:%i' "$retained" >> "$evidence/work-area.txt"

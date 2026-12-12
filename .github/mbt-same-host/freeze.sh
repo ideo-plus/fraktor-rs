@@ -5,6 +5,7 @@ pair="$RUNNER_TEMP/mbt-same-host"
 test "$(git rev-parse HEAD)" = "$MBT_SOURCE_SHA"
 test "$(uname -m)" = x86_64
 test "$(node --version)" = v22.23.5
+printf '2f822d544601dfff107f57d945b649d15c5bf6302595735a6bd9cdc7ee9669bd  %s\n' "$(command -v node)" | sha256sum -c -
 
 {
     printf 'Measurement runner: %s %s %s, %s available CPUs\n' "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH" "$(nproc)"

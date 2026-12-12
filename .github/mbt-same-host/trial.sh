@@ -69,11 +69,24 @@ ln -s "$measure/measure" "$measure/replay"
 export MBT_MEASURE_REAL_CARGO
 MBT_MEASURE_REAL_CARGO=$(command -v cargo)
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$measure/replay"
-FRAKTOR_MBT_CACHE_MODE="$mode" GITHUB_ENV="$trial/measure.env" bash "$measure/phase/setup.sh"
+FRAKTOR_MBT_CACHE_MODE=off GITHUB_ENV="$trial/measure.env" bash "$measure/phase/setup.sh"
 while IFS='=' read -r key value; do
     export "$key=$value"
 done < "$trial/measure.env"
 export PATH="$measure/phase/bin:$PWD/node_modules/.bin:$measure:$PATH"
+
+cache="$trial/frontend-cache"
+mkdir "$cache"
+test -z "$(ls -A "$cache")"
+printf 'Frontend cache %s, initial files 0\n' "$mode"
+export FRAKTOR_FRONTEND_CACHE=
+if [[ "$mode" == reuse ]]; then
+    FRAKTOR_FRONTEND_CACHE="$cache"
+fi
+export NODE_OPTIONS="--require=$pair/tools/frontend.cjs"
+export FRAKTOR_FRONTEND_BUILD
+FRAKTOR_FRONTEND_BUILD="$(sha256sum package-lock.json "$pair/tools/frontend.cjs")"
+printf 'Frontend input namespace: %s\n' "$FRAKTOR_FRONTEND_BUILD"
 
 printf 'MBT_STAGE %s kernel\n' "$mode"
 MBT_MEASURE_GROUP=kernel python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
