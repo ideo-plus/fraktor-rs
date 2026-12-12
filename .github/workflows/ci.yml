@@ -49,6 +49,11 @@ on:
         description: Commit used by syn-check and the MBT report (syn-check defaults to origin/main)
         type: string
         default: ""
+      runner:
+        description: Runner of quint-parts and quint; fraktor measures them as a merge group runs them (#2541)
+        type: choice
+        options: [ubuntu-latest, fraktor]
+        default: ubuntu-latest
 
 # A push to main runs one CI at a time, and a newer push replaces the one
 # waiting, so only the newest commit waits (#1839). The running one is not
@@ -394,6 +399,10 @@ jobs:
   # their 15 minutes on the self-hosted runners (#2453).
   # The bound is 25 minutes; it stops a runaway, and what the part runs and
   # what makes it pass are unchanged.
+  # On 2026-12-11 specs took 18.7 of its 20 minutes on ubuntu-latest and was
+  # cut at 20, so specs and fixtures run as two shards each (#2541):
+  # scripts/quint-check-specs.sh and scripts/quint_fixture_checks.py split
+  # the work, and every shard of a chosen part is in the matrix.
   #
   # A PR to main that changes no Quint input runs only the MBT part (#1457):
   # scripts/ci_quint_parts.py picks the parts, and Fraktor CI Gate fails a
@@ -408,9 +417,11 @@ jobs:
     needs: pr-ci-jobs
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') && needs.pr-ci-jobs.outputs.docs-only != 'true' }}
     # Merge groups run on `fraktor`, same-repo PRs on `fraktor-pr` (#2043),
-    # and fork PRs / push / workflow_dispatch stay on `ubuntu-latest`.
+    # and fork PRs / push / workflow_dispatch stay on `ubuntu-latest` unless a
+    # workflow_dispatch asks for `fraktor` with the runner input (#2541).
     runs-on: >-
-      ${{ github.event_name == 'merge_group'
+      ${{ (github.event_name == 'merge_group'
+           || github.event_name == 'workflow_dispatch' && inputs.runner == 'fraktor')
         && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]')
         || (github.event_name == 'pull_request'
             && github.event.pull_request.head.repo.full_name == github.repository
@@ -435,13 +446,15 @@ jobs:
         run: python3 scripts/ci_quint_parts.py --event "$EVENT" --base-ref "$BASE_REF" --merge-group-base "$MERGE_GROUP_BASE"
 
   quint:
-    name: quint (${{ matrix.part }})
+    name: quint (${{ matrix.label }})
     needs: quint-parts
     if: ${{ !cancelled() && needs.quint-parts.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint') }}
     # Merge groups run on `fraktor`, same-repo PRs on `fraktor-pr` (#2043),
-    # and fork PRs / push / workflow_dispatch stay on `ubuntu-latest`.
+    # and fork PRs / push / workflow_dispatch stay on `ubuntu-latest` unless a
+    # workflow_dispatch asks for `fraktor` with the runner input (#2541).
     runs-on: >-
-      ${{ github.event_name == 'merge_group'
+      ${{ (github.event_name == 'merge_group'
+           || github.event_name == 'workflow_dispatch' && inputs.runner == 'fraktor')
         && fromJSON('["self-hosted", "linux", "ARM64", "fraktor"]')
         || (github.event_name == 'pull_request'
             && github.event.pull_request.head.repo.full_name == github.repository
@@ -471,6 +484,9 @@ jobs:
           token: ${{ github.token }}
       - name: quint typecheck, test, and a short run
         if: ${{ matrix.part == 'specs' }}
+        env:
+          QUINT_SHARD: ${{ matrix.shard }}
+          QUINT_SHARDS: ${{ matrix.shards }}
         run: bash scripts/quint-check-specs.sh
       # The bound of condition 1 (#985) rejects a clone added to a path.
       - name: quint mutants of condition_one_clones.qnt
@@ -481,15 +497,6 @@ jobs:
       - name: quint mutants of actor_termination.qnt
         if: ${{ matrix.part == 'mutants' }}
         run: python3 scripts/quint_actor_termination_mutants.py
-      # The fixture that tools/no-std-reentry-verify replays (#689) is the
-      # output of execution_permit.qnt's runs.
-      - name: execution permit traces are current
-        if: ${{ matrix.part == 'fixtures' }}
-        run: python3 scripts/execution_permit_traces.py --check
-      # The bounds that condition-one-coverage measures against (#1158).
-      - name: condition_one_clones sections are current
-        if: ${{ matrix.part == 'fixtures' }}
-        run: python3 scripts/condition_one_clones_sections.py --check
       - name: quint-connect MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
@@ -513,24 +520,15 @@ jobs:
             merge_parent=(--prefer-merge-parent)
           fi
           python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base "${merge_parent[@]}" --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
-      # The integration tests replay named runs from fixtures written by this
-      # script (#739); a spec change without a new fixture fails here.
+      # The traces, sections and fixtures generated from the specs (#689,
+      # #739, #1158); a spec change without a new fixture fails here.
+      # scripts/quint_fixture_checks.py gives each check to one shard.
       - name: quint run fixtures match the specs
         if: ${{ matrix.part == 'fixtures' }}
-        run: |
-          python3 scripts/child_terminated_siblings_traces.py --check
-          python3 scripts/guardian_delivery_traces.py --check
-          python3 scripts/test_actor_ref_held_fixtures.py --check
-          python3 scripts/test_actor_ref_traces.py --check
-          python3 scripts/quint_run_fixtures.py --check
-          python3 scripts/mailbox_selection_fixtures.py --check
-          python3 scripts/boundary_close_traces.py --check
-          python3 scripts/bounded_death_watch_traces.py --check
-          python3 scripts/executor_timer_deadline_traces.py --check
-          python3 scripts/terminate_from_receive_traces.py --check
-          python3 scripts/actor_system_close_traces.py --check
-          python3 scripts/fsm_timing_traces.py --check
-          python3 scripts/test_fsm_ref_traces.py --check
+        env:
+          QUINT_SHARD: ${{ matrix.shard }}
+          QUINT_SHARDS: ${{ matrix.shards }}
+        run: python3 scripts/quint_fixture_checks.py
       # Keep this step last and without an `if`: it runs only when every
       # step before it passed, and Fraktor CI Gate fails a run without it.
       - name: Report that the part ran

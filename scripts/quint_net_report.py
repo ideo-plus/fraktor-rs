@@ -37,6 +37,8 @@ QUINT_PARTS = (*NET_PARTS, "quint (mbt)")
 TIMEOUT_ANNOTATION = re.compile(r"The job has exceeded the maximum execution time of (?:(\d+)h)?(\d+)m(\d+)s")
 ANNOTATION_TIMEOUT_SECONDS = 15
 GITHUB_ACTIONS_USER_ID = 41898282
+# specs and fixtures run as shards named like `quint (specs 1/2)` (#2541).
+SHARD_SUFFIX = re.compile(r" [1-9][0-9]*/[1-9][0-9]*\)$")
 RECEIPT = re.compile(r"<!-- quint-net (\S+) (failure|timeout) (\S+) -->")
 LEGACY_HEADER = re.compile(r"# 起票のきっかけ\nmain への push の CI（\S+）で、次のジョブが落ちた。#1786 の網.*\n")
 
@@ -46,7 +48,7 @@ JobResult = tuple[str, str]
 def failed_parts(jobs: list[dict]) -> list[str]:
     """The failed jobs covered by the push net, matched by name suffix."""
     return sorted(job["name"] for job in jobs
-                  if job.get("conclusion") == "failure" and job["name"].endswith(NET_PARTS))
+                  if job.get("conclusion") == "failure" and quint_part(job["name"]) in NET_PARTS)
 
 
 def timed_out(repo: str, job: dict) -> bool:
@@ -74,7 +76,7 @@ def timeout_results(repo: str, jobs: list[dict]) -> tuple[set[JobResult], bool]:
     results = set()
     complete = True
     for job in jobs:
-        if job.get("conclusion") != "cancelled" or not job["name"].endswith(QUINT_PARTS):
+        if job.get("conclusion") != "cancelled" or quint_part(job["name"]) not in QUINT_PARTS:
             continue
         try:
             if timed_out(repo, job):
@@ -205,7 +207,9 @@ def actions_authored(item: dict) -> bool:
 
 
 def quint_part(name: str) -> str:
-    return next((part for part in QUINT_PARTS if name.endswith(part)), name)
+    """The part a job belongs to; a shard such as `quint (specs 1/2)` belongs to `quint (specs)`."""
+    unsharded = SHARD_SUFFIX.sub(")", name)
+    return next((part for part in QUINT_PARTS if unsharded.endswith(part)), name)
 
 
 def receipt(run_url: str, name: str, result: str) -> str:
