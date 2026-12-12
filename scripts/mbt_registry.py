@@ -22,7 +22,7 @@ had, so the tools above it do not change.
 
     python3 scripts/mbt_registry.py dump [--commit REF]   # registries as JSON
     python3 scripts/mbt_registry.py quint-manifest OUT    # manifest for the quint-verify action
-    python3 scripts/mbt_registry.py check                 # fail on a single file, an unreadable entry or an evidence URL that is no record
+    python3 scripts/mbt_registry.py check                 # validate the current registrations
 
 Design: docs/design/issue-1341-registry-split.md.
 """
@@ -267,6 +267,17 @@ def evidence_url_errors(targets):
     return errors
 
 
+def full_budget_errors(specs):
+    errors = []
+    for entry in specs:
+        path = f"{QUINT_DIR}/{PurePosixPath(entry['spec']).stem}.json"
+        for field in ("full_max_steps", "full_timeout_sec"):
+            value = entry.get(field)
+            if type(value) is not int or value <= 0:
+                errors.append(f"`{path}` に `{field}` を正の整数で指定してください")
+    return errors
+
+
 def dump(tree):
     """All three registries in one canonical document, for comparing two layouts."""
     quint = sorted(load_quint(tree)["specs"], key=lambda entry: entry["spec"])
@@ -320,7 +331,9 @@ def main(argv=None):
             tree = WorkTree(args.root)
             for registry in REGISTRIES:
                 require(tree, *registry)
-            errors = evidence_url_errors(dump(tree)["targets"]["targets"])
+            registries = dump(tree)
+            errors = evidence_url_errors(registries["targets"]["targets"])
+            errors.extend(full_budget_errors(registries["quint"]))
             if errors:
                 raise ValueError("\n".join(errors))
     except ValueError as error:

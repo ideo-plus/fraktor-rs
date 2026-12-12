@@ -49,7 +49,9 @@ def add_registration(root, name):
     spec = f"crates/c/specs/{name}.qnt"
     write(root, f"{mbt_registry.REPLAYS_DIR}/{name}-replay.json", replay_row(spec, f"{name}_test"))
     write(root, f"{mbt_registry.TARGETS_DIR}/bug-{name}.json", target_row(spec, f"{name}-replay"))
-    write(root, f"{mbt_registry.QUINT_DIR}/{name}.json", quint_entry(spec))
+    entry = quint_entry(spec)
+    entry.update(full_max_steps=entry["max_steps"], full_timeout_sec=90)
+    write(root, f"{mbt_registry.QUINT_DIR}/{name}.json", entry)
 
 
 class Repo:
@@ -114,12 +116,14 @@ class PreSplitCommitTests(unittest.TestCase):
         self.repo = Repo(self.root)
 
     def test_a_pre_split_commit_reads_like_its_entry_files(self):
-        for path, value in legacy_documents("old").items():
+        documents = legacy_documents("old")
+        for path, value in documents.items():
             write(self.root, path, value)
         old = self.repo.commit("single files")
         for path in LEGACY:
             (self.root / path).unlink()
         add_registration(self.root, "old")
+        write(self.root, f"{mbt_registry.QUINT_DIR}/old.json", documents[mbt_registry.QUINT_FILE]["specs"][0])
         write(self.root, f"{mbt_registry.RETIRED_DIR}/bug-0.json", "#0 を外した")
         new = self.repo.commit("one file per entry")
         self.assertEqual(mbt_registry.dump(mbt_registry.GitTree(self.root, old)),
@@ -212,7 +216,7 @@ class SingleFileGateTests(unittest.TestCase):
 
     def test_quint_manifest_for_one_spec_has_only_that_spec(self):
         add_registration(self.root, "other")
-        expected = quint_entry("crates/c/specs/other.qnt")
+        expected = {**quint_entry("crates/c/specs/other.qnt"), "full_max_steps": 5, "full_timeout_sec": 90}
         output = self.root / "out/manifest.json"
         command = ["--root", str(self.root), "quint-manifest", str(output), "--spec"]
         self.assertEqual(mbt_registry.main([*command, expected["spec"]]), 0)

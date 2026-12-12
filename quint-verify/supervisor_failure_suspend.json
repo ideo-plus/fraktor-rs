@@ -3,5 +3,7 @@
   "main": "supervisor_failure_suspend",
   "invariant": "invariant",
   "max_steps": 11,
-  "timeout_sec": 60
+  "timeout_sec": 60,
+  "full_max_steps": 11,
+  "full_timeout_sec": 60
 }
