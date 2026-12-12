@@ -3,9 +3,14 @@ import RemoteDomain
 #print axioms RemoteDomain.Proofs.stream_id_round_trip
 #print axioms RemoteDomain.Proofs.unknown_stream_rejected
 #print axioms RemoteDomain.Proofs.large_limit_only_for_large_stream
+#print axioms RemoteDomain.Proofs.envelope_capacity_conserved
+#print axioms RemoteDomain.Proofs.envelope_exact_limit_accepted
+#print axioms RemoteDomain.Proofs.envelope_oversize_rejected
+#print axioms RemoteDomain.Proofs.rejected_envelope_stays_rejected
 #print axioms RemoteDomain.Proofs.frame_length_decode_spec
 #print axioms RemoteDomain.Proofs.frame_length_decodes_little_endian
 #print axioms RemoteDomain.Proofs.magic_loop_finds_configured
+#print axioms RemoteDomain.Proofs.magic_loop_accepts_configured
 #print axioms RemoteDomain.Proofs.magic_accepted_is_configured
 #print axioms RemoteDomain.Proofs.configured_magic_is_accepted
 #print axioms RemoteDomain.Proofs.magic_matches_configuration
@@ -37,6 +42,9 @@ import RemoteDomain
 #print axioms RemoteDomain.Proofs.first_pull_from_start_only
 #print axioms RemoteDomain.Proofs.peer_known_completes_waiting_lane
 #print axioms RemoteDomain.Proofs.deadline_only_while_armed
+#print axioms RemoteDomain.Proofs.callback_deadline_order
+#print axioms RemoteDomain.Proofs.callback_return_priority
+#print axioms RemoteDomain.Proofs.user_input_disposition
 #print axioms RemoteDomain.Proofs.stopped_lane_ends
 #print axioms RemoteDomain.Proofs.completion_requires_peer_and_destination
 #print axioms RemoteDomain.Proofs.retired_uid_never_registered

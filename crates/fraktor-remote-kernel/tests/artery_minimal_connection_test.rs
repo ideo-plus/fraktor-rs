@@ -293,6 +293,7 @@ fn a_request_on_an_ordinary_lane_is_answered_on_the_control_stream() {
   assert_eq!(b.association.state().peer_uid(), Some(address_a.uid()));
   let answer = control_b.drain();
   assert_eq!(answer, framed(StreamId::Control, &[&expected]));
+  assert_eq!(b_control.connection().dropped_messages(), 1);
   assert!(b.socket.drain().is_empty(), "nothing went out on the lane of B");
   assert_eq!(b.inbound.end_of_input(), Ok(()), "EOF after a complete request");
 
@@ -307,6 +308,42 @@ fn a_request_on_an_ordinary_lane_is_answered_on_the_control_stream() {
     )
     .expect("well-formed framing");
   assert_eq!(a.phase(), HandshakePhase::Completed);
+}
+
+#[test]
+fn an_oversize_handshake_response_keeps_registration_and_the_control_connection() {
+  let requester = UniqueAddress::new(Address::with_host_port("pekko", "sysA", "hostA", 1001), 1);
+  let responder = UniqueAddress::new(Address::with_host_port("pekko", "sysB", "hostB", 1002), 2);
+  let mut a = System::new(requester.clone(), responder.address().clone());
+  let mut b = System::new(responder.clone(), requester.address().clone());
+  let response = HandshakeMessage::Response(HandshakeRsp::new(responder.clone()));
+  let frame = ControlCodec::encode(&response, responder.uid()).expect("encodable response");
+  let limit = u32::try_from(frame.len() - FrameLength::WIDTH - 1).unwrap();
+  let wire = Socket::default();
+  let mut control =
+    Outbound::with_limits(wire.clone(), Strings("s"), TcpMagic::DEFAULT, responder.uid(), FrameLimits::new(limit, 0));
+
+  a.association.pull();
+  b.inbound
+    .receive(
+      &a.socket.drain(),
+      &mut b.association,
+      &mut control,
+      |_| panic!("the request is a control message"),
+      |error| panic!("the request decodes: {error:?}"),
+    )
+    .expect("well-formed request");
+  assert_eq!(b.association.state().peer_uid(), Some(requester.uid()));
+  assert!(wire.drain().is_empty());
+  assert_eq!(control.connection().dropped_messages(), 1);
+  assert_eq!(a.association.phase(), HandshakePhase::Waiting);
+  assert_eq!(a.association.state().peer_uid(), None);
+
+  let next = ControlCodec::frame(99, "s", responder.uid(), b"ok").expect("encodable user message");
+  assert!(next.len() - FrameLength::WIDTH <= limit as usize);
+  control.push(OutboundItem::User("ok".into()));
+  assert_eq!(wire.drain(), framed(StreamId::Control, &[&next]));
+  assert_eq!(control.connection().dropped_messages(), 1);
 }
 
 #[test]

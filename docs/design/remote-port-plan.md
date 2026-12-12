@@ -172,7 +172,7 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 
 ### 段 2 と段 5 の受け入れ条件（#2348）
 
-- 通常の世代交代後に旧 UID の HandshakeRsp が遅れて届いた場合、Pekko での登録結果とその後の通常配送は未確認。段 2 で登録表の遷移を照合し、段 5 で TCP/TLS の実接続にこの到着順が生じるかを確かめる。
+- 通常の世代交代後に旧 UID の HandshakeRsp が遅れて届いた場合、Pekko での登録結果とその後の通常配送は未確認。段 2 で登録表の遷移を照合し、段 5 で TCP/TLS の実接続にこの到着順が生じるかを確かめる。隔離を伴う場合は #2569 の受け入れ条件 1 で、隔離済み UID の HandshakeReq と遅延した旧 UID の HandshakeRsp の両方を原典で観測する。
 - 段 2 では受信経路を association registry に接続し、接続に対応する相手と登録済み UID の所有者を配送前に照合する。別アドレスの相手がローカルと同じ数値 UID を提示する場合、同じ相手が同じ UID を再登録する場合、登録済み UID を別の remote association が提示する場合を別々に試す。衝突時は既存の association を保持し、衝突した側からの通常配送を止める。`Association.scala:1184-1204`、`ArteryTransport.scala:784-798`。隔離済み UID の扱いは #2569 で追う。
 - 段 5 では TCP/TLS の両方で、未知レーンのヘッダだけで EOF、本体途中で EOF、完全フレームの到着を区別する。EOF を実ソケットから入力境界に伝え、同じ読み取りに残った完全なフレームが受信順にすべて配送されることも試す。段 2 の受信元と UID の照合を実ソケットから確かめる。`TcpFraming.scala:104-140`、`ArteryTcpTransport.scala:337-345`、`ByteStringParser.scala:82-105`。
 

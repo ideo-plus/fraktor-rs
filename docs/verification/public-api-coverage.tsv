@@ -398,6 +398,7 @@ pub const fn fraktor_remote_kernel_domain::envelope_header::WireType::from_bits(
 pub const fn fraktor_remote_kernel_domain::framing::FrameLength::value(self) -> u32	stored-value
 pub const fn fraktor_remote_kernel_domain::framing::FrameLimits::limit_for(self, stream: StreamId) -> u32	remote-framing-stream-limit
 pub const fn fraktor_remote_kernel_domain::framing::FrameLimits::new(maximum_frame_size: u32, maximum_large_frame_size: u32) -> Self	data-value
+pub const fn fraktor_remote_kernel_domain::framing::FrameLimits::remaining_after(remaining: Option<usize>, bytes: usize) -> Option<usize>	remote-outbound-size-limit
 pub const fn fraktor_remote_kernel_domain::framing::StreamId::from_byte(byte: u8) -> Option<Self>	remote-framing-stream-id
 pub const fn fraktor_remote_kernel_domain::framing::StreamId::to_byte(self) -> u8	remote-framing-stream-id
 pub const fn fraktor_remote_kernel_domain::framing::TcpMagic::bytes(self) -> [u8; 4]	stored-value
@@ -408,7 +409,10 @@ pub const fn fraktor_remote_kernel_domain::handshake::HandshakeAcceptance::deliv
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakeAcceptance::records_use(kind: HandshakeKind, control_stream: bool, from_peer_address: bool) -> bool	remote-handshake-admission
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakeAcceptance::registers(uid_retired: bool) -> bool	remote-handshake-admission
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakeAcceptance::renews(registered_uid: Option<u64>, any_retired: bool, uid: u64) -> bool	remote-handshake-admission
+pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::callback_action(self, demand: bool, deferred_deadline: bool) -> CallbackAction	remote-handshake-phase
+pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::callback_deadline(self, demand: bool, deferred_deadline: bool) -> bool	remote-handshake-phase
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::deadline_armed(self) -> bool	remote-handshake-phase
+pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::input_disposition(self, in_callback: bool, demand: bool, input_after_probe: bool, inject: bool) -> Option<InputDisposition>	remote-handshake-phase
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::is_running(self) -> bool	remote-handshake-phase
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::on_deadline(self) -> Option<Self>	remote-handshake-phase
 pub const fn fraktor_remote_kernel_domain::handshake::HandshakePhase::on_first_pull(self, peer_known: bool) -> Option<Self>	remote-handshake-phase
@@ -1072,8 +1076,10 @@ pub enum fraktor_remote_kernel_domain::envelope_header::EnvelopeHeaderError	data
 pub enum fraktor_remote_kernel_domain::envelope_header::WireType	data-value
 pub enum fraktor_remote_kernel_domain::framing::FrameLengthError	data-value
 pub enum fraktor_remote_kernel_domain::framing::StreamId	data-value
+pub enum fraktor_remote_kernel_domain::handshake::CallbackAction	remote-handshake-phase
 pub enum fraktor_remote_kernel_domain::handshake::HandshakeKind	data-value
 pub enum fraktor_remote_kernel_domain::handshake::HandshakePhase	data-value
+pub enum fraktor_remote_kernel_domain::handshake::InputDisposition	remote-handshake-phase
 pub enum fraktor_remote_port::TimerKey	data-value
 pub enum fraktor_stream_kernel::async_time::StreamTimeoutKind	gap-stream-runtime
 pub enum fraktor_stream_kernel::async_time::ThrottleMode	gap-stream-runtime
@@ -5082,6 +5088,9 @@ pub fraktor_remote_kernel_domain::framing::FrameLengthError::TooLarge	data-value
 pub fraktor_remote_kernel_domain::framing::StreamId::Control	data-value
 pub fraktor_remote_kernel_domain::framing::StreamId::Large	data-value
 pub fraktor_remote_kernel_domain::framing::StreamId::Ordinary	data-value
+pub fraktor_remote_kernel_domain::handshake::CallbackAction::Continue	remote-handshake-phase
+pub fraktor_remote_kernel_domain::handshake::CallbackAction::FirstPull	remote-handshake-phase
+pub fraktor_remote_kernel_domain::handshake::CallbackAction::TimeOut	remote-handshake-phase
 pub fraktor_remote_kernel_domain::handshake::HandshakeKind::Request	data-value
 pub fraktor_remote_kernel_domain::handshake::HandshakeKind::Response	data-value
 pub fraktor_remote_kernel_domain::handshake::HandshakePhase::Completed	data-value
@@ -5089,6 +5098,8 @@ pub fraktor_remote_kernel_domain::handshake::HandshakePhase::Start	data-value
 pub fraktor_remote_kernel_domain::handshake::HandshakePhase::Stopped	data-value
 pub fraktor_remote_kernel_domain::handshake::HandshakePhase::TimedOut	data-value
 pub fraktor_remote_kernel_domain::handshake::HandshakePhase::Waiting	data-value
+pub fraktor_remote_kernel_domain::handshake::InputDisposition::Deliver	remote-handshake-phase
+pub fraktor_remote_kernel_domain::handshake::InputDisposition::Retain	remote-handshake-phase
 pub fraktor_remote_port::TimerKey::AdvertisementResend	data-value
 pub fraktor_remote_port::TimerKey::HandshakeRetry	data-value
 pub fraktor_remote_port::TimerKey::HandshakeTimeout	data-value

@@ -91,7 +91,10 @@ where
   }
 
   fn send(&mut self, frame: Option<Vec<u8>>) {
-    let Some(frame) = frame.filter(|frame| frame.len() - FrameLength::WIDTH <= self.frame_limit()) else {
+    let limit = Some(self.frame_limit());
+    let Some(frame) =
+      frame.filter(|frame| FrameLimits::remaining_after(limit, frame.len() - FrameLength::WIDTH).is_some())
+    else {
       self.dropped += 1;
       return;
     };
@@ -110,7 +113,7 @@ where
     }
     let mut frame = ControlCodec::frame(self.serializer.identifier(message), manifest, self.origin_uid, &[]).ok()?;
     let header_size = frame.len() - FrameLength::WIDTH;
-    let mut remaining = Some(limit.checked_sub(header_size)?);
+    let mut remaining = Some(FrameLimits::remaining_after(Some(limit), header_size)?);
     self.serializer.serialize(message, &mut |bytes| remaining = append_chunk(&mut frame, remaining, bytes)).ok()?;
     let size = limit - remaining?;
     frame[..FrameLength::WIDTH].copy_from_slice(&FrameLength::encode_header(size as u32));
@@ -123,7 +126,7 @@ where
 }
 
 fn append_chunk(frame: &mut Vec<u8>, remaining: Option<usize>, bytes: &[u8]) -> Option<usize> {
-  let room = remaining?.checked_sub(bytes.len())?;
+  let room = FrameLimits::remaining_after(remaining, bytes.len())?;
   frame.extend_from_slice(bytes);
   Some(room)
 }

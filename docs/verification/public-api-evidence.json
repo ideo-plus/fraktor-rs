@@ -846,9 +846,16 @@
       "tools/lean/RemoteDomain/Proofs.lean#first_pull_from_start_only",
       "tools/lean/RemoteDomain/Proofs.lean#peer_known_completes_waiting_lane",
       "tools/lean/RemoteDomain/Proofs.lean#deadline_only_while_armed",
-      "tools/lean/RemoteDomain/Proofs.lean#stopped_lane_ends"
+      "tools/lean/RemoteDomain/Proofs.lean#stopped_lane_ends",
+      "tools/lean/RemoteDomain/Proofs.lean#callback_deadline_order",
+      "tools/lean/RemoteDomain/Proofs.lean#callback_return_priority",
+      "tools/lean/RemoteDomain/Proofs.lean#user_input_disposition"
     ],
-    "scope": "開始時と待機時だけ期限を設定し、待機時に再送する。初回 pull、ピアの登録、期限、停止で段階を更新する。"
+    "scope": "開始・待機時の期限と再送、初回 pull と登録による段階の遷移を扱う。コールバック中の期限と pull の到着順、probe や割り込み要求の直後に届く通常メッセージの保持を照合する。",
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#deadlineSettlesAtReturn",
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#probedInputWaitsForPull"
+    ]
   },
   "remote-handshake-runtime": {
     "mbt": [
@@ -857,7 +864,7 @@
     "quint": [
       "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#invariant"
     ],
-    "scope": "初回要求、既知のピアへの応答、遅延完了、再入、タイマーの設定と解除、古い UID の拒否を関連付けの実経路で照合する。"
+    "scope": "初回要求、既知のピアへの応答、遅延完了、再入、タイマーの設定と解除、隔離によって失効した UID からの通常メッセージの破棄を関連付けの実経路で照合する。"
   },
   "remote-handshake-transport-settings": {
     "pbt": [
@@ -881,14 +888,22 @@
     "pbt": [
       "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#outbound_uses_the_lanes_frame_limit_without_counting_the_length_prefix"
     ],
-    "scope": "長さ欄を除く封筒全体にレーンの上限を適用する。超過分を 1 通として数え、同じ接続で上限ちょうどの次の封筒を送信する。",
+    "scope": "長さ欄を除く封筒の上限をレーンごとに検査する。受理中は封筒の長さと残量の和が一定で、超過した封筒には後続のチャンクも追加しない。次の封筒は同じ接続で送れる。",
     "quint": [
       "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#framesFitLane",
       "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#headerPrecedesFrames",
-      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#oneResultPerMessage"
+      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#oneResultPerMessage",
+      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#chunkCapacity",
+      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#rejectedBufferIsFrozen"
     ],
     "mbt": [
       "remote-outbound-framing"
+    ],
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#envelope_capacity_conserved",
+      "tools/lean/RemoteDomain/Proofs.lean#envelope_exact_limit_accepted",
+      "tools/lean/RemoteDomain/Proofs.lean#envelope_oversize_rejected",
+      "tools/lean/RemoteDomain/Proofs.lean#rejected_envelope_stays_rejected"
     ]
   },
   "remote-protobuf-key-read": {

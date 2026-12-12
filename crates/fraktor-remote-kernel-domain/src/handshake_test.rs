@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use super::{HandshakeAcceptance, HandshakeKind, HandshakePhase};
+use super::{CallbackAction, HandshakeAcceptance, HandshakeKind, HandshakePhase, InputDisposition};
 
 #[test]
 fn first_pull_completes_known_peers_and_waits_for_unknown_ones() {
@@ -36,6 +36,29 @@ fn timers_follow_the_phase() {
   assert_eq!(HandshakePhase::Completed.on_deadline(), None);
   assert_eq!(HandshakePhase::Completed.on_stop(), Some(HandshakePhase::Stopped));
   assert_eq!(HandshakePhase::TimedOut.on_stop(), None);
+}
+
+#[test]
+fn callback_timers_preserve_the_order_of_deadline_and_pull() {
+  let start = HandshakePhase::Start;
+  assert!(start.callback_deadline(false, false));
+  assert!(start.callback_deadline(true, true));
+  assert!(!start.callback_deadline(true, false));
+  assert!(!HandshakePhase::Completed.callback_deadline(false, false));
+  assert_eq!(start.callback_action(true, true), CallbackAction::TimeOut);
+  assert_eq!(start.callback_action(true, false), CallbackAction::FirstPull);
+  assert_eq!(HandshakePhase::Completed.callback_action(true, false), CallbackAction::Continue);
+}
+
+#[test]
+fn probed_input_waits_until_demand_returns() {
+  let completed = HandshakePhase::Completed;
+  assert_eq!(completed.input_disposition(false, false, true, false), Some(InputDisposition::Retain));
+  assert_eq!(completed.input_disposition(false, true, false, false), Some(InputDisposition::Deliver));
+  assert_eq!(completed.input_disposition(false, true, false, true), Some(InputDisposition::Retain));
+  assert_eq!(completed.input_disposition(true, true, true, false), None);
+  assert_eq!(completed.input_disposition(false, false, false, false), None);
+  assert_eq!(HandshakePhase::Waiting.input_disposition(false, true, true, false), None);
 }
 
 #[test]

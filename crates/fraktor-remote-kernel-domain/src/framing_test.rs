@@ -56,6 +56,18 @@ fn large_limit_applies_only_to_the_large_stream() {
 }
 
 #[test]
+fn envelope_capacity_includes_the_boundary_and_stays_rejected() {
+  let room = FrameLimits::remaining_after(Some(37), 35);
+  assert_eq!(room, Some(2));
+  assert_eq!(FrameLimits::remaining_after(room, 2), Some(0));
+  assert_eq!(FrameLimits::remaining_after(Some(0), 0), Some(0));
+  let rejected = FrameLimits::remaining_after(room, 3);
+  assert_eq!(rejected, None);
+  assert_eq!(FrameLimits::remaining_after(rejected, 0), None);
+  assert_eq!(FrameLimits::remaining_after(Some(usize::MAX), usize::MAX), Some(0));
+}
+
+#[test]
 fn frame_lengths_are_range_checked() {
   assert_eq!(FrameLength::decode([0, 0, 0, 0], 10).map(FrameLength::value), Ok(0));
   assert_eq!(FrameLength::decode([5, 0, 0, 0], 10).map(FrameLength::value), Ok(5));

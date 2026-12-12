@@ -16,6 +16,8 @@
 
 //! The phases of one outbound lane's handshake (`Handshake.scala:47-50,81-219`).
 
+use super::{CallbackAction, InputDisposition};
+
 /// Where the outbound handshake of a lane stands. The timers a phase keeps armed follow from
 /// the phase, so a completed or stopped lane cannot keep its deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,43 @@ impl HandshakePhase {
   #[must_use]
   pub const fn passes_user_messages(self) -> bool {
     matches!(self, Self::Completed)
+  }
+
+  /// A deadline delivered inside the completion callback stays pending if it preceded the first
+  /// pull.
+  #[must_use]
+  pub const fn callback_deadline(self, demand: bool, deferred_deadline: bool) -> bool {
+    deferred_deadline || (self.deadline_armed() && !demand)
+  }
+
+  /// Work at callback return, in the order in which the deadline and first pull arrived.
+  #[must_use]
+  pub const fn callback_action(self, demand: bool, deferred_deadline: bool) -> CallbackAction {
+    if deferred_deadline {
+      CallbackAction::TimeOut
+    } else if matches!(self, Self::Start) && demand {
+      CallbackAction::FirstPull
+    } else {
+      CallbackAction::Continue
+    }
+  }
+
+  /// How the lane handles one user message when a probe or injected request can consume its demand.
+  #[must_use]
+  pub const fn input_disposition(
+    self,
+    in_callback: bool,
+    demand: bool,
+    input_after_probe: bool,
+    inject: bool,
+  ) -> Option<InputDisposition> {
+    if in_callback || !self.passes_user_messages() || !(demand || input_after_probe) {
+      None
+    } else if demand && !inject {
+      Some(InputDisposition::Deliver)
+    } else {
+      Some(InputDisposition::Retain)
+    }
   }
 
   /// The first pull (`onPull` in `Start`): a known peer completes at once, otherwise the lane

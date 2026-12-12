@@ -156,6 +156,15 @@ inductive framing.stream_id.StreamId where
 structure framing.tcp_magic.TcpMagic where
   word : Std.U32
 
+/-- [fraktor_remote_kernel_domain::handshake::callback_action::CallbackAction]
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/callback_action.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive handshake.callback_action.CallbackAction where
+| TimeOut : handshake.callback_action.CallbackAction
+| FirstPull : handshake.callback_action.CallbackAction
+| Continue : handshake.callback_action.CallbackAction
+
 /-- [fraktor_remote_kernel_domain::handshake::handshake_kind::HandshakeKind]
     Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_kind.rs', lines 21:0-26:1
     Visibility: public -/
@@ -165,7 +174,7 @@ inductive handshake.handshake_kind.HandshakeKind where
 | Response : handshake.handshake_kind.HandshakeKind
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase]
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 22:0-33:1
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 24:0-35:1
     Visibility: public -/
 @[discriminant isize]
 inductive handshake.handshake_phase.HandshakePhase where
@@ -174,5 +183,13 @@ inductive handshake.handshake_phase.HandshakePhase where
 | Completed : handshake.handshake_phase.HandshakePhase
 | TimedOut : handshake.handshake_phase.HandshakePhase
 | Stopped : handshake.handshake_phase.HandshakePhase
+
+/-- [fraktor_remote_kernel_domain::handshake::input_disposition::InputDisposition]
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/input_disposition.rs', lines 21:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive handshake.input_disposition.InputDisposition where
+| Deliver : handshake.input_disposition.InputDisposition
+| Retain : handshake.input_disposition.InputDisposition
 
 end fraktor_remote_kernel_domain

@@ -8,6 +8,7 @@ specifications under `crates/fraktor-remote-kernel/specs/`:
 | `stream_id_round_trip` | `remote_framing.qnt` | `readStreamId`, `recognizedStream` |
 | `unknown_stream_rejected` | `remote_framing.qnt` | `beginEmitWith(true, true)`, `recognizedStream` |
 | `large_limit_only_for_large_stream` | `remote_framing.qnt` | `frameLimit` |
+| `envelope_capacity_conserved`, `envelope_exact_limit_accepted`, `envelope_oversize_rejected`, `rejected_envelope_stays_rejected` | `remote_outbound_framing.qnt` | `push`, `appendChunk`, `chunkCapacity`, `rejectedBufferIsFrozen` |
 | `frame_length_decode_spec`, `frame_length_decodes_little_endian` | `remote_framing.qnt` | `signedLength`, `recordLength`, `boundedFrame` |
 | `magic_matches_configuration` | `remote_framing.qnt` | `readMagicWith(_, _, true)`, `acceptedConnectionMagic` |
 | `le_word_round_trip` | `remote_envelope.qnt` | `word32` / `read32`, `fixedHeaderPreserved` |
@@ -24,6 +25,8 @@ specifications under `crates/fraktor-remote-kernel/specs/`:
 | `first_pull_from_start_only` | `remote_handshake.qnt` | `firstPull`, `beginsWithRequest` |
 | `peer_known_completes_waiting_lane` | `remote_handshake.qnt` | `completeLane`, `timersMatchLanePhase` |
 | `deadline_only_while_armed` | `remote_handshake.qnt` | `timeoutWith(true)`, `terminalLaneClean` |
+| `callback_deadline_order`, `callback_return_priority` | `remote_handshake.qnt` | `timeout`, `reentrantPull`, `finishCallback`, `deadlineSettlesAtReturn` |
+| `user_input_disposition` | `remote_handshake.qnt` | `sendUser`, `acceptProbedInput`, `probedInputWaitsForPull` |
 | `stopped_lane_ends` | `remote_handshake.qnt` | `cancelLane`, `terminalLaneClean` |
 | `completion_requires_peer_and_destination` | `remote_handshake.qnt` | `receiveWith(_, _, true)`, `canonicalDestination` |
 | `retired_uid_never_registered` | `remote_handshake.qnt` | `publishCompletion(_, _, true, _)`, `retiredUidNotCompleted` |
@@ -84,6 +87,34 @@ theorem large_limit_only_for_large_stream (limits : FrameLimits) :
       framing.frame_limits.FrameLimits.limit_for limits .Ordinary = ok limits.maximum_frame_size ∧
       framing.frame_limits.FrameLimits.limit_for limits .Control = ok limits.maximum_frame_size := by
   simp [framing.frame_limits.FrameLimits.limit_for]
+
+/- Informal: each accepted chunk transfers its byte count from remaining capacity to envelope
+length. The sum is preserved even when the chunk exhausts the remaining space. -/
+theorem envelope_capacity_conserved (room bytes : Usize) (size limit : Nat)
+    (fits : bytes.val ≤ room.val) (total : size + room.val = limit) :
+    framing.frame_limits.FrameLimits.remaining_after (some room) bytes ⦃ r =>
+      ∃ left, r = some left ∧ size + bytes.val + left.val = limit ⦄ := by
+  unfold framing.frame_limits.FrameLimits.remaining_after
+  simp only [UScalar.le_equiv, fits, ↓reduceIte]
+  step with UScalar.sub_spec as ⟨left, hleft, _⟩
+  exact ⟨left, rfl, by scalar_tac⟩
+
+/- Informal: writing exactly the available capacity succeeds with a zero remainder. -/
+theorem envelope_exact_limit_accepted (room : Usize) :
+    framing.frame_limits.FrameLimits.remaining_after (some room) room ⦃ r => r = some 0#usize ⦄ := by
+  apply WP.spec_mono (envelope_capacity_conserved room room 0 room.val (by rfl) (by simp))
+  rintro r ⟨left, rfl, hleft⟩
+  congr 1
+  scalar_tac
+
+/- Informal: a write that exceeds the available space is rejected before subtracting its size. -/
+theorem envelope_oversize_rejected (room bytes : Usize) (h : room.val < bytes.val) :
+    framing.frame_limits.FrameLimits.remaining_after (some room) bytes = ok none := by
+  simp [framing.frame_limits.FrameLimits.remaining_after, Nat.not_le.mpr h]
+
+/- Informal: rejection is an absorbing state, including for a later zero-byte chunk. -/
+theorem rejected_envelope_stays_rejected (bytes : Usize) :
+    framing.frame_limits.FrameLimits.remaining_after none bytes = ok none := by rfl
 
 /- Informal: the sign byte is checked first; past it every partial sum stays below `2^31`, and
 an accepted length passed `value ≤ limit`. -/
@@ -689,6 +720,37 @@ theorem deadline_only_while_armed (p : HandshakePhase) :
     simp [handshake.handshake_phase.HandshakePhase.on_deadline,
       handshake.handshake_phase.HandshakePhase.deadline_armed,
       handshake.handshake_phase.HandshakePhase.is_running]
+
+/- Informal: an earlier deadline stays pending. A fresh deadline is remembered only when the
+timer is armed and no first pull has been received. -/
+theorem callback_deadline_order (p : HandshakePhase) (demand deferred : Bool) :
+    handshake.handshake_phase.HandshakePhase.callback_deadline p demand deferred =
+      ok (deferred || (!demand && (match p with | .Start | .Waiting => true | _ => false))) := by
+  cases p <;> cases demand <;> cases deferred <;>
+    simp [handshake.handshake_phase.HandshakePhase.callback_deadline,
+      handshake.handshake_phase.HandshakePhase.deadline_armed]
+
+/- Informal: a pending deadline wins at callback return; only a first pull in Start can resume. -/
+theorem callback_return_priority (p : HandshakePhase) (demand deferred : Bool) :
+    handshake.handshake_phase.HandshakePhase.callback_action p demand deferred = ok
+      (match deferred, p, demand with
+       | true, _, _ => .TimeOut
+       | false, .Start, true => .FirstPull
+       | _, _, _ => .Continue) := by
+  cases p <;> cases demand <;> cases deferred <;>
+    simp [handshake.handshake_phase.HandshakePhase.callback_action]
+
+/- Informal: a completed lane can deliver only outside a callback with unconsumed demand.
+A probe or injection that took the demand leaves the message pending. -/
+theorem user_input_disposition (p : HandshakePhase) (callback demand probe inject : Bool) :
+    handshake.handshake_phase.HandshakePhase.input_disposition p callback demand probe inject = ok
+      (match p, callback, demand, probe, inject with
+       | .Completed, false, true, _, false => some .Deliver
+       | .Completed, false, true, _, true | .Completed, false, false, true, _ => some .Retain
+       | _, _, _, _, _ => none) := by
+  cases p <;> cases callback <;> cases demand <;> cases probe <;> cases inject <;>
+    simp [handshake.handshake_phase.HandshakePhase.input_disposition,
+      handshake.handshake_phase.HandshakePhase.passes_user_messages]
 
 /- Informal: a running lane stops, an ended one stays ended. -/
 theorem stopped_lane_ends (p : HandshakePhase) :

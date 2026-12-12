@@ -18,7 +18,9 @@
 //! `Association.scala:289-328`).
 
 use fraktor_actor_kernel_domain::actor::Address;
-use fraktor_remote_kernel_domain::handshake::{HandshakeAcceptance, HandshakeKind, HandshakePhase};
+use fraktor_remote_kernel_domain::handshake::{
+  CallbackAction, HandshakeAcceptance, HandshakeKind, HandshakePhase, InputDisposition,
+};
 use fraktor_remote_port::{RemoteClockPort, RemoteTimerPort, TimerKey};
 
 use super::{AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeReply, HandshakeSettings, OutboundItem};
@@ -131,21 +133,21 @@ where
   /// A due injection goes first when the outlet has demand. If a liveness probe used that
   /// demand while the inlet was pulled, the arriving message waits for the next pull.
   pub fn push_next(&mut self) {
-    if self.in_callback || !(self.demand || self.input_after_probe) || !self.phase.passes_user_messages() {
+    let inject = self.pending.is_none() && self.injection_due;
+    let Some(disposition) = self.phase.input_disposition(self.in_callback, self.demand, self.input_after_probe, inject)
+    else {
       return;
+    };
+    let Some(message) = self.pending.take().or_else(|| self.offered.take()) else {
+      return;
+    };
+    self.input_after_probe = false;
+    if inject {
+      self.push_handshake_req();
     }
-    if let Some(message) = self.pending.take() {
-      self.push_user(message);
-    } else if let Some(message) = self.offered.take() {
-      self.input_after_probe = false;
-      if self.injection_due {
-        self.push_handshake_req();
-      }
-      if self.demand {
-        self.push_user(message);
-      } else {
-        self.pending = Some(message);
-      }
+    match disposition {
+      | InputDisposition::Deliver => self.push_user(message),
+      | InputDisposition::Retain => self.pending = Some(message),
     }
   }
 
@@ -160,7 +162,7 @@ where
       | TimerKey::InjectHandshake => self.injection_due = true,
       | TimerKey::HandshakeTimeout if self.in_callback => {
         // A first pull already received will complete this known peer and cancel its deadline.
-        self.deferred_deadline |= self.phase.deadline_armed() && !self.demand;
+        self.deferred_deadline = self.phase.callback_deadline(self.demand, self.deferred_deadline);
       },
       | _ if self.in_callback => {},
       | TimerKey::HandshakeRetry => {
@@ -242,10 +244,10 @@ where
   /// The lane's callback returned. A waiting first pull can now send the initial request.
   pub fn finish_callback(&mut self) {
     self.in_callback = false;
-    if self.deferred_deadline {
-      self.shut_down(HandshakePhase::TimedOut);
-    } else if self.phase == HandshakePhase::Start && self.demand {
-      self.pull();
+    match self.phase.callback_action(self.demand, self.deferred_deadline) {
+      | CallbackAction::TimeOut => self.shut_down(HandshakePhase::TimedOut),
+      | CallbackAction::FirstPull => self.pull(),
+      | CallbackAction::Continue => {},
     }
   }
 

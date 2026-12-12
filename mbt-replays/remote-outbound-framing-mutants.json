@@ -6,12 +6,13 @@
   "role": "negative",
   "mode": "fixture",
   "fixtures": [
-    "crates/fraktor-remote-kernel/tests/remote_outbound_framing_write_oversize_traces.json"
+    "crates/fraktor-remote-kernel/tests/remote_outbound_framing_write_oversize_traces.json",
+    "crates/fraktor-remote-kernel/tests/remote_outbound_framing_revive_rejected_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py",
   "package": "fraktor-remote-kernel",
   "target": "remote_outbound_framing_mbt_test",
   "job": "check",
   "step": "cargo test",
-  "test": "outbound_limits_reject_oversize_mutant"
+  "test": "outbound_limits_reject_mutants"
 }

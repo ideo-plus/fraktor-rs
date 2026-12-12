@@ -1283,6 +1283,21 @@ def framing.frame_limits.FrameLimits.limit_for
   | framing.stream_id.StreamId.Ordinary => ok self.maximum_frame_size
   | framing.stream_id.StreamId.Large => ok self.maximum_large_frame_size
 
+/-- [fraktor_remote_kernel_domain::framing::frame_limits::{fraktor_remote_kernel_domain::framing::frame_limits::FrameLimits}::remaining_after]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/framing/frame_limits.rs', lines 50:2-55:3
+    Visibility: public -/
+def framing.frame_limits.FrameLimits.remaining_after
+  (remaining : Option Std.Usize) (bytes : Std.Usize) :
+  Result (Option Std.Usize)
+  := do
+  match remaining with
+  | none => ok none
+  | some room =>
+    if bytes <= room
+    then let i ← room - bytes
+         ok (some i)
+    else ok none
+
 /-- [fraktor_remote_kernel_domain::framing::stream_id::{fraktor_remote_kernel_domain::framing::stream_id::StreamId}::from_byte]:
     Source: 'crates/fraktor-remote-kernel-domain/src/framing/stream_id.rs', lines 34:2-41:3
     Visibility: public -/
@@ -1469,7 +1484,7 @@ def handshake.handshake_acceptance.HandshakeAcceptance.delivers
                  else ok false
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::deadline_armed]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 38:2-40:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 40:2-42:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.deadline_armed
   (self : handshake.handshake_phase.HandshakePhase) : Result Bool := do
@@ -1481,7 +1496,7 @@ def handshake.handshake_phase.HandshakePhase.deadline_armed
   | handshake.handshake_phase.HandshakePhase.Stopped => ok false
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::retry_armed]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 44:2-46:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 46:2-48:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.retry_armed
   (self : handshake.handshake_phase.HandshakePhase) : Result Bool := do
@@ -1493,7 +1508,7 @@ def handshake.handshake_phase.HandshakePhase.retry_armed
   | handshake.handshake_phase.HandshakePhase.Stopped => ok false
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::is_running]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 50:2-52:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 52:2-54:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.is_running
   (self : handshake.handshake_phase.HandshakePhase) : Result Bool := do
@@ -1507,7 +1522,7 @@ def handshake.handshake_phase.HandshakePhase.is_running
   ok (¬ b)
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::passes_user_messages]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 56:2-58:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 58:2-60:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.passes_user_messages
   (self : handshake.handshake_phase.HandshakePhase) : Result Bool := do
@@ -1518,8 +1533,84 @@ def handshake.handshake_phase.HandshakePhase.passes_user_messages
   | handshake.handshake_phase.HandshakePhase.TimedOut => ok false
   | handshake.handshake_phase.HandshakePhase.Stopped => ok false
 
+/-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::callback_deadline]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 65:2-67:3
+    Visibility: public -/
+def handshake.handshake_phase.HandshakePhase.callback_deadline
+  (self : handshake.handshake_phase.HandshakePhase) (demand : Bool)
+  (deferred_deadline : Bool) :
+  Result Bool
+  := do
+  if deferred_deadline
+  then ok true
+  else
+    let b ← handshake.handshake_phase.HandshakePhase.deadline_armed self
+    if b
+    then ok (¬ demand)
+    else ok false
+
+/-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::callback_action]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 71:2-79:3
+    Visibility: public -/
+def handshake.handshake_phase.HandshakePhase.callback_action
+  (self : handshake.handshake_phase.HandshakePhase) (demand : Bool)
+  (deferred_deadline : Bool) :
+  Result handshake.callback_action.CallbackAction
+  := do
+  if deferred_deadline
+  then ok handshake.callback_action.CallbackAction.TimeOut
+  else
+    let b ←
+      match self with
+      | handshake.handshake_phase.HandshakePhase.Start => ok true
+      | handshake.handshake_phase.HandshakePhase.Waiting => ok false
+      | handshake.handshake_phase.HandshakePhase.Completed => ok false
+      | handshake.handshake_phase.HandshakePhase.TimedOut => ok false
+      | handshake.handshake_phase.HandshakePhase.Stopped => ok false
+    if b
+    then
+      if demand
+      then ok handshake.callback_action.CallbackAction.FirstPull
+      else ok handshake.callback_action.CallbackAction.Continue
+    else ok handshake.callback_action.CallbackAction.Continue
+
+/-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::input_disposition]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 83:2-97:3
+    Visibility: public -/
+def handshake.handshake_phase.HandshakePhase.input_disposition
+  (self : handshake.handshake_phase.HandshakePhase) (in_callback : Bool)
+  (demand : Bool) (input_after_probe : Bool) (inject : Bool) :
+  Result (Option handshake.input_disposition.InputDisposition)
+  := do
+  if in_callback
+  then ok none
+  else
+    let b ←
+      handshake.handshake_phase.HandshakePhase.passes_user_messages self
+    if b
+    then
+      if demand
+      then
+        if demand
+        then
+          if inject
+          then ok (some handshake.input_disposition.InputDisposition.Retain)
+          else ok (some handshake.input_disposition.InputDisposition.Deliver)
+        else ok (some handshake.input_disposition.InputDisposition.Retain)
+      else
+        if input_after_probe
+        then
+          if demand
+          then
+            if inject
+            then ok (some handshake.input_disposition.InputDisposition.Retain)
+            else ok (some handshake.input_disposition.InputDisposition.Deliver)
+          else ok (some handshake.input_disposition.InputDisposition.Retain)
+        else ok none
+    else ok none
+
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::on_first_pull]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 63:2-68:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 102:2-107:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.on_first_pull
   (self : handshake.handshake_phase.HandshakePhase) (peer_known : Bool) :
@@ -1536,7 +1627,7 @@ def handshake.handshake_phase.HandshakePhase.on_first_pull
   | handshake.handshake_phase.HandshakePhase.Stopped => ok none
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::on_peer_known]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 73:2-78:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 112:2-117:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.on_peer_known
   (self : handshake.handshake_phase.HandshakePhase) :
@@ -1555,7 +1646,7 @@ def handshake.handshake_phase.HandshakePhase.on_peer_known
     ok handshake.handshake_phase.HandshakePhase.Stopped
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::on_deadline]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 82:2-88:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 121:2-127:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.on_deadline
   (self : handshake.handshake_phase.HandshakePhase) :
@@ -1567,7 +1658,7 @@ def handshake.handshake_phase.HandshakePhase.on_deadline
   else ok none
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_phase::{fraktor_remote_kernel_domain::handshake::handshake_phase::HandshakePhase}::on_stop]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 92:2-98:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_phase.rs', lines 131:2-137:3
     Visibility: public -/
 def handshake.handshake_phase.HandshakePhase.on_stop
   (self : handshake.handshake_phase.HandshakePhase) :

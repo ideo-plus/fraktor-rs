@@ -24,6 +24,8 @@ mod support {
   pub(super) use remote_mbt::{call, load, mismatch};
 }
 
+use core::mem::take;
+
 use fraktor_remote_kernel::kernel::{
   connection::OutboundConnection,
   envelope::{EnvelopeHeader, HeaderRef},
@@ -94,34 +96,34 @@ impl Wire {
 
 struct Chunks;
 
-impl RemoteSerializerPort<usize> for Chunks {
+impl RemoteSerializerPort<Vec<usize>> for Chunks {
   type Error = ();
 
-  fn identifier(&self, _: &usize) -> u32 {
+  fn identifier(&self, _: &Vec<usize>) -> u32 {
     99
   }
 
-  fn manifest<'a>(&'a self, _: &'a usize) -> &'a str {
+  fn manifest<'a>(&'a self, _: &'a Vec<usize>) -> &'a str {
     "s"
   }
 
-  fn serialize(&self, count: &usize, write: &mut dyn FnMut(&[u8])) -> Result<(), ()> {
-    for _ in 0..*count {
-      write(b"x");
+  fn serialize(&self, chunks: &Vec<usize>, write: &mut dyn FnMut(&[u8])) -> Result<(), ()> {
+    for size in chunks {
+      write(&vec![b'x'; *size]);
     }
-    write(&[]);
     Ok(())
   }
 
-  fn deserialize(&self, _: u32, _: &str, _: &[u8]) -> Option<usize> {
+  fn deserialize(&self, _: u32, _: &str, _: &[u8]) -> Option<Vec<usize>> {
     None
   }
 }
 
 struct Harness {
-  connection: OutboundConnection<usize, Wire, Chunks>,
+  connection: OutboundConnection<Vec<usize>, Wire, Chunks>,
   lane: StreamId,
   attempts: usize,
+  chunks: Vec<usize>,
 }
 
 impl Harness {
@@ -137,6 +139,7 @@ impl Harness {
       ),
       lane,
       attempts: 0,
+      chunks: Vec::new(),
     }
   }
 
@@ -148,7 +151,13 @@ impl Harness {
       | "push" | "pushWith" => {
         // 28 fixed bytes, three literal length fields and the single-byte manifest.
         let payload = args[0].parse::<usize>().expect("envelope size") - 35;
-        self.connection.push(OutboundItem::User(payload));
+        self.connection.push(OutboundItem::User(vec![1; payload]));
+        self.attempts += 1;
+      },
+      | "beginChunks" => self.chunks.clear(),
+      | "appendChunk" | "appendWith" => self.chunks.push(args[0].parse().expect("chunk length")),
+      | "finishChunks" => {
+        self.connection.push(OutboundItem::User(take(&mut self.chunks)));
         self.attempts += 1;
       },
       | other => panic!("unexpected Quint action {other}"),
@@ -173,7 +182,7 @@ fn outbound_limits_replay() {
 }
 
 #[test]
-fn outbound_limits_reject_oversize_mutant() {
+fn outbound_limits_reject_mutants() {
   let traces = load::<State>(include_str!("remote_outbound_framing_write_oversize_traces.json"));
   let mut harness = Harness::new(StreamId::Ordinary);
   let diff = mismatch(&traces["bugWriteOversizeFrameTest"], |action| harness.apply(action)).expect("oversize write");
@@ -182,5 +191,15 @@ fn outbound_limits_reject_oversize_mutant() {
   assert_eq!(
     (diff.expected.outbound.dropped, diff.expected.outbound.writes),
     (0, vec![Write::Header(2), Write::Frame(38)])
+  );
+
+  let traces = load::<State>(include_str!("remote_outbound_framing_revive_rejected_traces.json"));
+  let mut harness = Harness::new(StreamId::Ordinary);
+  let diff = mismatch(&traces["bugReviveRejectedChunkTest"], |action| harness.apply(action)).expect("revived envelope");
+  assert_eq!((diff.step, diff.action.as_str()), (4, "finishChunks"));
+  assert_eq!((diff.actual.outbound.dropped, diff.actual.outbound.writes), (1, vec![]));
+  assert_eq!(
+    (diff.expected.outbound.dropped, diff.expected.outbound.writes),
+    (0, vec![Write::Header(2), Write::Frame(35)])
   );
 }

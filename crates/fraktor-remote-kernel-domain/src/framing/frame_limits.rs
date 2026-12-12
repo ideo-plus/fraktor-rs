@@ -43,4 +43,14 @@ impl FrameLimits {
       | StreamId::Control | StreamId::Ordinary => self.maximum_frame_size,
     }
   }
+
+  /// Remaining envelope bytes after a write. A rejected envelope stays rejected for all later
+  /// chunks.
+  #[must_use]
+  pub const fn remaining_after(remaining: Option<usize>, bytes: usize) -> Option<usize> {
+    match remaining {
+      | Some(room) if bytes <= room => Some(room - bytes),
+      | _ => None,
+    }
+  }
 }

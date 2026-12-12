@@ -159,15 +159,26 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:120-138
   SCN-RFR-009:
-    quint_runs: [remote_outbound_framing::outboundLimitAndContinuationTest]
-    quint_invariants: [remote_outbound_framing::framesFitLane, remote_outbound_framing::headerPrecedesFrames, remote_outbound_framing::oneResultPerMessage]
-    quint_actions: [remote_outbound_framing::openLane, remote_outbound_framing::push]
+    quint_runs: [remote_outbound_framing::outboundLimitAndContinuationTest, remote_outbound_framing::chunkLimitsAndContinuationTest]
+    quint_invariants:
+    - remote_outbound_framing::framesFitLane
+    - remote_outbound_framing::headerPrecedesFrames
+    - remote_outbound_framing::oneResultPerMessage
+    - remote_outbound_framing::chunkCapacity
+    - remote_outbound_framing::rejectedBufferIsFrozen
+    quint_actions:
+    - remote_outbound_framing::openLane
+    - remote_outbound_framing::push
+    - remote_outbound_framing::beginChunks
+    - remote_outbound_framing::appendChunk
+    - remote_outbound_framing::finishChunks
     mbt_replays:
     - mbt-replays/remote-outbound-framing.json
     - mbt-replays/remote-outbound-framing-mutants.json
     rust_tests:
     - crates/fraktor-remote-kernel/tests/remote_outbound_framing_mbt_test.rs::outbound_limits_replay
-    - crates/fraktor-remote-kernel/tests/remote_outbound_framing_mbt_test.rs::outbound_limits_reject_oversize_mutant
+    - crates/fraktor-remote-kernel/tests/remote_outbound_framing_mbt_test.rs::outbound_limits_reject_mutants
+    - crates/fraktor-remote-kernel-domain/src/framing_test.rs::envelope_capacity_includes_the_boundary_and_stays_rejected
     - crates/fraktor-remote-kernel/src/kernel/connection/outbound_connection_test.rs::chunks_after_overflow_do_not_grow_the_frame
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:366-370
@@ -175,6 +186,12 @@ scenarios:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:189-209
     - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala:184-192
 negative_control_runs:
+  remote_outbound_framing::bugReviveRejectedChunkTest:
+    ears_ids: [EARS-RFR-008]
+    breaks: [remote_outbound_framing::rejectedBufferIsFrozen]
+    mbt_replays: [mbt-replays/remote-outbound-framing-mutants.json]
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:185-209
   remote_outbound_framing::bugWriteOversizeFrameTest:
     ears_ids: [EARS-RFR-008]
     breaks: [remote_outbound_framing::framesFitLane]
