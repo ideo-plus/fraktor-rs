@@ -29223,6 +29223,9 @@ nodes:
     - test: fail_to_materialize_with_zero_sized_input_buffer
       kind: auxiliary
       reason: "原典 ActorRefBackpressureSinkSpec.scala:207-216 は inputBuffer(0, 0) の Sink の実体化が IllegalArgumentException で落ちることを見る。fraktor の Attributes::input_buffer(0, 0) は属性を作る時点で拒むので、Sink を作れず原典と同じ場所を観測できない。条件付き除外（元帥項目 3046 e57548・案 A）の代替として属性生成時の Err 拒否を確かめる補助試験として置き、移植済みに数えない（#1898）。"
+    - test: an_adapter_panic_still_sends_the_failure_message
+      kind: auxiliary
+      reason: "#1898 の補助試験。Rust のアダプターの panic 後に失敗通知が1回届くことを確かめる。"
   goal: null
   verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefBackpressureSourceSpec.scala
@@ -29250,6 +29253,10 @@ nodes:
   rust:
     crate: fraktor-stream-kernel
     test_file: crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs
+    tests_not_counted:
+    - test: a_matching_failure_skips_the_completion_matcher
+      kind: auxiliary
+      reason: "#1898 の補助試験。failure 一致後は completion を呼ばないことを確かめる。"
   goal: null
   verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/ActorRefSinkSpec.scala
@@ -29308,6 +29315,12 @@ nodes:
     - test: fail_when_the_buffer_overflows_with_the_fail_strategy
       kind: auxiliary
       reason: "原典 ActorRefSource.scala:157-163 の OverflowStrategy.fail の分岐を確かめる補助試験で、原典の Spec のケースではない（#1898）。"
+    - test: rejects_backpressure_before_materialization
+      kind: auxiliary
+      reason: "#1898 の補助試験。原典 Source.scala の生成時における Backpressure の拒否を確かめる。"
+    - test: a_matching_failure_skips_the_completion_matcher
+      kind: auxiliary
+      reason: "#1898 の補助試験。failure 一致後は completion を呼ばないことを確かめる。"
   goal: null
   verified_against: v2.0.0
 - id: stream-tests/src/test/scala/org/apache/pekko/stream/scaladsl/AggregateWithBoundarySpec.scala
