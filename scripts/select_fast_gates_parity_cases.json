@@ -563,6 +563,7 @@
       "spdx_changed": true,
       "gates": [
         "public-api",
+        "python",
         "license",
         "hygiene",
         "aislop"

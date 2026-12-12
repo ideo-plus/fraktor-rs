@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Verify the split select_fast_gates modules match pre-split gate selection on 29 real diffs (#2522)."""
+"""Verify gate selection on real diffs from the pre-split comparison (#2522)."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ class SelectFastGatesParityTest(unittest.TestCase):
         self.fixture_root = Path(tmp.name)
         write_snapshot_fixture(self.fixture_root, self.payload["snapshot"])
 
-    def test_real_recent_pr_and_merge_group_diffs_match_pre_split_gates(self) -> None:
+    def test_real_pr_and_merge_group_diffs_select_expected_gates(self) -> None:
         cases = self.payload["cases"]
         self.assertGreaterEqual(sum(c["kind"] == "pr" for c in cases), 20)
         self.assertGreaterEqual(sum(c["kind"] == "merge_group" for c in cases), 1)

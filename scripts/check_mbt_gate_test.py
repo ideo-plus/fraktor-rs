@@ -1226,6 +1226,38 @@ fn sample_rejects_mutant() {
         self.assertEqual(run_cli(self.root), (0, ""))
         self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
 
+    def test_runtime_positive_does_not_satisfy_io_adaptor_shared_spec(self) -> None:
+        specs = {
+            "sample": "crates/fraktor-actor/specs/sample.qnt",
+            "tokio_channel": "crates/fraktor-actor-adaptor-tokio/specs/tokio_channel.qnt",
+        }
+        for name, obsolete in (("sample", "tokio_channel"), ("tokio_channel", "sample")):
+            with self.subTest(spec=name):
+                build_valid_repo(self.root)
+                spec = specs[name]
+                (self.root / specs[obsolete]).unlink()
+                (self.root / f"quint-verify/{obsolete}.json").unlink()
+                if obsolete == "sample":
+                    (self.root / "crates/fraktor-actor/specs/sample_lib.qnt").unlink()
+                for replay in ("sample", "sample-mutants", "tokio-channel", "tokio-channel-mutants"):
+                    path = f"mbt-replays/{replay}.json"
+                    row = json.loads((self.root / path).read_text())
+                    write_json(self.root, path, {**row, "spec": spec})
+                run = "sampleRunTest" if name == "sample" else "channelTest"
+                write_json(self.root, "ledger/mbt-targets/sample-target.json", {"spec": spec, "run": run, "replay": "sample"})
+                write_text(self.root, "crates/fraktor-actor-adaptor-tokio/src/channel.rs", "pub struct TokioChannel;\n")
+                positive = self.root / "mbt-replays/tokio-channel.json"
+                saved = positive.read_text()
+                positive.unlink()
+
+                self.assertEqual(run_cli(self.root), (0, ""))
+                rc, err = run_cli(self.root, "--io-adaptor")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"[SPEC_WITHOUT_POSITIVE_REPLAY] {spec}", err)
+                positive.write_text(saved)
+                self.assertEqual(run_cli(self.root), (0, ""))
+                self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
     def test_io_adaptor_detects_duplicate_tests_across_layers(self) -> None:
         actor_spec = "crates/fraktor-actor/specs/tokio_channel.qnt"
         source = "crates/fraktor-actor/tests/channel_mbt_test.rs"
@@ -1292,6 +1324,27 @@ fn sample_rejects_mutant() {
         self.assertIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {duplicate}", err)
         self.assertNotIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {src}/channel.rs", err)
         write_json(self.root, path, {**row, "target_files": [f"{src}/channel.rs", duplicate]})
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
+    def test_io_adaptor_detects_drop_only_files_with_nested_type_arguments(self) -> None:
+        path = "crates/fraktor-actor-adaptor-tokio/src/cleanup.rs"
+        for parameters in ("T", "T: Into<Vec<u8>>", "T: Fn() -> Vec<u8>"):
+            with self.subTest(parameters=parameters):
+                write_text(self.root, path, f"struct Cleanup<{parameters}>(T);\n"
+                           f"impl<{parameters}> Drop for Cleanup<T> {{ fn drop(&mut self) {{}} }}\n")
+                rc, err = run_cli(self.root, "--io-adaptor")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {path}", err)
+
+    def test_io_adaptor_requires_a_code_reference_to_a_stateful_type(self) -> None:
+        path = "crates/fraktor-actor-adaptor-tokio/src/queue.rs"
+        source = "crates/fraktor-actor-adaptor-tokio/tests/channel_mbt_test.rs"
+        write_text(self.root, path, "pub struct Queue(std::sync::Mutex<usize>);\n")
+        write_text(self.root, source, VALID_IO_MBT_RS + '\nconst LABEL: &str = "Queue";\n')
+        rc, err = run_cli(self.root, "--io-adaptor")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {path}", err)
+        write_text(self.root, source, VALID_IO_MBT_RS + "\nuse fraktor_actor_adaptor_tokio::Queue;\n")
         self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
 
 

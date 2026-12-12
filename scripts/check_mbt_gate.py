@@ -215,13 +215,17 @@ def check_replays(
                 fail(violations, "DUPLICATE_REPLAY_TEST", entry.path, f"duplicates `{unit}::{target}::{test}` in `{previous.path}`")
 
 
-def check_specs_have_positive_replays(replays: dict[str, ReplayEntry], violations: list[Violation]) -> None:
-    """A spec with replays needs at least one that is not `role: negative`; controls alone replay nothing."""
+def check_specs_have_positive_replays(
+    replays: dict[str, ReplayEntry], violations: list[Violation], *, io_adaptor_only: bool = False,
+) -> None:
+    """Require a positive replay alongside controls, in the adaptor layer when checking that layer."""
     roles_by_spec: dict[str, set[str | None]] = {}
     for entry in replays.values():
         spec = entry.data.get("spec")
         if isinstance(spec, str) and spec:
             role = entry.data.get("role")
+            if io_adaptor_only and role == "positive" and entry.data.get("layer") != "io-adaptor":
+                continue
             roles_by_spec.setdefault(spec, set()).add(role if isinstance(role, str) else None)
     for spec, roles in sorted(roles_by_spec.items()):
         if roles == {"negative"}:
@@ -287,7 +291,7 @@ def check_repository(root: Path, io_adaptor_only: bool = False) -> list[Violatio
     replays = select_io_adaptor_replays(all_replays) if io_adaptor_only else all_replays
     scope = set(replays) if io_adaptor_only else None
     check_replays(all_replays, crates, root, violations, scope)
-    check_specs_have_positive_replays(replays, violations)
+    check_specs_have_positive_replays(replays, violations, io_adaptor_only=io_adaptor_only)
     quint_specs = check_quint_and_targets(root, all_replays, violations, scope)
     replay_specs = replay_paths(replays.values())
     registered_sources = replay_paths(replays.values(), "source")

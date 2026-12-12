@@ -7,7 +7,9 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from check_mbt_gate_scan import ReplayEntry, Violation, fail, iter_repo_files, strip_cfg_test, strip_comments
+from bug_pr_mbt_routes import rust_tokens
+from check_mbt_gate_negative_syntax import generic_end
+from check_mbt_gate_scan import ReplayEntry, Violation, fail, iter_repo_files, lex_rust, strip_cfg_test, strip_comments
 
 IO_ADAPTOR_CRATES = (
     ("fraktor-actor-adaptor-std", "crates/fraktor-actor-adaptor-std/src"),
@@ -30,7 +32,6 @@ STATEFUL_PRIMITIVE_RE = re.compile(
     r"\b(?:Mutex|Condvar|Notify|Waker|Atomic[A-Za-z0-9_]*|spawn_blocking|BinaryHeap|VecDeque|mpsc)\b"
     r"|thread::(?:spawn|park|park_timeout)\b"
     r"|thread_local!"
-    r"|impl(?:<[^>]*>)?\s+Drop\b"
 )
 PUB_TYPE_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)")
 PUB_FN_LINE_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -71,6 +72,22 @@ def top_level_pub_symbols(clean_body: str) -> set[str]:
     return symbols
 
 
+def implements_drop(source: str) -> bool:
+    tokens = list(rust_tokens(source))
+    for index, token in enumerate(tokens):
+        if token != "impl":
+            continue
+        start = index + 1
+        if tokens[start:start + 1] == ["<"]:
+            end = generic_end(tokens, start)
+            if end is None:
+                continue
+            start = end + 1
+        if tokens[start:start + 2] == ["Drop", "for"]:
+            return True
+    return False
+
+
 def io_adaptor_file_covered(
     rel_path: str,
     test_stem: str,
@@ -109,7 +126,7 @@ def check_io_adaptor_coverage(
         source_rel = entry.data.get("source")
         if isinstance(source_rel, str) and source_rel not in source_cache:
             src_file = root / source_rel
-            source_cache[source_rel] = strip_comments(src_file.read_text(encoding="utf-8")) if src_file.is_file() else ""
+            source_cache[source_rel] = lex_rust(src_file.read_text(encoding="utf-8"))[1] if src_file.is_file() else ""
     for crate_name, rel_dir in IO_ADAPTOR_CRATES:
         src_dir = root / rel_dir
         if not src_dir.is_dir():
@@ -125,7 +142,9 @@ def check_io_adaptor_coverage(
         stem_counts = Counter(path.stem for path in sources)
         for rs_path, clean in sources.items():
             rel = rs_path.relative_to(root).as_posix()
-            primitives = sorted(set(STATEFUL_PRIMITIVE_RE.findall(clean)))
+            primitives = set(STATEFUL_PRIMITIVE_RE.findall(clean))
+            if implements_drop(clean):
+                primitives.add("impl Drop")
             pub_symbols = symbols[rs_path]
             test_stem = rs_path.stem
             if require_unique_names:
@@ -133,5 +152,5 @@ def check_io_adaptor_coverage(
                 if stem_counts[test_stem] > 1:
                     test_stem = ""
             if primitives and not io_adaptor_file_covered(rel, test_stem, pub_symbols, entries, source_cache):
-                found = ", ".join(primitives)
+                found = ", ".join(sorted(primitives))
                 fail(violations, "IO_ADAPTOR_UNCOVERED_STATEFUL_FILE", rel, f"stateful io-adaptor file ({found}) lacks MBT")

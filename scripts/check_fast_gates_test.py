@@ -302,7 +302,7 @@ class FastGatesTest(unittest.TestCase):
             },
             "tools/syn-check/Cargo.toml": {
                 "ledger/tools/verify_red_test.py", "ledger/tools/verify_green_test.py",
-                "scripts/check_public_api_verif_coverage_test.py",
+                "scripts/check_public_api_verif_coverage_test.py", "scripts/select_fast_gates_audit_test.py",
             },
         }
         slow = {test.path for test in SLOW_TESTS}
