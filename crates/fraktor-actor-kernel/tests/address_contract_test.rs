@@ -143,6 +143,58 @@ fn address_from_uri_string_parses_local_remote_and_with_path() {
   assert_eq!(with_path, Some(Address::with_host_port("pekko", "sys", "host", 2552)));
 }
 
+#[test]
+fn address_from_uri_string_preserves_a_dns_root_dot() {
+  assert_eq!(
+    AddressFromUriString::try_apply("pekko://sys@host.example.:2552"),
+    Some(Address::with_host_port("pekko", "sys", "host.example.", 2552))
+  );
+  assert_eq!(AddressFromUriString::try_apply("pekko://sys."), Some(Address::new("pekko", "sys.")));
+}
+
+#[test]
+fn address_from_uri_string_decodes_percent_escaped_user_info() {
+  assert_eq!(
+    AddressFromUriString::try_apply("pekko://my%5Fsys@host:2552"),
+    Some(Address::with_host_port("pekko", "my_sys", "host", 2552))
+  );
+}
+
+#[test]
+fn address_from_uri_string_decodes_user_info_once_with_java_utf8_replacement() {
+  for (uri, system) in [
+    ("pekko://my%5fsys@host:2552", "my_sys"),
+    ("pekko://my%255Fsys@host:2552", "my%5Fsys"),
+    ("pekko://caf%C3%A9@host:2552", "café"),
+    ("pekko://café@host:2552", "café"),
+    ("pekko://sys+id%2B@host:2552", "sys+id+"),
+    ("pekko://sys%ED%A0%80@host:2552", "sys\u{fffd}"),
+  ] {
+    assert_eq!(
+      AddressFromUriString::try_apply(uri),
+      Some(Address::with_host_port("pekko", system, "host", 2552)),
+      "{uri}"
+    );
+  }
+}
+
+#[test]
+fn address_from_uri_string_rejects_malformed_root_dots_and_user_info_escapes() {
+  for uri in [
+    "pekko://sys@.:2552",
+    "pekko://sys@host..:2552",
+    "pekko://sys@host..example.:2552",
+    "pekko://sys@in_valid.:2552",
+    "pekko://sys@host.3com.:2552",
+    "pekko://sys@127.0.0.1.:2552",
+    "pekko://my%5@host:2552",
+    "pekko://my%ZZ@host:2552",
+    "pekko://sys%5F",
+  ] {
+    assert_eq!(AddressFromUriString::try_apply(uri), None, "{uri}");
+  }
+}
+
 // Pekko v2.0.0 Address.scala:191-203
 // Null URI (None), missing scheme, local URI with port, remote URI without port, and empty string return None.
 #[test]
@@ -177,6 +229,14 @@ fn address_from_uri_string_rejects_malformed_or_port_less_ipv6_hosts() {
   assert_eq!(AddressFromUriString::try_apply("pekko://sys@[::1"), None);
   assert_eq!(AddressFromUriString::try_apply("pekko://sys@[::1]"), None);
   assert_eq!(AddressFromUriString::try_apply("pekko://sys@[1::2::3]:2552"), None);
+}
+
+#[test]
+fn actor_path_from_string_parses_a_root_dot_and_escaped_user_info() {
+  let remote = "pekko://my%5Fsys@host.example.:2552/user/a";
+  let path = ActorPath::from_string(remote).expect("a remote path with a DNS root dot and escaped user info");
+  assert_eq!(path.root().address(), &Address::with_host_port("pekko", "my_sys", "host.example.", 2552));
+  assert_eq!(path.elements(), vec![String::from("user"), String::from("a")]);
 }
 
 // Pekko v2.0.0 ActorPath.scala:73-76 and Address.scala:222-233
