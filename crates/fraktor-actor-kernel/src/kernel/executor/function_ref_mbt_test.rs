@@ -162,6 +162,15 @@ impl Actor for ParentActor {
   }
 }
 
+fn spawn_actor_two(executor: &Executor, actor_one: &ActorRef) -> ActorRef {
+  let child_slot = Arc::new(spin::Mutex::new(None));
+  let sender = executor.dead_letters();
+  actor_one.send_message(Message::new(SpawnChild { slot: Arc::clone(&child_slot) }), sender);
+  executor.run_until_idle();
+  let child = child_slot.lock().take();
+  child.expect("actor 1 spawned child actor 2")
+}
+
 struct ProbeActor {
   ref_ids: Arc<spin::Mutex<RefIds>>,
   terminated: Arc<spin::Mutex<PairMultiset>>,
@@ -262,6 +271,7 @@ struct FunctionRefDriver {
   _dead_letter_bus: EventStreamBus,
   actor1: ActorRef,
   actor2: ActorRef,
+  previous_actor2: Option<ActorRef>,
   probe: ActorRef,
   frefs: Vec<(i64, FunctionRef)>,
   delivery_watchers: BTreeSet<(i64, i64)>,
@@ -316,11 +326,7 @@ impl FunctionRefDriver {
     let forwarded = Arc::new(AtomicI64::new(0));
 
     let actor1 = executor.try_spawn_user(Props::new(|| ParentActor), Some("sup-super")).expect("spawn actor 1");
-    let child_slot = Arc::new(spin::Mutex::new(None));
-    let sender = executor.dead_letters();
-    actor1.send_message(Message::new(SpawnChild { slot: Arc::clone(&child_slot) }), sender);
-    executor.run_until_idle();
-    let actor2 = child_slot.lock().clone().expect("actor 1 spawned child actor 2");
+    let actor2 = spawn_actor_two(&executor, &actor1);
 
     let probe = executor
       .try_spawn_user(
@@ -347,6 +353,7 @@ impl FunctionRefDriver {
     self._dead_letter_bus = dead_letter_bus;
     self.actor1 = actor1;
     self.actor2 = actor2;
+    self.previous_actor2 = None;
     self.probe = probe;
     self.frefs.clear();
     self.delivery_watchers.clear();
@@ -363,6 +370,16 @@ impl FunctionRefDriver {
 
   fn executor(&self) -> &Executor {
     &self.gate
+  }
+
+  fn recreate_actor_two(&mut self) {
+    let previous = self.actor2.clone();
+    self.executor().stop(&previous);
+    self.executor().run_until_idle();
+    self.actor2 = spawn_actor_two(self.executor(), &self.actor1);
+    assert_eq!(previous.path(), self.actor2.path());
+    assert_ne!(previous, self.actor2);
+    self.previous_actor2 = Some(previous);
   }
 
   fn actor_ref(&self, id: i64) -> Result<&ActorRef> {
@@ -513,6 +530,7 @@ impl Default for FunctionRefDriver {
       _dead_letter_bus: dead_letter_bus,
       actor1: placeholder.clone(),
       actor2: placeholder.clone(),
+      previous_actor2: None,
       probe: placeholder,
       frefs: Vec::new(),
       delivery_watchers: BTreeSet::new(),
@@ -667,8 +685,9 @@ impl Driver for FunctionRefDriver {
           | None => self.remove_ref_now(r as usize)?,
         }
       },
+      | "RecreateParentAtSamePath" => self.recreate_actor_two(),
       | "RejectWrongParent" => {
-        let parent = self.actor_ref(pick_i64(step, "parent")?)?;
+        let parent = self.previous_actor2.as_ref().expect("the previous parent at the same path");
         let reference = &self.frefs[pick_i64(step, "r")? as usize].1;
         assert!(!self.executor().try_remove_function_ref(parent, &reference.as_actor_ref()));
         let removal = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -931,8 +950,8 @@ fn function_ref_rejects_each_mutant() {
       },
       RunMutant {
         name: "wrong-parent-removes-the-ref",
-        from: "lastAction' = RejectWrongParent({ parent: parent, r: r }),\n    keepRefVars,",
-        to: "lastAction' = RejectWrongParent({ parent: parent, r: r }),\n    endRefs(Set(r), ownedKeys.filter(p => p._1 != r)),",
+        from: "lastAction' = RejectWrongParent({ r: r }),\n    keepRefVars,",
+        to: "lastAction' = RejectWrongParent({ r: r }),\n    endRefs(Set(r), ownedKeys.filter(p => p._1 != r)),",
         run: WRONG_PARENT_RUN,
         at: "RejectWrongParent",
         differs: |model, rust| {
