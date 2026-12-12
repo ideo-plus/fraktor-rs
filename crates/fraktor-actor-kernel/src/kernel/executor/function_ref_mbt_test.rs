@@ -65,6 +65,7 @@ const SPEC: &str = "../../crates/fraktor-actor/specs/function_ref.qnt";
 const NAMED_RUN_SEED: &str = "0x896";
 const REMOVAL_RUN: &str = "removingARefReleasesOnlyItsOwnedKeyTest";
 const SIBLING_STOP_RUN: &str = "aCallbackStopsAnUnwatchedSiblingOnceTest";
+const WATCH_ENDED_RUN: &str = "watchingAnEndedRefRegistersUntilUnwatchTest";
 const NO_SENDER_RUN: &str = "noSenderReachesTheFunctionAsNoneTest";
 const NO_SENDER_DEAD_LETTER_RUN: &str = "aNoSenderDeadLetterComesFromDeadLettersTest";
 const SEND_TO: &str =
@@ -776,6 +777,7 @@ impl Driver for FunctionRefDriver {
         let watcher = self.frefs[w].1.clone();
         let target = self.frefs[r].1.as_actor_ref();
         let was_ended = !self.is_registered(&target);
+        let should_notify = was_ended && !self.executor().function_ref_is_watching(&watcher, &target);
         let pair = (w as i64, r as i64);
         let before = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
         self.executor().function_ref_watch(&watcher, &target);
@@ -783,10 +785,12 @@ impl Driver for FunctionRefDriver {
           let after_immediate = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
           assert_eq!(
             after_immediate,
-            before + 1,
-            "function_ref_watch on an ended ref must deliver Terminated immediately before run_until_idle"
+            before + usize::from(should_notify),
+            "a new watch of an ended ref must deliver one Terminated immediately before run_until_idle"
           );
-          self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
+          if should_notify {
+            self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
+          }
         }
         self.executor().run_until_idle();
       },
@@ -879,6 +883,12 @@ fn a_callback_stops_an_unwatched_sibling_once() {
   run_test(FunctionRefDriver::default(), named_run(SIBLING_STOP_RUN)).unwrap();
 }
 
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn watching_an_ended_ref_registers_until_unwatch() {
+  run_test(FunctionRefDriver::default(), named_run(WATCH_ENDED_RUN)).unwrap();
+}
+
 // #1720: a send from noSender reaches the function as `None`, and its dead
 // letter, once the reference has ended, comes from the system's dead letters.
 #[test]
@@ -895,6 +905,14 @@ fn function_ref_rejects_each_mutant() {
     SPEC,
     NAMED_RUN_SEED,
     &[
+      RunMutant {
+        name: "no-registration-for-an-ended-ref",
+        from: "watching' = watching.union(Set((w, r))),",
+        to: "watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,",
+        run: WATCH_ENDED_RUN,
+        at: "WatchByRef",
+        differs: |model, rust| !model.watching.contains(&(0, 1)) && rust.watching.contains(&(0, 1)),
+      },
       RunMutant {
         name: "orphan-refs",
         from: "action stopActor(a: int): bool = all {",

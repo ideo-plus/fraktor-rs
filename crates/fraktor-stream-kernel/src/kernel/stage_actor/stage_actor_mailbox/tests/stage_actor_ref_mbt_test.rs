@@ -368,7 +368,7 @@ impl Harness {
         self.replies += 1;
       }
     }
-    assert_eq!(self.replies, current.replies, "{at} replies");
+    assert!(self.replies == current.replies, "{at} replies: got {}, expected {}", self.replies, current.replies);
   }
 
   fn check(&mut self, at: &str, s: &State) {
@@ -457,10 +457,6 @@ fn load(json: &str) -> BTreeMap<String, Vec<Row>> {
   serde_json::from_str(json).expect("decode stage_actor_ref traces")
 }
 
-/// The step and field where each mutant run leaves the implementation.
-const EXPECTED_REJECTIONS: &[(&str, &str)] =
-  &[("unwatchedTargetTerminatedIsDroppedTest", "unwatchedTargetTerminatedIsDroppedTest step 6 (drainHandle) replies")];
-
 #[test]
 fn stage_actor_ref_runs_replay_on_interpreter() {
   let traces = load(include_str!("../../../../../tests/stage_actor_ref_traces.json"));
@@ -477,11 +473,15 @@ fn stage_actor_ref_rejects_deliver_unwatched_terminated_mutant() {
   // Negative control: the mutant hands a `Terminated` of an actor the stage does not watch to
   // the behaviour; `internalReceive` drops it unless `functionRef.isWatching`, so the replay must
   // reject it.
+  let run = "unwatchedTargetTerminatedIsDroppedTest";
+  let original = load(include_str!("../../../../../tests/stage_actor_ref_traces.json"));
   let mutant = load(include_str!("../../../../../tests/stage_actor_ref_deliver_unwatched_terminated_traces.json"));
-  assert!(!mutant.is_empty());
-  for (run, rows) in &mutant {
-    let expected =
-      EXPECTED_REJECTIONS.iter().find(|(name, _)| name == run).map(|(_, mismatch)| (*mismatch).to_string());
-    assert_eq!(replay_run(run, rows).err(), expected, "{run}: the mutant must fail on its own step and field");
-  }
+  let rows = &mutant[run];
+  assert_eq!(mutant.len(), 1);
+  assert_eq!((original[run][6].s.replies, original[run][6].s.target_terminated_delivered), (0, 0));
+  assert_eq!((rows[6].s.replies, rows[6].s.target_terminated_delivered), (1, 1));
+  assert_eq!(
+    replay_run(run, rows).err().as_deref(),
+    Some("unwatchedTargetTerminatedIsDroppedTest step 6 (drainHandle) replies: got 0, expected 1"),
+  );
 }

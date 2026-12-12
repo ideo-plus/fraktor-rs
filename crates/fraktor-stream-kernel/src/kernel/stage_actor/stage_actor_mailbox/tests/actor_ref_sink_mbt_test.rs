@@ -292,10 +292,10 @@ impl Harness {
     assert_eq!(self.pushed, s.pushed_count, "{at} pushedCount");
     let stopped = self.interpreter.stage(1).is_finalized();
     let pulled = *self.pulled.lock().expect("pulled") && !stopped;
-    assert_eq!(pulled, s.pulled, "{at} pulled");
+    assert!(pulled == s.pulled, "{at} pulled: got {pulled}, expected {}", s.pulled);
     assert_eq!(self.upstream_done, s.upstream_done, "{at} upstreamDone");
     assert_eq!(self.received.data, s.sent_data, "{at} sentData");
-    assert_eq!(self.received.init > 0, s.init_sent, "{at} initSent");
+    assert_eq!(self.received.init, usize::from(s.init_sent), "{at} initSent");
     let model_queued = i64::try_from(s.stage_queue.len()).expect("small") + i64::from(s.current != NO_MSG);
     let queued = if stopped { 0 } else { self.queued_in_stage() };
     assert_eq!(queued, model_queued, "{at} stageQueue+current");
@@ -361,10 +361,6 @@ fn load(json: &str) -> BTreeMap<String, Vec<Row>> {
   serde_json::from_str(json).expect("decode actor_ref_sink traces")
 }
 
-/// The step and field where each mutant run leaves the implementation.
-const EXPECTED_REJECTIONS: &[(&str, &str)] =
-  &[("otherMessagesIgnoredTest", "otherMessagesIgnoredTest step 4 (upstreamPush) pulled")];
-
 #[test]
 fn actor_ref_sink_runs_replay_on_interpreter() {
   let traces = load(include_str!("../../../../../tests/actor_ref_sink_traces.json"));
@@ -380,11 +376,14 @@ fn actor_ref_sink_runs_replay_on_interpreter() {
 fn actor_ref_sink_rejects_other_counts_as_ack_mutant() {
   // Negative control: the mutant takes a message other than the configured ack as an ack; the
   // stage ignores it (`ackMessage.contains(ackMsg)`), so the replay must reject it.
+  let run = "otherMessagesIgnoredTest";
+  let original = load(include_str!("../../../../../tests/actor_ref_sink_traces.json"));
   let mutant = load(include_str!("../../../../../tests/actor_ref_sink_other_counts_as_ack_traces.json"));
-  assert!(!mutant.is_empty());
-  for (run, rows) in &mutant {
-    let expected =
-      EXPECTED_REJECTIONS.iter().find(|(name, _)| name == run).map(|(_, mismatch)| (*mismatch).to_string());
-    assert_eq!(replay_run(run, rows).err(), expected, "{run}: the mutant must fail on its own step and field");
-  }
+  let rows = &mutant[run];
+  assert_eq!(mutant.len(), 1);
+  assert_eq!((original[run][4].s.pulled, rows[4].s.pulled), (false, true));
+  assert_eq!(
+    replay_run(run, rows).err().as_deref(),
+    Some("otherMessagesIgnoredTest step 4 (upstreamPush) pulled: got false, expected true"),
+  );
 }
