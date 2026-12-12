@@ -47,12 +47,13 @@ runs:
         {
           echo "version=$version"
           echo "target=$target"
-          echo "dir=$HOME/.quint/rust-evaluator-$version"
+          echo "dir=${QUINT_HOME:-$HOME/.quint}/rust-evaluator-$version"
           echo "archive_sha256=$archive_sha256"
           echo "executable_sha256=$executable_sha256"
         } >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v5
       id: evaluator_cache
+      if: ${{ env.QUINT_HOME == '' }}
       with:
         path: ${{ steps.evaluator.outputs.dir }}
         key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-${{ steps.evaluator.outputs.version }}-${{ steps.evaluator.outputs.executable_sha256 }}
@@ -68,6 +69,10 @@ runs:
         EXECUTABLE_SHA256: ${{ steps.evaluator.outputs.executable_sha256 }}
       run: |
         set -euo pipefail
+        if [ -n "${QUINT_HOME:-}" ]; then
+          test ! -e "$DIR/quint_evaluator"
+          echo 'Cold measurement: evaluator Actions cache restore/save disabled; no existing executable'
+        fi
         if [ -x "$DIR/quint_evaluator" ] \
            && echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c - >/dev/null 2>&1; then
           exit 0

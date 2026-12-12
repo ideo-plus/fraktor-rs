@@ -472,12 +472,28 @@ jobs:
       # Only the MBT part builds Rust; the others would save an empty cache.
       - uses: Swatinem/rust-cache@v2
         if: ${{ matrix.part == 'mbt' }}
+        with:
+          save-if: "false"
+      - name: Prepare empty npm and Quint caches for measurement
+        shell: bash
+        run: |
+          cache_root=$(mktemp -d "$RUNNER_TEMP/quint-cold.XXXXXX")
+          mkdir "$cache_root/npm" "$cache_root/quint"
+          {
+            echo "npm_config_cache=$cache_root/npm"
+            echo "QUINT_HOME=$cache_root/quint"
+          } >> "$GITHUB_ENV"
+          printf 'Measurement runner: %s %s %s, %s available CPUs\n' "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH" "$(nproc)"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
       - name: npm ci
-        run: npm ci
+        shell: bash
+        run: |
+          test -z "$(ls -A "$npm_config_cache")"
+          test "$(npm config get cache)" = "$npm_config_cache"
+          echo 'Cold measurement: npm Actions cache restore/save disabled; npm starts with an empty cache'
+          npm ci
       # The pinned Rust evaluator of quint (#1557 moved its steps into the action).
       - uses: ./.github/actions/quint-evaluator
         with:
