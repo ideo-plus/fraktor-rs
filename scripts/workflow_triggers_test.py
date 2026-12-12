@@ -782,7 +782,7 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
             with self.subTest(event=event, paths=paths[:1]):
                 self.assertEqual(unsharded_parts(choose(event, base_ref, paths)), [])
         self.assertEqual(unsharded_parts(ci_quint_parts.matrix_of([p for p, _, _ in ci_quint_parts.PARTS])), [])
-        self.assertEqual({p: n for p, _, n in ci_quint_parts.PARTS if n > 1}, {"specs": 2, "fixtures": 2})
+        self.assertEqual({p: n for p, _, n in ci_quint_parts.PARTS if n > 1}, {"specs": 3, "fixtures": 2})
 
     def test_a_matrix_without_a_shard_is_caught(self):
         matrix = choose("push", "", [])
@@ -795,8 +795,9 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
     def test_each_shard_has_its_own_job_name_and_passes_its_shard_on(self):
         job = load("ci.yml")["jobs"]["quint"]
         self.assertEqual(job["name"], "quint (${{ matrix.label }})")
-        labels = [entry["label"] for entry in choose("push", "", [])]
-        self.assertEqual(labels, ["specs 1/2", "specs 2/2", "mbt", "fixtures 1/2", "fixtures 2/2", "mutants"])
+        legs = [(entry["label"], entry["timeout"]) for entry in choose("push", "", [])]
+        self.assertEqual(legs, [("specs 1/3", 20), ("specs 2/3", 20), ("specs 3/3", 20), ("mbt", 15),
+                                ("fixtures 1/2", 25), ("fixtures 2/2", 25), ("mutants", 5)])
         for name in ("quint typecheck, test, and a short run", "quint run fixtures match the specs"):
             step = next(step for step in job["steps"] if step.get("name") == name)
             self.assertEqual(step["env"], {"QUINT_SHARD": "${{ matrix.shard }}",
@@ -1510,11 +1511,11 @@ class QuintNetReport(unittest.TestCase):
 
     def test_failures_of_the_shards_of_a_net_part_are_reported(self):
         # specs and fixtures run as shards since #2541; the names before it matched only by suffix.
-        jobs = [{"name": "Run CI / quint (specs 1/2)", "conclusion": "failure"},
+        jobs = [{"name": "Run CI / quint (specs 3/3)", "conclusion": "failure"},
                 {"name": "quint (fixtures 2/2)", "conclusion": "failure"},
-                {"name": "quint (specs 2/2)", "conclusion": "success"},
+                {"name": "quint (specs 2/3)", "conclusion": "success"},
                 {"name": "quint (mbt)", "conclusion": "failure"}]
-        self.assertEqual(quint_net_report.failed_parts(jobs), ["Run CI / quint (specs 1/2)", "quint (fixtures 2/2)"])
+        self.assertEqual(quint_net_report.failed_parts(jobs), ["Run CI / quint (specs 3/3)", "quint (fixtures 2/2)"])
         before = [job["name"] for job in jobs if job["conclusion"] == "failure"
                   and job["name"].endswith(quint_net_report.NET_PARTS)]
         self.assertEqual(before, [])
