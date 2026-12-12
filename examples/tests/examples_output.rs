@@ -206,6 +206,7 @@ fn typed_behavior_examples_are_deterministic_across_repeated_runs() {
     "typed_mini_rate_limiter",
     "typed_logging",
     "typed_mailbox_selection",
+    "typed_dispatcher_selection",
   ];
 
   for example in examples {

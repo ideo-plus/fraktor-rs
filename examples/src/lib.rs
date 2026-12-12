@@ -11,6 +11,8 @@ extern crate alloc;
 pub mod adaptor_greeter;
 pub mod no_std_minimal;
 #[cfg(feature = "std")]
+mod typed_dispatcher_selection;
+#[cfg(feature = "std")]
 pub mod typed_iot_tutorial;
 #[cfg(feature = "std")]
 mod typed_logging;
@@ -30,6 +32,8 @@ pub mod typed_timer_buncher;
 #[cfg(feature = "std")]
 use std::io::{self, Write};
 
+#[cfg(feature = "std")]
+pub use typed_dispatcher_selection::observe_dispatcher_selection;
 #[cfg(feature = "std")]
 pub use typed_logging::logging_actor;
 #[cfg(feature = "std")]
