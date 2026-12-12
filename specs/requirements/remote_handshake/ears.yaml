@@ -63,25 +63,25 @@ requirements:
 - id: EARS-RHS-007
   parent: SRS-RHS-003
   pattern: unwanted
-  text: もし既知の旧 UID の応答や通常メッセージが相手の世代交代後に届く場合、受信側は旧 UID を応答から登録せず、旧 UID の通常メッセージを破棄しなければならない。
+  text: もし隔離によって失効した UID の HandshakeReq または HandshakeRsp を受け取った場合、段 1B の受信側はその UID の再登録を拒み、HandshakeReq への応答を抑止しなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:165-219
   - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:961-989
-  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
-  - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:253-289
 - id: EARS-RHS-008
   parent: SRS-RHS-002
   pattern: unwanted
-  text: もし送信元 UID が未確定の通常メッセージを受け取った場合、受信側はメッセージを破棄して次の入力を待たなければならない。
+  text: もし送信元 UID が未確定の相手または隔離した相手から通常メッセージを受け取った場合、受信側はメッセージを破棄して次の入力を待たなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
+  - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
   - remote/src/test/scala/org/apache/pekko/remote/artery/InboundHandshakeSpec.scala:95-113
 - id: EARS-RHS-009
   parent: SRS-RHS-003
   pattern: event_driven
-  text: 再挿入の間隔が経過して次の通常メッセージを受け取ったとき、送信レーンは HandshakeReq を先に送り、保留した通常メッセージを次の pull で送らなければならない。
+  text: 再挿入の間隔が経過して通常メッセージを受け取ったとき、送信レーンは出力が可能なら HandshakeReq を先に送り、生存確認が出力を使っていれば再挿入タイマーだけを再設定し、保留した通常メッセージを次の pull で送らなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:111-144
@@ -127,7 +127,7 @@ requirements:
 - id: EARS-RHS-014
   parent: SRS-RHS-003
   pattern: event_driven
-  text: ハンドシェイクの完了前か完了の処理の途中に再挿入の間隔が経過したとき、送信レーンはその経過を保ち、完了後の最初の通常メッセージより先に HandshakeReq を送らなければならない。
+  text: ハンドシェイクの完了前か完了の処理の途中に再挿入の間隔が経過したとき、送信レーンはその経過を保ち、完了後の最初の通常メッセージを処理する時点で出力が可能なら、先に HandshakeReq を送らなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:116-130

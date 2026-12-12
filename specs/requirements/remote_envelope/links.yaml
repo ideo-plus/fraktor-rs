@@ -71,6 +71,7 @@ scenarios:
     quint_runs:
     - protobufControlLayoutsTest
     - rejectMalformedSectionsTest
+    - redundantControlFieldWidthsTest
     quint_invariants:
     - payloadAdmitted
     quint_actions:
@@ -78,8 +79,10 @@ scenarios:
     - decode
     mbt_replays:
     - mbt-replays/remote-envelope.json
+    mbt_excluded_reason: redundantControlFieldWidthsTest はタグと長さを読む純粋な判定で、状態遷移を持たない。Rust では HandshakeRsp::decode に冗長なタグと長さ、大きな UID を持つ応答を与えて照合する。
     rust_tests:
     - crates/fraktor-remote-kernel/tests/remote_envelope_mbt_test.rs::remote_envelope_runs_replay
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::handshake_response_accepts_redundant_tag_and_length_without_truncating_uid
     pekko_sources:
     - remote/src/main/protobuf/ArteryControlFormats.proto:24-57
     - remote/src/main/protobuf/ArteryControlFormats.proto:78-91

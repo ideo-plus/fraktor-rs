@@ -43,8 +43,6 @@ pub struct TcpFramingDecoder {
   body: Option<Vec<u8>>,
   queued: VecDeque<u8>,
   input_ended: bool,
-  emitted: u64,
-  last_frame: Option<FrameProgress>,
 }
 
 impl TcpFramingDecoder {
@@ -65,8 +63,6 @@ impl TcpFramingDecoder {
       body: None,
       queued: VecDeque::new(),
       input_ended: false,
-      emitted: 0,
-      last_frame: None,
     }
   }
 
@@ -103,11 +99,7 @@ impl TcpFramingDecoder {
     let Some(stream) = StreamId::from_byte(byte) else {
       return self.fail(FramingError::UnknownStream(byte));
     };
-    if self.phase == FramingPhase::Ready {
-      self.phase = FramingPhase::Emitting;
-      self.emitted += 1;
-      self.last_frame = self.frame;
-    }
+    self.phase = FramingPhase::Emitting;
     Ok(self.body.as_deref().map(|bytes| InboundFrame { stream, bytes }))
   }
 
@@ -221,18 +213,6 @@ impl TcpFramingDecoder {
   #[must_use]
   pub const fn owns_frame_buffer(&self) -> bool {
     self.body.is_some()
-  }
-
-  /// The number of frames emitted.
-  #[must_use]
-  pub const fn emitted_frames(&self) -> u64 {
-    self.emitted
-  }
-
-  /// The last frame emitted.
-  #[must_use]
-  pub const fn last_frame(&self) -> Option<FrameProgress> {
-    self.last_frame
   }
 
   fn parse(&mut self) -> Result<(), FramingError> {

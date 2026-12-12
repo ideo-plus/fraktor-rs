@@ -246,11 +246,19 @@ impl Harness {
     match name {
       | "init" => *self = Self::new(AssociationState::new()),
       | "initKnown" => *self = Self::new(AssociationState::with_peer(REMOTE_UID)),
-      | "firstPull" | "nextPull" | "reentrantPull" | "reenterWith" => self.association.pull(),
+      | "firstPull" | "nextPull" | "reentrantPull" | "reenterWith" | "pullStoppedLane" => self.association.pull(),
       | "retryTick" => self.association.on_timer(TimerKey::HandshakeRetry),
       | "offerUser" => self.association.offer(7).expect("the lane takes the offer"),
       | "sendUser" | "sendUserWith" => self.association.push_next(),
+      | "acceptProbedInput" | "acceptProbedInputWith" => {
+        let rearm = self.association.injection_due();
+        self.association.push_next();
+        if rearm {
+          assert!(self.timers.0.borrow().contains(&TimerKey::InjectHandshake), "injection timer rearmed");
+        }
+      },
       | "injectTick" => {
+        self.timers.0.borrow_mut().remove(&TimerKey::InjectHandshake);
         self.association.on_timer(TimerKey::InjectHandshake);
         self.inject_ticked = true;
       },
@@ -289,8 +297,8 @@ impl Harness {
         }
         self.admissible_receipt = false;
       },
-      | "finishCallback" => self.association.finish_callback(),
-      | "receiveUser" | "receiveUserWith" => {
+      | "finishCallback" | "finishCallbackWith" => self.association.finish_callback(),
+      | "receiveUser" | "receiveUserWith" | "receiveUserChecking" => {
         let origin = uid(args[0]);
         self.incoming =
           if self.association.admit_user(origin) { tagged("Delivered", json!(origin)) } else { unit("Dropped") };
@@ -388,6 +396,7 @@ fn with(actual: &Value, changes: Value) -> Value {
 
 #[test]
 fn remote_handshake_rejects_each_mutant() {
+  rejects_callback_and_lane_mutants();
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_reject_local_uid_traces.json"), "bugRejectLocalUidTest");
   assert_eq!((step, action.as_str()), (1, "rejectLocalUid(ResponseFrom({ ...remote, uid: local.uid }), true)"));
@@ -496,4 +505,24 @@ fn remote_handshake_rejects_each_mutant() {
     (7, "receiveHandshake(ResponseFrom(remote), true)", json!(false))
   );
   assert_eq!(expected, with(&actual, json!({ "idleLongEnough": true })));
+}
+
+fn rejects_callback_and_lane_mutants() {
+  let (step, action, actual, expected) = divergence(
+    include_str!("remote_handshake_hold_input_after_probe_traces.json"),
+    "bugWaitForAnotherPullAfterProbeTest",
+  );
+  assert_eq!((step, action.as_str()), (7, "acceptProbedInputWith(false)"));
+  assert_eq!((actual["pending"].as_bool(), expected["pending"].as_bool()), (Some(true), Some(false)));
+  assert_eq!((actual["injectionDue"].as_bool(), expected["injectionDue"].as_bool()), (Some(false), Some(true)));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_drop_callback_deadline_traces.json"), "bugDiscardCallbackDeadlineTest");
+  assert_eq!((step, action.as_str()), (4, "finishCallbackWith(false)"));
+  assert_eq!((&actual["phase"], &expected["phase"]), (&unit("TimedOut"), &unit("Start")));
+
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_drop_known_while_stopped_traces.json"), "bugDropKnownWhileStoppedTest");
+  assert_eq!((step, action.as_str()), (4, "receiveUserChecking(remote.uid, false, true)"));
+  assert_eq!((&actual["incoming"], &expected["incoming"]), (&tagged("Delivered", json!(REMOTE_UID)), &unit("Dropped")));
 }

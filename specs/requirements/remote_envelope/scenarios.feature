@@ -25,6 +25,7 @@
     前提 serializer ID 17 と制御 manifest がヘッダに入っている
     もし HandshakeReq、HandshakeRsp、圧縮広告、圧縮 ACK の Protobuf wire key を読む
     ならば 定義されたフィールドを受理し、宛先欄の wire type が違う HandshakeReq は拒否する
+    かつ HandshakeRsp の冗長なタグと長さは下位 32 ビットで読み、相手の UID は 64 ビットを保つ
 
   @SCN-REN-005 @EARS-REN-006 @status:reverse-draft
   シナリオ: エンベロープの複製がバイト列と位置を保つ

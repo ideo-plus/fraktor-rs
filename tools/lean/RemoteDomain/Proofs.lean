@@ -16,7 +16,7 @@ specifications under `crates/fraktor-remote-kernel/specs/`:
 | `fixed_header_rejects_newer_version` | `remote_envelope.qnt` | `readableFixed` (`highestVersion`), `fixedHeaderAdmitted` |
 | `compressed_tag_round_trip` | `remote_envelope.qnt` | `compressedTag`, `isCompressed`, `compressedIndex` |
 | `wire_type_round_trip`, `wire_type_from_bits_total` | `remote_envelope.qnt` | `lengthDelimited`, `varint` (wire keys) |
-| `proto_key_decode_spec` | `remote_envelope.qnt` | `validPayload` (field keys) |
+| `proto_key_decode_spec`, `delimited_length_width` | `remote_envelope.qnt` | `validPayload` (field keys and lengths) |
 | `varint_loop_progress`, `varint_decode_progress` | `remote_envelope.qnt` | `readableBody`, `payloadAdmitted` |
 | `scalar_progress`, `group_step_progress`, `group_end_in_input`, `group_key_rejects_beyond_depth`, `group_key_rejects_unmatched_end` | `remote_envelope.qnt` | `validPayload`, `payloadAdmitted` (unknown fields skipped) |
 | `control_manifest_round_trip`, `control_manifest_required_keys` | `remote_envelope.qnt` | `requiredOuter`, `validPayload` (manifests `d`-`i`) |
@@ -169,7 +169,7 @@ theorem magic_loop_accepts_configured (m : TcpMagic) (accepted : Slice TcpMagic)
     · rename_i hDifferent
       have hBefore : index.val < j := by
         by_contra! h
-        have hEq : index.val = j := by omega
+        have hEq : index.val = j := Nat.le_antisymm hindex h
         apply hDifferent
         rw [htm]
         simpa [hEq, hjValue] using hw
@@ -395,33 +395,32 @@ theorem wire_type_from_bits_total (b : U64) :
   unfold envelope_header.wire_type.WireType.from_bits
   split <;> exact ⟨_, rfl⟩
 
-/- Informal: a decoded key has a field number in `1..=MAX_FIELD`, the varint's value shifted by
-three bits. -/
+/- Informal: the tag uses the low 32 bits of the varint. Its upper 29 bits give a nonzero
+field number whenever decoding succeeds. -/
 theorem proto_key_decode_spec (raw : U64) :
     envelope_header.proto_key.ProtoKey.decode raw ⦃ o =>
-      ∀ k, o = some k → 0 < k.field.val ∧ k.field.val ≤ 536870911 ∧ k.field.val = raw.val / 8 ⦄ := by
+      ∀ k, o = some k → 0 < k.field.val ∧ k.field.val ≤ 536870911 ∧
+        k.field.val = (raw.val % 2^32) / 8 ⦄ := by
   unfold envelope_header.proto_key.ProtoKey.decode
+  simp only [lift, bind_ok]
   step as ⟨ field, hfield ⟩
   split
   · simp
   · rename_i hne
-    simp only [lift, bind_ok]
-    split
-    · simp
-    · rename_i hle
-      step as ⟨ r, hr ⟩
-      obtain ⟨ o, ho ⟩ := wire_type_from_bits_total r
-      rw [ho]
-      simp only [bind_ok]
-      cases o with
-      | none => simp
-      | some w =>
-        simp only [WP.spec_ok]
-        intro k hk
-        simp only [Option.some.injEq] at hk
-        subst hk
-        simp [envelope_header.proto_key.ProtoKey.MAX_FIELD, UScalar.cast_val_eq] at hle ⊢
-        refine ⟨?_, ?_, ?_⟩ <;> scalar_tac
+    step as ⟨ r, hr ⟩
+    obtain ⟨ o, ho ⟩ := wire_type_from_bits_total r
+    rw [ho]
+    simp only [bind_ok]
+    cases o with
+    | none => simp
+    | some w =>
+      simp only [WP.spec_ok]
+      intro k hk
+      simp only [Option.some.injEq] at hk
+      subst k
+      simp [UScalar.cast_val_eq] at hfield
+      have hbound := Nat.mod_lt raw.val (by decide : 0 < 2^32)
+      refine ⟨?_, ?_, ?_⟩ <;> scalar_tac
 
 /- Informal: induction on the bytes a varint may still take; each step reads one byte inside the
 input, so a decoded varint ends past its start and within the input. -/
@@ -477,6 +476,19 @@ theorem varint_decode_progress (bytes : Slice U8) (start : Usize) :
 
 abbrev ProtoKey := envelope_header.proto_key.ProtoKey
 
+/- Informal: a successful length-delimited field uses the low 32 bits and rejects lengths
+whose sign bit is set. -/
+theorem delimited_length_width (bytes : Slice U8) (key : ProtoKey) (raw : U64) (start : Usize)
+    (hin : start.val ≤ bytes.length) :
+    envelope_header.proto_field.ProtoField.delimited bytes key raw start ⦃ o =>
+      ∀ f, o = some f → f.value.val = raw.val % 2^32 ∧ f.value.val ≤ 2147483647 ⦄ := by
+  have hmod := Nat.mod_le (raw.val % 4294967296) (2 ^ System.Platform.numBits)
+  have h32 := Nat.mod_lt raw.val (by decide : 0 < 4294967296)
+  have h64 : raw.val % 4294967296 < 18446744073709551616 := Nat.lt_trans h32 (by decide)
+  have hmax : (IScalar.hcast .U64 core.num.I32.MAX : U64).val = 2147483647 := by decide
+  unfold envelope_header.proto_field.ProtoField.delimited
+  step*
+
 /- Informal: a value read after a key that lies within the input ends past the key and within
 the input. -/
 theorem scalar_progress (bytes : Slice U8) (key : ProtoKey) (after : Usize)
@@ -508,7 +520,7 @@ theorem scalar_progress (bytes : Slice U8) (key : ProtoKey) (after : Usize)
     | none => simp
     | some length =>
       have hl := ho length rfl
-      have hmod := Nat.mod_le length.value.val (2 ^ System.Platform.numBits)
+      have hmod := Nat.mod_le (length.value.val % 4294967296) (2 ^ System.Platform.numBits)
       simp only
       unfold envelope_header.proto_field.ProtoField.delimited
       step*

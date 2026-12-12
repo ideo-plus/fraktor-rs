@@ -38,15 +38,15 @@ impl ProtoKey {
     Some(Self { field, wire_type })
   }
 
-  /// Splits the varint of a key into its field number and wire type.
+  /// Splits the low 32 bits of the tag varint, as Protobuf's `readTag` does.
   #[must_use]
   pub fn decode(raw: u64) -> Option<Self> {
-    let field = raw / 8;
-    if field == 0 || field > Self::MAX_FIELD as u64 {
+    let field = (raw as u32) / 8;
+    if field == 0 {
       return None;
     }
     match WireType::from_bits(raw % 8) {
-      | Some(wire_type) => Some(Self { field: field as u32, wire_type }),
+      | Some(wire_type) => Some(Self { field, wire_type }),
       | None => None,
     }
   }

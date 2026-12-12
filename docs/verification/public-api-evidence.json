@@ -881,21 +881,35 @@
     "pbt": [
       "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#outbound_uses_the_lanes_frame_limit_without_counting_the_length_prefix"
     ],
-    "scope": "長さ欄を除く封筒全体にレーンの上限を適用する。超過分を 1 通として数え、同じ接続で上限ちょうどの次の封筒を送信する。"
+    "scope": "長さ欄を除く封筒全体にレーンの上限を適用する。超過分を 1 通として数え、同じ接続で上限ちょうどの次の封筒を送信する。",
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#framesFitLane",
+      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#headerPrecedesFrames",
+      "crates/fraktor-remote-kernel/specs/remote_outbound_framing.qnt#oneResultPerMessage"
+    ],
+    "mbt": [
+      "remote-outbound-framing"
+    ]
   },
   "remote-protobuf-key-read": {
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#protobufWord",
+      "crates/fraktor-remote-kernel/specs/remote_envelope.qnt#readableDelimitedLength"
+    ],
     "mbt": [
       "remote-envelope"
     ],
     "lean": [
-      "tools/lean/RemoteDomain/Proofs.lean#proto_key_decode_spec"
+      "tools/lean/RemoteDomain/Proofs.lean#proto_key_decode_spec",
+      "tools/lean/RemoteDomain/Proofs.lean#delimited_length_width"
     ],
-    "scope": "読み取った Protobuf キーから、範囲内のフィールド番号とワイヤ型を取り出す。"
+    "scope": "タグと長さを下位 32 ビットで読み、フィールド番号 0、負の長さ、残りを超える長さを拒否する。"
   },
   "remote-protobuf-varint": {
     "pbt": [
       "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varints_round_trip_and_reject_malformed_input",
-      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varint_tenth_byte_keeps_only_the_last_value_bit"
+      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varint_tenth_byte_keeps_only_the_last_value_bit",
+      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#protobuf_tags_and_lengths_use_32_bits_while_values_keep_64_bits"
     ],
     "lean": [
       "tools/lean/RemoteDomain/Proofs.lean#varint_decode_progress",

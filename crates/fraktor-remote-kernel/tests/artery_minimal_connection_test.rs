@@ -164,6 +164,18 @@ fn protobuf(encode: impl FnOnce(&mut ProtoWriter)) -> Vec<u8> {
 }
 
 #[test]
+fn handshake_response_accepts_redundant_tag_and_length_without_truncating_uid() {
+  let from = UniqueAddress::new(Address::with_host_port("pekko", "peer", "host", 1001), (1_u64 << 32) + 1);
+  let response = HandshakeRsp::new(from);
+  let message = response.encode().expect("response has a complete address");
+  assert_eq!(message[0], 10);
+  assert_eq!(usize::from(message[1]), message.len() - 2);
+  let mut redundant = vec![0x8a, 0x80, 0x80, 0x80, 0x10, message[1] | 0x80, 0x80, 0x80, 0x80, 0x10];
+  redundant.extend_from_slice(&message[2..]);
+  assert_eq!(HandshakeRsp::decode(&redundant), Ok(response));
+}
+
+#[test]
 fn protobuf_merges_split_handshake_messages_in_wire_order() {
   let address_begin = protobuf(|writer| {
     writer.bytes::<1>(b"pekko");
@@ -360,8 +372,8 @@ fn association(
 
 #[test]
 fn a_retired_uid_does_not_enter_the_lane_callback() {
-  // Pekko v2.0.0 ArteryTransport.scala:174-183 runs the uniqueRemoteAddress listener only for the
-  // UID it registers, so the lane is not left inside a callback no one finishes.
+  // After explicit quarantine, the stage 1B association returns no reply and starts no callback.
+  // The peer's handshake after quarantine is tracked in #2569.
   let old = UniqueAddress::new(Address::with_host_port("pekko", "sysA", "hostA", 1001), 1);
   let local = UniqueAddress::new(Address::with_host_port("pekko", "sysB", "hostB", 1002), 2);
   let mut association = association(&local, &old, AssociationState::with_peer(old.uid()));
@@ -558,16 +570,16 @@ fn complete_frames_are_delivered_in_order_when_input_ends_before_delivery() {
   let mut decoder = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], FrameLimits::new(16, 32));
   let bytes = framed(StreamId::Control, &[&1_u32.to_le_bytes(), b"a", &2_u32.to_le_bytes(), b"bb"]);
   assert_eq!(decoder.offer(&bytes), Ok(ChunkOutcome::Accepted));
-  assert_eq!(decoder.emitted_frames(), 0);
+  assert_eq!(decoder.phase(), FramingPhase::Ready);
   assert_eq!(decoder.end_of_input(), Ok(()));
-  assert_eq!(decoder.emitted_frames(), 0);
+  assert_eq!(decoder.phase(), FramingPhase::Ready);
   assert_eq!(decoder.poll_frame().unwrap().map(|frame| frame.bytes), Some(b"a".as_slice()));
   assert_eq!(decoder.consume_frame(), Ok(()));
   assert_eq!(decoder.phase(), FramingPhase::Ready);
   assert_eq!(decoder.poll_frame().unwrap().map(|frame| frame.bytes), Some(b"bb".as_slice()));
   assert_eq!(decoder.consume_frame(), Ok(()));
   assert_eq!(decoder.phase(), FramingPhase::Closed);
-  assert_eq!(decoder.emitted_frames(), 2);
+  assert_eq!(decoder.poll_frame(), Ok(None));
 }
 
 #[test]
@@ -590,7 +602,7 @@ fn an_unknown_lane_fails_only_when_the_first_complete_frame_is_routed() {
   complete.offer(b"PEKK\x04\x02\0\0\0ab").expect("the complete frame is buffered");
   assert_eq!(complete.phase(), FramingPhase::Ready);
   assert_eq!(complete.poll_frame().unwrap_err(), FramingError::UnknownStream(4));
-  assert_eq!(complete.emitted_frames(), 0);
+  assert_eq!(complete.phase(), FramingPhase::Failed);
 }
 
 #[test]
@@ -883,7 +895,7 @@ fn outbound_uses_the_lanes_frame_limit_without_counting_the_length_prefix() {
 #[test]
 fn a_non_ascii_literal_is_dropped_as_an_environment_difference() {
   // With Pekko v2.0.0 over Artery TCP, the receiving serializer saw U+003F or U+FFE9 for
-  // the manifest "é". Both runs delivered "next" unchanged. The approved Rust write-side
-  // difference drops the non-ASCII message and sends the next one on the same connection.
+  // the manifest "é". Both runs delivered "next" unchanged. Owner decision 3145 e59548
+  // retains the Rust write-side rejection and delivery of the next message on that connection.
   assert_dropped_then_next_sent("é");
 }

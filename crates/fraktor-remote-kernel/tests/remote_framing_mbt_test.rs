@@ -76,6 +76,8 @@ fn custom_magic() -> [TcpMagic; 2] {
 
 struct Harness {
   decoder: TcpFramingDecoder,
+  count: u64,
+  last_frame: Frame,
   behind: &'static str,
   input_ended: bool,
   received_by_eof: u64,
@@ -85,6 +87,8 @@ impl Harness {
   fn new() -> Self {
     Self {
       decoder: TcpFramingDecoder::new(&DEFAULT_MAGIC, FrameLimits::DEFAULT),
+      count: 0,
+      last_frame: frame(None),
       behind: "NothingBehind",
       input_ended: false,
       received_by_eof: 0,
@@ -93,6 +97,28 @@ impl Harness {
 
   fn offer(&mut self, bytes: &[u8]) {
     let _failure_is_observed_in_the_phase = self.decoder.offer(bytes);
+  }
+
+  fn poll_frame(&mut self) {
+    let phase = self.decoder.phase();
+    let stream = self.decoder.stream();
+    let delivered = self.decoder.poll_frame();
+    if !matches!(phase, FramingPhase::Ready | FramingPhase::Emitting) {
+      assert_eq!(delivered, Ok(None));
+      return;
+    }
+    let lane = stream.expect("complete frame has a lane");
+    let Some(expected) = StreamId::from_byte(lane) else {
+      assert_eq!(delivered, Err(FramingError::UnknownStream(lane)));
+      return;
+    };
+    let delivered = delivered.expect("assigned lane").expect("complete frame must reach downstream");
+    assert_eq!(delivered.stream, expected);
+    let received = u32::try_from(delivered.bytes.len()).expect("frame length");
+    if phase == FramingPhase::Ready {
+      self.count += 1;
+      self.last_frame = Frame { lane: delivered.stream.to_byte(), declared: received, received };
+    }
   }
 
   fn apply(&mut self, action: &str) -> State {
@@ -138,13 +164,11 @@ impl Harness {
       | "endInputLater" => {
         assert_eq!(self.decoder.end_of_input(), Ok(()), "{action}: the end waits for the frame");
         self.input_ended = true;
-        self.received_by_eof = self.decoder.emitted_frames()
+        self.received_by_eof = self.count
           + u64::from(self.decoder.phase() == FramingPhase::Ready)
           + u64::from(self.behind == "CompleteBehind");
       },
-      | "beginEmit" | "beginEmitWith" => {
-        let _delivery_is_observed_in_the_state = self.decoder.poll_frame();
-      },
+      | "beginEmit" | "beginEmitWith" => self.poll_frame(),
       | "finishEmit" | "finishEmitWith" => {
         let consumed = self.decoder.consume_frame();
         let truncated = self.decoder.phase() == FramingPhase::Failed;
@@ -192,8 +216,8 @@ impl Harness {
         frame: frame(decoder.frame()),
         owns_input: decoder.owns_frame_buffer(),
         emitting: decoder.phase() == FramingPhase::Emitting,
-        count: decoder.emitted_frames(),
-        last_frame: frame(decoder.last_frame()),
+        count: self.count,
+        last_frame: self.last_frame,
         behind: Tag { tag: self.behind.into() },
         input_ended: self.input_ended,
         received_by_eof: self.received_by_eof,

@@ -10,6 +10,9 @@
     "remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala": {
       "lines": 1145
     },
+    "remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala": {
+      "lines": 857
+    },
     "remote/src/main/scala/org/apache/pekko/remote/artery/tcp/ArteryTcpTransport.scala": {
       "lines": 519
     },

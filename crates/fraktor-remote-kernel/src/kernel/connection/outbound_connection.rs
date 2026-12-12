@@ -16,9 +16,13 @@
 
 //! The outbound side of one Artery TCP connection (`ArteryTcpTransport.scala:184-192`).
 
+#[cfg(test)]
+#[path = "outbound_connection_test.rs"]
+mod tests;
+
 use core::marker::PhantomData;
 
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 
 use fraktor_remote_kernel_domain::framing::{FrameLength, FrameLimits, StreamId, TcpMagic};
 use fraktor_remote_port::{RemoteSerializerPort, RemoteTransportPort};
@@ -87,10 +91,7 @@ where
   }
 
   fn send(&mut self, frame: Option<Vec<u8>>) {
-    let Some(frame) = frame.filter(|frame| {
-      let size = frame.len() - FrameLength::WIDTH;
-      size <= self.limits.limit_for(self.stream).min(i32::MAX as u32) as usize
-    }) else {
+    let Some(frame) = frame.filter(|frame| frame.len() - FrameLength::WIDTH <= self.frame_limit()) else {
       self.dropped += 1;
       return;
     };
@@ -102,11 +103,29 @@ where
   }
 
   fn user_frame(&self, message: &M) -> Option<Vec<u8>> {
-    let mut payload = Vec::new();
-    self.serializer.serialize(message, &mut |bytes| payload.extend_from_slice(bytes)).ok()?;
-    let manifest = String::from(self.serializer.manifest(message));
-    ControlCodec::frame(self.serializer.identifier(message), &manifest, self.origin_uid, &payload).ok()
+    let manifest = self.serializer.manifest(message);
+    let limit = self.frame_limit();
+    if manifest.len() > limit.min(usize::from(u16::MAX)) {
+      return None;
+    }
+    let mut frame = ControlCodec::frame(self.serializer.identifier(message), manifest, self.origin_uid, &[]).ok()?;
+    let header_size = frame.len() - FrameLength::WIDTH;
+    let mut remaining = Some(limit.checked_sub(header_size)?);
+    self.serializer.serialize(message, &mut |bytes| remaining = append_chunk(&mut frame, remaining, bytes)).ok()?;
+    let size = limit - remaining?;
+    frame[..FrameLength::WIDTH].copy_from_slice(&FrameLength::encode_header(size as u32));
+    Some(frame)
   }
+
+  fn frame_limit(&self) -> usize {
+    self.limits.limit_for(self.stream).min(i32::MAX as u32) as usize
+  }
+}
+
+fn append_chunk(frame: &mut Vec<u8>, remaining: Option<usize>, bytes: &[u8]) -> Option<usize> {
+  let room = remaining?.checked_sub(bytes.len())?;
+  frame.extend_from_slice(bytes);
+  Some(room)
 }
 
 impl<M, T, S> HandshakeOutlet<M> for OutboundConnection<M, T, S>

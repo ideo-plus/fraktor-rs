@@ -83,6 +83,40 @@ fn varint_tenth_byte_keeps_only_the_last_value_bit() {
 }
 
 #[test]
+fn protobuf_tags_and_lengths_use_32_bits_while_values_keep_64_bits() {
+  for (tag_high, length_high, uid_high) in [(0, 0, 0), (1, 1, 1), (2, 7, 3), (7, 2, 6)] {
+    let message = [
+      0x8a,
+      0x80,
+      0x80,
+      0x80,
+      tag_high << 4,
+      0x81,
+      0x80,
+      0x80,
+      0x80,
+      length_high << 4,
+      b'x',
+      16,
+      0x81,
+      0x80,
+      0x80,
+      0x80,
+      uid_high << 4,
+    ];
+    let literal = ProtoField::read(&message, 0).expect("tag 10 and length 1");
+    assert_eq!(
+      (literal.key.raw(), literal.value, &message[literal.value_start..literal.value_end]),
+      (10, 1, &b"x"[..])
+    );
+    let uid = ProtoField::read(&message, literal.value_end).expect("uint64 field");
+    assert_eq!((uid.key.raw(), uid.value, uid.value_end), (16, (u64::from(uid_high) << 32) + 1, message.len()));
+  }
+  assert_eq!(ProtoField::read(&[10, 0x80, 0x80, 0x80, 0x80, 8], 0), None);
+  assert_eq!(ProtoField::read(&[0x80, 0x80, 0x80, 0x80, 0x10, 0], 0), None);
+}
+
+#[test]
 fn fields_and_required_keys() {
   let message = [10, 3, b'a', b'b', b'c', 16, 150, 1];
   let address = ProtoField::read(&message, 0).expect("address field");

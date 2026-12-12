@@ -5,6 +5,18 @@ from __future__ import annotations
 
 from quint_fixtures import Fixture, Mutant, project_stream_value
 
+
+def observable(field: str, value: object) -> object:
+    # The kernel exposes the deferred timer and the outstanding inlet pull through their
+    # subsequent effects on the timer port, the outlet and the lane phase.
+    if field == "association" and isinstance(value, dict):
+        internal = {"deferredDeadline", "inputAfterProbe", "heldDuringProbe", "originWasKnown"}
+        value = {key: item for key, item in value.items() if key not in internal}
+        # The Rust replay uses the same unit-variant representation for all five lane phases.
+        value["phase"] = {"tag": value["phase"], "value": {"#tup": []}}
+    return project_stream_value(field, value)
+
+
 FIXTURE = Fixture(
     spec="crates/fraktor-remote-kernel/specs/remote_handshake.qnt",
     out="crates/fraktor-remote-kernel/tests/remote_handshake_traces.json",
@@ -20,6 +32,9 @@ FIXTURE = Fixture(
         "injectBeforeCompletionTest",
         "injectDuringCallbackTest",
         "injectThenLivenessProbeTest",
+        "inputAfterLivenessProbeTest",
+        "callbackDeadlineTest",
+        "stoppedLaneUserDeliveryTest",
         "stoppedLaneStillRegistersTest",
         "stoppedLaneAdmitsRequestTest",
         "stoppedLaneCompletionTest",
@@ -89,6 +104,9 @@ FIXTURE = Fixture(
         Mutant(name="bug_deliver_to_unregistered_zero", edits=(), runs=("bugDeliverToUnregisteredZeroTest",)),
         Mutant(name="reject_local_uid", edits=(), runs=("bugRejectLocalUidTest",)),
         Mutant(name="bug_keep_deferred_after_completion", edits=(), runs=("bugKeepDeferredAfterCompletionTest",)),
+        Mutant(name="hold_input_after_probe", edits=(), runs=("bugWaitForAnotherPullAfterProbeTest",)),
+        Mutant(name="drop_callback_deadline", edits=(), runs=("bugDiscardCallbackDeadlineTest",)),
+        Mutant(name="drop_known_while_stopped", edits=(), runs=("bugDropKnownWhileStoppedTest",)),
         Mutant(
             name="drop_early_inject",
             edits=(("action injectTick = injectTickWith(true)", "action injectTick = injectTickWith(false)"),),
@@ -106,5 +124,5 @@ FIXTURE = Fixture(
             violates=("responseRenews", "receiveHandshake"),
         ),
     ),
-    project=project_stream_value,
+    project=observable,
 )

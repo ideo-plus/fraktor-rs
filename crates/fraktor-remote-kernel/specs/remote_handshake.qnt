@@ -3,7 +3,14 @@ module remote_handshake {
   // Handshake.scala:81-219,242-335 and Association.scala:289-328.
   // One association and one outbound lane. The peer and timer supply events.
   // Known retired UIDs are inputs from the quarantine boundary in the port plan §4.2.
-  type Phase = Start | Waiting | Completed | TimedOut | Stopped
+  // The five lane phases carry no payload. Scalar labels keep phase comparisons small in the bounded check.
+  type Phase = str
+  pure val Start: Phase = "Start"
+  pure val Waiting: Phase = "Waiting"
+  pure val Completed: Phase = "Completed"
+  pure val TimedOut: Phase = "TimedOut"
+  pure val Stopped: Phase = "Stopped"
+
   type Peer = { address: str, uid: int }
   type Request = { from: Peer, to: str }
   type Handshake = RequestFrom(Request) | ResponseFrom(Peer)
@@ -14,6 +21,7 @@ module remote_handshake {
     phase: Phase, peerUid: int, retired: Set[int],
     timeoutArmed: bool, retryArmed: bool, demand: bool, offer: bool,
     pending: bool, injectionDue: bool, idleLongEnough: bool,
+    inputAfterProbe: bool, deferredDeadline: bool, heldDuringProbe: bool, originWasKnown: bool,
     requests: int, users: int, output: Output,
     deferred: Deferred, inCallback: bool, requestsAtCallback: int,
     replies: int, reply: Peer, incoming: Incoming,
@@ -41,6 +49,7 @@ module remote_handshake {
   pure def fresh(uid: int, retired: Set[int]): Association = {
     phase: Start, peerUid: uid, retired: retired, timeoutArmed: true, retryArmed: false,
     demand: false, offer: false, pending: false, injectionDue: false, idleLongEnough: false,
+    inputAfterProbe: false, deferredDeadline: false, heldDuringProbe: false, originWasKnown: false,
     requests: 0, users: 0, output: NothingSent, deferred: NoCompletion, inCallback: false,
     requestsAtCallback: 0, replies: 0, reply: noPeer, incoming: NoIncoming,
     idleAtCallback: false, peerAtCallback: unregistered, renewedAtCallback: false, respondedSinceIdle: false,
@@ -80,7 +89,7 @@ module remote_handshake {
 
   action nextPull = all {
     available(association) and association.phase != Start and not(association.demand),
-    association' = { ...association, demand: true },
+    association' = { ...association, demand: true, inputAfterProbe: false, heldDuringProbe: false },
   }
 
   action retryTick = all {
@@ -108,6 +117,20 @@ module remote_handshake {
 
   action sendUser = sendUserWith(true)
 
+  // The inlet was pulled before the liveness probe used the outlet. Its message can still arrive.
+  action acceptProbedInputWith(holdInput: bool): bool = {
+    val a = association
+    all {
+      available(a) and a.inputAfterProbe and a.offer and not(a.demand or a.pending),
+      association' = if (holdInput) {
+        ...a, offer: false, pending: true, inputAfterProbe: false, heldDuringProbe: true,
+        injectionDue: false, injectTicked: false, idleLongEnough: a.idleLongEnough and not(a.injectionDue),
+      } else { ...a, heldDuringProbe: true },
+    }
+  }
+
+  action acceptProbedInput = acceptProbedInputWith(true)
+
   // Handshake.scala:206-210: the tick armed by pushHandshakeReq (:167-172) only marks the next
   // message, in any phase and between the completion's events; it sends nothing.
   action injectTickWith(keepEarly: bool): bool = {
@@ -133,7 +156,7 @@ module remote_handshake {
     all {
       available(a) and a.phase == Completed and a.demand and a.idleLongEnough and not(a.pending),
       // Handshake.scala:176-178: only the HandshakeRsp marks the association as used again.
-      association' = { ...a, demand: false, requests: a.requests + 1, output: RequestSent(request) },
+      association' = { ...a, demand: false, inputAfterProbe: true, requests: a.requests + 1, output: RequestSent(request) },
     }
   }
 
@@ -255,42 +278,53 @@ module remote_handshake {
 
   action reenterWith(deferPull: bool): bool = all {
     association.inCallback,
-    association' = if (deferPull) { ...association, demand: true } else sendRequest(association),
+    association' = if (deferPull) { ...association, demand: true, inputAfterProbe: false, heldDuringProbe: false } else sendRequest(association),
   }
 
   action reentrantPull = reenterWith(true)
 
-  action finishCallback = {
+  action finishCallbackWith(applyDeadline: bool): bool = {
     val a = { ...association, inCallback: false }
     all {
       association.inCallback,
-      association' = if (a.phase == Start and a.demand) sendRequest(firstPulled(a)) else a,
+      association' = if (association.deferredDeadline and applyDeadline) shutDown(a, TimedOut)
+        else if (a.phase == Start and a.demand) sendRequest(firstPulled(a)) else a,
     }
   }
+
+  action finishCallback = finishCallbackWith(true)
 
   // `zeroAsUnregistered` is the mutant that reads the unknown UID as 0, as a sentinel would.
-  action receiveUserWith(uid: int, zeroAsUnregistered: bool): bool = {
+  action receiveUserChecking(uid: int, zeroAsUnregistered: bool, requireRunning: bool): bool = {
     val peer = if (zeroAsUnregistered and association.peerUid == unregistered) 0 else association.peerUid
     all {
-      available(association) and association.deferred == NoCompletion,
-      association' = { ...association, incoming:
-        if (uid == peer and not(association.retired.contains(uid))) Delivered(uid) else Dropped },
+      association.deferred == NoCompletion,
+      association' = { ...association,
+        originWasKnown: uid == association.peerUid and not(association.retired.contains(uid)), incoming:
+        if (uid == peer and not(association.retired.contains(uid)) and (not(requireRunning) or running(association)))
+          Delivered(uid) else Dropped },
     }
   }
 
+  action receiveUserWith(uid: int, zeroAsUnregistered: bool): bool = receiveUserChecking(uid, zeroAsUnregistered, false)
   action receiveUser(uid: int): bool = receiveUserWith(uid, false)
 
   pure def shutDown(a: Association, phase: Phase): Association = {
     ...a, phase: phase, timeoutArmed: false, retryArmed: false,
-    demand: false, offer: false, pending: false, inCallback: false,
+    demand: false, offer: false, pending: false, inCallback: false, deferredDeadline: false, inputAfterProbe: false,
+    heldDuringProbe: false,
   }
 
   action timeoutWith(cleanup: bool): bool = all {
-    available(association) and association.timeoutArmed,
-    association' = if (cleanup) shutDown(association, TimedOut) else { ...association, phase: TimedOut },
+    running(association) and association.timeoutArmed,
+    association' = if (association.inCallback)
+      { ...association, deferredDeadline: association.deferredDeadline or not(association.demand) }
+      else if (cleanup) shutDown(association, TimedOut) else { ...association, phase: TimedOut },
   }
 
   action timeout = timeoutWith(true)
+
+  action pullStoppedLane = all { not(running(association)), association' = association }
 
   action cancelLane = all {
     running(association),
@@ -323,9 +357,9 @@ module remote_handshake {
     nondet controlLane = Bool.oneOf()
     nondet uid = Set(remote.uid, replacement.uid, 0, 99).oneOf()
     any {
-      firstPull, nextPull, retryTick, offerUser, sendUser, injectTick, idleElapsed, livenessTick,
+      firstPull, nextPull, retryTick, offerUser, sendUser, acceptProbedInput, injectTick, idleElapsed, livenessTick,
       receiveHandshake(message, controlLane), completeHandshake, finishCallback, reentrantPull,
-      receiveUser(uid), timeout, cancelLane, restartLane, retirePeer,
+      receiveUser(uid), timeout, pullStoppedLane, cancelLane, restartLane, retirePeer,
     }
   }
 
@@ -367,6 +401,7 @@ module remote_handshake {
     }
 
   val timersMatchLanePhase =
+    Set(Start, Waiting, Completed, TimedOut, Stopped).contains(association.phase) and
     association.timeoutArmed == Set(Start, Waiting).contains(association.phase) and
       association.retryArmed == (association.phase == Waiting)
 
@@ -383,10 +418,19 @@ module remote_handshake {
 
   val tickMarksInjection = association.injectTicked implies association.injectionDue
 
+  val probedInputWaitsForPull = association.heldDuringProbe implies association.pending
+  val deadlineSettlesAtReturn = association.deferredDeadline implies association.inCallback
+  val admissionFollowsOrigin = match association.incoming {
+    | Delivered(_) => association.originWasKnown
+    | Dropped => not(association.originWasKnown)
+    | NoIncoming => true
+  }
+
   val invariant = and {
     beginsWithRequest, userAfterCompletion, canonicalDestination,
     retiredUidNotCompleted, terminalLaneClean, callbackDoesNotSend, timersMatchLanePhase,
     renewsOnlyOnReplacement, responseRenews, tickMarksInjection, receiptDeferred, deliveredFromPeer,
+    probedInputWaitsForPull, deadlineSettlesAtReturn, admissionFollowsOrigin,
   }
 
   action mutantFirstPullStep = any { step, firstPullWith(false) }
@@ -414,6 +458,9 @@ module remote_handshake {
   }
   action mutantNotifyStoppedLaneStep = any { step, completeNotifying(true, true, false, true) }
   action mutantSkipResponseTouchStep = any { step, receiveTouching(ResponseFrom(remote), true, true, false) }
+  action mutantProbedInputStep = any { step, acceptProbedInputWith(false) }
+  action mutantCallbackDeadlineStep = any { step, finishCallbackWith(false) }
+  action mutantStoppedUserStep = any { step, receiveUserChecking(remote.uid, false, true) }
 
   run firstPullSendsRequestTest =
     init.then(firstPull).expect(association.output == RequestSent(request) and association.retryArmed)
@@ -503,6 +550,48 @@ module remote_handshake {
   run injectThenLivenessProbeTest =
     initKnown.then(firstPull).then(injectTick).then(idleElapsed).then(nextPull).then(livenessTick)
       .expect(association.requests == 2 and association.injectionDue and association.injectTicked)
+
+  run inputAfterLivenessProbeTest =
+    initKnown.then(firstPull).then(injectTick).then(idleElapsed).then(nextPull).then(livenessTick)
+      .then(offerUser).then(acceptProbedInput)
+      .expect(association.pending and not(association.injectionDue or association.idleLongEnough) and association.requests == 2)
+      .then(nextPull).then(sendUser).expect(association.output == UserSent and association.requests == 2)
+      .then(initKnown).then(firstPull).then(idleElapsed).then(nextPull).then(livenessTick)
+      .then(offerUser).then(acceptProbedInput).expect(association.pending and association.idleLongEnough)
+      .then(nextPull).then(sendUser).expect(association.output == UserSent and association.requests == 2)
+
+  run bugWaitForAnotherPullAfterProbeTest =
+    initKnown.then(firstPull).then(injectTick).then(idleElapsed).then(nextPull).then(livenessTick)
+      .then(offerUser).then(acceptProbedInputWith(false)).then(nextPull).then(sendUser)
+      .expect(association.output == RequestSent(request) and association.users == 0 and association.requests == 3)
+
+  run callbackDeadlineTest =
+    init.then(receiveHandshake(RequestFrom(inboundRequest), true)).then(completeHandshake).then(timeout)
+      .expect(association.inCallback and association.phase == Start).then(finishCallback)
+      .then(pullStoppedLane).expect(association.phase == TimedOut and association.requests == 0)
+      .then(init).then(receiveHandshake(RequestFrom(inboundRequest), true)).then(completeHandshake)
+      .then(timeout).then(reentrantPull).then(finishCallback)
+      .expect(association.phase == TimedOut and association.requests == 0)
+      .then(init).then(receiveHandshake(RequestFrom(inboundRequest), true)).then(completeHandshake)
+      .then(reentrantPull).then(timeout).then(finishCallback)
+      .expect(association.phase == Completed and association.requests == 1)
+
+  run bugDiscardCallbackDeadlineTest =
+    init.then(receiveHandshake(RequestFrom(inboundRequest), true)).then(completeHandshake)
+      .then(timeout).then(finishCallbackWith(false)).then(firstPull)
+      .expect(association.phase == Completed and association.requests == 1)
+
+  run stoppedLaneUserDeliveryTest =
+    init.then(timeout).then(receiveUser(remote.uid)).expect(association.incoming == Dropped)
+      .then(receiveHandshake(RequestFrom(inboundRequest), false)).then(completeHandshake)
+      .then(receiveUser(remote.uid)).expect(association.incoming == Delivered(remote.uid) and association.phase == TimedOut)
+      .then(initKnown).then(cancelLane).then(receiveUser(remote.uid))
+      .expect(association.incoming == Delivered(remote.uid) and association.phase == Stopped)
+      .then(receiveUser(99)).expect(association.incoming == Dropped)
+
+  run bugDropKnownWhileStoppedTest =
+    init.then(timeout).then(receiveHandshake(RequestFrom(inboundRequest), false)).then(completeHandshake)
+      .then(receiveUserChecking(remote.uid, false, true)).expect(association.incoming == Dropped)
 
   run injectDuringCallbackTest =
     init.then(firstPull).then(receiveHandshake(ResponseFrom(remote), true)).then(completeHandshake)

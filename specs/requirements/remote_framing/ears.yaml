@@ -67,3 +67,12 @@ requirements:
   sources:
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:120-138
+- id: EARS-RFR-008
+  parent: SRS-RFR-004
+  pattern: event_driven
+  text: 通常メッセージの符号化中に 4 バイトの長さ欄を除く封筒がレーンの上限を超えたとき、送信側はその 1 通を捨てて数え、同じ接続で次の封筒を送らなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:366-370
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:189-209
+  - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:59-72

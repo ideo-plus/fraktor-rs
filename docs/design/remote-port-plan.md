@@ -13,7 +13,7 @@
 
 ## 結論
 
-1. **案 A（`no_std` 核＋`sans-IO port`＋`adaptor`＋バンドル）を第一案に固定する。** `fraktor-remote-kernel-domain`（`no_std`・依存ゼロ・Lean 4 対象）、`fraktor-remote-port`（`no_std`・依存ゼロ・sans-IO）、`fraktor-remote-kernel`（`no_std`・`alloc`・`#[cfg(feature = "std")]` 禁止）、`fraktor-remote-adaptor-std`、`fraktor-remote-adaptor-tokio`、`fraktor-remote` バンドル、`fraktor-remote-testkit` の 7 crate 構成とする（§1）。依存方向は一方向、外部依存最小、`parking_lot` 禁止、`syn-check: allow` 0 件とする。
+1. **案 A（`no_std` 核＋`sans-IO port`＋`adaptor`＋バンドル）を第一案に固定する。** `fraktor-remote-kernel-domain`（`no_std`・依存ゼロ・Lean 4 対象）、`fraktor-remote-port`（`no_std`・依存ゼロ・sans-IO）、`fraktor-remote-kernel`（既定は `no_std`＋`alloc`、`std` feature は crate ルートで切り替える）、`fraktor-remote-adaptor-std`、`fraktor-remote-adaptor-tokio`、`fraktor-remote` バンドル、`fraktor-remote-testkit` の 7 crate 構成とする（§1）。依存方向は一方向、外部依存最小、`parking_lot` 禁止、`syn-check: allow` 0 件とする。
 2. **判断点 1（案 1A 確定・オーナー承認：元帥項目 2972 `e55443`、2026-12-10 23:33 JST）**: Artery TCP/TLS を主軸の移植対象（118 ファイル・461 ケース）とし、Classic Remoting / Netty（27 ファイル・129 ケース）および Artery Aeron（5 ファイル・9 ケース）は後回し（`RemoteTransportPort` の sans-IO 境界で将来の別 adaptor 追加余地を維持）、JVM 固有 7 ファイル・30 ケースは条件付き除外（12/06 原則・代替試験付き、段 0 で承認根拠と代替試験を `ledger/nodes.yaml` へ記録）とする。原典 `remote/src/main/resources/reference.conf:303` で Classic は deprecated、`reference.conf:784-790` で Artery `transport = tcp` が既定であり、`RemoteActorRefProvider.scala:288-305` で Netty・Aeron はともに optional classpath である（§3.1）。
 3. **判断点 2〜4（案 2A・案 3A・段 0→段 1〜3 構成確定・元帥裁定 `msg_876e3c615831`）**: ワイヤフォーマットは外部依存ゼロ・`no_std` の軽量エンコーダ（`prost` 不使用・Lean 4 証明対象）で Artery 28B ヘッダ＋Protobuf wire format 完全互換（fraktor 間・Pekko JVM 双方互換）、multi-jvm は 2 層ハイブリッド（標準は同一プロセス複数 `ActorSystem`＋`SimulatedNetwork`＋`FRAKTOR_TEST_TIME_FACTOR`、`SIGKILL`・ポート再バインド系 3〜4 Spec のみ実子プロセス起動）、今着手可は段 0 と段 1A までとし段 1B〜の製品コード実装は段 1A 完了後にオーナー承認を得て着手する（§3.2〜§3.4）。
 4. **順方向仕様鎖（SRS → EARS → Gherkin → クリーンルーム Quint → 1:1 MBT＋負の対照 → Lean 4 `sorry 0` → Pekko Spec 移植）を `ledger/nodes.yaml` 単一正本へ接続する。** Quint 仕様には Rust 固有異常遷移 3 観点（2026-12-10 承認）に加え、不正フレーム・フレーム上限超過・旧 UID 遅延パケット（クォランティン）境界を必須で組み込む（§4）。
@@ -43,7 +43,7 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 |---|---|---|---|---|
 | `fraktor-remote-kernel-domain` | なし（外部・dev・build 依存ゼロ） | `no_std` | 段 1 | 純粋判定と値オブジェクト（§1.2）。`publish = false`・Lean 4 証明対象。状態・I/O・時刻取得・ロックを置かない |
 | `fraktor-remote-port` | なし（外部依存ゼロ） | `no_std` | 段 1 | sans-IO の境界トレイト群（`RemoteTransportPort`・`RemoteTimerPort`・`RemoteSerializerPort`・`RemoteTlsEnginePort`・`RemoteFlightRecorderPort`）。`std`・具体実装を置かない |
-| `fraktor-remote-kernel` | `remote-kernel-domain`, `remote-port`, `actor-kernel`, `actor-kernel-domain`（`actor` の公開値型）、`actor-port`（段 5 以降 `stream-kernel`） | `no_std`（`alloc`） | 段 1 | Artery 状態機械（Framing・Envelope・Handshake・Association・Quarantine・SystemMessageDelivery・Compression・Inbound/Outbound lanes）、`RemoteActorRefProvider` 核、`RemoteActorRef`、`RemoteWatcher`、`PhiAccrualFailureDetector`。`#[cfg(feature = "std")]` 禁止、OS ソケット・スレッド待機を置かない |
+| `fraktor-remote-kernel` | `remote-kernel-domain`, `remote-port`, `actor-kernel`, `actor-kernel-domain`（`actor` の公開値型）、`actor-port`（段 5 以降 `stream-kernel`） | 既定は `no_std`＋`alloc`、`std` feature で標準ライブラリを使う | 段 1 | Artery 状態機械（Framing・Envelope・Handshake・Association・Quarantine・SystemMessageDelivery・Compression・Inbound/Outbound lanes）、`RemoteActorRefProvider` 核、`RemoteActorRef`、`RemoteWatcher`、`PhiAccrualFailureDetector`。状態機械は両構成で共通。OS ソケット・スレッド待機は adaptor が担う |
 | `fraktor-remote-adaptor-std` | `remote-port` | `std` | 段 5 | `std::net` TCP トランスポート、TLS エンジン実装（`#1900` 試行結果と統一）、OS 時刻・タイマ、`tracing` フライトレコーダ。`parking_lot` 禁止・状態機械を置かない |
 | `fraktor-remote-adaptor-tokio` | `remote-port` | `std` / `tokio` | 段 5（判断次第） | `tokio::net` 非同期 TCP/TLS アダプタ。状態機械を置かない |
 | `fraktor-remote`（バンドル） | `remote-kernel`, `remote-port`, `remote-adaptor-std`, `remote-adaptor-tokio`（feature）, `fraktor-actor` | 既定 `std` | 段 5 | adaptor の port を kernel に配線する利用者向け入口。再エクスポートは置かない（オーナー方針） |
@@ -172,6 +172,7 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 
 ### 段 2 と段 5 の受け入れ条件（#2348）
 
+- 通常の世代交代後に旧 UID の HandshakeRsp が遅れて届いた場合、Pekko での登録結果とその後の通常配送は未確認。段 2 で登録表の遷移を照合し、段 5 で TCP/TLS の実接続にこの到着順が生じるかを確かめる。
 - 段 2 では受信経路を association registry に接続し、接続に対応する相手と登録済み UID の所有者を配送前に照合する。別アドレスの相手がローカルと同じ数値 UID を提示する場合、同じ相手が同じ UID を再登録する場合、登録済み UID を別の remote association が提示する場合を別々に試す。衝突時は既存の association を保持し、衝突した側からの通常配送を止める。`Association.scala:1184-1204`、`ArteryTransport.scala:784-798`。隔離済み UID の扱いは #2569 で追う。
 - 段 5 では TCP/TLS の両方で、未知レーンのヘッダだけで EOF、本体途中で EOF、完全フレームの到着を区別する。EOF を実ソケットから入力境界に伝え、同じ読み取りに残った完全なフレームが受信順にすべて配送されることも試す。段 2 の受信元と UID の照合を実ソケットから確かめる。`TcpFraming.scala:104-140`、`ArteryTcpTransport.scala:337-345`、`ByteStringParser.scala:82-105`。
 

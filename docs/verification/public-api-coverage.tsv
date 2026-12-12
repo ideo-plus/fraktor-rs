@@ -346,9 +346,7 @@ pub const fn fraktor_remote_kernel::kernel::envelope::EnvelopeDecoder::phase(&se
 pub const fn fraktor_remote_kernel::kernel::envelope::EnvelopeDecoder::result(&self) -> DecodeResult	remote-envelope-decoder
 pub const fn fraktor_remote_kernel::kernel::envelope::InboundEnvelope::header(&self) -> &EnvelopeHeader	stored-value
 pub const fn fraktor_remote_kernel::kernel::envelope::InboundEnvelope::payload_offset(&self) -> usize	stored-value
-pub const fn fraktor_remote_kernel::kernel::framing::TcpFramingDecoder::emitted_frames(&self) -> u64	remote-framing-decoder
 pub const fn fraktor_remote_kernel::kernel::framing::TcpFramingDecoder::frame(&self) -> Option<FrameProgress>	remote-framing-decoder
-pub const fn fraktor_remote_kernel::kernel::framing::TcpFramingDecoder::last_frame(&self) -> Option<FrameProgress>	remote-framing-decoder
 pub const fn fraktor_remote_kernel::kernel::framing::TcpFramingDecoder::matched_magic(&self) -> Option<TcpMagic>	remote-framing-decoder
 pub const fn fraktor_remote_kernel::kernel::framing::TcpFramingDecoder::owns_frame_buffer(&self) -> bool	remote-framing-decoder
 pub const fn fraktor_remote_kernel::kernel::framing::TcpFramingDecoder::phase(&self) -> FramingPhase	remote-framing-decoder

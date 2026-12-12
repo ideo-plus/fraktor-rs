@@ -36,3 +36,12 @@ requirements:
   - remote/src/main/scala/org/apache/pekko/remote/artery/tcp/TcpFraming.scala:114-140
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:61-105
   - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:124-149
+- id: SRS-RFR-004
+  parent: SRS-RFR-000
+  title: 送信時のフレーム上限
+  description: レーンが保持できる封筒の大きさを送信時にも適用し、符号化できた封筒を同じ接続で順に送る。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:366-370
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:153-175
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Codecs.scala:189-209

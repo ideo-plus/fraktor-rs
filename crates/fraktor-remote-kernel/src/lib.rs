@@ -14,13 +14,14 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The Artery remote kernel (`no_std` + `alloc`): sans-IO state machines for TCP framing, the
-//! envelope header, the handshake, and compression tables (#2404).
+//! The Artery remote kernel provides sans-IO state machines for TCP framing, the envelope header,
+//! the handshake, and compression tables (#2404). It builds with `no_std` and `alloc` by default.
+//! Enable the `std` feature to link the standard library on a supported host.
 //!
 //! The kernel reads and writes bytes only through `fraktor-remote-port`; the pure judgments
 //! live in `fraktor-remote-kernel-domain` (`docs/design/remote-port-plan.md` §1-§2).
 
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
 

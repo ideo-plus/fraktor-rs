@@ -41,9 +41,11 @@ pub struct ArteryAssociation<M, O, T, C> {
   demand: bool,
   offered: Option<M>,
   pending: Option<M>,
+  input_after_probe: bool,
   injection_due: bool,
   deferred: Option<HandshakeMessage>,
   in_callback: bool,
+  deferred_deadline: bool,
   outlet: O,
   timers: T,
   clock: C,
@@ -76,9 +78,11 @@ where
       demand: false,
       offered: None,
       pending: None,
+      input_after_probe: false,
       injection_due: false,
       deferred: None,
       in_callback: false,
+      deferred_deadline: false,
       outlet,
       timers,
       clock,
@@ -95,6 +99,7 @@ where
       return;
     }
     self.demand = true;
+    self.input_after_probe = false;
     if self.in_callback {
       return;
     }
@@ -123,19 +128,23 @@ where
   }
 
   /// Pushes the next user message downstream once the handshake completed (`onPush`, `onPull`).
-  /// When the inject tick fired, a `HandshakeReq` goes first and the message waits.
+  /// A due injection goes first when the outlet has demand. If a liveness probe used that
+  /// demand while the inlet was pulled, the arriving message waits for the next pull.
   pub fn push_next(&mut self) {
-    if self.in_callback || !self.demand || !self.phase.passes_user_messages() {
+    if self.in_callback || !(self.demand || self.input_after_probe) || !self.phase.passes_user_messages() {
       return;
     }
     if let Some(message) = self.pending.take() {
       self.push_user(message);
     } else if let Some(message) = self.offered.take() {
+      self.input_after_probe = false;
       if self.injection_due {
         self.push_handshake_req();
-        self.pending = Some(message);
-      } else {
+      }
+      if self.demand {
         self.push_user(message);
+      } else {
+        self.pending = Some(message);
       }
     }
   }
@@ -149,6 +158,10 @@ where
       // Handshake.scala:206-210 only marks the next message, in any phase; it sends nothing, so a
       // tick during the completion callback is kept as Pekko delivers it after that event.
       | TimerKey::InjectHandshake => self.injection_due = true,
+      | TimerKey::HandshakeTimeout if self.in_callback => {
+        // A first pull already received will complete this known peer and cancel its deadline.
+        self.deferred_deadline |= self.phase.deadline_armed() && !self.demand;
+      },
       | _ if self.in_callback => {},
       | TimerKey::HandshakeRetry => {
         if self.phase.retry_armed() && self.demand {
@@ -229,7 +242,9 @@ where
   /// The lane's callback returned. A waiting first pull can now send the initial request.
   pub fn finish_callback(&mut self) {
     self.in_callback = false;
-    if self.phase == HandshakePhase::Start && self.demand {
+    if self.deferred_deadline {
+      self.shut_down(HandshakePhase::TimedOut);
+    } else if self.phase == HandshakePhase::Start && self.demand {
       self.pull();
     }
   }
@@ -359,6 +374,8 @@ where
     self.pending = None;
     self.injection_due = false;
     self.in_callback = false;
+    self.deferred_deadline = false;
+    self.input_after_probe = false;
     self.start_lane();
   }
 
@@ -368,6 +385,8 @@ where
     self.offered = None;
     self.pending = None;
     self.in_callback = false;
+    self.deferred_deadline = false;
+    self.input_after_probe = false;
     self.cancel_handshake_timers();
     self.timers.cancel(TimerKey::InjectHandshake);
     self.timers.cancel(TimerKey::LivenessProbe);
@@ -379,11 +398,13 @@ where
   }
 
   fn push_handshake_req(&mut self) {
-    self.demand = false;
     self.injection_due = false;
     self.timers.schedule_once(TimerKey::InjectHandshake, self.settings.inject_interval);
     self.state.touch(self.clock.now_nanos());
-    self.outlet.push(OutboundItem::HandshakeReq(HandshakeReq::new(self.local.clone(), self.remote.clone())));
+    if self.demand {
+      self.demand = false;
+      self.outlet.push(OutboundItem::HandshakeReq(HandshakeReq::new(self.local.clone(), self.remote.clone())));
+    }
   }
 
   fn push_user(&mut self, message: M) {
@@ -396,6 +417,7 @@ where
     // that does not answer still reaches `quarantine-idle-outbound-after`.
     if self.phase.passes_user_messages() && self.demand && self.pending.is_none() && self.idle_long_enough() {
       self.demand = false;
+      self.input_after_probe = true;
       self.outlet.push(OutboundItem::HandshakeReq(HandshakeReq::new(self.local.clone(), self.remote.clone())));
     }
   }

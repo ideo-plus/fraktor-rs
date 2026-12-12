@@ -58,6 +58,11 @@ module remote_envelope {
 
   pure def lengthDelimited(number: int): int = 8 * number + 2
   pure def varint(number: int): int = 8 * number
+  pure def protobufWord(raw: int): int = raw % wordRange
+  pure def readableDelimitedLength(raw: int, remaining: int): bool = {
+    val fieldBytes = protobufWord(raw)
+    fieldBytes < wordRange / 2 and fieldBytes <= remaining
+  }
   pure val addressKeys = Set(lengthDelimited(1), lengthDelimited(2), lengthDelimited(3), varint(4))
   pure val uniqueAddressKeys = Set(lengthDelimited(1), varint(2))
   pure val addressKey = lengthDelimited(1)
@@ -281,6 +286,15 @@ module remote_envelope {
       .then(finishDelivery)
       .then(acquire(controlWire("i", { ...request, outer: Set(10, 16) })))
       .then(decode).expect(decoder.result == Decoded(controlHeader))
+
+  run redundantControlFieldWidthsTest = {
+    val tag = protobufWord(wordRange + 10)
+    val wire = controlWire("e", { ...request, outer: Set(tag) })
+    tag == lengthDelimited(1) and validPayload(controlHeader, wire) and
+      protobufWord(wordRange + 1) == 1 and readableDelimitedLength(wordRange + 1, 1) and
+      not(readableDelimitedLength(wordRange + 1, 0)) and not(readableDelimitedLength(wordRange / 2, wordRange)) and
+      not(validPayload(controlHeader, controlWire("e", { ...request, outer: Set(protobufWord(wordRange)) })))
+  }
 
   run rejectMalformedSectionsTest =
     init.then(acquire(invalidRequest)).then(decode).expect(decoder.result == Rejected)

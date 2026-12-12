@@ -27,7 +27,8 @@ impl Varint {
   pub const MAX_WIDTH: usize = 10;
 
   /// Reads the varint at `start`; `None` when the input ends inside it or no byte terminates it
-  /// within ten bytes. Like protobuf-java, decoding keeps the low 64 bits.
+  /// within ten bytes. Unsigned 64-bit fields use the whole value. Tags and lengths use its
+  /// low 32 bits.
   #[must_use]
   pub fn decode(bytes: &[u8], start: usize) -> Option<VarintRead> {
     let mut value: u64 = 0;

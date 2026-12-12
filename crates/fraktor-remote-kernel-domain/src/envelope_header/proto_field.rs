@@ -144,7 +144,9 @@ impl ProtoField {
   }
 
   fn delimited(bytes: &[u8], key: ProtoKey, length: u64, start: usize) -> Option<Self> {
-    if length > (bytes.len() - start) as u64 {
+    // Protobuf lengths use the low 32 bits and reject a negative signed length.
+    let length = length as u32 as u64;
+    if length > i32::MAX as u64 || length > (bytes.len() - start) as u64 {
       return None;
     }
     let end = start + length as usize;

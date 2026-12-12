@@ -23,6 +23,7 @@ import RemoteDomain
 #print axioms RemoteDomain.Proofs.wire_type_round_trip
 #print axioms RemoteDomain.Proofs.wire_type_from_bits_total
 #print axioms RemoteDomain.Proofs.proto_key_decode_spec
+#print axioms RemoteDomain.Proofs.delimited_length_width
 #print axioms RemoteDomain.Proofs.varint_loop_progress
 #print axioms RemoteDomain.Proofs.varint_decode_progress
 #print axioms RemoteDomain.Proofs.control_manifest_round_trip

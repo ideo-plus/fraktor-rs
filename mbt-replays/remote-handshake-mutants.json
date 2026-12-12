@@ -20,7 +20,10 @@
     "crates/fraktor-remote-kernel/tests/remote_handshake_bug_send_request_from_callback_traces.json",
     "crates/fraktor-remote-kernel/tests/remote_handshake_bug_deliver_to_unregistered_zero_traces.json",
     "crates/fraktor-remote-kernel/tests/remote_handshake_reject_local_uid_traces.json",
-    "crates/fraktor-remote-kernel/tests/remote_handshake_bug_keep_deferred_after_completion_traces.json"
+    "crates/fraktor-remote-kernel/tests/remote_handshake_bug_keep_deferred_after_completion_traces.json",
+    "crates/fraktor-remote-kernel/tests/remote_handshake_hold_input_after_probe_traces.json",
+    "crates/fraktor-remote-kernel/tests/remote_handshake_drop_callback_deadline_traces.json",
+    "crates/fraktor-remote-kernel/tests/remote_handshake_drop_known_while_stopped_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py",
   "package": "fraktor-remote-kernel",

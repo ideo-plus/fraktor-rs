@@ -316,7 +316,63 @@ scenarios:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-330
+  SCN-RHS-017:
+    quint_runs: [inputAfterLivenessProbeTest]
+    quint_invariants: [probedInputWaitsForPull]
+    quint_actions: [acceptProbedInput, livenessTick, nextPull, sendUser]
+    mbt_replays: [mbt-replays/remote-handshake.json, mbt-replays/remote-handshake-mutants.json]
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_rejects_each_mutant
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:112-143
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:167-186
+  SCN-RHS-018:
+    quint_runs: [callbackDeadlineTest]
+    quint_invariants: [deadlineSettlesAtReturn]
+    quint_actions: [timeout, finishCallback, reentrantPull, pullStoppedLane]
+    mbt_replays: [mbt-replays/remote-handshake.json, mbt-replays/remote-handshake-mutants.json]
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_rejects_each_mutant
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-108
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:145-161
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-219
+  SCN-RHS-019:
+    quint_runs: [stoppedLaneUserDeliveryTest]
+    quint_invariants: [admissionFollowsOrigin]
+    quint_actions: [receiveUser, cancelLane, completeHandshake]
+    mbt_replays: [mbt-replays/remote-handshake.json, mbt-replays/remote-handshake-mutants.json]
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_rejects_each_mutant
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:232-256
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:263-287
 negative_control_runs:
+  bugWaitForAnotherPullAfterProbeTest:
+    ears_ids: [EARS-RHS-009, EARS-RHS-010]
+    breaks: [probedInputWaitsForPull]
+    mbt_replays: [mbt-replays/remote-handshake-mutants.json]
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:112-143
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:167-186
+  bugDiscardCallbackDeadlineTest:
+    ears_ids: [EARS-RHS-005]
+    breaks: [deadlineSettlesAtReturn]
+    mbt_replays: [mbt-replays/remote-handshake-mutants.json]
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:98-108
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:145-161
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:200-219
+  bugDropKnownWhileStoppedTest:
+    ears_ids: [EARS-RHS-008, EARS-RHS-015]
+    breaks: [admissionFollowsOrigin]
+    mbt_replays: [mbt-replays/remote-handshake-mutants.json]
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:232-256
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:263-287
   bugRejectLocalUidTest:
     ears_ids:
     - EARS-RHS-018
@@ -500,6 +556,11 @@ source_cases:
   scenarios:
   - SCN-RHS-008
 gaps:
+- id: GAP-RHS-003
+  issue: '#2569'
+  reason: 隔離済みの相手が HandshakeReq を再送した場合の登録と応答は段 1B の一時差で、段 2 で Pekko を実行して照合する。
+  ears_ids:
+  - EARS-RHS-007
 - id: GAP-RHS-002
   issue: '#2505'
   reason: 応答を制御ストリームで送ることは、remote_handshake.qnt の状態にストリームが無いので Quint の負の対照を持たない。型が保証するのは次の 2 つだけ：InboundConnection::receive の応答の口は ReplyRoute で、閉包を渡すと compile_fail になる（応答を黙って捨てる書き方は通らない）。kernel の接続のうち ControlSender なのは ControlConnection だけで、通常レーンの OutboundConnection を応答の口（OwnControlLane や &mut impl ControlSender）に渡すと compile_fail になる。ControlSender は公開の trait のままで、crate の外の実装は拒めない（MBT の再生が応答を観測するために実装する）。通常レーンで始めた相手が制御ストリームの応答で完了することは Rust の試験が受ける。接続の段で応答が制御ストリームに出ることの Quint と MBT を #2505 で追う。
