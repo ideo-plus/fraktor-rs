@@ -1,0 +1,174 @@
+name: Hosted Ubuntu MBT trial
+on:
+  workflow_call:
+    inputs:
+      arm:
+        type: string
+        required: true
+      cache:
+        type: string
+        required: true
+      mode:
+        type: string
+        required: true
+      proof:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  quint:
+    name: quint (mbt, ${{ inputs.cache }}, ${{ inputs.arm }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MBT_SOURCE_SHA: 22163af4d1d9aaf7e15b449159aec547099188b1
+      FRAKTOR_TEST_TIME_FACTOR: "3"
+      MBT_TRIAL_ARM: ${{ inputs.arm }}
+      MBT_TRIAL_CACHE: ${{ inputs.cache }}
+      MBT_TRIAL_MODE: ${{ inputs.mode }}
+      MBT_BASE_SHA: ''
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin current main and record the hosted runner
+        shell: bash
+        run: bash .github/mbt-real-steps/prepare.sh
+      - uses: Swatinem/rust-cache@v2
+        id: rust
+        if: ${{ inputs.cache == 'restored' }}
+        with:
+          save-if: "false"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Find the regular npm cache path
+        id: npm-path
+        if: ${{ inputs.cache == 'restored' }}
+        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: npm
+        if: ${{ inputs.cache == 'restored' }}
+        with:
+          path: ${{ steps.npm-path.outputs.path }}
+          key: node-cache-Linux-x64-npm-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache/restore@v5
+        id: evaluator
+        if: ${{ inputs.cache == 'restored' }}
+        with:
+          path: ~/.quint/rust-evaluator-v0.8.0
+          key: quint-evaluator-Linux-X64-v0.8.0-e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0
+      - name: Identify restored contents or confirm empty caches
+        shell: bash
+        env:
+          MBT_RUST_HIT: ${{ steps.rust.outputs.cache-hit }}
+          MBT_NPM_HIT: ${{ steps.npm.outputs.cache-hit }}
+          MBT_EVALUATOR_HIT: ${{ steps.evaluator.outputs.cache-hit }}
+        run: bash "$MBT_ARM_TOOLS/cache-state.sh"
+      - name: npm ci
+        run: npm ci
+      - name: Verify and prepare the stock evaluator
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$MBT_ARM_TOOLS/evaluator.sh"
+      - name: Record the installed Quint CLI and Rust evaluator
+        shell: bash
+        run: bash "$MBT_ARM_TOOLS/record-cli.sh"
+
+      - name: Exercise a failed cache directory setup
+        id: failed-frontend
+        if: ${{ inputs.proof }}
+        shell: bash
+        run: |
+          touch "$MBT_ARM_EVIDENCE/not-a-directory"
+          RUNNER_TEMP="$MBT_ARM_EVIDENCE/not-a-directory" bash "$MBT_ARM_TOOLS/frontend/enable.sh" 2>&1 | tee "$MBT_ARM_EVIDENCE/failed-setup.log"
+      - name: Check normal parsing after the failed setup step
+        if: ${{ inputs.proof }}
+        shell: bash
+        env:
+          FRAKTOR_QUINT_FRONTEND_PRELOAD: ${{ steps.failed-frontend.outputs.preload }}
+        run: |
+          if [[ -n "$FRAKTOR_QUINT_FRONTEND_PRELOAD" ]]; then
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$FRAKTOR_QUINT_FRONTEND_PRELOAD\""
+          fi
+          test -z "$FRAKTOR_QUINT_FRONTEND_PRELOAD"
+          mkdir "$MBT_ARM_EVIDENCE/setup-failure"
+          python3 "$MBT_ARM_TOOLS/prove.py" "$MBT_ARM_EVIDENCE/setup-failure" --setup-failure
+
+      - name: Reuse Quint frontend within hosted Ubuntu MBT
+        id: quint-frontend
+        if: ${{ inputs.mode == 'reuse' && runner.environment == 'github-hosted' && runner.os == 'Linux' && runner.arch == 'X64' }}
+        shell: bash
+        run: bash "$MBT_ARM_TOOLS/frontend/enable.sh"
+      - name: Verify the real step activation and cache fallbacks
+        if: ${{ inputs.proof }}
+        shell: bash
+        env:
+          FRAKTOR_QUINT_FRONTEND_PRELOAD: ${{ steps.quint-frontend.outputs.preload }}
+        run: |
+          if [[ -n "$FRAKTOR_QUINT_FRONTEND_PRELOAD" ]]; then
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$FRAKTOR_QUINT_FRONTEND_PRELOAD\""
+          fi
+          mkdir "$MBT_ARM_EVIDENCE/proofs"
+          python3 "$MBT_ARM_TOOLS/prove.py" "$MBT_ARM_EVIDENCE/proofs"
+
+      - name: quint-connect MBT
+        if: ${{ !inputs.proof }}
+        shell: bash
+        env:
+          FRAKTOR_QUINT_FRONTEND_PRELOAD: ${{ steps.quint-frontend.outputs.preload }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ env.MBT_ARM_BIN }}/replay
+        run: |
+          if [[ -n "$FRAKTOR_QUINT_FRONTEND_PRELOAD" ]]; then
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$FRAKTOR_QUINT_FRONTEND_PRELOAD\""
+          fi
+          export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$MBT_ARM_TOOLS/observe.cjs"
+          export PATH="$MBT_ARM_BIN:$PATH"
+          MBT_MEASURE_GROUP=kernel PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
+          MBT_MEASURE_GROUP=testkit PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
+
+      - name: ActorSelection ask and resolve_one MBT
+        if: ${{ !inputs.proof }}
+        shell: bash
+        env:
+          FRAKTOR_QUINT_FRONTEND_PRELOAD: ${{ steps.quint-frontend.outputs.preload }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ env.MBT_ARM_BIN }}/replay
+        run: |
+          if [[ -n "$FRAKTOR_QUINT_FRONTEND_PRELOAD" ]]; then
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$FRAKTOR_QUINT_FRONTEND_PRELOAD\""
+          fi
+          export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$MBT_ARM_TOOLS/observe.cjs"
+          export PATH="$MBT_ARM_BIN:$PATH"
+          MBT_MEASURE_GROUP=actor-selection PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "ActorSelection ask and resolve_one MBT" -- cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
+
+      - name: MBT replays are selected
+        if: ${{ !cancelled() && !inputs.proof }}
+        shell: bash
+        run: |
+          MBT_MEASURE_GROUP=selection "$MBT_ARM_TOOLS/measure" python3 scripts/mbt_test_selection.py --job quint check | tee "$MBT_ARM_EVIDENCE/selection.md"
+          date -u +%s.%N | tee "$MBT_ARM_EVIDENCE/selection-success.epoch"
+
+      - name: Report candidate MBT replay selection
+        if: ${{ !cancelled() && !inputs.proof && env.MBT_BASE_SHA != '' && env.MBT_BASE_SHA != '0000000000000000000000000000000000000000' }}
+        continue-on-error: true
+        shell: bash
+        run: python3 scripts/report_qnt_gaps.py --base "$MBT_BASE_SHA" --fetch-base --selection-job quint | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Confirm that the stock binaries were unchanged
+        if: ${{ !cancelled() }}
+        run: sha256sum -c "$MBT_ARM_EVIDENCE/binaries.sha256"
+      - name: Report that the part ran
+        if: ${{ !inputs.proof }}
+        run: echo "ran=true" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: real-steps-${{ inputs.cache }}-${{ inputs.arm }}
+          path: |
+            ${{ runner.temp }}/mbt-real-steps/evidence
+            ${{ runner.temp }}/mbt-test-lists
+          if-no-files-found: error
