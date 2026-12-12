@@ -3,7 +3,7 @@ name: CI
 # name, which GitHub uses when this is blank.
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host'
-    && format('MBT on one Ubuntu VM, {0}, {1}', github.sha, inputs.order)
+    && format('MBT order off-on-on-off on one Ubuntu VM, {0}', github.sha)
     || github.event_name == 'workflow_dispatch'
     && format('CI branch run {0} {1} jobs={2} mbt-cache={3}', github.ref_name, github.sha, inputs.jobs, inputs.mbt-compile-cache)
     || '' }}
@@ -62,12 +62,6 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
-
-      order:
-        description: Order of the two independent MBT trials
-        type: choice
-        options: [off-on, on-off]
-        default: off-on
 
 # A push to main runs one CI at a time, and a newer push replaces the one
 # waiting, so only the newest commit waits (#1839). The running one is not
@@ -1063,14 +1057,14 @@ jobs:
     uses: ./.github/workflows/ignored-tests.yml
 
   mbt-same-host:
-    name: quint (mbt same host)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host' && github.ref == 'refs/heads/bench/2585-mbt-same-host' }}
+    name: quint (mbt order)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'mbt-same-host' && github.ref == 'refs/heads/bench/2585-mbt-order' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       MBT_SOURCE_SHA: d9bb2344446e099e9e213a7aefd911d973e86b95
-    timeout-minutes: 37
+    timeout-minutes: 67
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1096,16 +1090,15 @@ jobs:
       - name: Freeze the initial Rust cache and runner identity
         shell: bash
         run: bash "$RUNNER_TEMP/mbt-same-host/tools/freeze.sh"
-      - name: Run two cold MBT trials on the same four CPUs
+      - name: Run four cold MBT trials on the same four CPUs
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          MBT_PAIR_ORDER: ${{ inputs.order }}
         run: bash "$RUNNER_TEMP/mbt-same-host/tools/pair.sh"
       - name: Save the result and partial logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: mbt-same-host
+          name: mbt-order
           path: ${{ runner.temp }}/mbt-same-host/evidence
           if-no-files-found: error
