@@ -470,7 +470,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: ${{ matrix.part == 'mbt' && 2 || 1 }}
+          fetch-depth: ${{ matrix.part == 'mbt' && 3 || 1 }}
       - name: Pin the MBT source SHA
         if: ${{ matrix.part == 'mbt' }}
         shell: bash
@@ -478,6 +478,7 @@ jobs:
           MBT_SOURCE_SHA: d9bb2344446e099e9e213a7aefd911d973e86b95
         run: |
           install -D -m 755 .github/mbt-measure.py "$RUNNER_TEMP/mbt-measure/measure"
+          cp -R .github/mbt-phase "$RUNNER_TEMP/mbt-measure/phase"
           git checkout --detach "$MBT_SOURCE_SHA"
           printf 'Measurement workflow SHA: %s\nMBT source SHA: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD)"
       # Only the MBT part builds Rust; the others would save an empty cache.
@@ -527,6 +528,7 @@ jobs:
           rustc -Vv
           node -p 'JSON.stringify({version:process.version, cpus:require("node:os").cpus().length, parallelism:require("node:os").availableParallelism()})'
           python3 --version
+          bash "$measure_dir/phase/setup.sh"
       - name: quint typecheck, test, and a short run
         if: ${{ matrix.part == 'specs' }}
         env:
@@ -545,13 +547,13 @@ jobs:
       - name: quint-connect MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
-          MBT_MEASURE_GROUP=kernel PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
-          MBT_MEASURE_GROUP=testkit PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
+          MBT_MEASURE_GROUP=kernel PATH="$RUNNER_TEMP/mbt-measure/phase/bin:$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api _mbt_test:: -- --ignored
+          MBT_MEASURE_GROUP=testkit PATH="$RUNNER_TEMP/mbt-measure/phase/bin:$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" -- cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
 
       - name: ActorSelection ask and resolve_one MBT
         if: ${{ matrix.part == 'mbt' }}
         run: |
-          MBT_MEASURE_GROUP=actor-selection PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "ActorSelection ask and resolve_one MBT" -- cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
+          MBT_MEASURE_GROUP=actor-selection PATH="$RUNNER_TEMP/mbt-measure/phase/bin:$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "ActorSelection ask and resolve_one MBT" -- cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
       - name: MBT replays are selected
         if: ${{ !cancelled() && matrix.part == 'mbt' }}
         run: MBT_MEASURE_GROUP=selection "$RUNNER_TEMP/mbt-measure/measure" python3 scripts/mbt_test_selection.py --job quint check

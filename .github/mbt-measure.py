@@ -77,12 +77,38 @@ def emit(event, stage, **fields):
     print("MBT_TIME " + json.dumps({"event": event, "stage": stage, **fields}), file=sys.stderr, flush=True)
 
 
-def measure(stage, command):
+class PhaseLog:
+    def __init__(self, stage):
+        self.stage = stage
+        self.directory = Path(os.environ["RUNNER_TEMP"]) / "mbt-measure" / stage.replace(":", "-")
+        self.directory.mkdir()
+        self.offsets = dict.fromkeys(("process", "node", "rust"), 0)
+
+    def forward(self):
+        for source, offset in self.offsets.items():
+            path = self.directory / f"{source}.jsonl"
+            if not path.exists():
+                continue
+            with path.open("rb") as feed:
+                feed.seek(offset)
+                for line in feed:
+                    if not line.endswith(b"\n"):
+                        break
+                    record = json.loads(line)
+                    print("MBT_PHASE " + json.dumps({"stage": self.stage, "source": source, **record},
+                                                    separators=(",", ":")), file=sys.stderr)
+                    self.offsets[source] += len(line)
+        sys.stderr.flush()
+
+
+def measure(stage, command, profile=False):
     cgroup = cgroup_dir()
     emit("begin", stage, counters=counters(cgroup))
     usage_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    process = subprocess.Popen(command)
+    phase = PhaseLog(stage) if profile else None
+    env = dict(os.environ, FRAKTOR_PHASE_LOG=str(phase.directory)) if phase else None
+    process = subprocess.Popen(command, env=env)
     while True:
         try:
             status = process.wait(timeout=15)
@@ -90,12 +116,16 @@ def measure(stage, command):
         except subprocess.TimeoutExpired:
             emit("sample", stage, wall_s=time.monotonic() - started,
                  **live_processes(process.pid), counters=counters(cgroup))
+            if phase:
+                phase.forward()
     wall = time.monotonic() - started
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     user = usage.ru_utime - usage_before.ru_utime
     system = usage.ru_stime - usage_before.ru_stime
     emit("end", stage, wall_s=wall, user_s=user, system_s=system,
          cpu_s=user + system, exit_code=status, counters=counters(cgroup))
+    if phase:
+        phase.forward()
     return status if status >= 0 else 128 - status
 
 
@@ -109,7 +139,7 @@ def main():
             return measure(f"{group}:build", command)
         os.execv(command[0], command)
     stage = f"{group}:replay" if tool == "replay" else group
-    return measure(stage, args)
+    return measure(stage, args, profile=tool == "replay")
 
 
 if __name__ == "__main__":
