@@ -49,6 +49,7 @@
 // the traces, the stepped stop included.
 module function_ref {
   type Action = Init | AddRef({ parent: int }) | RemoveRef({ r: int })
+    | RejectWrongParent({ parent: int, r: int })
     | StopActor({ a: int }) | WatchByActor({ r: int }) | WatchByRef({ w: int, r: int })
     | WatchByRefDelivery({ w: int, r: int }) | UnwatchByRef({ w: int, r: int })
     | SendTo({ r: int, fromNoSender: bool }) | BeginStop({ a: int }) | StopNextRef | CallbackFails | FinishStop | Escape
@@ -229,6 +230,15 @@ module function_ref {
   }
 
   action removeRef(r: int): bool = removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))
+
+  // Children.scala:97-98 compares the registering parent's identity.
+  action rejectWrongParent(parent: int, r: int): bool = all {
+    registered.contains(r),
+    parent != parentOfRef(parentOf, r),
+    lastAction' = RejectWrongParent({ parent: parent, r: r }),
+    keepRefVars,
+    keepStopVars,
+  }
 
   // #475: the executor keeps an ownership key after the ref is gone.
   action removeRefBugKeepsOwnedKey(r: int): bool = removeRefWithKeys(r, ownedKeys)
@@ -717,6 +727,12 @@ module function_ref {
       .expect(ownedKeys == Set((0, 2), (1, 1)))
       .then(removeRef(0))
       .expect(ownedKeys == Set((1, 1)) and invariant)
+
+  run aDifferentParentCannotRemoveTheRefTest =
+    init
+      .then(addRef(2))
+      .then(rejectWrongParent(1, 0))
+      .expect(registered == Set(0) and ownedKeys == Set((0, 2)) and invariant)
 
   run bugRemovalKeepsAnOwnedKeyTest =
     init

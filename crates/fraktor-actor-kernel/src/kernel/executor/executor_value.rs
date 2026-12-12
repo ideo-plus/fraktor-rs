@@ -5845,7 +5845,7 @@ impl SharedTables {
   pub(crate) fn remove_function_ref(&self, parent: &ActorRef, target: &FunctionRef) {
     let target = target.as_actor_ref();
     assert!(
-      target.path().parent() == parent.path(),
+      target.parent_key() == Some(parent.key()),
       "removeFunctionRef: {} is not a function ref of {}",
       target.path(),
       parent.path()
@@ -5859,7 +5859,7 @@ impl SharedTables {
   /// Removes `target` if it is a live function reference registered under
   /// `parent`, returning `true` when it was removed.
   pub(crate) fn try_remove_function_ref(&self, parent: &ActorRef, target: &ActorRef) -> bool {
-    if target.path().parent() != parent.path() {
+    if target.parent_key() != Some(parent.key()) {
       return false;
     }
     let present = self.inner.with(|s| s.function_refs.contains(target));

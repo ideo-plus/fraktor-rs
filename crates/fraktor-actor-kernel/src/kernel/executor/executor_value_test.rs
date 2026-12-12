@@ -7936,6 +7936,26 @@ fn owns_recognizes_stopped_function_refs_and_rejects_foreign_dead_letters_and_dr
   assert!(!executor.owns(&from_dropped), "function ref from a dropped executor must not be owned");
 }
 
+#[test]
+fn function_ref_removal_checks_the_parent_incarnation() {
+  let executor = death_watch_executor();
+  let stale = executor.try_spawn_user(Props::empty(), Some("owner")).unwrap();
+  executor.stop(&stale);
+  executor.run_until_idle();
+  let parent = executor.try_spawn_user(Props::empty(), Some("owner")).unwrap();
+  assert_eq!(stale.path(), parent.path());
+  assert_ne!(stale, parent);
+  let target = executor.add_function_ref(&parent, |_, _| {});
+  let target_ref = target.as_actor_ref();
+
+  assert!(!executor.try_remove_function_ref(&stale, &target_ref));
+  assert!(catch_unwind(std_panic::AssertUnwindSafe(|| executor.remove_function_ref(&stale, &target))).is_err());
+  assert!(!executor.is_actor_terminated(&target_ref));
+  executor.remove_function_ref(&parent, &target);
+  executor.remove_function_ref(&parent, &target);
+  assert!(executor.is_actor_terminated(&target_ref));
+}
+
 fn assert_state_timer_cancellation(
   arm: impl FnOnce(&mut Executor, ActorKey),
   [other_states, own_names, other_names]: [usize; 3],

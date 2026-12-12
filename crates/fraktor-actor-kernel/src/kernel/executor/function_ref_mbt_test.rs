@@ -64,6 +64,7 @@ const PROBE_ID: i64 = 999;
 const SPEC: &str = "../../crates/fraktor-actor/specs/function_ref.qnt";
 const NAMED_RUN_SEED: &str = "0x896";
 const REMOVAL_RUN: &str = "removingARefReleasesOnlyItsOwnedKeyTest";
+const WRONG_PARENT_RUN: &str = "aDifferentParentCannotRemoveTheRefTest";
 const SIBLING_STOP_RUN: &str = "aCallbackStopsAnUnwatchedSiblingOnceTest";
 const WATCH_ENDED_RUN: &str = "watchingAnEndedRefRegistersUntilUnwatchTest";
 const NO_SENDER_RUN: &str = "noSenderReachesTheFunctionAsNoneTest";
@@ -666,6 +667,15 @@ impl Driver for FunctionRefDriver {
           | None => self.remove_ref_now(r as usize)?,
         }
       },
+      | "RejectWrongParent" => {
+        let parent = self.actor_ref(pick_i64(step, "parent")?)?;
+        let reference = &self.frefs[pick_i64(step, "r")? as usize].1;
+        assert!(!self.executor().try_remove_function_ref(parent, &reference.as_actor_ref()));
+        let removal = panic::catch_unwind(AssertUnwindSafe(|| {
+          self.executor().remove_function_ref(parent, reference);
+        }));
+        assert!(removal.is_err(), "removal from a different parent's cell must panic");
+      },
       | "BeginStop" => {
         let a = pick_i64(step, "a")?;
         let pending: Vec<i64> = self
@@ -879,6 +889,12 @@ fn removing_a_ref_releases_only_its_owned_key() {
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
+fn a_different_parent_cannot_remove_the_ref() {
+  run_test(FunctionRefDriver::default(), named_run(WRONG_PARENT_RUN)).unwrap();
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn a_callback_stops_an_unwatched_sibling_once() {
   run_test(FunctionRefDriver::default(), named_run(SIBLING_STOP_RUN)).unwrap();
 }
@@ -912,6 +928,19 @@ fn function_ref_rejects_each_mutant() {
         run: WATCH_ENDED_RUN,
         at: "WatchByRef",
         differs: |model, rust| !model.watching.contains(&(0, 1)) && rust.watching.contains(&(0, 1)),
+      },
+      RunMutant {
+        name: "wrong-parent-removes-the-ref",
+        from: "lastAction' = RejectWrongParent({ parent: parent, r: r }),\n    keepRefVars,",
+        to: "lastAction' = RejectWrongParent({ parent: parent, r: r }),\n    endRefs(Set(r), ownedKeys.filter(p => p._1 != r)),",
+        run: WRONG_PARENT_RUN,
+        at: "RejectWrongParent",
+        differs: |model, rust| {
+          model.registered.is_empty()
+            && rust.registered == BTreeSet::from([0])
+            && model.owned_keys.is_empty()
+            && rust.owned_keys == BTreeSet::from([(0, 2)])
+        },
       },
       RunMutant {
         name: "orphan-refs",
