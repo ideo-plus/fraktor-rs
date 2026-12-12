@@ -5,9 +5,9 @@
 # QUINT_CHECK_JOBS defaults to 4 and is capped at the number of CPUs.
 # QUINT_SHARD=k with QUINT_SHARDS=n checks shard k of n (#2541). Shard k
 # typechecks and tests the specs of ranks k, k+n, k+2n, ... (ranked by size,
-# largest first), and simulates every spec with its 1/n share of the 10000
-# samples: the simulation of one spec took up to 928 s, so no split by spec
-# alone keeps a shard short. Without both, every spec is checked in full.
+# largest first) and simulates every spec. Divide the 10000 samples per spec
+# evenly and hand out any remainder one sample at a time, starting at shard 1.
+# Without both settings, every spec is checked in full.
 # Design: docs/design/quint-in-ci.md.
 set -uo pipefail
 shopt -s nullglob
@@ -132,7 +132,7 @@ if [ "$owned" -eq 0 ]; then
   echo "::error::Shard $shard of $shards has no spec: there are ${#specs[@]}"
   exit 1
 fi
-samples=$(( (10000 + shards - 1) / shards ))
+samples=$((10000 / shards + (shard <= 10000 % shards)))
 if [ "$shards" -gt 1 ]; then
   echo "::notice::Shard $shard of $shards typechecks and tests $owned of ${#specs[@]} specs and simulates each with $samples samples"
 fi

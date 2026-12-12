@@ -26,11 +26,10 @@ import subprocess
 import sys
 
 # mutants runs the quint run mutant checks apart from specs, whose time is near its bound (#1743).
-# Each part is (name, timeout in minutes, shards). specs and fixtures run as two
-# shards each, since one specs job took 18.7 of its 20 minutes on ubuntu-latest
-# (#2541); scripts/quint-check-specs.sh and scripts/quint_fixture_checks.py
-# split the work by QUINT_SHARD and QUINT_SHARDS.
-PARTS = (("specs", 20, 2), ("mbt", 15, 1), ("fixtures", 25, 2), ("mutants", 5, 1))
+# Each part is (name, timeout in minutes, shards). With two specs shards, one
+# took 974 s on fraktor (#2541). A third shard reduces each job's simulation
+# share. scripts/quint_fixture_checks.py splits fixtures into two shards.
+PARTS = (("specs", 20, 3), ("mbt", 15, 1), ("fixtures", 25, 2), ("mutants", 5, 1))
 SPEC_PARTS = {"specs", "fixtures", "mutants"}
 SPEC_INPUTS = re.compile(
     r"\.qnt$"
