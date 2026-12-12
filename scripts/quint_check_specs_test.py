@@ -4,6 +4,7 @@
 
 import fcntl
 import json
+import re
 import os
 import resource
 import signal
@@ -17,6 +18,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("quint-check-specs.sh").resolve()
 RUN_OPTIONS = ["--invariant=invariant", "--max-steps=20", "--max-samples=10000", "--verbosity=2", "--n-threads=1"]
+SAMPLES = re.compile(r"--max-samples=([1-9][0-9]*)")
 MODEL = """module shared {
   var value: int
   action init = value' = 0
@@ -74,7 +76,10 @@ def fake_quint(command, *args):
     if command == "test":
         print("  1 passing")
         return 0
-    if command == "run" and options == RUN_OPTIONS:
+    samples = next((SAMPLES.fullmatch(o) for o in options if SAMPLES.fullmatch(o)), None)
+    if command == "run" and samples and [o for o in options if o != samples.group(0)] == \
+            [o for o in RUN_OPTIONS if not SAMPLES.fullmatch(o)]:
+        print(f"samples {samples.group(1)}")
         if mode == "broken invariant":
             sys.exit("Invariant violated")
         if mode == "full log":
@@ -87,6 +92,22 @@ def fake_quint(command, *args):
         print(f"Trace length statistics: max={1 if mode == 'no step' else 21}, min=21")
         return 0
     sys.exit(f"unexpected Quint invocation: {command} {options}")
+
+
+def shard_coverage(checked: list[list[str]], specs: list[str]) -> tuple[list[str], list[str]]:
+    """The specs no shard checked, and the specs more than one shard checked (#2541)."""
+    counts = {spec: 0 for spec in specs}
+    for shard in checked:
+        for spec in shard:
+            counts[spec] = counts.get(spec, 0) + 1
+    return sorted(s for s, n in counts.items() if n == 0), sorted(s for s, n in counts.items() if n > 1)
+
+
+def simulation_gaps(simulated: list[dict[str, int]], specs: list[str]) -> list[str]:
+    """The specs with a sample total other than 10000, or that a shard did not simulate (#2541)."""
+    return sorted(spec for spec in specs
+                  if sum(counts.get(spec, 0) for counts in simulated) != 10000
+                  or any(counts.get(spec, 0) == 0 for counts in simulated))
 
 
 def full_log():
@@ -120,17 +141,17 @@ class QuintCheckSpecsTest(unittest.TestCase):
             "TMPDIR": str(self.scratch),
         }
 
-    def spec(self, crate, mode="ok", name="shared"):
+    def spec(self, crate, mode="ok", name="shared", padding=0):
         path = Path("crates", crate, "specs", f"{name}.qnt")
         fixture = self.root / path
         fixture.parent.mkdir(parents=True)
-        fixture.write_text(f"// {mode}\n{MUTANTS.get(mode, MODEL)}")
+        fixture.write_text(f"// {mode}\n{MUTANTS.get(mode, MODEL)}" + "// pad\n" * padding)
         return str(path)
 
-    def check(self, jobs="4", preexec_fn=None):
+    def check(self, jobs="4", preexec_fn=None, script=SCRIPT, **env):
         result = subprocess.run(
-            ["bash", str(SCRIPT)], cwd=self.root, capture_output=True, text=True, timeout=45,
-            env={**self.env, "QUINT_CHECK_JOBS": jobs}, preexec_fn=preexec_fn,
+            ["bash", str(script)], cwd=self.root, capture_output=True, text=True, timeout=45,
+            env={**self.env, "QUINT_CHECK_JOBS": jobs, **env}, preexec_fn=preexec_fn,
         )
         self.assertEqual(list(self.scratch.iterdir()), [])
         return result
@@ -150,7 +171,7 @@ class QuintCheckSpecsTest(unittest.TestCase):
             elif current is not None:
                 groups[current].append(line)
             else:
-                self.assertTrue(line.startswith("::error file="), line)
+                self.assertTrue(line.startswith(("::error file=", "::notice::Shard ")), line)
         self.assertIsNone(current)
         return groups
 
@@ -219,6 +240,103 @@ class QuintCheckSpecsTest(unittest.TestCase):
                         os.kill(int(worker.read_text()), signal.SIGKILL)
                     except ProcessLookupError:
                         pass
+
+    def shard_runs(self, shards, script=SCRIPT, failed=None):
+        """Per shard of `shards`: the specs it typechecked, and the samples it simulated of each spec.
+
+        Each run must pass, unless `failed` is a list, which then collects the failed shards.
+        """
+        typechecked, simulated = [], []
+        for shard in range(1, shards + 1):
+            result = self.check(script=script, QUINT_SHARD=str(shard), QUINT_SHARDS=str(shards))
+            if failed is not None and result.returncode != 0:
+                failed.append(shard)
+            else:
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            groups = self.groups(result.stdout)
+            typechecked.append([spec for spec, lines in groups.items() if f"stdout typecheck {spec}" in lines])
+            simulated.append({spec: sum(int(line.split()[1]) for line in lines if line.startswith("samples "))
+                              for spec, lines in groups.items()})
+        return typechecked, simulated
+
+    def checked_by_shards(self, shards, script=SCRIPT):
+        return self.shard_runs(shards, script)[0]
+
+    def ranked_specs(self, count):
+        """`count` specs of distinct sizes, returned largest first."""
+        return [self.spec(f"crate-{i}", padding=10 * (count - i)) for i in range(count)]
+
+    def test_the_shards_check_every_spec_once(self):
+        specs = self.ranked_specs(7)
+        whole = self.check()
+        self.assertEqual(whole.returncode, 0, whole.stdout + whole.stderr)
+        self.assertEqual(sorted(self.groups(whole.stdout)), sorted(specs))
+        for samples in ([10000], [5000, 5000], [3334, 3333, 3333]):
+            shards = len(samples)
+            with self.subTest(shards=shards):
+                checked, simulated = self.shard_runs(shards)
+                self.assertEqual(shard_coverage(checked, specs), ([], []))
+                self.assertTrue(all(checked), checked)
+                self.assertEqual(simulation_gaps(simulated, specs), [])
+                for spec in specs:
+                    self.assertEqual([counts[spec] for counts in simulated], samples, spec)
+
+    def test_the_largest_specs_go_to_different_shards(self):
+        specs = self.ranked_specs(5)
+        first, second = self.checked_by_shards(2)
+        self.assertEqual(first, sorted([specs[0], specs[2], specs[4]]))
+        self.assertEqual(second, sorted([specs[1], specs[3]]))
+
+    def test_a_shard_that_drops_or_repeats_a_spec_is_caught(self):
+        # Negative controls: copies of the script whose shards drop the largest spec, or all take it.
+        specs = self.ranked_specs(4)
+        source = SCRIPT.read_text()
+        condition = 'if [ $((rank % shards)) -eq $((shard - 1)) ]; then'
+        self.assertEqual(source.count(condition), 1)
+        broken = {
+            "drops": condition.replace("; then", " && [ $rank -ne 0 ]; then"),
+            "repeats": condition.replace("; then", " || [ $rank -eq 0 ]; then"),
+        }
+        for mistake, replacement in broken.items():
+            with self.subTest(mistake=mistake):
+                copy = self.root / f"{mistake}.sh"
+                copy.write_text(source.replace(condition, replacement))
+                missing, repeated = shard_coverage(self.checked_by_shards(2, script=copy), specs)
+                self.assertEqual((missing, repeated), ([specs[0]], []) if mistake == "drops" else ([], [specs[0]]))
+
+    def test_a_shard_that_skips_or_changes_its_share_of_the_samples_is_caught(self):
+        specs = self.ranked_specs(4)
+        source = SCRIPT.read_text()
+        allocation = "samples=$((10000 / shards + (shard <= 10000 % shards)))"
+        broken = {
+            "own only": ('for i in "${order[@]}"; do\n', 'for i in "${order[@]}"; do\n    [ "${roles[i]}" = own ] || continue\n'),
+            "short": (allocation, "samples=$((10000 / shards))"),
+            "rounded up": (allocation, "samples=$(((10000 + shards - 1) / shards))"),
+        }
+        for mistake, (old, new) in broken.items():
+            with self.subTest(mistake=mistake):
+                self.assertEqual(source.count(old), 1)
+                copy = self.root / f"{mistake.replace(' ', '_')}.sh"
+                copy.write_text(source.replace(old, new))
+                failed = []
+                _, simulated = self.shard_runs(3, script=copy, failed=failed)
+                self.assertEqual(failed if mistake == "own only" else simulation_gaps(simulated, specs),
+                                 [1, 2, 3] if mistake == "own only" else sorted(specs))
+
+    def test_a_shard_outside_the_count_or_a_lone_setting_fails(self):
+        self.spec("a")
+        for env in ({"QUINT_SHARD": "3", "QUINT_SHARDS": "2"}, {"QUINT_SHARD": "0", "QUINT_SHARDS": "2"},
+                    {"QUINT_SHARD": "1"}, {"QUINT_SHARDS": "2"}, {"QUINT_SHARD": "x", "QUINT_SHARDS": "2"}):
+            with self.subTest(env=env):
+                result = self.check(**env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("QUINT_SHARD and QUINT_SHARDS must be set together", result.stdout)
+
+    def test_a_shard_without_a_spec_fails(self):
+        self.spec("a")
+        result = self.check(QUINT_SHARD="2", QUINT_SHARDS="2")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Shard 2 of 2 has no spec", result.stdout)
 
     def wait_for(self, path):
         deadline = time.monotonic() + 10

@@ -641,7 +641,20 @@ fi
 
 
 def parts(event: str, base_ref: str, paths: list[str]) -> list[str]:
-    return [entry["part"] for entry in choose(event, base_ref, paths)]
+    return list(dict.fromkeys(entry["part"] for entry in choose(event, base_ref, paths)))
+
+
+def unsharded_parts(matrix: list[dict]) -> list[str]:
+    """The parts of a matrix that leave out a shard, repeat one, or reuse a job name (#2541)."""
+    shards_of = {part: shards for part, _, shards in ci_quint_parts.PARTS}
+    bad = []
+    for part in dict.fromkeys(entry["part"] for entry in matrix):
+        legs = [entry for entry in matrix if entry["part"] == part]
+        if sorted(entry["shard"] for entry in legs) != list(range(1, shards_of[part] + 1)) \
+                or any(entry["shards"] != shards_of[part] for entry in legs):
+            bad.append(part)
+    labels = [entry["label"] for entry in matrix]
+    return bad + (["duplicate labels"] if len(labels) != len(set(labels)) else [])
 
 
 def gate_script(workflow: dict) -> str:
@@ -758,8 +771,39 @@ class QuintSpecPartsOnPullRequests(unittest.TestCase):
         self.assertIn("quint typecheck, test, and a short run", steps_of_part(job, "specs"))
         self.assertTrue({"quint mutants of condition_one_clones.qnt", "quint mutants of actor_termination.qnt"}
                         <= set(steps_of_part(job, "mutants")))
-        self.assertTrue({"execution permit traces are current", "condition_one_clones sections are current",
-                         "quint run fixtures match the specs"} <= set(steps_of_part(job, "fixtures")))
+        self.assertIn("quint run fixtures match the specs", steps_of_part(job, "fixtures"))
+
+    def test_every_matrix_holds_every_shard_of_each_chosen_part(self):
+        # quint-ran comes from any one leg of the matrix, so a part must never run without one of its shards.
+        cases = [(event, base_ref, paths) for event, base_ref in
+                 (("pull_request", "main"), ("merge_group", ""), ("push", ""), ("workflow_dispatch", ""))
+                 for paths in ([], OTHER_PATHS, SPEC_INPUT_PATHS[:1])]
+        for event, base_ref, paths in cases:
+            with self.subTest(event=event, paths=paths[:1]):
+                self.assertEqual(unsharded_parts(choose(event, base_ref, paths)), [])
+        self.assertEqual(unsharded_parts(ci_quint_parts.matrix_of([p for p, _, _ in ci_quint_parts.PARTS])), [])
+        self.assertEqual({p: n for p, _, n in ci_quint_parts.PARTS if n > 1}, {"specs": 3, "fixtures": 2})
+
+    def test_a_matrix_without_a_shard_is_caught(self):
+        matrix = choose("push", "", [])
+        for index, entry in enumerate(matrix):
+            if entry["shards"] > 1:
+                with self.subTest(label=entry["label"]):
+                    self.assertEqual(unsharded_parts(matrix[:index] + matrix[index + 1:]), [entry["part"]])
+        self.assertEqual(unsharded_parts(matrix + matrix[:1]), [matrix[0]["part"], "duplicate labels"])
+
+    def test_each_shard_has_its_own_job_name_and_passes_its_shard_on(self):
+        job = load("ci.yml")["jobs"]["quint"]
+        self.assertEqual(job["name"], "quint (${{ matrix.label }})")
+        legs = [(entry["label"], entry["timeout"]) for entry in choose("push", "", [])]
+        self.assertEqual(legs, [("specs 1/3", 20), ("specs 2/3", 20), ("specs 3/3", 20), ("mbt", 15),
+                                ("fixtures 1/2", 25), ("fixtures 2/2", 25), ("mutants", 5)])
+        for name in ("quint typecheck, test, and a short run", "quint run fixtures match the specs"):
+            step = next(step for step in job["steps"] if step.get("name") == name)
+            self.assertEqual(step["env"], {"QUINT_SHARD": "${{ matrix.shard }}",
+                                           "QUINT_SHARDS": "${{ matrix.shards }}"}, name)
+        fixtures = next(step for step in job["steps"] if step.get("name") == "quint run fixtures match the specs")
+        self.assertEqual(fixtures["run"].strip(), "python3 scripts/quint_fixture_checks.py")
 
     def test_a_spec_check_that_never_runs_is_caught(self):
         job = load("ci.yml")["jobs"]["quint"]
@@ -1465,6 +1509,36 @@ class QuintNetReport(unittest.TestCase):
         self.assertEqual(quint_net_report.failed_parts(jobs), ["quint (specs)"])
         self.assertEqual(quint_net_report.failed_parts(jobs[1:]), [])
 
+    def test_failures_of_the_shards_of_a_net_part_are_reported(self):
+        # specs and fixtures run as shards since #2541; the names before it matched only by suffix.
+        jobs = [{"name": "Run CI / quint (specs 3/3)", "conclusion": "failure"},
+                {"name": "quint (fixtures 2/2)", "conclusion": "failure"},
+                {"name": "quint (specs 2/3)", "conclusion": "success"},
+                {"name": "quint (mbt)", "conclusion": "failure"}]
+        self.assertEqual(quint_net_report.failed_parts(jobs), ["Run CI / quint (specs 3/3)", "quint (fixtures 2/2)"])
+        before = [job["name"] for job in jobs if job["conclusion"] == "failure"
+                  and job["name"].endswith(quint_net_report.NET_PARTS)]
+        self.assertEqual(before, [])
+        self.assertEqual(quint_net_report.quint_part("Run CI / quint (specs 10/12)"), "quint (specs)")
+        self.assertEqual(quint_net_report.quint_part("quint (mbt)"), "quint (mbt)")
+        self.assertEqual(quint_net_report.quint_part("check"), "check")
+
+    def test_reports_a_timeout_of_a_spec_shard(self):
+        job_id = 149792383637
+        job = self.cancelled_job("quint (specs 2/2)", job_id, 1000080811, "2026-12-11T06:29:18Z", "2026-12-11T06:49:35Z")
+        messages = ["The job has exceeded the maximum execution time of 20m0s"]
+        issues = self.report_run(48727941304, [job], {job_id: messages})
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (specs)（時間切れ）", issues[0])
+
+    def test_failures_of_both_shards_of_a_part_share_one_issue(self):
+        # The issue is per part and reason (#2556), whichever shard failed (#2541).
+        jobs = [{"name": "quint (specs 1/2)", "conclusion": "failure"},
+                {"name": "quint (specs 2/2)", "conclusion": "failure"}]
+        issues = self.report_run(2541, jobs, {})
+        self.assertEqual(len(issues), 1)
+        self.assertIn("- quint (specs)\n", issues[0])
+
     def test_reports_a_mutants_failure_with_the_merge_group_recovery(self):
         jobs = [{"name": "quint (mutants)", "conclusion": "failure"}]
         issues = self.report_run(2515, jobs, {})
@@ -1662,6 +1736,20 @@ class MergeGroupGateTakesASelfHostedRunner(unittest.TestCase):
         self.assertEqual(evaluate(runs_on, ci_context("pull_request", head_repo="fork/fraktor-rs")), "ubuntu-latest")
         for event in ("push", "workflow_dispatch"):
             self.assertEqual(evaluate(runs_on, ci_context(event)), "ubuntu-latest", event)
+
+    def test_a_manual_run_takes_the_merge_group_runner_only_when_asked(self):
+        # The runner input measures quint as a merge group runs it (#2541); other events ignore it.
+        ci = load("ci.yml")
+        self.assertEqual(ci["on"]["workflow_dispatch"]["inputs"]["runner"]["default"], "ubuntu-latest")
+        for job in ("quint-parts", "quint"):
+            runs_on = ci["jobs"][job]["runs-on"]
+            for runner, expected in (("fraktor", SELF_HOSTED_LABELS), ("ubuntu-latest", "ubuntu-latest")):
+                context = {**ci_context("workflow_dispatch"), "inputs": {"runner": runner}}
+                self.assertEqual(evaluate(runs_on, context), expected, (job, runner))
+            for event, expected in (("push", "ubuntu-latest"), ("merge_group", SELF_HOSTED_LABELS),
+                                    ("pull_request", SELF_HOSTED_PR_LABELS)):
+                context = {**ci_context(event), "inputs": {"runner": "fraktor"}}
+                self.assertEqual(evaluate(runs_on, context), expected, (job, event))
 
     def test_before_the_merge_group_queued_behind_github(self):
         self.assertNotEqual(evaluate("ubuntu-latest", ci_context("merge_group")), SELF_HOSTED_LABELS)

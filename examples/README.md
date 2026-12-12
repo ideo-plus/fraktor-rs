@@ -101,6 +101,10 @@ uv run python3 scripts/check_examples_output.py --all-features
 | 38 | `typed_adapted_response` | `message_adapter` で開始・進捗・完了を受け取り、翻訳結果を依頼元へ返す | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#adapted-response`） |
 | 39 | `typed_actor_ask` | `ActorContext::ask` で応答を自分宛てのメッセージに変換し、依頼 ID を保持する | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#actor-ask`） |
 | 40 | `typed_actor_ask_with_status` | `ActorContext::ask_with_status` で `StatusReply` から成功値と拒否理由を取り出す | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/InteractionPatternsSpec.scala`（`#actor-ask-with-status`） |
+| 41 | `typed_supervision_strategies` | `restart` と `resume` で失敗後の状態を比べ、エラー型ごとの監督と再起動の上限を確かめる | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/supervision/SupervisionCompileOnly.scala`（`#restart`、`#resume`、`#restart-limit`、`#multiple`、`#wrap`、`#top-level`） |
+| 42 | `typed_supervision_lifecycle` | 再起動時に子を作り直す場合と維持する場合を比べ、`PreRestart` と `PostStop` を受け取る | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/supervision/SupervisionCompileOnly.scala`（`#restart-stop-children`、`#restart-keep-children`、`#restart-PreRestart-signal`） |
+| 43 | `typed_supervision_backoff` | ローカルアクターで `restart_with_backoff` の再起動間隔が伸びることを確かめる | 中級 | typed | `cluster-typed/src/test/scala/docs/org/apache/pekko/cluster/typed/SingletonCompileOnlySpec.scala`（`#backoff` の監督戦略） |
+| 44 | `typed_supervision_bubbling` | `Terminated` を処理しない親が `DeathPactException` で順に失敗し、最上位のアクターが再起動する | 中級 | typed | `actor-typed-tests/src/test/scala/docs/org/apache/pekko/typed/FaultToleranceDocSpec.scala`（`#bubbling-example`） |
 
 ### テスト例（`examples/tests/`）
 
