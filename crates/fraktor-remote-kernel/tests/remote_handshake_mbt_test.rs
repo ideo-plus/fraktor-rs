@@ -260,7 +260,7 @@ impl Harness {
         self.responded_since_idle = false;
       },
       | "livenessTick" => self.association.on_timer(TimerKey::LivenessProbe),
-      | "receiveHandshake" | "receiveWith" => {
+      | "receiveHandshake" | "receiveWith" | "rejectLocalUid" => {
         let message = handshake(args[0]);
         let control = args[1] == "true";
         let responded = control
@@ -388,6 +388,12 @@ fn with(actual: &Value, changes: Value) -> Value {
 
 #[test]
 fn remote_handshake_rejects_each_mutant() {
+  let (step, action, actual, expected) =
+    divergence(include_str!("remote_handshake_reject_local_uid_traces.json"), "bugRejectLocalUidTest");
+  assert_eq!((step, action.as_str()), (1, "rejectLocalUid(ResponseFrom({ ...remote, uid: local.uid }), true)"));
+  assert_eq!(actual["deferred"]["tag"], json!("Completing"));
+  assert_eq!(expected, with(&actual, json!({ "deferred": unit("NoCompletion") })));
+
   let (step, action, actual, expected) = divergence(
     include_str!("remote_handshake_bug_deliver_to_unregistered_zero_traces.json"),
     "bugDeliverToUnregisteredZeroTest",
@@ -445,7 +451,7 @@ fn remote_handshake_rejects_each_mutant() {
     "bugSendRequestFromCompletionCallbackTest",
   );
   assert_eq!((step, action.as_str()), (4, "reenterWith(false)"));
-  assert_eq!(expected, with(&actual, json!({ "requests": 2, "output": expected["output"].clone() })));
+  assert_eq!(expected, with(&actual, json!({ "requests": 2, "output": expected["output"].clone(), "demand": false })));
 
   let (step, action, actual, expected) =
     divergence(include_str!("remote_handshake_skip_known_peer_request_traces.json"), "firstPullSendsRequestTest");

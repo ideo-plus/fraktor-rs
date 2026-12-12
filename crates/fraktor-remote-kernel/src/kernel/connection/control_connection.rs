@@ -17,7 +17,7 @@
 //! The connection of an association's control stream (`ArteryTransport.scala:750-752`,
 //! `Association.scala:333-340`).
 
-use fraktor_remote_kernel_domain::framing::{StreamId, TcpMagic};
+use fraktor_remote_kernel_domain::framing::{FrameLimits, StreamId, TcpMagic};
 use fraktor_remote_port::{RemoteSerializerPort, RemoteTransportPort};
 
 use super::OutboundConnection;
@@ -56,7 +56,15 @@ where
   /// `origin_uid`.
   #[must_use]
   pub const fn new(transport: T, serializer: S, magic: TcpMagic, origin_uid: u64) -> Self {
-    Self { connection: OutboundConnection::new(transport, serializer, magic, StreamId::Control, origin_uid) }
+    Self::with_limits(transport, serializer, magic, origin_uid, FrameLimits::DEFAULT)
+  }
+
+  /// A control-stream connection using the transport's configured frame limits.
+  #[must_use]
+  pub const fn with_limits(transport: T, serializer: S, magic: TcpMagic, origin_uid: u64, limits: FrameLimits) -> Self {
+    Self {
+      connection: OutboundConnection::with_limits(transport, serializer, magic, StreamId::Control, origin_uid, limits),
+    }
   }
 
   /// The underlying connection.

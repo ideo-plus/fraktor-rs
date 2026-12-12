@@ -40,12 +40,11 @@ fn timers_follow_the_phase() {
 
 #[test]
 fn inbound_admission() {
-  assert!(HandshakeAcceptance::completes(HandshakeKind::Request, false, true, true, 21, 11));
-  assert!(!HandshakeAcceptance::completes(HandshakeKind::Request, true, false, true, 21, 11));
-  assert!(!HandshakeAcceptance::completes(HandshakeKind::Request, true, true, true, 11, 11));
-  assert!(HandshakeAcceptance::completes(HandshakeKind::Response, true, false, true, 21, 11));
-  assert!(!HandshakeAcceptance::completes(HandshakeKind::Response, false, true, true, 21, 11));
-  assert!(!HandshakeAcceptance::completes(HandshakeKind::Response, true, true, false, 21, 11));
+  assert!(HandshakeAcceptance::completes(HandshakeKind::Request, false, true, true));
+  assert!(!HandshakeAcceptance::completes(HandshakeKind::Request, true, false, true));
+  assert!(HandshakeAcceptance::completes(HandshakeKind::Response, true, false, true));
+  assert!(!HandshakeAcceptance::completes(HandshakeKind::Response, false, true, true));
+  assert!(!HandshakeAcceptance::completes(HandshakeKind::Response, true, true, false));
   assert!(HandshakeAcceptance::delivers(21, Some(21), false));
   assert!(!HandshakeAcceptance::delivers(21, Some(21), true));
   assert!(!HandshakeAcceptance::delivers(21, None, false));

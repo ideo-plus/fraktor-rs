@@ -19,7 +19,10 @@
 
 use alloc::vec::Vec;
 
-use fraktor_remote_kernel_domain::framing::{FrameLimits, StreamId, TcpMagic};
+use fraktor_remote_kernel_domain::{
+  envelope_header::ControlManifest,
+  framing::{FrameLimits, StreamId, TcpMagic},
+};
 use fraktor_remote_port::{RemoteClockPort, RemoteTimerPort};
 
 use super::{ConnectionError, ReplyRoute};
@@ -47,8 +50,10 @@ impl InboundConnection {
 
   /// Reads `bytes`. A handshake completes the association at once, and the reply to a request
   /// goes out on the control stream through `reply`; a user envelope from its known peer goes to
-  /// `deliver`, others are dropped (`isKnownOrigin`). A frame whose envelope or
-  /// control message does not decode goes to `dropped`, and the next frame is read: the `Decoder`
+  /// `deliver`, others are dropped (`isKnownOrigin`). Other Artery control messages are reserved for
+  /// the control pipeline (`ArteryTcpTransport.scala:358-360`, `ArteryTransport.scala:909-912`).
+  /// A frame whose envelope or control message does not decode goes to `dropped`, and the next
+  /// frame is read: the `Decoder`
   /// stage drops it with a warning (`Codecs.scala:420-425,560-564`) and the `Deserializer` with an
   /// error (`Codecs.scala:671-711`).
   ///
@@ -73,7 +78,7 @@ impl InboundConnection {
       if self.framing.offer(pending).map_err(ConnectionError::Framing)? == ChunkOutcome::Accepted {
         pending = &[];
       }
-      let Some(frame) = self.framing.poll_frame() else {
+      let Some(frame) = self.framing.poll_frame().map_err(ConnectionError::Framing)? else {
         return Ok(());
       };
       let control = frame.stream == StreamId::Control;
@@ -83,6 +88,14 @@ impl InboundConnection {
       }
       self.framing.consume_frame().map_err(ConnectionError::Framing)?;
     }
+  }
+
+  /// Ends input after the caller has passed all received bytes to [`Self::receive`].
+  ///
+  /// # Errors
+  /// [`ConnectionError::Framing`] if the connection ended inside a frame or its header.
+  pub fn end_of_input(&mut self) -> Result<(), ConnectionError> {
+    self.framing.end_of_input().map_err(ConnectionError::Framing)
   }
 
   fn dispatch<M, O, T, C>(
@@ -129,11 +142,12 @@ impl InboundConnection {
           association.finish_callback();
         }
       },
-      | None => {
+      | None if envelope.header().serializer != ControlManifest::ARTERY_SERIALIZER => {
         if association.admit_user(envelope.header().origin_uid) {
           deliver(envelope);
         }
       },
+      | None => {},
     }
     Ok(())
   }

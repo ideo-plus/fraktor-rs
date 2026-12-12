@@ -170,6 +170,11 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 
 - **確定着手順**: 今すぐ **段 0** と **段 1A**（仕様鎖・Quint のみ、製品コードなし）に着手する。段 1A が揃った時点でケース数・定理数・Apalache 実測値を添えて元帥経由でオーナー承認を得てから **段 1B → 段 2 → 段 3** の製品コード実装へ進む。段 5 の TCP/TLS 実装は `#1900` 段 10B の一次実測（`std::net` vs `tokio::net`、`rustls` 検証）の結果をそのまま共有し、二重試行を避ける。
 
+### 段 2 と段 5 の受け入れ条件（#2348）
+
+- 段 2 では受信経路を association registry に接続し、接続に対応する相手と登録済み UID の所有者を配送前に照合する。別アドレスの相手がローカルと同じ数値 UID を提示する場合、同じ相手が同じ UID を再登録する場合、登録済み UID を別の remote association が提示する場合を別々に試す。衝突時は既存の association を保持し、衝突した側からの通常配送を止める。`Association.scala:1184-1204`、`ArteryTransport.scala:784-798`。隔離済み UID の扱いは #2569 で追う。
+- 段 5 では TCP/TLS の両方で、未知レーンのヘッダだけで EOF、本体途中で EOF、完全フレームの到着を区別する。EOF を実ソケットから入力境界に伝え、同じ読み取りに残った完全なフレームが受信順にすべて配送されることも試す。段 2 の受信元と UID の照合を実ソケットから確かめる。`TcpFraming.scala:104-140`、`ArteryTcpTransport.scala:337-345`、`ByteStringParser.scala:82-105`。
+
 ---
 
 ## 4. 順方向仕様鎖（SRS → EARS → Gherkin → Quint → MBT → Lean 4 → Spec 移植）
@@ -186,7 +191,7 @@ fraktor-remote-testkit ────> fraktor-remote-kernel, fraktor-testkit
 
 | `.qnt` 仕様 | 担当段 | ① `pop` 後〜完了前（`in-flight` / `deferred`） | ② 未実行 `Drop`（切断・shutdown・cancel） | ③ コールバック再入 | リモート固有 3 境界（不正フレーム・上限超過・旧 UID 遅延パケット） |
 |---|---|---|---|---|---|
-| `remote_framing.qnt` | 段 1 | 分割チャンク受信途中（header 読了〜body 完了前）で次フレームを混ぜない | 接続切断・stage 破棄時に途中フレームとプールバッファを 1 回だけ解放 | フレーム放出コールバック内の再入読み出しを禁止 | 設定済み `acceptedMagic` 外の magic・不正 `streamId`・負数長（`< 0`）・`maximumFrameSize`/`maximumLargeFrameSize` 超過を即拒否し接続を閉じる（長さ 0 は空フレームとして受理、カスタム `tcp-magic` 設定時はその配列を受理） |
+| `remote_framing.qnt` | 段 1 | 分割チャンク受信途中（header 読了〜body 完了前）で次フレームを混ぜない | 接続切断・stage 破棄時に途中フレームとプールバッファを 1 回だけ解放 | フレーム放出コールバック内の再入読み出しを禁止 | 設定外の magic は magic 読了時、負数長とレーンの最大長超過は長さ欄の読了時に拒否する。未知の `streamId` はヘッダで保持し、最初の完全なフレームを振り分ける時点で拒否する。長さ 0 は空フレームとして受理する。 |
 | `remote_handshake.qnt` | 段 1〜2 | `HandshakeReq` 送出済み・`HandshakeRsp` 待ち（`in-flight`）の間は通常メッセージを流さない | ハンドシェイク未完了のまま shutdown/timeout したら保留バッファを破棄し再送タイマを解放 | `HandshakeRsp` 受信コールバックから再入で重複 `HandshakeReq` を積まない | 宛先アドレス不一致・タイムアウト超過・再起動後の旧 UID からの遅延 `HandshakeRsp` を拒否 |
 | `remote_quarantine.qnt` | 段 2 | クォランティン遷移中（`Quarantined` 通知送出中）に通常メッセージをすり抜けさせない | 隔離済み `Association` のアイドル停止・`Drop` 時に隔離 UID 記録を `remove-quarantined-association-after` まで保持 | 隔離通知イベントのリスナから同一アドレスへ再送信してもゲートを突破しない | **旧 UID の遅延パケット（制御・通常・大メッセージ）を `InboundQuarantineCheck` で必ず破棄**し、新 incarnation の UID と混同しない |
 | `remote_system_message.qnt` | 段 2 | `SeqNo` 採番・送出済みで `Ack` 未到達（`in-flight`）のメッセージを再送キューに保持 | 切断・クォランティン時に未 `Ack` キューを破棄し `Drop` 漏れを起こさない | `Ack` 受信処理中に再送トリガが再入して順序を逆転させない | 送信キュー上限（`system-message-buffer-size`）超過で必ずクォランティンへ遷移；重複/範囲外 `SeqNo` を安全に無視 |

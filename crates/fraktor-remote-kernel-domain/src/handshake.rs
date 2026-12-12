@@ -19,6 +19,7 @@
 mod handshake_acceptance;
 mod handshake_kind;
 mod handshake_phase;
+mod liveness_probe_interval;
 
 #[cfg(test)]
 #[path = "handshake_test.rs"]
@@ -27,3 +28,4 @@ mod tests;
 pub use handshake_acceptance::HandshakeAcceptance;
 pub use handshake_kind::HandshakeKind;
 pub use handshake_phase::HandshakePhase;
+pub use liveness_probe_interval::LivenessProbeInterval;

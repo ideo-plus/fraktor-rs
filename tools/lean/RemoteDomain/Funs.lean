@@ -833,7 +833,7 @@ def envelope_header.proto_field.ProtoField.MAX_GROUP_DEPTH : Std.Usize :=
 def envelope_header.varint.Varint.MAX_WIDTH : Std.Usize := 10#usize
 
 /-- [fraktor_remote_kernel_domain::envelope_header::varint::{fraktor_remote_kernel_domain::envelope_header::varint::Varint}::decode]: loop 0:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 37:4-54:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 37:4-51:3
     Visibility: public -/
 @[rust_loop]
 def envelope_header.varint.Varint.decode_loop
@@ -848,42 +848,23 @@ def envelope_header.varint.Varint.decode_loop
     then ok none
     else
       let byte ← Slice.index_usize bytes index
-      let i1 ← envelope_header.varint.Varint.MAX_WIDTH - 1#usize
-      if width = i1
-      then
-        if byte > 1#u8
-        then ok none
-        else
-          let i2 ← byte % 128#u8
-          let i3 ← lift (UScalar.cast .U64 i2)
-          let i4 ← i3 <<< shift
-          let value1 ← lift (value ||| i4)
-          let shift1 ← shift + 7#u32
-          let index1 ← index + 1#usize
-          let width1 ← width + 1#usize
-          if byte < 128#u8
-          then ok (some { value := value1, next := index1 })
-          else
-            envelope_header.varint.Varint.decode_loop bytes value1 shift1
-              index1 width1
+      let i1 ← byte % 128#u8
+      let i2 ← lift (UScalar.cast .U64 i1)
+      let i3 ← i2 <<< shift
+      let value1 ← lift (value ||| i3)
+      let shift1 ← shift + 7#u32
+      let index1 ← index + 1#usize
+      let width1 ← width + 1#usize
+      if byte < 128#u8
+      then ok (some { value := value1, next := index1 })
       else
-        let i2 ← byte % 128#u8
-        let i3 ← lift (UScalar.cast .U64 i2)
-        let i4 ← i3 <<< shift
-        let value1 ← lift (value ||| i4)
-        let shift1 ← shift + 7#u32
-        let index1 ← index + 1#usize
-        let width1 ← width + 1#usize
-        if byte < 128#u8
-        then ok (some { value := value1, next := index1 })
-        else
-          envelope_header.varint.Varint.decode_loop bytes value1 shift1 index1
-            width1
+        envelope_header.varint.Varint.decode_loop bytes value1 shift1 index1
+          width1
   else ok none
 partial_fixpoint
 
 /-- [fraktor_remote_kernel_domain::envelope_header::varint::{fraktor_remote_kernel_domain::envelope_header::varint::Varint}::decode]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 32:2-54:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 32:2-51:3
     Visibility: public -/
 @[reducible]
 def envelope_header.varint.Varint.decode
@@ -1181,7 +1162,7 @@ def envelope_header.proto_key.ProtoKey.new
     else ok (some { field, wire_type })
 
 /-- [fraktor_remote_kernel_domain::envelope_header::varint::{fraktor_remote_kernel_domain::envelope_header::varint::Varint}::encode]: loop 0:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 61:4-65:5
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 58:4-62:5
     Visibility: public -/
 @[rust_loop]
 def envelope_header.varint.Varint.encode_loop
@@ -1205,7 +1186,7 @@ def envelope_header.varint.Varint.encode_loop
 partial_fixpoint
 
 /-- [fraktor_remote_kernel_domain::envelope_header::varint::{fraktor_remote_kernel_domain::envelope_header::varint::Varint}::encode]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 58:2-68:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/envelope_header/varint.rs', lines 55:2-65:3
     Visibility: public -/
 def envelope_header.varint.Varint.encode
   (value : Std.U64) (out : Array Std.U8 10#usize) :
@@ -1422,12 +1403,11 @@ def framing.tcp_magic.TcpMagic.is_accepted_by
   framing.tcp_magic.TcpMagic.is_accepted_by_loop self accepted 0#usize
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::completes]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 30:2-43:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 31:2-42:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.completes
   (kind : handshake.handshake_kind.HandshakeKind) (control_stream : Bool)
-  (targets_local_address : Bool) (from_peer_address : Bool)
-  (from_uid : Std.U64) (local_uid : Std.U64) :
+  (targets_local_address : Bool) (from_peer_address : Bool) :
   Result Bool
   := do
   let handled ←
@@ -1436,13 +1416,11 @@ def handshake.handshake_acceptance.HandshakeAcceptance.completes
       ok targets_local_address
     | handshake.handshake_kind.HandshakeKind.Response => ok control_stream
   if handled
-  then if from_peer_address
-       then ok (from_uid != local_uid)
-       else ok false
+  then ok from_peer_address
   else ok false
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::records_use]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 49:2-51:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 48:2-50:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.records_use
   (kind : handshake.handshake_kind.HandshakeKind) (control_stream : Bool)
@@ -1460,14 +1438,14 @@ def handshake.handshake_acceptance.HandshakeAcceptance.records_use
   else ok false
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::registers]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 55:2-57:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 54:2-56:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.registers
   (uid_retired : Bool) : Result Bool := do
   ok (¬ uid_retired)
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::renews]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 64:2-69:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 63:2-68:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.renews
   (registered_uid : Option Std.U64) (any_retired : Bool) (uid : Std.U64) :
@@ -1478,7 +1456,7 @@ def handshake.handshake_acceptance.HandshakeAcceptance.renews
   | some registered => ok (registered != uid)
 
 /-- [fraktor_remote_kernel_domain::handshake::handshake_acceptance::{fraktor_remote_kernel_domain::handshake::handshake_acceptance::HandshakeAcceptance}::delivers]:
-    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 74:2-79:3
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/handshake_acceptance.rs', lines 73:2-78:3
     Visibility: public -/
 def handshake.handshake_acceptance.HandshakeAcceptance.delivers
   (origin_uid : Std.U64) (peer_uid : Option Std.U64) (origin_retired : Bool) :
@@ -1599,5 +1577,25 @@ def handshake.handshake_phase.HandshakePhase.on_stop
   if b
   then ok (some handshake.handshake_phase.HandshakePhase.Stopped)
   else ok none
+
+/-- [fraktor_remote_kernel_domain::handshake::liveness_probe_interval::{fraktor_remote_kernel_domain::handshake::liveness_probe_interval::LivenessProbeInterval}::is_enabled]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/liveness_probe_interval.rs', lines 28:2-30:3
+    Visibility: public -/
+def handshake.liveness_probe_interval.LivenessProbeInterval.is_enabled
+  (stream : framing.stream_id.StreamId) : Result Bool := do
+  match stream with
+  | framing.stream_id.StreamId.Control => ok true
+  | framing.stream_id.StreamId.Ordinary => ok false
+  | framing.stream_id.StreamId.Large => ok false
+
+/-- [fraktor_remote_kernel_domain::handshake::liveness_probe_interval::{fraktor_remote_kernel_domain::handshake::liveness_probe_interval::LivenessProbeInterval}::nanos]:
+    Source: 'crates/fraktor-remote-kernel-domain/src/handshake/liveness_probe_interval.rs', lines 34:2-41:3
+    Visibility: public -/
+def handshake.liveness_probe_interval.LivenessProbeInterval.nanos
+  (quarantine_idle : Std.U128) (retry : Std.U128) : Result Std.U128 := do
+  let idle_interval ← quarantine_idle / 10#u128
+  if idle_interval > retry
+  then ok idle_interval
+  else ok retry
 
 end fraktor_remote_kernel_domain

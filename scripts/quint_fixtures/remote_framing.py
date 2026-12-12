@@ -12,10 +12,12 @@ FIXTURE = Fixture(
         "connectionHeaderTest",
         "legacyAndCustomMagicTest",
         "rejectsWrongHeaderTest",
+        "unknownStreamWaitsForFrameTest",
         "chunkedFramesTest",
         "frameLimitsTest",
         "endOfInputTest",
         "endAfterDeliveredFrameTest",
+        "endDrainsCompleteFramesTest",
     ),
     fields=("connection",),
     mutants=(
@@ -24,7 +26,7 @@ FIXTURE = Fixture(
         Mutant(name="bug_read_during_emission", edits=(), runs=("bugReadDuringEmissionTest",)),
         Mutant(
             name="settle_at_length_only",
-            edits=(("action finishEmit = finishEmitWith(true)", "action finishEmit = finishEmitWith(false)"),),
+            edits=(("action finishEmit = finishEmitWith(true, true)", "action finishEmit = finishEmitWith(false, true)"),),
             runs=("endAfterDeliveredFrameTest",),
             violates=("endedInputSettles", "finishEmit"),
         ),
@@ -36,9 +38,13 @@ FIXTURE = Fixture(
         ),
         Mutant(
             name="unknown_stream",
-            edits=(("routeWith(lane, true)", "routeWith(lane, false)"),),
-            runs=("rejectsWrongHeaderTest",),
-            violates=("recognizedStream", "readStreamId"),
+            edits=(),
+            runs=("bugRouteUnknownStreamTest",),
+        ),
+        Mutant(
+            name="discard_complete_at_eof",
+            edits=(),
+            runs=("bugDiscardCompleteAtEofTest",),
         ),
         Mutant(
             name="large_limit",

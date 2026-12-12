@@ -33,6 +33,11 @@ module remote_handshake {
   pure val unregistered = -1
   pure val zeroPeer = { address: remote.address, uid: 0 }
 
+  pure def livenessInterval(quarantineIdleNanos: int, retryNanos: int): int =
+    if (quarantineIdleNanos / 10 > retryNanos) quarantineIdleNanos / 10 else retryNanos
+
+  pure def livenessEnabled(stream: int): bool = stream == 1
+
   pure def fresh(uid: int, retired: Set[int]): Association = {
     phase: Start, peerUid: uid, retired: retired, timeoutArmed: true, retryArmed: false,
     demand: false, offer: false, pending: false, injectionDue: false, idleLongEnough: false,
@@ -58,10 +63,13 @@ module remote_handshake {
   action init = association' = fresh(unregistered, Set())
   action initKnown = association' = fresh(remote.uid, Set())
 
+  pure def firstPulled(a: Association): Association =
+    if (a.peerUid != unregistered) completeLane(a, true) else { ...a, phase: Waiting, retryArmed: true }
+
   action firstPullWith(alwaysSend: bool): bool = {
     val a = association
     val known = a.peerUid != unregistered
-    val pulled = if (known) completeLane(a, true) else { ...a, phase: Waiting, retryArmed: true }
+    val pulled = firstPulled(a)
     all {
       available(a) and a.phase == Start,
       association' = if (alwaysSend or not(known)) sendRequest(pulled) else pulled,
@@ -148,9 +156,9 @@ module remote_handshake {
     }
 
   // InboundHandshake is a stage of its own (Handshake.scala:232-287): it admits a handshake
-  // whatever the state of the outbound lane. `laneMustRun` is the mutant that ignores it.
+  // whatever the state of the outbound lane. Mutants suppress completion of an admissible receipt.
   action receiveGuarded(
-    message: Handshake, controlLane: bool, checkDestination: bool, touchResponse: bool, laneMustRun: bool
+    message: Handshake, controlLane: bool, checkDestination: bool, touchResponse: bool, suppressCompletion: bool
   ): bool = {
     val a = association
     val from = fromPeer(message)
@@ -161,11 +169,11 @@ module remote_handshake {
       respondedSinceIdle: a.respondedSinceIdle or responded,
     }
     val admissible = (isRequest(message) or controlLane) and (not(checkDestination) or targetsLocal(message)) and
-      from.address == remote.address and from.uid != local.uid
+      from.address == remote.address
     all {
       a.deferred == NoCompletion,
       association' =
-        if (admissible and (running(a) or not(laneMustRun)))
+        if (admissible and not(suppressCompletion))
           { ...received, deferred: Completing(message), admissibleReceipt: true }
         else { ...received, admissibleReceipt: admissible },
     }
@@ -247,14 +255,17 @@ module remote_handshake {
 
   action reenterWith(deferPull: bool): bool = all {
     association.inCallback,
-    association' = if (deferPull) association else sendRequest(association),
+    association' = if (deferPull) { ...association, demand: true } else sendRequest(association),
   }
 
   action reentrantPull = reenterWith(true)
 
-  action finishCallback = all {
-    association.inCallback,
-    association' = { ...association, inCallback: false },
+  action finishCallback = {
+    val a = { ...association, inCallback: false }
+    all {
+      association.inCallback,
+      association' = if (a.phase == Start and a.demand) sendRequest(firstPulled(a)) else a,
+    }
   }
 
   // `zeroAsUnregistered` is the mutant that reads the unknown UID as 0, as a sentinel would.
@@ -307,7 +318,7 @@ module remote_handshake {
       RequestFrom(inboundRequest), RequestFrom({ ...inboundRequest, to: "wrong" }),
       RequestFrom({ from: local, to: local.address }),
       ResponseFrom(remote), ResponseFrom(replacement), ResponseFrom({ ...remote, address: "other" }),
-      ResponseFrom(zeroPeer)
+      ResponseFrom(zeroPeer), ResponseFrom({ ...remote, uid: local.uid })
     ).oneOf()
     nondet controlLane = Bool.oneOf()
     nondet uid = Set(remote.uid, replacement.uid, 0, 99).oneOf()
@@ -392,7 +403,14 @@ module remote_handshake {
   action mutantKeepDeferredStep = any { step, completeKeepingDeferred }
   action mutantZeroAsUnregisteredStep = any { step, receiveUserWith(0, true) }
   action mutantIgnoreWhileStoppedStep = any {
-    step, receiveGuarded(RequestFrom(inboundRequest), false, true, true, true),
+    step, receiveGuarded(RequestFrom(inboundRequest), false, true, true, not(running(association))),
+  }
+
+  action rejectLocalUid(message: Handshake, controlLane: bool): bool =
+    receiveGuarded(message, controlLane, true, true, fromPeer(message).uid == local.uid)
+
+  action mutantRejectLocalUidStep = any {
+    step, rejectLocalUid(ResponseFrom({ ...remote, uid: local.uid }), true),
   }
   action mutantNotifyStoppedLaneStep = any { step, completeNotifying(true, true, false, true) }
   action mutantSkipResponseTouchStep = any { step, receiveTouching(ResponseFrom(remote), true, true, false) }
@@ -410,9 +428,15 @@ module remote_handshake {
       .then(receiveHandshake(ResponseFrom(remote), true))
       .expect(association.phase == Waiting and association.offer and association.peerUid == unregistered)
       .then(completeHandshake).expect(association.phase == Completed and timersMatchLanePhase)
-      .then(reentrantPull).then(finishCallback)
-      .then(nextPull).then(sendUser)
+      .then(reentrantPull).expect(association.demand and callbackDoesNotSend)
+      .then(finishCallback).then(sendUser)
       .expect(association.output == UserSent and association.users == 1 and not(association.retryArmed))
+
+  run firstPullDuringCallbackTest =
+    init.then(receiveHandshake(RequestFrom(inboundRequest), true)).then(completeHandshake)
+      .then(reentrantPull).expect(association.demand and association.requests == 0 and callbackDoesNotSend)
+      .then(finishCallback)
+      .expect(association.phase == Completed and association.requests == 1 and not(association.demand))
 
   run requestCompletesAndRespondsTest =
     init.then(receiveUser(99)).expect(association.incoming == Dropped)
@@ -457,7 +481,16 @@ module remote_handshake {
   run responseFromLocalUidTouchesTest =
     init.then(firstPull).then(idleElapsed)
       .then(receiveHandshake(ResponseFrom({ ...remote, uid: local.uid }), true))
-      .expect(not(association.idleLongEnough) and association.deferred == NoCompletion)
+      .expect(not(association.idleLongEnough) and association.deferred != NoCompletion)
+      .then(completeHandshake).then(finishCallback)
+      .expect(association.peerUid == local.uid and association.phase == Completed)
+
+  run livenessSettingsTest = and {
+    livenessEnabled(1), not(livenessEnabled(2)), not(livenessEnabled(3)),
+    livenessInterval(21600000000000, 1000000000) == 2160000000000,
+    livenessInterval(21600000000000, 3000000000000) == 3000000000000,
+    livenessInterval(19, 0) == 1,
+  }
 
   run injectBeforeCompletionTest =
     init.then(firstPull).then(injectTick).expect(association.injectionDue and association.phase == Waiting)
@@ -574,7 +607,11 @@ module remote_handshake {
 
   run bugIgnoreWhileStoppedTest =
     init.then(firstPull).then(timeout)
-      .then(receiveGuarded(RequestFrom(inboundRequest), false, true, true, true)).expect(not(receiptDeferred))
+      .then(receiveGuarded(RequestFrom(inboundRequest), false, true, true, not(running(association))))
+      .expect(not(receiptDeferred))
+
+  run bugRejectLocalUidTest =
+    init.then(rejectLocalUid(ResponseFrom({ ...remote, uid: local.uid }), true)).expect(not(receiptDeferred))
 
   run bugNotifyStoppedLaneTest =
     init.then(firstPull).then(timeout).then(receiveHandshake(RequestFrom(inboundRequest), false))

@@ -16,13 +16,11 @@
 
 //! How much of a frame arrived.
 
-use fraktor_remote_kernel_domain::framing::StreamId;
-
 /// The stream, declared length, and received length of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameProgress {
-  /// The stream of the connection.
-  pub stream: StreamId,
+  /// The byte from the connection header, before the complete frame is routed.
+  pub stream: u8,
   /// The length from the frame header.
   pub declared: u32,
   /// The body bytes received so far.

@@ -53,7 +53,7 @@ requirements:
 - id: EARS-RHS-006
   parent: SRS-RHS-003
   pattern: state_driven
-  text: 完了通知の処理の間、送信レーンは再入した pull からの HandshakeReq 送出を保留しなければならない。
+  text: 完了通知の処理の間、送信レーンは再入した pull の需要を保持し、通知の処理が終わってから送出に使わなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:85-109
@@ -91,11 +91,12 @@ requirements:
 - id: EARS-RHS-010
   parent: SRS-RHS-003
   pattern: event_driven
-  text: 完了済みで保留メッセージがないレーンに需要があり生存確認の間隔が経過したとき、送信レーンは生存確認の HandshakeReq を送らなければならない。
+  text: 利用されていない完了済みのレーンで生存確認の時刻を迎えたとき、送信側は制御レーンにだけ設けたタイマ（間隔はアイドル隔離時間の 10 分の 1 と再送間隔のうち長い方）を使い、需要があって保留メッセージがなければ HandshakeReq を送らなければならない。
   status: reverse-draft
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:175-188
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:211-212
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:849-880
   - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:152-165
 - id: EARS-RHS-011
   parent: SRS-RHS-001
@@ -157,3 +158,12 @@ requirements:
   sources:
   - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
   - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-330
+- id: EARS-RHS-018
+  parent: SRS-RHS-002
+  pattern: event_driven
+  text: 別の正規アドレスの相手から自分と数値が同じ UID のハンドシェイクを受け取ったとき、受信側は相手アドレスとの照合を続け、UID の所有者を登録済みの remote association と照合しなければならない。
+  status: reverse-draft
+  sources:
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:253-285
+  - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:784-798
+  - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1184-1204

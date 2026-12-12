@@ -51,15 +51,19 @@ scenarios:
   SCN-RFR-003:
     quint_runs:
     - rejectsWrongHeaderTest
+    - unknownStreamWaitsForFrameTest
     quint_invariants:
     - acceptedConnectionMagic
     - recognizedStream
     quint_actions:
     - readMagic
     - readStreamId
+    - beginEmit
+    - endInput
     mbt_replays:
     - mbt-replays/remote-framing.json
     rust_tests:
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::inbound_connection_reports_eof_and_routing_failures_separately
     - crates/fraktor-remote-kernel/tests/remote_framing_mbt_test.rs::remote_framing_runs_replay
     pekko_sources:
     - remote/src/test/scala/org/apache/pekko/remote/artery/tcp/TcpFramingSpec.scala:83-87
@@ -120,8 +124,10 @@ scenarios:
   SCN-RFR-008:
     quint_runs:
     - endAfterDeliveredFrameTest
+    - endDrainsCompleteFramesTest
     quint_invariants:
     - endedInputSettles
+    - endDrainsCompleteFrames
     - closedInputReleased
     quint_actions:
     - readLength
@@ -133,6 +139,7 @@ scenarios:
     - mbt-replays/remote-framing.json
     - mbt-replays/remote-framing-mutants.json
     rust_tests:
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::complete_frames_are_delivered_in_order_when_input_ends_before_delivery
     - crates/fraktor-remote-kernel/tests/remote_framing_mbt_test.rs::remote_framing_runs_replay
     - crates/fraktor-remote-kernel/tests/remote_framing_mbt_test.rs::remote_framing_rejects_each_mutant
     pekko_sources:
@@ -154,6 +161,15 @@ scenarios:
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:65-80
     - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:120-138
 negative_control_runs:
+  bugDiscardCompleteAtEofTest:
+    ears_ids:
+    - EARS-RFR-006
+    breaks:
+    - endDrainsCompleteFrames
+    mbt_replays:
+    - mbt-replays/remote-framing-mutants.json
+    pekko_sources:
+    - stream/src/main/scala/org/apache/pekko/stream/impl/io/ByteStringParser.scala:82-105
   bugSettleAtLengthOnlyTest:
     ears_ids:
     - EARS-RFR-006

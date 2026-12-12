@@ -71,7 +71,15 @@ fn varints_round_trip_and_reject_malformed_input() {
   }
   assert_eq!(Varint::decode(&[0x80], 0), None);
   assert_eq!(Varint::decode(&[0xff; 10], 0), None);
-  assert_eq!(Varint::decode(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02], 0), None);
+}
+
+#[test]
+fn varint_tenth_byte_keeps_only_the_last_value_bit() {
+  let mut bytes = [0xff; 10];
+  for (last, value) in [(0, u64::MAX >> 1), (1, u64::MAX), (2, u64::MAX >> 1), (3, u64::MAX)] {
+    bytes[9] = last;
+    assert_eq!(Varint::decode(&bytes, 0).map(|read| (read.value, read.next)), Some((value, bytes.len())));
+  }
 }
 
 #[test]

@@ -19,7 +19,7 @@
 
 use core::time::Duration;
 
-use fraktor_remote_kernel_domain::framing::StreamId;
+use fraktor_remote_kernel_domain::{framing::StreamId, handshake::LivenessProbeInterval};
 
 use super::HandshakeSettings;
 
@@ -49,7 +49,12 @@ impl HandshakeTransportSettings {
   /// `quarantine-idle-outbound-after / 10` and `handshake-retry-interval` (`ArteryTransport.scala:865-866`).
   #[must_use]
   pub fn liveness_probe_interval(&self) -> Duration {
-    (self.quarantine_idle_outbound_after / 10).max(self.handshake_retry_interval)
+    let nanos = LivenessProbeInterval::nanos(
+      self.quarantine_idle_outbound_after.as_nanos(),
+      self.handshake_retry_interval.as_nanos(),
+    );
+    // The result is bounded by the larger input Duration.
+    Duration::new((nanos / 1_000_000_000) as u64, (nanos % 1_000_000_000) as u32)
   }
 
   /// The stage settings of the lane of `stream`: only the control stream probes liveness; the
@@ -60,7 +65,7 @@ impl HandshakeTransportSettings {
       timeout: self.handshake_timeout,
       retry_interval: self.handshake_retry_interval,
       inject_interval: self.inject_handshake_interval,
-      liveness_probe_interval: (stream == StreamId::Control).then(|| self.liveness_probe_interval()),
+      liveness_probe_interval: LivenessProbeInterval::is_enabled(stream).then(|| self.liveness_probe_interval()),
     }
   }
 }

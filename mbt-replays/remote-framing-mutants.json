@@ -12,7 +12,8 @@
     "crates/fraktor-remote-kernel/tests/remote_framing_unknown_stream_traces.json",
     "crates/fraktor-remote-kernel/tests/remote_framing_large_limit_traces.json",
     "crates/fraktor-remote-kernel/tests/remote_framing_keep_input_traces.json",
-    "crates/fraktor-remote-kernel/tests/remote_framing_settle_at_length_only_traces.json"
+    "crates/fraktor-remote-kernel/tests/remote_framing_settle_at_length_only_traces.json",
+    "crates/fraktor-remote-kernel/tests/remote_framing_discard_complete_at_eof_traces.json"
   ],
   "generator": "scripts/quint_run_fixtures.py",
   "package": "fraktor-remote-kernel",

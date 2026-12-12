@@ -125,7 +125,7 @@ scenarios:
     - bucketBoundsTest
     quint_invariants: []
     quint_actions: []
-    mbt_excluded_reason: bucketBoundsTest は状態を持たない式の run で再生しない。quint test が式を検査し、Rust は compression_table_test.rs::indices_and_buckets_stay_in_range と Lean の bucket_within_width が受ける
+    mbt_excluded_reason: bucketBoundsTest は状態を持たない式の run で再生しない。quint test が式を検査し、Rust は compression_table_test.rs::indices_and_buckets_stay_in_range、Lean は bucket_within_width と bucket_at_1024_is_mathematical_remainder で範囲と計算結果を確認する
     rust_tests:
     - crates/fraktor-remote-kernel-domain/src/compression_table_test.rs::indices_and_buckets_stay_in_range
     pekko_sources:

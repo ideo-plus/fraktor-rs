@@ -36,7 +36,7 @@ pub struct TcpFramingDecoder {
   magic: [u8; 4],
   magic_len: usize,
   matched_magic: Option<TcpMagic>,
-  stream: Option<StreamId>,
+  stream: Option<u8>,
   prefix: [u8; 4],
   prefix_len: usize,
   frame: Option<FrameProgress>,
@@ -88,20 +88,27 @@ impl TcpFramingDecoder {
     }
   }
 
-  /// Hands the complete frame downstream; `None` while no frame is complete.
-  pub fn poll_frame(&mut self) -> Option<InboundFrame<'_>> {
-    match self.phase {
-      | FramingPhase::Ready => {
-        self.phase = FramingPhase::Emitting;
-        self.emitted += 1;
-        self.last_frame = self.frame;
-      },
-      | FramingPhase::Emitting => {},
-      | _ => return None,
+  /// Routes a complete frame downstream; `None` while no frame is complete.
+  ///
+  /// # Errors
+  /// [`FramingError::UnknownStream`] when a complete frame belongs to an unassigned stream
+  /// (`ArteryTcpTransport.scala:337-345`).
+  pub fn poll_frame(&mut self) -> Result<Option<InboundFrame<'_>>, FramingError> {
+    if !matches!(self.phase, FramingPhase::Ready | FramingPhase::Emitting) {
+      return Ok(None);
     }
-    let stream = self.stream?;
-    let bytes = self.body.as_deref()?;
-    Some(InboundFrame { stream, bytes })
+    let Some(byte) = self.stream else {
+      return self.fail(FramingError::Truncated);
+    };
+    let Some(stream) = StreamId::from_byte(byte) else {
+      return self.fail(FramingError::UnknownStream(byte));
+    };
+    if self.phase == FramingPhase::Ready {
+      self.phase = FramingPhase::Emitting;
+      self.emitted += 1;
+      self.last_frame = self.frame;
+    }
+    Ok(self.body.as_deref().map(|bytes| InboundFrame { stream, bytes }))
   }
 
   /// Releases the frame downstream held and parses the input queued meanwhile.
@@ -131,7 +138,7 @@ impl TcpFramingDecoder {
   ///
   /// The [`FramingError`] that failed the connection.
   pub fn drain_to(&mut self, sink: &mut impl FrameSinkPort) -> Result<(), FramingError> {
-    while let Some(frame) = self.poll_frame() {
+    while let Some(frame) = self.poll_frame()? {
       sink.on_frame(frame.stream.to_byte(), frame.bytes);
       self.consume_frame()?;
     }
@@ -192,9 +199,9 @@ impl TcpFramingDecoder {
     self.matched_magic
   }
 
-  /// The stream of the connection, once read.
+  /// The stream byte read from the connection header, before a frame is routed.
   #[must_use]
-  pub const fn stream(&self) -> Option<StreamId> {
+  pub const fn stream(&self) -> Option<u8> {
     self.stream
   }
 
@@ -235,7 +242,7 @@ impl TcpFramingDecoder {
       };
       match self.phase {
         | FramingPhase::Magic => self.read_magic(byte)?,
-        | FramingPhase::StreamId => self.read_stream(byte)?,
+        | FramingPhase::StreamId => self.read_stream(byte),
         | FramingPhase::Length => self.read_length(byte)?,
         | _ => self.read_body(byte),
       }
@@ -263,15 +270,9 @@ impl TcpFramingDecoder {
     Ok(())
   }
 
-  fn read_stream(&mut self, byte: u8) -> Result<(), FramingError> {
-    match StreamId::from_byte(byte) {
-      | Some(stream) => {
-        self.stream = Some(stream);
-        self.phase = FramingPhase::Length;
-        Ok(())
-      },
-      | None => self.fail(FramingError::UnknownStream(byte)),
-    }
+  fn read_stream(&mut self, byte: u8) {
+    self.stream = Some(byte);
+    self.phase = FramingPhase::Length;
   }
 
   fn read_length(&mut self, byte: u8) -> Result<(), FramingError> {
@@ -284,7 +285,8 @@ impl TcpFramingDecoder {
     let Some(stream) = self.stream else {
       return self.fail(FramingError::Truncated);
     };
-    match FrameLength::decode(self.prefix, self.limits.limit_for(stream)) {
+    let limit_stream = StreamId::from_byte(stream).unwrap_or(StreamId::Ordinary);
+    match FrameLength::decode(self.prefix, self.limits.limit_for(limit_stream)) {
       | Ok(length) => {
         let declared = length.value();
         self.frame = Some(FrameProgress { stream, declared, received: 0 });
@@ -307,7 +309,7 @@ impl TcpFramingDecoder {
     }
   }
 
-  fn fail(&mut self, error: FramingError) -> Result<(), FramingError> {
+  fn fail<T>(&mut self, error: FramingError) -> Result<T, FramingError> {
     self.stop(FramingPhase::Failed);
     Err(error)
   }

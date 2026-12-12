@@ -35,8 +35,14 @@
   @SCN-RHS-006 @EARS-RHS-007 @EARS-RHS-013 @status:reverse-draft
   シナリオ: 確定済みの新 UID を旧応答で置き換えない
     前提 古い相手の UID を隔離し、新 UID とハンドシェイクを完了した
-    もし 旧 UID か自分の UID を名乗る遅延 HandshakeRsp と通常メッセージが届く
+    もし 旧 UID の遅延 HandshakeRsp と通常メッセージが届く
     ならば 応答の UID を確かめる前に最終利用時刻を更新し、確定済みの新 UID を保持して旧 UID の通常メッセージを破棄する
+
+  @SCN-RHS-015 @EARS-RHS-018 @EARS-RHS-013 @status:reverse-draft
+  シナリオ: 別アドレスの相手の UID が自分と一致する
+    前提 期待した相手は自分とは別の正規アドレスを持つ
+    もし 相手が制御レーンで自分と数値が同じ UID を含む HandshakeRsp を返す
+    ならば 最終利用時刻を更新し、応答の相手を登録して送信レーンを完了する
 
   @SCN-RHS-007 @EARS-RHS-009 @status:reverse-draft
   シナリオ: 定期 HandshakeReq の後で保留メッセージを送る
@@ -49,6 +55,12 @@
     前提 完了済みレーンに保留メッセージがなく、下流に需要がある
     もし 生存確認の間隔が経過する
     ならば 通常メッセージがなくても HandshakeReq を送る
+
+  @SCN-RHS-016 @EARS-RHS-010 @status:reverse-draft
+  シナリオ: 制御レーンの生存確認間隔を転送設定から決める
+    前提 アイドル隔離時間は 6 時間である
+    もし 制御レーンの設定を再送間隔 1 秒と 3000 秒でそれぞれ作る
+    ならば 生存確認間隔はそれぞれ 2160 秒と 3000 秒になり、通常レーンと大メッセージレーンには設定されない
 
   @SCN-RHS-009 @EARS-RHS-005 @EARS-RHS-011 @status:reverse-draft
   シナリオ: 既知の UID と送信レーンの完了を区別する

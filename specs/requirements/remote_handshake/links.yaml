@@ -34,6 +34,7 @@ scenarios:
   SCN-RHS-002:
     quint_runs:
     - waitAndRetryTest
+    - firstPullDuringCallbackTest
     quint_invariants:
     - userAfterCompletion
     - callbackDoesNotSend
@@ -106,7 +107,6 @@ scenarios:
   SCN-RHS-006:
     quint_runs:
     - lateResponseCannotRestoreOldUidTest
-    - responseFromLocalUidTouchesTest
     quint_invariants:
     - retiredUidNotCompleted
     - responseRenews
@@ -125,6 +125,24 @@ scenarios:
     - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:961-989
     - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:253-263
     - remote/src/main/scala/org/apache/pekko/remote/artery/InboundQuarantineCheck.scala:43-76
+  SCN-RHS-015:
+    quint_runs:
+    - responseFromLocalUidTouchesTest
+    quint_invariants:
+    - canonicalDestination
+    - responseRenews
+    quint_actions:
+    - receiveHandshake
+    - completeHandshake
+    mbt_replays:
+    - mbt-replays/remote-handshake.json
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/remote_handshake_mbt_test.rs::remote_handshake_runs_replay
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::a_different_remote_with_the_local_uid_completes_and_can_repeat_the_handshake
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:253-285
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:784-798
+    - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:1184-1204
   SCN-RHS-007:
     quint_runs:
     - injectThenDrainPendingTest
@@ -159,6 +177,16 @@ scenarios:
     pekko_sources:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:175-188
     - remote/src/test/scala/org/apache/pekko/remote/artery/OutboundHandshakeSpec.scala:152-165
+  SCN-RHS-016:
+    quint_runs:
+    - livenessSettingsTest
+    quint_invariants: []
+    quint_actions: []
+    mbt_excluded_reason: livenessSettingsTest は設定値から時間とレーンを決める純粋な計算を確かめる。quint test と下記の Rust 試験で例を照合し、liveness_probe_interval_max と liveness_probe_only_on_control が Rust の判定を全入力について証明する。
+    rust_tests:
+    - crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs::transport_settings_probe_liveness_on_the_control_lane_only
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:849-880
   SCN-RHS-009:
     quint_runs:
     - deadlineBeforeFirstPullTest
@@ -289,6 +317,15 @@ scenarios:
     - remote/src/main/scala/org/apache/pekko/remote/artery/Handshake.scala:318-335
     - remote/src/main/scala/org/apache/pekko/remote/artery/Association.scala:289-330
 negative_control_runs:
+  bugRejectLocalUidTest:
+    ears_ids:
+    - EARS-RHS-018
+    breaks:
+    - receiptDeferred
+    mbt_replays:
+    - mbt-replays/remote-handshake-mutants.json
+    pekko_sources:
+    - remote/src/main/scala/org/apache/pekko/remote/artery/ArteryTransport.scala:774-798
   bugDeliverToUnregisteredZeroTest:
     ears_ids:
     - EARS-RHS-017

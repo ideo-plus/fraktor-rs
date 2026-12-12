@@ -25,21 +25,20 @@ pub struct HandshakeAcceptance;
 impl HandshakeAcceptance {
   /// Whether an inbound handshake completes the association: a `HandshakeReq` must name the
   /// local address (`onHandshakeReq`), a `HandshakeRsp` counts on the control stream only, the
-  /// sender must be the association's peer, and a system never completes a handshake with itself.
+  /// sender must be the association's remote address. The transport registry checks UID ownership
+  /// across associations (`Association.scala:1184-1204`).
   #[must_use]
   pub const fn completes(
     kind: HandshakeKind,
     control_stream: bool,
     targets_local_address: bool,
     from_peer_address: bool,
-    from_uid: u64,
-    local_uid: u64,
   ) -> bool {
     let handled = match kind {
       | HandshakeKind::Request => targets_local_address,
       | HandshakeKind::Response => control_stream,
     };
-    handled && from_peer_address && from_uid != local_uid
+    handled && from_peer_address
   }
 
   /// Whether an inbound handshake records use of the association on receipt

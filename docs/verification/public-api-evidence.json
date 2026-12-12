@@ -546,7 +546,8 @@
       "crates/fraktor-remote-kernel-domain/src/compression_table_test.rs#indices_and_buckets_stay_in_range"
     ],
     "lean": [
-      "tools/lean/RemoteDomain/Proofs.lean#bucket_within_width"
+      "tools/lean/RemoteDomain/Proofs.lean#bucket_within_width",
+      "tools/lean/RemoteDomain/Proofs.lean#bucket_at_1024_is_mathematical_remainder"
     ],
     "scope": "Count-Min のハッシュ値を指定した幅内のバケット添字に変換する。"
   },
@@ -563,7 +564,8 @@
       "tools/lean/RemoteDomain/Proofs.lean#select_matches_version",
       "tools/lean/RemoteDomain/Proofs.lean#confirm_without_advertisement_keeps_tables",
       "tools/lean/RemoteDomain/Proofs.lean#confirm_other_version_keeps_tables",
-      "tools/lean/RemoteDomain/Proofs.lean#select_loop_matches"
+      "tools/lean/RemoteDomain/Proofs.lean#select_loop_matches",
+      "tools/lean/RemoteDomain/Proofs.lean#confirm_next_version_promotes"
     ],
     "scope": "受信表の版を広告から有効化し、古い 3 版を保持する。受信した版を選び、再送を続けてよいかを判定する。"
   },
@@ -623,6 +625,16 @@
     ],
     "scope": "段 1B の kernel は RemoteTransportPort::close を呼ばない（接続の終了は段 2）。直列化か符号化に失敗しても接続を閉じないことを、各失敗の場合で close が呼ばれていないことで確かめる。"
   },
+  "remote-connection-eof": {
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#endInput",
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#endDrainsCompleteFrames"
+    ],
+    "mbt": [
+      "remote-framing"
+    ],
+    "scope": "受信接続で EOF をフレーミングへ渡し、フレーム境界での正常終了と途中での切り詰めを区別する。デコーダの再生では EOF 前に届いた完全なフレームを順に渡す。"
+  },
   "remote-connection-serialize": {
     "pbt": [
       "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#outbound_drops_an_unencodable_message_and_sends_the_next"
@@ -642,9 +654,10 @@
       "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#fields_and_required_keys"
     ],
     "lean": [
-      "tools/lean/RemoteDomain/Proofs.lean#control_manifest_round_trip"
+      "tools/lean/RemoteDomain/Proofs.lean#control_manifest_round_trip",
+      "tools/lean/RemoteDomain/Proofs.lean#control_manifest_required_keys"
     ],
-    "scope": "Artery 制御メッセージのマニフェストを 1 バイトで往復する。"
+    "scope": "6 種の制御マニフェストを 1 バイトで往復し、それぞれのメッセージに必要な外側の Protobuf キーを求める。"
   },
   "remote-control-wire-write": {
     "pbt": [
@@ -737,9 +750,11 @@
     "quint": [
       "crates/fraktor-remote-kernel/specs/remote_framing.qnt#completeFramesOnly",
       "crates/fraktor-remote-kernel/specs/remote_framing.qnt#emissionIsExclusive",
-      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#closedInputReleased"
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#closedInputReleased",
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#recognizedStream",
+      "crates/fraktor-remote-kernel/specs/remote_framing.qnt#endDrainsCompleteFrames"
     ],
-    "scope": "TCP 接続のチャンクを読み、完全なフレームを順に渡す。配送中は入力を保留し、入力終了とキャンセルで保持中のバッファを解放する。"
+    "scope": "ヘッダのレーン番号を保持し、完成フレームを渡すときに未知の番号を拒否する。配送中の追加入力を保留し、EOF までに届いた完全なフレームを受信順に渡してから残りを解放する。"
   },
   "remote-framing-length": {
     "mbt": [
@@ -749,7 +764,8 @@
       "crates/fraktor-remote-kernel/specs/remote_framing.qnt#boundedFrame"
     ],
     "lean": [
-      "tools/lean/RemoteDomain/Proofs.lean#frame_length_decode_spec"
+      "tools/lean/RemoteDomain/Proofs.lean#frame_length_decode_spec",
+      "tools/lean/RemoteDomain/Proofs.lean#frame_length_decodes_little_endian"
     ],
     "scope": "4 バイトの符号付きリトルエンディアン長を読み、負の値と設定上限を超える値を拒む。"
   },
@@ -768,7 +784,8 @@
     ],
     "lean": [
       "tools/lean/RemoteDomain/Proofs.lean#magic_accepted_is_configured",
-      "tools/lean/RemoteDomain/Proofs.lean#magic_loop_finds_configured"
+      "tools/lean/RemoteDomain/Proofs.lean#magic_loop_finds_configured",
+      "tools/lean/RemoteDomain/Proofs.lean#magic_matches_configuration"
     ],
     "scope": "接続ヘッダには設定した magic だけを受理する。"
   },
@@ -806,7 +823,8 @@
     ],
     "quint": [
       "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#canonicalDestination",
-      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#retiredUidNotCompleted"
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#retiredUidNotCompleted",
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#deliveredFromPeer"
     ],
     "lean": [
       "tools/lean/RemoteDomain/Proofs.lean#completion_requires_peer_and_destination",
@@ -814,7 +832,8 @@
       "tools/lean/RemoteDomain/Proofs.lean#retired_uid_never_delivered",
       "tools/lean/RemoteDomain/Proofs.lean#response_records_use",
       "tools/lean/RemoteDomain/Proofs.lean#renews_only_on_replacement",
-      "tools/lean/RemoteDomain/Proofs.lean#unregistered_peer_never_delivered"
+      "tools/lean/RemoteDomain/Proofs.lean#unregistered_peer_never_delivered",
+      "tools/lean/RemoteDomain/Proofs.lean#delivers_exact_peer"
     ],
     "scope": "受信した要求の宛先と送信元を確認する。応答は制御ストリームで受け付け、退役 UID の登録と利用者メッセージの配送を拒む。"
   },
@@ -844,11 +863,25 @@
     "pbt": [
       "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#transport_settings_probe_liveness_on_the_control_lane_only"
     ],
-    "scope": "転送の設定からレーンごとのハンドシェイクの設定を作る。生存確認の間隔は制御レーンだけに max(quarantine-idle-outbound-after / 10, handshake-retry-interval) を渡し、通常と large のレーンには渡さない。"
+    "scope": "転送の設定からレーンごとのハンドシェイクの設定を作る。生存確認の間隔は制御レーンだけに max(quarantine-idle-outbound-after / 10, handshake-retry-interval) を渡し、通常と large のレーンには渡さない。",
+    "lean": [
+      "tools/lean/RemoteDomain/Proofs.lean#liveness_probe_interval_max",
+      "tools/lean/RemoteDomain/Proofs.lean#liveness_probe_only_on_control"
+    ],
+    "quint": [
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#livenessInterval",
+      "crates/fraktor-remote-kernel/specs/remote_handshake.qnt#livenessEnabled"
+    ]
   },
   "remote-inbound-deserialization-pending": {
     "exclude": "pending-issue:#179",
     "reason": "段 1B は受信した封筒を呼び出し側へ渡す。製品経路での利用者メッセージの逆シリアル化は、受信の実システム接続で照合する。"
+  },
+  "remote-outbound-size-limit": {
+    "pbt": [
+      "crates/fraktor-remote-kernel/tests/artery_minimal_connection_test.rs#outbound_uses_the_lanes_frame_limit_without_counting_the_length_prefix"
+    ],
+    "scope": "長さ欄を除く封筒全体にレーンの上限を適用する。超過分を 1 通として数え、同じ接続で上限ちょうどの次の封筒を送信する。"
   },
   "remote-protobuf-key-read": {
     "mbt": [
@@ -861,13 +894,14 @@
   },
   "remote-protobuf-varint": {
     "pbt": [
-      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varints_round_trip_and_reject_malformed_input"
+      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varints_round_trip_and_reject_malformed_input",
+      "crates/fraktor-remote-kernel-domain/src/envelope_header_test.rs#varint_tenth_byte_keeps_only_the_last_value_bit"
     ],
     "lean": [
       "tools/lean/RemoteDomain/Proofs.lean#varint_decode_progress",
       "tools/lean/RemoteDomain/Proofs.lean#varint_loop_progress"
     ],
-    "scope": "境界値の varint を往復する。入力が短い場合と 64 ビットを超える場合は拒み、成功時は次の位置が入力内で前に進む。"
+    "scope": "10 バイト以内で終端した varint の下位 64 ビットを読む。未終端や途中で切れた入力を拒み、成功時は次の位置が入力内で前に進む。"
   },
   "remote-protobuf-wire-type": {
     "lean": [

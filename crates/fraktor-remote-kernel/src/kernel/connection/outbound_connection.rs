@@ -20,7 +20,7 @@ use core::marker::PhantomData;
 
 use alloc::{string::String, vec::Vec};
 
-use fraktor_remote_kernel_domain::framing::{StreamId, TcpMagic};
+use fraktor_remote_kernel_domain::framing::{FrameLength, FrameLimits, StreamId, TcpMagic};
 use fraktor_remote_port::{RemoteSerializerPort, RemoteTransportPort};
 
 use crate::kernel::{
@@ -30,13 +30,14 @@ use crate::kernel::{
 
 /// Writes what an association pushes to one stream's connection: the connection header first,
 /// then one framed envelope per handshake message or user message. A message that cannot be
-/// serialized or encoded is dropped and counted, and the connection goes on with the next one
-/// (`Codecs.scala:175-209`).
+/// serialized or encoded within the stream's size limit is dropped and counted. The connection
+/// goes on with the next one (`Codecs.scala:175-209`).
 pub struct OutboundConnection<M, T, S> {
   transport: T,
   serializer: S,
   magic: TcpMagic,
   stream: StreamId,
+  limits: FrameLimits,
   origin_uid: u64,
   opened: bool,
   dropped: usize,
@@ -51,7 +52,20 @@ where
   /// A connection of `stream` that opens with `magic` and stamps envelopes with `origin_uid`.
   #[must_use]
   pub const fn new(transport: T, serializer: S, magic: TcpMagic, stream: StreamId, origin_uid: u64) -> Self {
-    Self { transport, serializer, magic, stream, origin_uid, opened: false, dropped: 0, messages: PhantomData }
+    Self::with_limits(transport, serializer, magic, stream, origin_uid, FrameLimits::DEFAULT)
+  }
+
+  /// A connection using the transport's configured frame limits.
+  #[must_use]
+  pub const fn with_limits(
+    transport: T,
+    serializer: S,
+    magic: TcpMagic,
+    stream: StreamId,
+    origin_uid: u64,
+    limits: FrameLimits,
+  ) -> Self {
+    Self { transport, serializer, magic, stream, origin_uid, limits, opened: false, dropped: 0, messages: PhantomData }
   }
 
   /// The transport.
@@ -73,7 +87,10 @@ where
   }
 
   fn send(&mut self, frame: Option<Vec<u8>>) {
-    let Some(frame) = frame else {
+    let Some(frame) = frame.filter(|frame| {
+      let size = frame.len() - FrameLength::WIDTH;
+      size <= self.limits.limit_for(self.stream).min(i32::MAX as u32) as usize
+    }) else {
       self.dropped += 1;
       return;
     };

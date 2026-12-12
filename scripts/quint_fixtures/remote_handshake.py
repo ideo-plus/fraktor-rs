@@ -11,6 +11,7 @@ FIXTURE = Fixture(
     runs=(
         "firstPullSendsRequestTest",
         "waitAndRetryTest",
+        "firstPullDuringCallbackTest",
         "requestCompletesAndRespondsTest",
         "lateResponseCannotRestoreOldUidTest",
         "requestTimestampsTest",
@@ -67,7 +68,7 @@ FIXTURE = Fixture(
             name="ignore_while_stopped",
             edits=((
                 "): bool = receiveGuarded(message, controlLane, checkDestination, touchResponse, false)",
-                "): bool = receiveGuarded(message, controlLane, checkDestination, touchResponse, true)",
+                "): bool = receiveGuarded(message, controlLane, checkDestination, touchResponse, not(running(association)))",
             ),),
             runs=("stoppedLaneAdmitsRequestTest",),
             violates=("receiptDeferred", "receiveHandshake"),
@@ -86,6 +87,7 @@ FIXTURE = Fixture(
         Mutant(name="bug_accept_wrong_destination", edits=(), runs=("bugAcceptWrongDestinationTest",)),
         Mutant(name="bug_send_request_from_callback", edits=(), runs=("bugSendRequestFromCompletionCallbackTest",)),
         Mutant(name="bug_deliver_to_unregistered_zero", edits=(), runs=("bugDeliverToUnregisteredZeroTest",)),
+        Mutant(name="reject_local_uid", edits=(), runs=("bugRejectLocalUidTest",)),
         Mutant(name="bug_keep_deferred_after_completion", edits=(), runs=("bugKeepDeferredAfterCompletionTest",)),
         Mutant(
             name="drop_early_inject",

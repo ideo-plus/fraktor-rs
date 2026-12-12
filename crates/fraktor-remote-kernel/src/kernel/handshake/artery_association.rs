@@ -91,20 +91,21 @@ where
   /// lane at once, an unknown one makes it wait and retry. A pull during the completion callback
   /// is deferred.
   pub fn pull(&mut self) {
-    if self.in_callback || !self.phase.is_running() {
+    if !self.phase.is_running() {
       return;
     }
-    match self.phase.on_first_pull(self.state.peer_uid().is_some()) {
-      | Some(next) => {
-        self.phase = next;
-        if next == HandshakePhase::Completed {
-          self.cancel_handshake_timers();
-        } else {
-          self.timers.schedule_with_fixed_delay(TimerKey::HandshakeRetry, self.settings.retry_interval);
-        }
-        self.push_handshake_req();
-      },
-      | None => self.demand = true,
+    self.demand = true;
+    if self.in_callback {
+      return;
+    }
+    if let Some(next) = self.phase.on_first_pull(self.state.peer_uid().is_some()) {
+      self.phase = next;
+      if next == HandshakePhase::Completed {
+        self.cancel_handshake_timers();
+      } else {
+        self.timers.schedule_with_fixed_delay(TimerKey::HandshakeRetry, self.settings.retry_interval);
+      }
+      self.push_handshake_req();
     }
   }
 
@@ -183,12 +184,11 @@ where
       },
       | HandshakeMessage::Response(response) => (HandshakeKind::Response, response.from(), true),
     };
-    let from_peer = from.address() == &self.remote;
+    let from_peer = from.address() == &self.remote && from.address() != self.local.address();
     if HandshakeAcceptance::records_use(kind, control_stream, from_peer) {
       self.state.touch(self.clock.now_nanos());
     }
-    let admitted =
-      HandshakeAcceptance::completes(kind, control_stream, targets_local, from_peer, from.uid(), self.local.uid());
+    let admitted = HandshakeAcceptance::completes(kind, control_stream, targets_local, from_peer);
     if admitted {
       self.deferred = Some(message);
     }
@@ -226,9 +226,12 @@ where
     request.then(|| HandshakeReply::new(HandshakeRsp::new(self.local.clone())))
   }
 
-  /// The lane's callback returned.
-  pub const fn finish_callback(&mut self) {
+  /// The lane's callback returned. A waiting first pull can now send the initial request.
+  pub fn finish_callback(&mut self) {
     self.in_callback = false;
+    if self.phase == HandshakePhase::Start && self.demand {
+      self.pull();
+    }
   }
 
   /// Whether a user message from `origin_uid` is delivered (`isKnownOrigin`); others are dropped.

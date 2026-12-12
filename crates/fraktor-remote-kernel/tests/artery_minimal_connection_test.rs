@@ -30,14 +30,14 @@ use fraktor_remote_kernel::kernel::{
   connection::{ConnectionError, ControlConnection, InboundConnection, OutboundConnection, OwnControlLane},
   control::{ControlCodec, ControlPayload, HandshakeReq, HandshakeRsp, ProtoWriter, UniqueAddress},
   envelope::{EnvelopeDecoder, EnvelopeError, EnvelopeHeader, HeaderRef},
-  framing::{FramingError, FramingPhase, TcpFramingDecoder},
+  framing::{ChunkOutcome, FramingError, FramingPhase, TcpFramingDecoder},
   handshake::{
     ArteryAssociation, AssociationState, HandshakeMessage, HandshakeOutlet, HandshakeTransportSettings, OutboundItem,
   },
 };
 use fraktor_remote_kernel_domain::{
   envelope_header::{ControlManifest, EnvelopeHeaderError, FixedHeader},
-  framing::{FrameLengthError, FrameLimits, StreamId, TcpMagic},
+  framing::{FrameLength, FrameLengthError, FrameLimits, StreamId, TcpMagic},
   handshake::HandshakePhase,
 };
 use fraktor_remote_port::{RemoteClockPort, RemoteSerializerPort, RemoteTimerPort, RemoteTransportPort, TimerKey};
@@ -136,23 +136,24 @@ impl System {
   }
 
   fn receive(&mut self, bytes: &[u8]) {
+    self.try_receive(bytes).expect("well-formed framing");
+  }
+
+  fn try_receive(&mut self, bytes: &[u8]) -> Result<(), ConnectionError> {
     let (delivered, dropped) = (&mut self.delivered, &mut self.dropped);
-    self
-      .inbound
-      .receive(
-        bytes,
-        &mut self.association,
-        OwnControlLane,
-        |envelope| {
-          let header = envelope.header();
-          let HeaderRef::Literal(manifest) = &header.manifest else {
-            panic!("a literal string manifest is required");
-          };
-          delivered.push(Strings("s").deserialize(header.serializer, manifest, envelope.payload()).expect("a string"));
-        },
-        |error| dropped.push(error),
-      )
-      .expect("well-formed framing");
+    self.inbound.receive(
+      bytes,
+      &mut self.association,
+      OwnControlLane,
+      |envelope| {
+        let header = envelope.header();
+        let HeaderRef::Literal(manifest) = &header.manifest else {
+          panic!("a literal string manifest is required");
+        };
+        delivered.push(Strings("s").deserialize(header.serializer, manifest, envelope.payload()).expect("a string"));
+      },
+      |error| dropped.push(error),
+    )
   }
 }
 
@@ -251,9 +252,21 @@ fn a_request_on_an_ordinary_lane_is_answered_on_the_control_stream() {
   );
   let mut b = System::new(address_b.clone(), address_a.address().clone());
   let control_b = Socket::default();
-  let mut b_control = Outbound::new(control_b.clone(), Strings("s"), TcpMagic::DEFAULT, address_b.uid());
+  let response = HandshakeMessage::Response(HandshakeRsp::new(address_b.clone()));
+  let expected = ControlCodec::encode(&response, address_b.uid()).expect("encodable response");
+  let maximum = u32::try_from(expected.len() - FrameLength::WIDTH).unwrap();
+  let mut b_control = Outbound::with_limits(
+    control_b.clone(),
+    Strings("s"),
+    TcpMagic::DEFAULT,
+    address_b.uid(),
+    FrameLimits::new(maximum, 0),
+  );
   let mut a_control = Outbound::new(Socket::default(), Strings("s"), TcpMagic::DEFAULT, address_a.uid());
 
+  b_control.push(OutboundItem::User("x".repeat(expected.len())));
+  assert!(control_b.drain().is_empty());
+  assert_eq!(b_control.connection().dropped_messages(), 1);
   a.pull();
   assert_eq!(a.phase(), HandshakePhase::Waiting);
   b.inbound
@@ -267,8 +280,9 @@ fn a_request_on_an_ordinary_lane_is_answered_on_the_control_stream() {
     .expect("well-formed framing");
   assert_eq!(b.association.state().peer_uid(), Some(address_a.uid()));
   let answer = control_b.drain();
-  assert_eq!(answer[..5], TcpMagic::DEFAULT.connection_header(StreamId::Control));
+  assert_eq!(answer, framed(StreamId::Control, &[&expected]));
   assert!(b.socket.drain().is_empty(), "nothing went out on the lane of B");
+  assert_eq!(b.inbound.end_of_input(), Ok(()), "EOF after a complete request");
 
   let mut inbound_a = InboundConnection::new(&[TcpMagic::DEFAULT], FrameLimits::DEFAULT);
   inbound_a
@@ -284,6 +298,28 @@ fn a_request_on_an_ordinary_lane_is_answered_on_the_control_stream() {
 }
 
 #[test]
+fn a_different_remote_with_the_local_uid_completes_and_can_repeat_the_handshake() {
+  let local = UniqueAddress::new(Address::with_host_port("pekko", "local", "127.0.0.1", 2552), 11);
+  let peer = UniqueAddress::new(Address::with_host_port("pekko", "peer", "127.0.0.1", 2553), 11);
+  let mut system = System::new(local.clone(), peer.address().clone());
+  let request = ControlCodec::encode(
+    &HandshakeMessage::Request(HandshakeReq::new(peer.clone(), local.address().clone())),
+    peer.uid(),
+  )
+  .expect("encodable request");
+
+  system.receive(&framed(StreamId::Control, &[&request]));
+  assert_eq!(system.association.state().peer_uid(), Some(peer.uid()));
+  assert!(!system.socket.drain().is_empty());
+  system.receive(&request);
+  assert_eq!(system.association.state().peer_uid(), Some(peer.uid()));
+  assert!(!system.socket.drain().is_empty());
+  let user = ControlCodec::frame(99, "s", peer.uid(), b"from registered peer").expect("encodable message");
+  system.receive(&user);
+  assert_eq!(system.delivered, ["from registered peer"]);
+}
+
+#[test]
 fn transport_settings_probe_liveness_on_the_control_lane_only() {
   // Pekko v2.0.0 reference.conf:994,997,1002,1025 and ArteryTransport.scala:849-880.
   let defaults = HandshakeTransportSettings::DEFAULT;
@@ -295,6 +331,14 @@ fn transport_settings_probe_liveness_on_the_control_lane_only() {
   // (QuarantineIdleOutboundAfter / 10).max(HandshakeRetryInterval)
   let slow_retry = HandshakeTransportSettings { handshake_retry_interval: Duration::from_secs(3000), ..defaults };
   assert_eq!(slow_retry.lane(StreamId::Control).liveness_probe_interval, Some(Duration::from_secs(3000)));
+  let fractional = HandshakeTransportSettings {
+    quarantine_idle_outbound_after: Duration::from_nanos(19),
+    handshake_retry_interval: Duration::ZERO,
+    ..defaults
+  };
+  assert_eq!(fractional.liveness_probe_interval(), Duration::from_nanos(1));
+  let longest = HandshakeTransportSettings { handshake_retry_interval: Duration::MAX, ..defaults };
+  assert_eq!(longest.liveness_probe_interval(), Duration::MAX);
 }
 
 fn association(
@@ -344,6 +388,23 @@ fn a_handshake_is_admitted_while_the_lane_callback_runs() {
   assert!(association.complete_handshake().is_some(), "and answered");
 }
 
+#[test]
+fn a_pull_during_completion_is_served_after_the_callback() {
+  let peer = UniqueAddress::new(Address::with_host_port("pekko", "peer", "127.0.0.1", 2553), 2);
+  let local = UniqueAddress::new(Address::with_host_port("pekko", "local", "127.0.0.1", 2552), 1);
+  let mut association = association(&local, &peer, AssociationState::new());
+  assert!(association.receive_handshake(HandshakeMessage::Response(HandshakeRsp::new(peer)), true));
+  assert_eq!(association.complete_handshake(), None);
+  let socket = association.outlet().connection().transport().clone();
+  association.pull();
+  assert!(association.has_demand());
+  assert!(socket.drain().is_empty());
+  association.finish_callback();
+  assert_eq!(association.phase(), HandshakePhase::Completed);
+  assert!(!association.has_demand());
+  assert!(!socket.drain().is_empty());
+}
+
 /// Strings; `"partial"` writes some bytes and then fails.
 struct FailsAfterWriting;
 
@@ -385,7 +446,7 @@ fn bytes_of_a_failed_serialization_do_not_reach_the_next_frame() {
   let mut framing = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], FrameLimits::DEFAULT);
   framing.offer(&socket.drain()).expect("well-formed frames");
   let mut payloads = Vec::new();
-  while let Some(frame) = framing.poll_frame() {
+  while let Some(frame) = framing.poll_frame().expect("valid stream") {
     let (_, offset) = EnvelopeHeader::decode(frame.bytes).expect("a header");
     payloads.push(String::from_utf8(frame.bytes[offset..].to_vec()).expect("UTF-8"));
     framing.consume_frame().expect("the next frame parses");
@@ -402,6 +463,30 @@ fn messages_from_an_unknown_system_are_dropped() {
   bytes.extend(ControlCodec::frame(99, "s", address_a.uid(), b"msg17").expect("a frame"));
   b.receive(&bytes);
   assert!(b.delivered.is_empty(), "no handshake completed with the sender");
+}
+
+#[test]
+fn a_compression_ack_from_the_registered_peer_is_not_delivered_as_user_data() {
+  let local = UniqueAddress::new(Address::with_host_port("pekko", "local", "127.0.0.1", 2552), 11);
+  let peer = UniqueAddress::new(Address::with_host_port("pekko", "peer", "127.0.0.1", 2553), 22);
+  let mut system = System::new(local.clone(), peer.address().clone());
+  let request = ControlCodec::encode(
+    &HandshakeMessage::Request(HandshakeReq::new(peer.clone(), local.address().clone())),
+    peer.uid(),
+  )
+  .expect("encodable request");
+  system.receive(&framed(StreamId::Control, &[&request]));
+
+  let mut payload = HandshakeRsp::new(peer.clone()).encode().expect("encodable peer address");
+  payload.extend([0x10, 1]); // Field 2: tableVersion.
+  let ack = ControlManifest::ActorRefAdvertisementAck;
+  ControlPayload::check(ack, &payload).expect("valid compression acknowledgement");
+  let manifest = char::from(ack.to_byte()).to_string();
+  let frame =
+    ControlCodec::frame(ControlManifest::ARTERY_SERIALIZER, &manifest, peer.uid(), &payload).expect("encodable frame");
+  let user = ControlCodec::frame(99, "s", peer.uid(), b"after the acknowledgement").expect("encodable message");
+  system.receive(&[frame, user].concat());
+  assert_eq!(system.delivered, ["after the acknowledgement"]);
 }
 
 #[test]
@@ -452,7 +537,7 @@ fn a_declared_length_alone_holds_no_body_and_a_zero_length_frame_is_empty() {
   let mut empty = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], limits);
   empty.offer(&framed(StreamId::Ordinary, &[&0_u32.to_le_bytes()])).expect("an empty frame is accepted");
   assert_eq!(empty.phase(), FramingPhase::Ready);
-  assert_eq!(empty.poll_frame().map(|frame| frame.bytes.len()), Some(0));
+  assert_eq!(empty.poll_frame().unwrap().map(|frame| frame.bytes.len()), Some(0));
 }
 
 #[test]
@@ -464,8 +549,67 @@ fn a_partial_frame_behind_a_complete_one_is_truncated_after_end_of_input() {
     .offer(&framed(StreamId::Control, &[&2_u32.to_le_bytes(), b"ok", &4_u32.to_le_bytes(), b"ab"]))
     .expect("the first frame is ready");
   assert_eq!(framing.end_of_input(), Ok(()));
-  assert_eq!(framing.poll_frame().map(|frame| frame.bytes), Some(b"ok".as_slice()));
+  assert_eq!(framing.poll_frame().unwrap().map(|frame| frame.bytes), Some(b"ok".as_slice()));
   assert_eq!(framing.consume_frame(), Err(FramingError::Truncated));
+}
+
+#[test]
+fn complete_frames_are_delivered_in_order_when_input_ends_before_delivery() {
+  let mut decoder = TcpFramingDecoder::new(&[TcpMagic::DEFAULT], FrameLimits::new(16, 32));
+  let bytes = framed(StreamId::Control, &[&1_u32.to_le_bytes(), b"a", &2_u32.to_le_bytes(), b"bb"]);
+  assert_eq!(decoder.offer(&bytes), Ok(ChunkOutcome::Accepted));
+  assert_eq!(decoder.emitted_frames(), 0);
+  assert_eq!(decoder.end_of_input(), Ok(()));
+  assert_eq!(decoder.emitted_frames(), 0);
+  assert_eq!(decoder.poll_frame().unwrap().map(|frame| frame.bytes), Some(b"a".as_slice()));
+  assert_eq!(decoder.consume_frame(), Ok(()));
+  assert_eq!(decoder.phase(), FramingPhase::Ready);
+  assert_eq!(decoder.poll_frame().unwrap().map(|frame| frame.bytes), Some(b"bb".as_slice()));
+  assert_eq!(decoder.consume_frame(), Ok(()));
+  assert_eq!(decoder.phase(), FramingPhase::Closed);
+  assert_eq!(decoder.emitted_frames(), 2);
+}
+
+#[test]
+fn an_unknown_lane_fails_only_when_the_first_complete_frame_is_routed() {
+  let new_decoder = || TcpFramingDecoder::new(&[TcpMagic::DEFAULT], FrameLimits::new(16, 32));
+
+  let mut header_only = new_decoder();
+  header_only.offer(b"PEKK\x04").expect("the header is accepted");
+  assert_eq!(header_only.stream(), Some(4));
+  assert_eq!(header_only.phase(), FramingPhase::Length);
+  assert!(header_only.poll_frame().unwrap().is_none());
+  assert_eq!(header_only.end_of_input(), Ok(()));
+  assert_eq!(header_only.phase(), FramingPhase::Closed);
+
+  let mut truncated = new_decoder();
+  truncated.offer(b"PEKK\x04\x02\0\0\0a").expect("the partial frame is accepted");
+  assert_eq!(truncated.end_of_input(), Err(FramingError::Truncated));
+
+  let mut complete = new_decoder();
+  complete.offer(b"PEKK\x04\x02\0\0\0ab").expect("the complete frame is buffered");
+  assert_eq!(complete.phase(), FramingPhase::Ready);
+  assert_eq!(complete.poll_frame().unwrap_err(), FramingError::UnknownStream(4));
+  assert_eq!(complete.emitted_frames(), 0);
+}
+
+#[test]
+fn inbound_connection_reports_eof_and_routing_failures_separately() {
+  let local = UniqueAddress::new(Address::with_host_port("pekko", "local", "127.0.0.1", 2552), 1);
+  let peer = Address::with_host_port("pekko", "peer", "127.0.0.1", 2553);
+  let mut header_only = System::new(local.clone(), peer.clone());
+  assert_eq!(header_only.try_receive(b"PEKK\x04"), Ok(()));
+  assert_eq!(header_only.inbound.end_of_input(), Ok(()));
+
+  let mut partial = System::new(local.clone(), peer.clone());
+  assert_eq!(partial.try_receive(b"PEKK\x04\x02\0\0\0a"), Ok(()));
+  assert_eq!(partial.inbound.end_of_input(), Err(ConnectionError::Framing(FramingError::Truncated)));
+  assert!(partial.delivered.is_empty());
+
+  let mut complete = System::new(local, peer);
+  assert_eq!(complete.try_receive(b"PEKK\x04\x02\0\0\0a"), Ok(()));
+  assert_eq!(complete.try_receive(b"b"), Err(ConnectionError::Framing(FramingError::UnknownStream(4))));
+  assert!(complete.delivered.is_empty());
 }
 
 #[test]
@@ -717,10 +861,29 @@ fn outbound_drops_an_unencodable_message_and_sends_the_next() {
 }
 
 #[test]
+fn outbound_uses_the_lanes_frame_limit_without_counting_the_length_prefix() {
+  let empty = ControlCodec::frame(99, "s", 11, b"").expect("encodable envelope");
+  let empty_size = empty.len() - FrameLength::WIDTH;
+  let limits = FrameLimits::new((empty_size + 2) as u32, (empty_size + 4) as u32);
+  for (stream, max_payload) in [(StreamId::Control, 2), (StreamId::Ordinary, 2), (StreamId::Large, 4)] {
+    let socket = Socket::default();
+    let mut outbound =
+      OutboundConnection::with_limits(socket.clone(), Strings("s"), TcpMagic::DEFAULT, stream, 11, limits);
+    outbound.push(OutboundItem::User("x".repeat(max_payload + 1)));
+    assert_eq!(outbound.dropped_messages(), 1);
+    assert!(socket.drain().is_empty());
+
+    outbound.push(OutboundItem::User("y".repeat(max_payload)));
+    let expected = ControlCodec::frame(99, "s", 11, &vec![b'y'; max_payload]).expect("encodable envelope");
+    assert_eq!(socket.drain(), framed(stream, &[&expected]));
+    assert_eq!(outbound.dropped_messages(), 1);
+  }
+}
+
+#[test]
 fn a_non_ascii_literal_is_dropped_as_an_environment_difference() {
-  // Stand-in for the environment difference docs/pekko-differences/2404-non-ascii-literal-write.yaml
-  // (owner approval, item 3145 e59548): Pekko's Unsafe.copyUSAsciiStrToBytes (Unsafe.java:42-48,
-  // 101-108) writes what the JVM layout gives, so the kernel refuses the literal and drops only
-  // this message.
+  // With Pekko v2.0.0 over Artery TCP, the receiving serializer saw U+003F or U+FFE9 for
+  // the manifest "é". Both runs delivered "next" unchanged. The approved Rust write-side
+  // difference drops the non-ASCII message and sends the next one on the same connection.
   assert_dropped_then_next_sent("é");
 }

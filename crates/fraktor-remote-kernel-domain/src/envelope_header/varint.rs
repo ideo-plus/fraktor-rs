@@ -26,8 +26,8 @@ impl Varint {
   /// The longest varint of a 64-bit value.
   pub const MAX_WIDTH: usize = 10;
 
-  /// Reads the varint at `start`; `None` when the input ends inside it, when it is longer than
-  /// ten bytes, or when its tenth byte carries bits above 64.
+  /// Reads the varint at `start`; `None` when the input ends inside it or no byte terminates it
+  /// within ten bytes. Like protobuf-java, decoding keeps the low 64 bits.
   #[must_use]
   pub fn decode(bytes: &[u8], start: usize) -> Option<VarintRead> {
     let mut value: u64 = 0;
@@ -39,9 +39,6 @@ impl Varint {
         return None;
       }
       let byte = bytes[index];
-      if width == Self::MAX_WIDTH - 1 && byte > 1 {
-        return None;
-      }
       value |= ((byte % 128) as u64) << shift;
       shift += 7;
       index += 1;
