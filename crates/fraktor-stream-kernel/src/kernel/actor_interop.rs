@@ -28,6 +28,7 @@ mod completion_strategy;
 mod failure_matcher;
 mod plain_sink_core;
 mod source_core;
+mod source_element;
 
 pub use actor_ref_backpressure_sink::ActorRefBackpressureSink;
 pub use actor_ref_backpressure_source::ActorRefBackpressureSource;
@@ -40,3 +41,4 @@ pub use completion_strategy::CompletionStrategy;
 pub use failure_matcher::FailureMatcher;
 use plain_sink_core::PlainSinkCore;
 use source_core::SourceCore;
+use source_element::SourceElement;

@@ -104,7 +104,7 @@ impl<T: Any + Send + Sync + Clone> ActorRefBackpressureSource<T> {
     }
     let receive_core = core.clone();
     let receive =
-      StageActorReceive::new(move |cx, sender, message| receive_core.run(|core| core.on_message(cx, sender, &message)));
+      StageActorReceive::new(move |cx, sender, message| receive_core.run(|core| core.on_message(cx, sender, message)));
     let reference = logic.eager_stage_actor(supervisor, receive)?;
     logic.set_out_handler(0, Box::new(BackpressureSourceOutHandler { core }));
     Ok((logic, reference))

@@ -39,6 +39,7 @@ trait Payload: Any + Send + Sync {
   }
   fn as_any(&self) -> Option<&dyn Any>;
   fn take_into(&mut self, slot: &mut dyn Any);
+  fn into_erased(self: Box<Self>) -> Box<dyn Any + Send>;
   fn fmt_display(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result>;
   fn has_display(&self) -> bool;
   fn consistent_hash_key(&self) -> Option<ConsistentHashKey> {
@@ -73,6 +74,10 @@ impl<M: Any + Send + Sync, T: 'static> Payload for PlainPayload<M, T> {
     }
   }
 
+  fn into_erased(self: Box<Self>) -> Box<dyn Any + Send> {
+    Box::new(self.0.expect("owned message has a payload"))
+  }
+
   fn fmt_display(&self, _formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
     None
   }
@@ -103,6 +108,10 @@ impl<M: Any + Send + Sync + fmt::Display> Payload for DisplayPayload<M> {
     if let Some(target) = slot.downcast_mut::<Option<M>>() {
       *target = self.0.take();
     }
+  }
+
+  fn into_erased(self: Box<Self>) -> Box<dyn Any + Send> {
+    Box::new(self.0.expect("owned message has a payload"))
   }
 
   fn fmt_display(&self, formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
@@ -136,6 +145,10 @@ impl<M: Any + ConsistentHashable> Payload for HashablePayload<M> {
     if let Some(target) = slot.downcast_mut::<Option<M>>() {
       *target = self.0.take();
     }
+  }
+
+  fn into_erased(self: Box<Self>) -> Box<dyn Any + Send> {
+    Box::new(self.0.expect("owned message has a payload"))
   }
 
   fn fmt_display(&self, _formatter: &mut fmt::Formatter<'_>) -> Option<fmt::Result> {
@@ -291,6 +304,15 @@ impl Message {
   /// Returns the payload as the given type, or `None` if it has another type.
   pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
     (**self.payload).as_any().and_then(|any| any.downcast_ref::<T>())
+  }
+
+  /// Moves an unshared payload into a type-erased box, retaining its concrete type.
+  ///
+  /// # Errors
+  ///
+  /// Returns the original message when another handle shares its payload.
+  pub fn try_into_erased_payload(self) -> Result<Box<dyn Any + Send>, Self> {
+    Arc::try_unwrap(self.payload).map(|payload| payload.into_erased()).map_err(|payload| Self { payload })
   }
 
   /// Moves the payload out as `T` when this message is its sole owner.

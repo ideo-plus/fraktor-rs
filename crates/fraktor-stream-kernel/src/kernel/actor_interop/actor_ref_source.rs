@@ -112,7 +112,7 @@ impl<T: Any + Send + Sync + Clone> ActorRefSource<T> {
     logic.set_cancellation_strategy(effective.effective_cancellation_strategy());
     let handler_core = core.clone();
     let callback =
-      logic.async_callback(move |cx, message: Message| handler_core.run(|core| core.on_message(cx, &message)));
+      logic.async_callback(move |cx, message: Message| handler_core.run(|core| core.on_message(cx, message)));
     let actor_name = ActorRefName::for_actor_ref(name.as_deref(), "");
     let function_ref = supervisor.register_function_ref("ActorRefSource", &actor_name, move |_sender, message| {
       callback.invoke(message);

@@ -17,7 +17,7 @@
 //! The state of `Source.actorRef` (`ActorRefSource.scala:57-194`).
 
 use alloc::{collections::VecDeque, string::String};
-use core::{any::Any, marker::PhantomData};
+use core::any::Any;
 
 use fraktor_actor_kernel::kernel::{
   actor::logging::{LogClass, LogLevel, LogPublisher},
@@ -26,7 +26,7 @@ use fraktor_actor_kernel::kernel::{
 };
 use fraktor_stream_kernel_domain::actor_interop::{ActorRefElementDecision, ActorRefMessageClass, DrainingCompletion};
 
-use super::{CompletionMatcher, CompletionStrategy, FailureMatcher};
+use super::{CompletionMatcher, CompletionStrategy, FailureMatcher, SourceElement};
 use crate::kernel::{
   error::{BufferOverflowError, StreamError},
   operators::OverflowStrategy,
@@ -38,7 +38,7 @@ const OUT: OutletId = OutletId::new(0);
 
 /// Buffer, completion flag, and matchers of one `Source.actorRef` stage.
 pub(crate) struct SourceCore<T> {
-  buffer: VecDeque<T>,
+  buffer: VecDeque<SourceElement<T>>,
   max_buffer: u32,
   overflow: OverflowStrategy,
   completing: bool,
@@ -46,7 +46,6 @@ pub(crate) struct SourceCore<T> {
   failure_matcher: FailureMatcher,
   name: String,
   log: LogPublisher,
-  _element: PhantomData<fn() -> T>,
 }
 
 impl<T: Any + Send + Sync + Clone> SourceCore<T> {
@@ -67,14 +66,13 @@ impl<T: Any + Send + Sync + Clone> SourceCore<T> {
       failure_matcher,
       name,
       log: LogPublisher::new(event_stream, "ActorRefSource", LogClass::new(0)),
-      _element: PhantomData,
     }
   }
 
   // ActorRefSource.scala:98-109 — failure matcher first, then completion matcher, then data.
-  pub(crate) fn on_message(&mut self, cx: &mut StageContext<'_>, message: &Message) -> Result<(), StreamError> {
-    let failure = self.failure_matcher.matches(message);
-    let completion = if failure.is_none() { self.completion_matcher.matches(message) } else { None };
+  pub(crate) fn on_message(&mut self, cx: &mut StageContext<'_>, message: Message) -> Result<(), StreamError> {
+    let failure = self.failure_matcher.matches(&message);
+    let completion = if failure.is_none() { self.completion_matcher.matches(&message) } else { None };
     match ActorRefMessageClass::classify(failure.is_some(), completion.map(CompletionStrategy::kind)) {
       | ActorRefMessageClass::Failure => {
         if let Some(error) = failure {
@@ -91,21 +89,24 @@ impl<T: Any + Send + Sync + Clone> SourceCore<T> {
         Ok(())
       },
       | ActorRefMessageClass::Element => match message.downcast_ref::<T>() {
-        | Some(element) => self.on_element(cx, element.clone()),
-        | None => {
-          self.log.log(
-            LogLevel::Debug,
-            "Dropping unexpected non-data message [{}] in stream [{}]",
-            &[message.payload_type_name(), self.name.as_str()],
-          );
-          Ok(())
+        | Some(element) => self.on_element(cx, SourceElement::Typed(element.clone())),
+        | None => match message.try_into_erased_payload() {
+          | Ok(element) => self.on_element(cx, SourceElement::Erased(element)),
+          | Err(shared) => {
+            self.log.log(
+              LogLevel::Debug,
+              "Dropping unexpected non-data message [{}] in stream [{}]",
+              &[shared.payload_type_name(), self.name.as_str()],
+            );
+            Ok(())
+          },
         },
       },
     }
   }
 
   // ActorRefSource.scala:110-178
-  fn on_element(&mut self, cx: &mut StageContext<'_>, element: T) -> Result<(), StreamError> {
+  fn on_element(&mut self, cx: &mut StageContext<'_>, element: SourceElement<T>) -> Result<(), StreamError> {
     let used = u32::try_from(self.buffer.len()).unwrap_or(u32::MAX);
     let decision = ActorRefElementDecision::decide(
       self.max_buffer,
@@ -123,7 +124,9 @@ impl<T: Any + Send + Sync + Clone> SourceCore<T> {
         );
         Ok(())
       },
-      | ActorRefElementDecision::PushDirect => cx.push(OUT, element).map_err(StreamError::from_protocol),
+      | ActorRefElementDecision::PushDirect => {
+        cx.push_any(OUT, element.into_erased()).map_err(StreamError::from_protocol)
+      },
       | ActorRefElementDecision::Enqueue => {
         self.buffer.push_back(element);
         self.try_push(cx)
@@ -190,7 +193,7 @@ impl<T: Any + Send + Sync + Clone> SourceCore<T> {
   pub(crate) fn try_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
     if cx.is_available_out(OUT) {
       if let Some(head) = self.buffer.pop_front() {
-        cx.push(OUT, head).map_err(StreamError::from_protocol)?;
+        cx.push_any(OUT, head.into_erased()).map_err(StreamError::from_protocol)?;
       }
     }
     let remaining = u32::try_from(self.buffer.len()).unwrap_or(u32::MAX);

@@ -16,12 +16,12 @@
 
 //! The state of `Source.actorRefWithBackpressure` (`ActorRefBackpressureSource.scala:56-97`).
 
-use core::{any::Any, marker::PhantomData};
+use core::any::Any;
 
 use fraktor_actor_kernel::kernel::{actor::actor_ref::ActorRef, message::Message};
 use fraktor_stream_kernel_domain::actor_interop::{AckGate, AckGateAdmission, ActorRefMessageClass};
 
-use super::{CompletionMatcher, CompletionStrategy, FailureMatcher};
+use super::{CompletionMatcher, CompletionStrategy, FailureMatcher, SourceElement};
 use crate::kernel::{error::StreamError, shape::OutletId, stage::StageContext};
 
 const OUT: OutletId = OutletId::new(0);
@@ -29,13 +29,12 @@ const OUT: OutletId = OutletId::new(0);
 /// The pending element, its ack target, and the matchers of one backpressured actor-ref source.
 pub(crate) struct BackpressureSourceCore<T> {
   gate: AckGate,
-  element: Option<(ActorRef, T)>,
+  element: Option<(ActorRef, SourceElement<T>)>,
   completing: bool,
   ack_to: Option<ActorRef>,
   ack_message: Message,
   completion_matcher: CompletionMatcher,
   failure_matcher: FailureMatcher,
-  _element: PhantomData<fn() -> T>,
 }
 
 impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
@@ -53,7 +52,6 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
       ack_message,
       completion_matcher,
       failure_matcher,
-      _element: PhantomData,
     }
   }
 
@@ -62,10 +60,10 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
     &mut self,
     cx: &mut StageContext<'_>,
     sender: ActorRef,
-    message: &Message,
+    message: Message,
   ) -> Result<(), StreamError> {
-    let failure = self.failure_matcher.matches(message);
-    let completion = if failure.is_none() { self.completion_matcher.matches(message) } else { None };
+    let failure = self.failure_matcher.matches(&message);
+    let completion = if failure.is_none() { self.completion_matcher.matches(&message) } else { None };
     match ActorRefMessageClass::classify(failure.is_some(), completion.map(CompletionStrategy::kind)) {
       | ActorRefMessageClass::Failure => {
         if let Some(error) = failure {
@@ -82,8 +80,12 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
         Ok(())
       },
       | ActorRefMessageClass::Element => {
-        let Some(element) = message.downcast_ref::<T>() else {
-          return Ok(());
+        let element = match message.downcast_ref::<T>() {
+          | Some(element) => SourceElement::Typed(element),
+          | None => match message.try_into_erased_payload() {
+            | Ok(element) => SourceElement::Erased(element),
+            | Err(_) => return Ok(()),
+          },
         };
         let admission = self.gate.admit();
         self.gate = self.gate.after_admission(admission);
@@ -96,7 +98,7 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
           },
           | AckGateAdmission::Accepted => {
             let ack_to = self.ack_to.clone().unwrap_or(sender);
-            self.element = Some((ack_to, element.clone()));
+            self.element = Some((ack_to, element.into_owned()));
             self.try_push(cx)
           },
         }
@@ -111,7 +113,7 @@ impl<T: Any + Send + Sync + Clone> BackpressureSourceCore<T> {
     self.gate = step.gate;
     if step.push_and_ack {
       if let Some((ack_to, element)) = self.element.take() {
-        cx.push(OUT, element).map_err(StreamError::from_protocol)?;
+        cx.push_any(OUT, element.into_erased()).map_err(StreamError::from_protocol)?;
         ack_to.tell(self.ack_message.clone(), ack_to.no_sender());
       }
     }
