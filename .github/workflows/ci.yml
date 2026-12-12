@@ -106,6 +106,8 @@ jobs:
     timeout-minutes: 54
     env:
       CHECK_TIMEOUT_MINUTES: 54
+      # Keep one test profile across Cargo steps and include its debug level in the rust-cache key.
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     outputs:
       last-step-result: ${{ steps.syn_checker.outcome }}
       full-check: ${{ steps.syn_checker.outcome == 'success' && 'true' || 'false' }}
