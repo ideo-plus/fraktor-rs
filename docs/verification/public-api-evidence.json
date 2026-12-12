@@ -427,6 +427,17 @@
     ],
     "scope": "メッセージ変換の失敗を MessageAdaptionFailure の signal として behavior の監督へ渡し、既定では停止、扱う behavior では動き続ける。"
   },
+  "message-owned-payload": {
+    "scope": "単独所有の actor メッセージを型消去した所有値として配送し、下流で Clone を持たない元の型の値を取り出せる。",
+    "quint": [
+      "crates/fraktor-stream-kernel/specs/actor_ref_source.qnt#handleOwnedOutOfType",
+      "crates/fraktor-stream-kernel/specs/actor_ref_backpressure_source.qnt#handleOwnedOutOfType"
+    ],
+    "mbt": [
+      "stream-actor-ref-source",
+      "stream-actor-ref-backpressure-source"
+    ]
+  },
   "namespace": {
     "exclude": "reexport-facade",
     "reason": "モジュール名や再公開の宣言はパスを定める。配下で実行される公開操作は個別の台帳行で扱う。"

@@ -18,6 +18,7 @@ ledger:
 scenarios:
   SCN-SAS-001:
     quint_runs:
+    - ownedOutOfTypeElementFollowsDemandTest
     - emitReceivedMessagesTest
     - sequentialPullsPushEachElementOnceTest
     - reentrantPullDuringPushPushesEachElementOnceTest
@@ -34,6 +35,7 @@ scenarios:
     mbt_replays:
     - mbt-replays/stream-actor-ref-source.json
     rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_source_delivers_owned_out_of_type_value
     - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::emit_received_messages_to_the_stream
     - crates/fraktor-stream-kernel/tests/actor_ref_source_spec.rs::push_directly_without_buffer_round_trip_when_buffer_is_empty_and_demand_exists
     - crates/fraktor-stream-kernel/tests/actor_ref_source_mbt_test.rs::actor_ref_source_runs_replay_on_interpreter

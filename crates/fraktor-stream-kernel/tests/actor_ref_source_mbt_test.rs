@@ -29,11 +29,13 @@ extern crate fraktor_actor;
 mod support {
   mod actor_probe;
   mod event_recorder;
+  mod owned_source_element;
   mod test_system;
   mod test_time;
 
   pub(super) use actor_probe::ActorProbe;
   pub(super) use event_recorder::EventRecorder;
+  pub(super) use owned_source_element::OwnedSourceElement;
   pub(super) use test_system::TestSystem;
   use test_time::TestTime;
 }
@@ -58,7 +60,7 @@ use fraktor_stream_kernel::kernel::{
   stage::{InHandler, StageContext, StageLogic},
 };
 use serde::Deserialize;
-use support::{ActorProbe, EventRecorder, TestSystem};
+use support::{ActorProbe, EventRecorder, OwnedSourceElement, TestSystem};
 
 const LIMIT: usize = 10_000;
 const NO_MSG: i64 = -9;
@@ -101,7 +103,7 @@ struct Downstream(Arc<Mutex<Observed>>);
 
 impl InHandler for Downstream {
   fn on_push(&mut self, cx: &mut StageContext<'_>) -> Result<(), StreamError> {
-    let element = cx.grab::<i64>(InletId::new(0))?;
+    let element = OwnedSourceElement::grab(cx, InletId::new(0))?;
     let more = {
       let mut observed = self.0.lock().expect("observed");
       observed.emitted.push(element);
@@ -297,12 +299,17 @@ fn replay_steps(run: &str, rows: &[Row]) {
           h.next_element += 1;
           h.tell(Message::new(element));
         },
+        | "tellOwnedOutOfType" => {
+          let id = h.next_element;
+          h.next_element += 1;
+          h.tell(Message::new(OwnedSourceElement(id)));
+        },
         | "tellControl(MSG_DRAIN)" => h.tell(Message::new(Drain)),
         | "tellControl(MSG_IMMEDIATE)" => h.tell(Message::new(Immediately)),
         | "tellControl(MSG_FAIL)" => h.tell(Message::new(Fail)),
         | "tellPoisonPill" => h.tell(Message::new(PoisonPill)),
         | "popMailbox" => h.in_flight = true,
-        | "handleCurrent" => h.handle_current(),
+        | "handleCurrent" | "handleOwnedOutOfType" => h.handle_current(),
         // A pull that re-enters while a push is in flight is an ordinary pull here: `push`
         // only queues the element, so the dequeue has finished before any pull is handled.
         | "requestDemand" | "reentrantPull" => h.request_demand(),
@@ -341,7 +348,7 @@ const EXPECTED_REJECTIONS: &[(&str, &str)] = &[(
 #[test]
 fn actor_ref_source_runs_replay_on_interpreter() {
   let traces = load(include_str!("actor_ref_source_traces.json"));
-  assert_eq!(traces.len(), 13);
+  assert_eq!(traces.len(), 14);
   for (run, rows) in &traces {
     if let Err(mismatch) = replay_run(run, rows) {
       panic!("{mismatch}");
@@ -361,4 +368,15 @@ fn actor_ref_source_rejects_keep_head_after_push_mutant() {
       EXPECTED_REJECTIONS.iter().find(|(name, _)| name == run).map(|(_, mismatch)| (*mismatch).to_string());
     assert_eq!(replay_run(run, rows).err(), expected, "{run}: the mutant must fail on its own step and field");
   }
+}
+
+#[test]
+fn actor_ref_source_rejects_drop_owned_out_of_type_mutant() {
+  let mutant = load(include_str!("actor_ref_source_drop_owned_out_of_type_traces.json"));
+  let run = "ownedOutOfTypeElementFollowsDemandTest";
+  assert_eq!(mutant[run][4].s.emitted, Vec::<i64>::new());
+  assert_eq!(
+    replay_run(run, &mutant[run]).err().as_deref(),
+    Some("ownedOutOfTypeElementFollowsDemandTest step 4 (requestDemand) emitted: got [1], expected []"),
+  );
 }

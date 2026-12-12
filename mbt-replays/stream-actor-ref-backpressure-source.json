@@ -8,7 +8,8 @@
   "fixture": "crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_traces.json",
   "generator": "scripts/quint_run_fixtures.py",
   "negative_controls": [
-    "stream-actor-ref-backpressure-source-mutants"
+    "stream-actor-ref-backpressure-source-mutants",
+    "stream-actor-ref-backpressure-source-drop-owned-out-of-type"
   ],
   "package": "fraktor-stream-kernel",
   "target": "actor_ref_backpressure_source_mbt_test",

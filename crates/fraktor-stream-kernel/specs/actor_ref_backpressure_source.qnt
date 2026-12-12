@@ -99,6 +99,12 @@ module actor_ref_backpressure_source {
     s' = { ...tellTo(s, s.nextElem), nextElem: s.nextElem + 1 },
   }
 
+  // The integer identifies the element. A Rust-owned value of another type
+  // follows the same mailbox and demand transitions.
+  action tellOwnedOutOfType: bool = tellElement
+
+  action handleOwnedOutOfType: bool = handleCurrent
+
   action tellControl(m: int): bool = all {
     s.mailbox.length() < MAX_MAILBOX,
     s.deadLetters < 2,
@@ -228,6 +234,14 @@ module actor_ref_backpressure_source {
   action mutantStep: bool = any { step, bugAckWithoutPush }
 
   // --- Positive witness runs ---
+  run ownedOutOfTypeElementFollowsDemandTest =
+    init
+      .then(tellOwnedOutOfType).then(popMailbox).then(handleOwnedOutOfType)
+      .then(requestDemand)
+      .then(requestDemand)
+      .then(tellElement).then(popMailbox).then(handleCurrent)
+      .expect(and { invariant, s.emitted == [1, 2], s.acks == 2 })
+
   run emitAndAckEachElementTest =
     init
       .then(requestDemand).then(requestDemand)

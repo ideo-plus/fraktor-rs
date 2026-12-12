@@ -18,6 +18,7 @@ ledger:
 scenarios:
   SCN-SAP-001:
     quint_runs:
+    - ownedOutOfTypeElementFollowsDemandTest
     - emitAndAckEachElementTest
     - drainWaitsForPendingPushTest
     - noAckForElementsAfterCompletionTest
@@ -38,6 +39,7 @@ scenarios:
     mbt_replays:
     - mbt-replays/stream-actor-ref-backpressure-source.json
     rust_tests:
+    - crates/fraktor-stream-kernel/tests/actor_ref_source_owned_payload_test.rs::actor_ref_backpressure_source_delivers_owned_out_of_type_value
     - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::emit_received_messages_to_the_stream_and_ack
     - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::complete_after_receiving_status_success
     - crates/fraktor-stream-kernel/tests/actor_ref_backpressure_source_spec.rs::not_buffer_elements_after_receiving_status_success

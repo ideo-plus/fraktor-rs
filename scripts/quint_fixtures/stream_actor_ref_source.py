@@ -8,6 +8,7 @@ from quint_fixtures import Mutant, stream_fixture
 FIXTURE = stream_fixture(
     "actor_ref_source",
     runs=(
+        "ownedOutOfTypeElementFollowsDemandTest",
         "emitReceivedMessagesTest",
         "dropHeadKeepsNewestTest",
         "dropTailAndDropBufferTest",
@@ -24,6 +25,14 @@ FIXTURE = stream_fixture(
     ),
     fields=("s",),
     mutants=(
+        Mutant(
+            name="drop_owned_out_of_type",
+            edits=((
+                "  action handleOwnedOutOfType: bool = handleCurrent",
+                "  action handleOwnedOutOfType: bool = s' = { ...settle(s), current: NO_MSG }",
+            ),),
+            runs=("ownedOutOfTypeElementFollowsDemandTest",),
+        ),
         Mutant(
             name="keep_head_after_push",
             edits=(('      { ...pushOne(st, st.buffer.head()), buffer: st.buffer.tail() }', '      { ...pushOne(st, st.buffer.head()), buffer: st.buffer }'),),
