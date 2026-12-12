@@ -24,7 +24,7 @@ SKIP_DIRS = frozenset({"target", "node_modules", ".git", "pekko"})
 
 BACKTICK_RE = re.compile(r"`([^`]+)`")
 ISSUE_REF_RE = re.compile(r"(?:https://github\.com/ideo-plus/fraktor-rs/issues/\d+|#\d+)")
-QNT_DECL_RE = re.compile(r"^\s*(?:pure\s+)?(val|action|def)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
+QNT_DECL_RE = re.compile(r"^\s*(?:pure\s+)?(val|action|def|run)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
 
 
 @dataclass(frozen=True)

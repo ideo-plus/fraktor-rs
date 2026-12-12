@@ -155,12 +155,14 @@ source_cases:
     other_domain:
       domain: stash_buffer
       spec: crates/fraktor-actor-typed/specs/stash_buffer.qnt
+      contract: stash-buffer-overflow
       reason: typed StashBuffer の容量・FIFO・clear・unstash 振る舞いは stash_buffer.qnt が持つ（#1805・#1935 で不変条件と性能を整備済み）
   - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala
     case: process elements in the right order
     other_domain:
       domain: stash_buffer
       spec: crates/fraktor-actor-typed/specs/stash_buffer.qnt
+      contract: stash-buffer-fifo
       reason: typed StashBuffer の FIFO 順序を stash_buffer.qnt の firstInFirstOut が検証する（#1805）
   - node: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashSpec.scala
     case: signal PostStop to the latest unstashed behavior on failure
@@ -168,6 +170,46 @@ source_cases:
       domain: stash_unstash_failure
       spec: crates/fraktor-actor-typed/specs/stash_unstash_failure.qnt
       reason: typed unstash 中の失敗時 PostStop 配送先は stash_unstash_failure.qnt が持つ（負の対照と PreRestart は #1906 で追跡中）
+
+# 契約 ID は公開 API 台帳と証拠プロファイルで共通。観測値と順序はプロファイルの scope に置く。
+public_contracts:
+  stash-buffer-fifo:
+    pekko_sources:
+      - actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala:80-92
+      - actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala:106-125
+      - actor-typed/src/main/scala/org/apache/pekko/actor/typed/scaladsl/StashBuffer.scala:121-146
+      - docs/src/main/paradox/typed/stash.md:54-55
+  stash-buffer-overflow:
+    pekko_sources:
+      - actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/scaladsl/StashBufferSpec.scala:65-78
+      - actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/StashBufferImpl.scala:71-89
+      - docs/src/main/paradox/typed/stash.md:46-51
+  stash-buffer-lending:
+    pekko_sources:
+      - actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/StashBufferImpl.scala:132-157
+      - actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/StashBufferImpl.scala:172-184
+    difference: docs/pekko-differences/1312.yaml
+    # #1294 は port のロック再入が対象。公開 API の panic に対するオーナー承認は未確認。
+    approval: pending
+
+implementation_properties:
+  take-head-in-order:
+    contract: stash-buffer-fifo
+    rule: 取り出しごとに現在の先頭を選び、指定された回数の範囲でメッセージを渡す。
+    quint:
+      - crates/fraktor-actor-typed/specs/stash_buffer.qnt#takeStep
+  reject-before-inserting:
+    contract: stash-buffer-overflow
+    rule: 空きの有無を判定し、満杯なら格納列を書き換えずに拒否を記録する。
+    quint:
+      - crates/fraktor-actor-typed/specs/stash_buffer.qnt#add
+  mark-lent-until-return:
+    contract: stash-buffer-lending
+    rule: コールバックの間だけ要素を貸出中として扱い、貸出中の要素を配送しない。返却先がまだあれば元の位置に戻す。
+    quint:
+      - crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#lentWhileLoaned
+      - crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#takenNeverLent
+      - crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#giveBack
 
 # 結べない理由。issue で追う。
 gaps:

@@ -22,6 +22,7 @@ FIXTURE = Fixture(
         "clearWhileUnstashingTest",
         "stashAfterClearInCallTest",
         "enforceCapacityTest",
+        "processInOrderTest",
         "unstashSomeTest",
     ),
     fields=("buffer", "delivered", "overflows", "requested", "reactions"),
@@ -62,6 +63,17 @@ FIXTURE = Fixture(
                 (
                     "{ ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }",
                     "{ ...store, nextId: store.nextId + 1 }",
+                ),
+            ),
+            runs=("enforceCapacityTest",),
+        ),
+        Mutant(
+            "replaces_the_oldest_on_overflow",
+            (
+                (
+                    "{ ...store, overflows: store.overflows + 1, nextId: store.nextId + 1 }",
+                    "{ ...store, buffer: store.buffer.tail().append(store.nextId), "
+                    "overflows: store.overflows + 1, nextId: store.nextId + 1 }",
                 ),
             ),
             runs=("enforceCapacityTest",),

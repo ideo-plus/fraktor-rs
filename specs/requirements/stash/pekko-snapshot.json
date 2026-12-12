@@ -189,8 +189,17 @@
       ],
       "lines": 731
     },
+    "actor-typed/src/main/scala/org/apache/pekko/actor/typed/internal/StashBufferImpl.scala": {
+      "lines": 295
+    },
+    "actor-typed/src/main/scala/org/apache/pekko/actor/typed/scaladsl/StashBuffer.scala": {
+      "lines": 172
+    },
     "actor/src/main/scala/org/apache/pekko/actor/Stash.scala": {
       "lines": 284
+    },
+    "docs/src/main/paradox/typed/stash.md": {
+      "lines": 63
     }
   },
   "ref": "v2.0.0"

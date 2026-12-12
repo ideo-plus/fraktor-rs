@@ -27,6 +27,10 @@ def _pekko_refs(ctx: Context) -> Iterator[tuple[str, str]]:
     for run, control in ctx.negative_controls.items():
         for ref in control.get("pekko_sources") or []:
             yield f"negative_control_runs.{run}", ref
+    for name, contract in (ctx.domain.links.get("public_contracts") or {}).items():
+        if isinstance(contract, dict):
+            for ref in contract.get("pekko_sources") or []:
+                yield name, ref
 
 
 def source_case_files(ctx: Context) -> set[str]:
@@ -106,6 +110,10 @@ def check_other_domains(ctx: Context) -> Iterator[Finding]:
             yield ctx.finding("other-domain", key, "ほかの領域に任せる理由（reason）が無い")
         if not spec or ctx.tree.read(str(spec)) is None:
             yield ctx.finding("other-domain", key, f"領域 {name} の spec {spec!r} が無い")
+        contract = other.get("contract")
+        if "contract" in other and (not isinstance(contract, str) or
+                                    contract not in (ctx.domain.links.get("public_contracts") or {})):
+            yield ctx.finding("other-domain", key, f"contract {contract!r} が public_contracts に無い")
 
 
 def _mentions_run(reason: str, run: str) -> bool:

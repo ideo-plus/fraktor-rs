@@ -15,6 +15,9 @@ on:
     paths:
       - specs/requirements/**
       - crates/**
+      - docs/pekko-differences/**
+      - docs/verification/public-api-coverage.tsv
+      - docs/verification/public-api-evidence.json
       - mbt-replays/**
       - ledger/nodes.yaml
       - tools/requirements-trace/**

@@ -676,6 +676,37 @@
     ],
     "scope": "生成した頻度列と構成について、カウンタの上限、加算とリセット、構成の検証を調べる。"
   },
+  "stash-buffer-fifo": {
+    "mbt": [
+      "stash-buffer-fifo"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#firstInFirstOut",
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#processInOrderTest"
+    ],
+    "scope": "1、2、3 の順に格納すると for_each のコールバックは [1, 2, 3] の順に呼ばれる。unstash で 1 件を要求すると Behavior が 1 を受け取り、for_each で観測する残りは [2, 3] になる。unstash_all で Behavior が 2、3 の順に受け取り、バッファは空になる。"
+  },
+  "stash-buffer-lending": {
+    "mbt": [
+      "stash-buffer-lending"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#lendAgainTest",
+      "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#nestedReadsTest",
+      "crates/fraktor-actor-typed/specs/stash_buffer_lending.qnt#takeLentHeadTest"
+    ],
+    "scope": "Rust の観測。exists で先頭を読んでいる間、その先頭に達する再読と 1 件の unstash は panic する。拒否された呼び出しは先頭を消さず配送もしない。外側の読みが戻ると、その先頭を取り出せる。原典との差異の承認は未確定。"
+  },
+  "stash-buffer-overflow": {
+    "mbt": [
+      "stash-buffer-overflow"
+    ],
+    "quint": [
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#withinCapacity",
+      "crates/fraktor-actor-typed/specs/stash_buffer.qnt#enforceCapacityTest"
+    ],
+    "scope": "容量 3 を [1, 2, 3] で埋めると、try_stash(4) は Err(StashOverflowException) を返す。続く for_each の列は [1, 2, 3] のままで、unstash_all は 1、2、3 の順に配送して空にする。"
+  },
   "stored-value": {
     "exclude": "pure-dto-accessor",
     "reason": "保存した値をそのまま返す getter。委譲先の getter を含む。値を決めるコンストラクタと状態を更新する操作は個別の台帳行で扱う。"

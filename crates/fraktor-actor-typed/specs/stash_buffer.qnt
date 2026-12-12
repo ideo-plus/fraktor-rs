@@ -278,7 +278,18 @@ module stash_buffer {
     init
       .then(stash).then(stash).then(stash)
       .then(stash)
-      .expect(buffer == [1, 2, 3] and overflows == 1)
+      .then(call(0, []))
+      .expect(buffer == [] and delivered == [1, 2, 3] and overflows == 1)
+
+  // StashBufferSpec "process elements in the right order" and
+  // "unstash to returned behaviors": a partial call delivers the head
+  // and leaves the tail for the next call.
+  run processInOrderTest =
+    init
+      .then(stash).then(stash).then(stash)
+      .then(call(1, []))
+      .then(call(0, []))
+      .expect(buffer == [] and delivered == [1, 2, 3])
 
   // A call for fewer messages than the buffer holds leaves the rest, and
   // a clear drops it.

@@ -2886,8 +2886,8 @@ pub fn fraktor_actor_typed::scheduler::Scheduler::schedule_with_fixed_delay(&sel
 pub fn fraktor_actor_typed::stash::StashBuffer::capacity(&self) -> usize	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::clear(&self)	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::contains(&self, message: &T) -> bool where T: PartialEq	gap-typed-runtime
-pub fn fraktor_actor_typed::stash::StashBuffer::exists(&self, mut predicate: impl FnMut(&T) -> bool) -> bool	gap-typed-runtime
-pub fn fraktor_actor_typed::stash::StashBuffer::for_each(&self, mut f: impl FnMut(&T))	gap-typed-runtime
+pub fn fraktor_actor_typed::stash::StashBuffer::exists(&self, mut predicate: impl FnMut(&T) -> bool) -> bool	stash-buffer-lending
+pub fn fraktor_actor_typed::stash::StashBuffer::for_each(&self, mut f: impl FnMut(&T))	stash-buffer-fifo
 pub fn fraktor_actor_typed::stash::StashBuffer::head(&self) -> Option<T> where T: Clone	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::is_empty(&self) -> bool	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::is_full(&self) -> bool	gap-typed-runtime
@@ -2895,11 +2895,11 @@ pub fn fraktor_actor_typed::stash::StashBuffer::new(capacity: usize) -> Self	gap
 pub fn fraktor_actor_typed::stash::StashBuffer::non_empty(&self) -> bool	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::size(&self) -> usize	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::stash(&self, message: T) -> &Self	gap-typed-runtime
-pub fn fraktor_actor_typed::stash::StashBuffer::try_stash(&self, message: T) -> Result<(), StashOverflowException>	gap-typed-runtime
+pub fn fraktor_actor_typed::stash::StashBuffer::try_stash(&self, message: T) -> Result<(), StashOverflowException>	stash-buffer-overflow
 pub fn fraktor_actor_typed::stash::StashBuffer::try_unstash(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>, number_of_messages: usize, wrap: impl Fn(T) -> T) -> Result<Behavior<T>, ActorError> where T: Clone	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashBuffer::try_unstash_all(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>) -> Result<Behavior<T>, ActorError> where T: Clone	gap-typed-runtime
-pub fn fraktor_actor_typed::stash::StashBuffer::unstash(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>, number_of_messages: usize, wrap: impl Fn(T) -> T) -> Behavior<T> where T: Clone	gap-typed-runtime
-pub fn fraktor_actor_typed::stash::StashBuffer::unstash_all(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>) -> Behavior<T> where T: Clone	gap-typed-runtime
+pub fn fraktor_actor_typed::stash::StashBuffer::unstash(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>, number_of_messages: usize, wrap: impl Fn(T) -> T) -> Behavior<T> where T: Clone	stash-buffer-fifo
+pub fn fraktor_actor_typed::stash::StashBuffer::unstash_all(&self, ctx: &mut dyn ActorContext<T>, behavior: Behavior<T>) -> Behavior<T> where T: Clone	stash-buffer-fifo
 pub fn fraktor_actor_typed::stash::StashOverflowException::message(&self) -> &str	gap-typed-runtime
 pub fn fraktor_actor_typed::stash::StashOverflowException::new<M>(capacity: usize) -> Self	gap-typed-runtime
 pub fn fraktor_actor_typed::timer::TimerKey::new<K: Eq + Hash + fmt::Debug + Send + Sync + 'static>(key: K) -> Self	gap-typed-runtime

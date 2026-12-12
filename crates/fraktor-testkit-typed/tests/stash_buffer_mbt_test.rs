@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor_typed::{
   behavior::{Behavior, Behaviors},
   context::ActorContext,
-  stash::StashBuffer,
+  stash::{StashBuffer, StashOverflowException},
 };
 use fraktor_testkit_typed::behavior_test_kit::StubbedActorContext;
 use serde::Deserialize;
@@ -76,7 +76,8 @@ fn stash(buffer: &StashBuffer<u32>, script: &Mutex<Script>) {
     script.next_id += 1;
     script.next_id
   };
-  if buffer.try_stash(id).is_err() {
+  let result: Result<(), StashOverflowException> = buffer.try_stash(id);
+  if result.is_err() {
     script.lock().expect("script").overflows += 1;
   }
 }
@@ -171,12 +172,33 @@ fn replay(rows: &[Row]) -> Result<(), Box<Diverged>> {
 #[test]
 fn stash_buffer_replays_the_selected_runs() {
   let runs = runs(include_str!("stash_buffer_traces.json"));
-  assert_eq!(runs.len(), 6, "every run of the fixture is replayed");
+  assert_eq!(runs.len(), 7, "every run of the fixture is replayed");
   for (run, rows) in runs {
     if let Err(diverged) = replay(&rows) {
       panic!("{run}: {diverged:?}");
     }
   }
+}
+
+fn replay_contract(witness: &str) {
+  let rows = runs(include_str!("stash_buffer_traces.json"))
+    .into_iter()
+    .find(|(name, _)| name == witness)
+    .unwrap_or_else(|| panic!("missing Quint run {witness}"))
+    .1;
+  if let Err(diverged) = replay(&rows) {
+    panic!("{witness}: {diverged:?}");
+  }
+}
+
+#[test]
+fn stash_buffer_replays_fifo() {
+  replay_contract("processInOrderTest");
+}
+
+#[test]
+fn stash_buffer_replays_overflow_and_preservation() {
+  replay_contract("enforceCapacityTest");
 }
 
 // The broken buffer of this fixture takes, in the same call, the message the
@@ -237,6 +259,24 @@ fn stash_buffer_rejects_a_buffer_that_drops_the_overflow() {
         if step == "stash" && model.overflows == 0 && buffer.overflows == 1 && buffer.buffer == [1, 2, 3] => {},
       | Ok(()) => panic!("{run}: the buffer follows the stash that drops the overflow"),
       | Err(diverged) => panic!("{run}: the replay must part where the model drops the overflow: {diverged:?}"),
+    }
+  }
+}
+
+#[test]
+fn stash_buffer_rejects_a_buffer_that_replaces_the_oldest_on_overflow() {
+  let runs = runs(include_str!("stash_buffer_replaces_the_oldest_on_overflow_traces.json"));
+  assert_eq!(runs.len(), 1, "the run that overflows the buffer is replayed");
+  for (run, rows) in runs {
+    match replay(&rows).map_err(|diverged| *diverged) {
+      | Err(Diverged { step, model, buffer })
+        if step == "stash"
+          && model.overflows == 1
+          && buffer.overflows == 1
+          && model.buffer == [2, 3, 4]
+          && buffer.buffer == [1, 2, 3] => {},
+      | Ok(()) => panic!("{run}: the buffer follows the stash that replaces the oldest on overflow"),
+      | Err(diverged) => panic!("{run}: the replay must part at the rejected insertion: {diverged:?}"),
     }
   }
 }

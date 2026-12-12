@@ -152,6 +152,34 @@ class FindingsTests(unittest.TestCase):
     def test_the_intact_domain_has_no_findings(self):
         self.assertEqual([f.render() for f in rt.findings(Tree(self.fx.root))], [])
 
+    def test_contract_references_identify_the_affected_property(self):
+        contract = {"pekko_sources": [f"{SPEC_PATH}:3-5"]}
+        implementation = {"contract": "mini-nonnegative", "quint": ["crates/x/specs/mini.qnt#nonNegative"],
+                          "rule": "増加後の値を検査する"}
+        profile = {"scope": "増加後も値は負にならない", "quint": ["crates/x/specs/mini.qnt#bumpTest"],
+                   "mbt": ["mini"]}
+        self.fx.links["public_contracts"] = {"mini-nonnegative": contract}
+        self.fx.links["implementation_properties"] = {"check-after-bump": implementation}
+        self.fx.write("docs/verification/public-api-coverage.tsv", "api\tprofile\npub fn bump()\tmini-nonnegative\n")
+
+        def findings():
+            self.fx.save()
+            self.fx.write("docs/verification/public-api-evidence.json", json.dumps({"mini-nonnegative": profile}))
+            return [f.render() for f in rt.findings(Tree(self.fx.root))]
+
+        self.assertEqual(findings(), [])
+        for owner, field, diagnosis in (
+            (implementation, "contract", "check-after-bump: contract"),
+            (contract, "pekko_sources", "mini-nonnegative: pekko_sources"),
+            (profile, "quint", "mini-nonnegative: quint"),
+            (profile, "mbt", "mini-nonnegative: mbt"),
+        ):
+            with self.subTest(field=field):
+                original = owner.pop(field)
+                actual = findings()
+                self.assertTrue(any(diagnosis in item for item in actual), actual)
+                owner[field] = original
+
     def test_dropping_a_scenario_link_fails(self):
         del self.fx.links["scenarios"]["SCN-MN-001"]
         self.fx.save()
