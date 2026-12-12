@@ -77,6 +77,7 @@ FIXTURE = Fixture(
                 ),
             ),
             runs=("enforceCapacityTest",),
+            violates=("overflowPreservesContents", "stash"),
         ),
         # A call that takes a message without delivering it (#1805).
         Mutant(

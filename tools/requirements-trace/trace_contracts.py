@@ -13,6 +13,7 @@ from trace_rules import Context, QUINT_SPECS
 
 PROFILES = "docs/verification/public-api-evidence.json"
 API_LEDGER = "docs/verification/public-api-coverage.tsv"
+STASH_BUFFER_API = "pub fn fraktor_actor_typed::stash::StashBuffer::"
 DIFFERENCE = re.compile(r"docs/pekko-differences/[^/]+\.yaml")
 
 
@@ -40,10 +41,16 @@ def check_implementation(ctx: Context, contracts: dict, properties: dict) -> Ite
 def check_public_contracts(ctx: Context) -> Iterator[Finding]:
     contracts = ctx.domain.links.get("public_contracts") or {}
     properties = ctx.domain.links.get("implementation_properties") or {}
-    if not contracts and not properties:
+    if ctx.domain.name != "stash" and not contracts and not properties:
         return
     profiles = json.loads(ctx.tree.read(PROFILES) or "{}")
-    api_profiles = {line.partition("\t")[2] for line in (ctx.tree.read(API_LEDGER) or "").splitlines()[1:]}
+    api_rows = [line.split("\t", 1) for line in (ctx.tree.read(API_LEDGER) or "").splitlines()[1:] if "\t" in line]
+    api_profiles = {profile for _, profile in api_rows}
+    if ctx.domain.name == "stash":
+        expected = {profile for api, profile in api_rows
+                    if api.startswith(STASH_BUFFER_API) and profile.startswith("stash-buffer-")}
+        for name in sorted(expected - contracts.keys()):
+            yield ctx.finding("public-contract", name, f"{API_LEDGER} が参照する契約が public_contracts に無い")
     implemented = {row.get("contract") for row in properties.values()
                    if isinstance(row, dict) and isinstance(row.get("contract"), str)}
     for name, row in contracts.items():

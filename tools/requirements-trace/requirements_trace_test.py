@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -179,6 +180,16 @@ class FindingsTests(unittest.TestCase):
                 actual = findings()
                 self.assertTrue(any(diagnosis in item for item in actual), actual)
                 owner[field] = original
+
+    def test_stash_contract_and_implementation_cannot_both_disappear(self):
+        contract = "stash-buffer-lending"
+        self.fx.write("docs/verification/public-api-coverage.tsv", "api\tprofile\n"
+                      f"pub fn fraktor_actor_typed::stash::StashBuffer::exists(&self) -> bool\t{contract}\n")
+        self.fx.write("docs/verification/public-api-evidence.json", json.dumps({contract: {"mbt": [contract]}}))
+        ctx, = rt.contexts(Tree(self.fx.root))
+        stash = rt.trace_rules.Context(ctx.tree, replace(ctx.domain, name="stash"), ctx.patterns)
+        found = {(f.rule, f.key) for f in rt.trace_contracts.check_public_contracts(stash)}
+        self.assertEqual(found, {("public-contract", contract)})
 
     def test_dropping_a_scenario_link_fails(self):
         del self.fx.links["scenarios"]["SCN-MN-001"]
