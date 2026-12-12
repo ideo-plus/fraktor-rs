@@ -87,7 +87,7 @@
 - アトミック操作: `Atomic*`（`AtomicBool`, `AtomicU8`, `AtomicU64`, `AtomicUsize` 等）
 - スレッド・並行タスク・チャネル: `thread::spawn`, `spawn_blocking`, `mpsc`
 - 可変キュー・ヒープ・スレッドローカル状態: `BinaryHeap`, `VecDeque`, `thread_local!`
-- リソース解放ライフサイクル: `impl Drop`（ジェネリック引数付き `impl<...> Drop` を含む）
+- リソース解放ライフサイクル: `impl Drop`（`core::ops::Drop`、`std::ops::Drop`、ジェネリック引数付きの実装も含む）
 
 これらのプリミティブを含むファイルが、登録済み `layer: "io-adaptor"`（`role: "positive"`）の MBT 再生によってカバーされていない場合、構造逸脱（`IO_ADAPTOR_UNCOVERED_STATEFUL_FILE`）として落とす。
 

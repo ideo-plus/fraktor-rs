@@ -80,14 +80,18 @@ def ledger_path_matcher(ledger_path: Path = LEDGER_NODES) -> Callable[[str], boo
     return lambda path: path in exact_paths or any(fnmatchcase(path, pattern) for pattern in src_globs)
 
 
-def registered_mbt_sources(root: Path = Path(".")) -> set[str]:
-    """MBT sources named by `mbt-replays/*.json`, which the python gate's MBT checks read whatever their name."""
-    sources: set[str] = set()
+def registered_mbt_inputs(root: Path = Path(".")) -> set[str]:
+    """Return the replay sources and generators named by `mbt-replays/*.json`."""
+    paths: set[str] = set()
     for registration in (root / "mbt-replays").glob("*.json"):
         try:
-            source = json.loads(registration.read_text(encoding="utf-8")).get("source")
-        except (ValueError, AttributeError):
+            data = json.loads(registration.read_text(encoding="utf-8"))
+        except ValueError:
             continue
-        if isinstance(source, str) and source:
-            sources.add(posixpath.normpath(source))
-    return sources
+        if not isinstance(data, dict):
+            continue
+        for field in ("source", "generator"):
+            path = data.get(field)
+            if isinstance(path, str) and path:
+                paths.add(posixpath.normpath(path))
+    return paths

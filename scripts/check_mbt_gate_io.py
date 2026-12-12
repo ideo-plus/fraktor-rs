@@ -85,6 +85,11 @@ def implements_drop(source: str) -> bool:
             start = end + 1
         if tokens[start:start + 2] == ["Drop", "for"]:
             return True
+        if tokens[start:start + 2] == [":", ":"]:
+            start += 2
+        if (tokens[start:start + 1] in (["core"], ["std"])
+                and tokens[start + 1:start + 8] == [":", ":", "ops", ":", ":", "Drop", "for"]):
+            return True
     return False
 
 

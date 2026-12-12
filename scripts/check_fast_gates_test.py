@@ -173,6 +173,21 @@ class FastGatesTest(unittest.TestCase):
         self.write(source, "fn changed_again() {}\n")
         self.assert_gates("public-api", "python", "license", "hygiene", "aislop")
 
+    def test_registered_mbt_generator_selects_the_python_gate_on_change_or_deletion(self) -> None:
+        generator = "scripts/trace_generator.py"
+        self.write(generator, "pass\n")
+        self.write("mbt-replays/tick.json", '{"generator": "./%s"}\n' % generator)
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write(generator, "# updated\npass\n")
+        for change in ("edit", "delete"):
+            with self.subTest(change=change):
+                if change == "delete":
+                    self.git("rm", "-f", generator)
+                self.assert_gates("python", "ledger", "aislop")
+                calls = self.log.read_text(encoding="utf-8").splitlines()
+                self.assertIn("uv run python3 scripts/check_mbt_gate.py --io-adaptor", calls)
+
     def test_merge_gate_change_runs_its_tests(self) -> None:
         self.write("tools/merge-gate/review_threads_gate.py")
         self.assert_gates("python", "aislop")

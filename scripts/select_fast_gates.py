@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from select_fast_gates_git import changed_paths, license_inputs_changed, merge_base  # noqa: E402
 from select_fast_gates_inputs import GATE_INPUTS, PYTHON_TESTS, PythonTest  # noqa: E402
-from select_fast_gates_ledger import ledger_path_matcher, registered_mbt_sources  # noqa: E402
+from select_fast_gates_ledger import ledger_path_matcher, registered_mbt_inputs  # noqa: E402
 
 
 def gates_for_changes() -> set[str]:
@@ -28,7 +28,7 @@ def gates_for_changes() -> set[str]:
         gate for gate, patterns in GATE_INPUTS.items()
         if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
     }
-    if "python" not in gates and paths & registered_mbt_sources():
+    if "python" not in gates and paths & registered_mbt_inputs():
         gates.add("python")
     crate_paths = {path for path in paths if fnmatchcase(path, "crates/*")}
     if crate_paths and "ledger" not in gates and any(map(ledger_path_matcher(), crate_paths)):

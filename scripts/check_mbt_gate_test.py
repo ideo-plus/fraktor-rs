@@ -1336,6 +1336,26 @@ fn sample_rejects_mutant() {
                 self.assertEqual(rc, 1)
                 self.assertIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {path}", err)
 
+    def test_io_adaptor_detects_qualified_rust_drop_implementations(self) -> None:
+        path = "crates/fraktor-actor-adaptor-tokio/src/cleanup.rs"
+        write_text(self.root, path, "struct Cleanup;\nmod custom { pub trait Drop {} }\n"
+                   "impl custom::Drop for Cleanup {}\n")
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+        for declaration, implementation in (
+            ("struct Cleanup;", "impl core::ops::Drop for Cleanup"),
+            ("struct Cleanup<T: Into<Vec<u8>>>(T);", "impl<T: Into<Vec<u8>>> ::std::ops::Drop for Cleanup<T>"),
+        ):
+            with self.subTest(implementation=implementation):
+                write_text(self.root, path, f"{declaration}\n{implementation} {{ fn drop(&mut self) {{}} }}\n")
+                rc, err = run_cli(self.root, "--io-adaptor")
+                self.assertEqual(rc, 1)
+                self.assertIn(f"[IO_ADAPTOR_UNCOVERED_STATEFUL_FILE] {path}", err)
+
+        registration = "mbt-replays/tokio-channel.json"
+        row = json.loads((self.root / registration).read_text())
+        write_json(self.root, registration, {**row, "target_files": [path]})
+        self.assertEqual(run_cli(self.root, "--io-adaptor"), (0, ""))
+
     def test_io_adaptor_requires_a_code_reference_to_a_stateful_type(self) -> None:
         path = "crates/fraktor-actor-adaptor-tokio/src/queue.rs"
         source = "crates/fraktor-actor-adaptor-tokio/tests/channel_mbt_test.rs"

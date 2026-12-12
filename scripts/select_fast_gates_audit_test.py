@@ -23,7 +23,7 @@ REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 from select_fast_gates_inputs import GATE_INPUTS, LEDGER_NODES  # noqa: E402
-from select_fast_gates_ledger import ledger_path_matcher, ledger_registered_inputs, registered_mbt_sources  # noqa: E402
+from select_fast_gates_ledger import ledger_path_matcher, ledger_registered_inputs, registered_mbt_inputs  # noqa: E402
 
 AUDIT_HOOK_SOURCE = """import os, sys
 from pathlib import Path
@@ -67,7 +67,7 @@ def uncovered_paths(
     opened: list[str],
     gate_inputs: dict[str, tuple[str, ...]] = GATE_INPUTS,
     ledger_matcher: Callable[[str], bool] | None = None,
-    mbt_sources: frozenset[str] = frozenset(),
+    mbt_inputs: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Return opened repo paths that neither the static patterns nor the gate's registry covers."""
     return sorted({
@@ -76,7 +76,7 @@ def uncovered_paths(
         and "/__pycache__/" not in f"/{path}"
         and not any(fnmatchcase(path, pattern) for pattern in gate_inputs[gate])
         and not (gate == "ledger" and ledger_matcher is not None and ledger_matcher(path))
-        and not (gate == "python" and path in mbt_sources)
+        and not (gate == "python" and path in mbt_inputs)
     })
 
 
@@ -84,7 +84,7 @@ class FastGateInputsAuditTest(unittest.TestCase):
     def test_gate_commands_opened_files_are_covered_by_gate_inputs(self) -> None:
         has_yaml = importlib.util.find_spec("yaml") is not None
         ledger_matcher = ledger_path_matcher(REPO / LEDGER_NODES)
-        mbt_sources = frozenset(registered_mbt_sources(REPO))
+        mbt_inputs = frozenset(registered_mbt_inputs(REPO))
         with tempfile.TemporaryDirectory() as tmp:
             hook_dir = Path(tmp)
             (hook_dir / "sitecustomize.py").write_text(AUDIT_HOOK_SOURCE, encoding="utf-8")
@@ -108,7 +108,7 @@ class FastGateInputsAuditTest(unittest.TestCase):
                     result = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     opened = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
-                    uncovered = uncovered_paths(gate, opened, ledger_matcher=ledger_matcher, mbt_sources=mbt_sources)
+                    uncovered = uncovered_paths(gate, opened, ledger_matcher=ledger_matcher, mbt_inputs=mbt_inputs)
                     self.assertEqual(
                         uncovered, [],
                         f"{' '.join(argv)} opened files missing from GATE_INPUTS[{gate!r}]: {uncovered[:10]}",
